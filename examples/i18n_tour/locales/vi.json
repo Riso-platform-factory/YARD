@@ -1,0 +1,15 @@
+{
+  "greeting": "Xin chào",
+  "welcome": "Chào mừng {name}!",
+  "items": {
+    "one": "{count} mục",
+    "other": "{count} mục"
+  },
+  "english": "Tiếng Anh",
+  "vietnamese": "Tiếng Việt",
+  "system": "Hệ thống",
+  "language": "Ngôn ngữ: {choice} ({resolved})",
+  "switch": "Đổi ngôn ngữ",
+  "show_toast": "Hiện thông báo",
+  "toast": "Thông báo từ bản thử ngôn ngữ"
+}

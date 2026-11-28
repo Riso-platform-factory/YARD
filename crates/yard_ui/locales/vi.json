@@ -1,0 +1,11 @@
+{
+  "close": "Đóng",
+  "close_tab": "Đóng thẻ",
+  "close_named": "Đóng {label}",
+  "dismiss": "Bỏ qua",
+  "minimize": "Thu nhỏ",
+  "maximize": "Phóng to",
+  "restore": "Khôi phục",
+  "select": "Chọn…",
+  "no_items": "Không có mục nào"
+}

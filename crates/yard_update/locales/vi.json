@@ -1,0 +1,5 @@
+{
+  "installed": "Đã cài đặt {name} {version}",
+  "available": "Đã có bản {name} {version}",
+  "restart": "Khởi động lại"
+}

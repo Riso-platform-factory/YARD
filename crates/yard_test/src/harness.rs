@@ -1,4 +1,4 @@
-use gpui::{AnyWindowHandle, Global, Menu, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{AnyWindowHandle, App, Global, Menu, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::Value;
 use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, time::Duration};
 use tempfile::TempDir;
@@ -21,7 +21,7 @@ const DEFAULT_APPLICATION: Application = Application {
 pub struct TestAppBuilder {
     application: Application,
     extensions: Vec<(&'static str, Init)>,
-    menus: fn(&Product) -> Vec<Menu>,
+    menus: fn(&Product, &App) -> Vec<Menu>,
     settings: Value,
 }
 
@@ -36,7 +36,7 @@ impl TestAppBuilder {
         self
     }
 
-    pub fn menus(mut self, menus: fn(&Product) -> Vec<Menu>) -> Self {
+    pub fn menus(mut self, menus: fn(&Product, &App) -> Vec<Menu>) -> Self {
         self.menus = menus;
         self
     }
@@ -135,7 +135,7 @@ impl TestApp {
         TestAppBuilder {
             application: DEFAULT_APPLICATION,
             extensions: Vec::new(),
-            menus: |_| Vec::new(),
+            menus: |_, _| Vec::new(),
             settings: serde_json::json!({}),
         }
     }

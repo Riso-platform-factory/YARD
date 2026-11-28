@@ -1,0 +1,48 @@
+use gpui::{App, SharedString};
+use serde_json::Value;
+use yard_i18n::t;
+use yard_settings::DescribedSection;
+
+use super::field_title;
+
+pub(super) fn section_title(section: &DescribedSection, cx: &App) -> SharedString {
+    match section.key {
+        "language" => t(cx, "settings_editor.section.language"),
+        "network" => t(cx, "settings_editor.section.network"),
+        "theme" => t(cx, "settings_editor.section.theme"),
+        _ => section.title.clone(),
+    }
+}
+
+pub(super) fn localized_field_title(section: &str, field: &str, cx: &App) -> SharedString {
+    match (section, field) {
+        ("language", "locale") => t(cx, "settings_editor.field.language.locale"),
+        ("network", "proxy") => t(cx, "settings_editor.field.network.proxy"),
+        ("theme", "mode") => t(cx, "settings_editor.field.theme.mode"),
+        ("theme", "dark") => t(cx, "settings_editor.field.theme.dark"),
+        ("theme", "light") => t(cx, "settings_editor.field.theme.light"),
+        ("theme", "ui_font_family") => t(cx, "settings_editor.field.theme.ui_font_family"),
+        ("theme", "ui_font_size") => t(cx, "settings_editor.field.theme.ui_font_size"),
+        ("theme", "ui_density") => t(cx, "settings_editor.field.theme.ui_density"),
+        _ => field_title(field).into(),
+    }
+}
+
+pub(super) fn field_help(
+    section: &str,
+    field: &str,
+    schema: &Value,
+    cx: &App,
+) -> Option<SharedString> {
+    Some(match (section, field) {
+        ("language", "locale") => t(cx, "settings_editor.help.language.locale"),
+        ("network", "proxy") => t(cx, "settings_editor.help.network.proxy"),
+        ("theme", "mode") => t(cx, "settings_editor.help.theme.mode"),
+        ("theme", "dark") => t(cx, "settings_editor.help.theme.dark"),
+        ("theme", "light") => t(cx, "settings_editor.help.theme.light"),
+        ("theme", "ui_font_family") => t(cx, "settings_editor.help.theme.ui_font_family"),
+        ("theme", "ui_font_size") => t(cx, "settings_editor.help.theme.ui_font_size"),
+        ("theme", "ui_density") => t(cx, "settings_editor.help.theme.ui_density"),
+        _ => schema["description"].as_str()?.to_owned().into(),
+    })
+}

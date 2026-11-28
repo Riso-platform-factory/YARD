@@ -34,6 +34,7 @@ impl ListItemSpacing {
 pub struct List {
     id: Option<ElementId>,
     inner: ui::List,
+    empty_message: Option<SharedString>,
 }
 
 impl Default for List {
@@ -46,8 +47,8 @@ impl List {
     pub fn new() -> Self {
         Self {
             id: None,
-            inner: ui::List::new()
-                .empty_message(ui::EmptyMessage::Text(SharedString::new_static("No items"))),
+            inner: ui::List::new(),
+            empty_message: None,
         }
     }
 
@@ -63,9 +64,7 @@ impl List {
     }
 
     pub fn empty_message(mut self, message: impl Into<SharedString>) -> Self {
-        self.inner = self
-            .inner
-            .empty_message(ui::EmptyMessage::Text(message.into()));
+        self.empty_message = Some(message.into());
         self
     }
 }
@@ -77,15 +76,19 @@ impl ParentElement for List {
 }
 
 impl RenderOnce for List {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let message = self
+            .empty_message
+            .unwrap_or_else(|| yard_i18n::t(cx, "yard_ui.no_items"));
+        let list = self.inner.empty_message(ui::EmptyMessage::Text(message));
         match self.id {
             Some(id) => crate::v_flex()
                 .id(id)
                 .role(Role::List)
                 .w_full()
-                .child(self.inner)
+                .child(list)
                 .into_any_element(),
-            None => self.inner.into_any_element(),
+            None => list.into_any_element(),
         }
     }
 }

@@ -1,0 +1,5 @@
+{
+  "installed": "{name} {version} is installed",
+  "available": "{name} {version} is available",
+  "restart": "Restart"
+}

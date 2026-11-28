@@ -23,9 +23,15 @@ pub fn run() -> bool {
         ("review", announce),
         ("toggle_host", toggle_tour::host),
         ("toggle_tour", toggle_tour::init),
+        ("i18n_tour", i18n_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
-    yard_app::run(app, &extensions, crate::menus::menus);
+    yard_app::run_with_catalogs(
+        app,
+        &extensions,
+        crate::menus::menus,
+        crate::menus::CATALOGS,
+    );
     true
 }
 

@@ -6,9 +6,10 @@ fn main() {
     if yard::dev::run() {
         return;
     }
-    yard_app::run(
+    yard_app::run_with_catalogs(
         yard::startup::application(),
         yard::startup::EXTENSIONS,
         yard::menus::menus,
+        yard::menus::CATALOGS,
     );
 }

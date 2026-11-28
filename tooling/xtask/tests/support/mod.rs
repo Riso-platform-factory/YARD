@@ -693,6 +693,7 @@ pub fn new_app_manifest(manifest: &str) -> String {
 const NEW_APP_DEPENDENCIES: &[&str] = &[
     "gpui",
     "yard_app",
+    "yard_i18n",
     "yard_product",
     "yard_shell",
     "command_palette",

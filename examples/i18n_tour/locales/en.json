@@ -1,0 +1,15 @@
+{
+  "greeting": "Hello",
+  "welcome": "Welcome, {name}!",
+  "items": {
+    "one": "{count} item",
+    "other": "{count} items"
+  },
+  "english": "English",
+  "vietnamese": "Vietnamese",
+  "system": "System",
+  "language": "Language: {choice} ({resolved})",
+  "switch": "Change language",
+  "show_toast": "Show toast",
+  "toast": "A message from the i18n tour"
+}

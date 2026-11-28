@@ -177,7 +177,7 @@ impl ModalHeader {
                                         SharedString::from(format!("{modal_id}-dismiss")),
                                         IconName::Close,
                                     )
-                                    .aria_label("Close")
+                                    .aria_label(yard_i18n::t(cx, "yard_ui.close"))
                                     .icon_size(IconSize::Small)
                                     .on_click(callback),
                                 )

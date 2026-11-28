@@ -1,0 +1,566 @@
+use gpui::{
+    AppContext as _, Bounds, Context, DevicePixels, Entity, Focusable as _, Font, FontId,
+    FontMetrics, FontRun, GlyphId, InteractiveElement, IntoElement, LineLayout, Modifiers,
+    NoopTextSystem, ParentElement, Pixels, PlatformTextSystem, Render, RenderGlyphParams, Result,
+    Size, Styled, TestAppContext, TestDispatcher, TextRenderingMode, VisualTestContext, Window,
+    div, px,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use yard_shell::Extension;
+use yard_test::TestApp;
+use yard_ui::TextInput;
+
+#[cfg(target_os = "macos")]
+const TOGGLE_KEY: &str = "cmd-shift-p";
+#[cfg(not(target_os = "macos"))]
+const TOGGLE_KEY: &str = "ctrl-shift-p";
+
+#[cfg(target_os = "macos")]
+const SELECT_ALL: &str = "cmd-a";
+#[cfg(not(target_os = "macos"))]
+const SELECT_ALL: &str = "ctrl-a";
+
+#[derive(Clone, Default)]
+struct RecordingTextSystem {
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl RecordingTextSystem {
+    fn clear(&self, cx: &TestAppContext) {
+        self.lines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        cx.read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
+    }
+
+    fn snapshot(&self) -> Vec<String> {
+        self.lines.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl PlatformTextSystem for RecordingTextSystem {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> Result<()> {
+        NoopTextSystem.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        NoopTextSystem.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &Font) -> Result<FontId> {
+        NoopTextSystem.font_id(descriptor)
+    }
+
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+        NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+        NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+        NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+        NoopTextSystem.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        raster_bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        NoopTextSystem.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.lines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(text.to_owned());
+        NoopTextSystem.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
+        NoopTextSystem.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+/// Parses a flat JSON object (`{"key": "value", ...}`) without requiring `serde_json`.
+fn parse_flat_json_object(source: &str) -> BTreeMap<String, String> {
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+
+    let skip_ws = |i: &mut usize| {
+        while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
+            *i += 1;
+        }
+    };
+
+    let parse_string = |i: &mut usize| -> String {
+        assert_eq!(bytes.get(*i), Some(&b'"'), "expected '\"' in JSON catalog");
+        *i += 1;
+        let mut out = String::new();
+        while *i < bytes.len() {
+            let ch = source[*i..].chars().next().unwrap();
+            *i += ch.len_utf8();
+            match ch {
+                '"' => return out,
+                '\\' => {
+                    let esc = source[*i..].chars().next().expect("unterminated escape");
+                    *i += esc.len_utf8();
+                    match esc {
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        '/' => out.push('/'),
+                        'b' => out.push('\u{0008}'),
+                        'f' => out.push('\u{000c}'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        'u' => {
+                            let hex = &source[*i..*i + 4];
+                            *i += 4;
+                            let code = u32::from_str_radix(hex, 16).expect("valid \\uXXXX escape");
+                            out.push(char::from_u32(code).expect("valid unicode scalar"));
+                        }
+                        other => panic!("unsupported JSON escape \\{other}"),
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        panic!("unterminated JSON string");
+    };
+
+    skip_ws(&mut i);
+    assert_eq!(bytes.get(i), Some(&b'{'), "catalog must be a JSON object");
+    i += 1;
+
+    let mut map = BTreeMap::new();
+    loop {
+        skip_ws(&mut i);
+        if bytes.get(i) == Some(&b'}') {
+            break;
+        }
+        let key = parse_string(&mut i);
+        skip_ws(&mut i);
+        assert_eq!(bytes.get(i), Some(&b':'), "expected ':' after key {key:?}");
+        i += 1;
+        skip_ws(&mut i);
+        if bytes.get(i) == Some(&b'"') {
+            let value = parse_string(&mut i);
+            map.insert(key, value);
+        } else if bytes.get(i) == Some(&b'{') {
+            // Skip nested plural object if any.
+            let mut depth = 0usize;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'"' => {
+                        let _ = parse_string(&mut i);
+                    }
+                    b'{' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' => {
+                        depth -= 1;
+                        i += 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+        } else {
+            panic!("unexpected JSON value for key {key:?}");
+        }
+        skip_ws(&mut i);
+        if bytes.get(i) == Some(&b',') {
+            i += 1;
+        } else {
+            assert_eq!(bytes.get(i), Some(&b'}'), "expected ',' or '}}' in JSON");
+            break;
+        }
+    }
+    map
+}
+
+fn load_catalog_pair(en_candidates: &[&str]) -> (Vec<String>, Vec<String>) {
+    let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+    let en = parse_flat_json_object(&fs::read_to_string(locales.join("en.json")).expect("en.json"));
+    let vi = parse_flat_json_object(&fs::read_to_string(locales.join("vi.json")).expect("vi.json"));
+
+    let mut matched_en = Vec::new();
+    let mut matched_vi = Vec::new();
+    for (key, en_val) in &en {
+        if en_candidates.contains(&en_val.as_str()) {
+            let vi_val = vi
+                .get(key)
+                .unwrap_or_else(|| panic!("vi.json missing key {key:?}"))
+                .clone();
+            assert_ne!(
+                vi_val, *en_val,
+                "command_palette.{key} must have a distinct Vietnamese translation"
+            );
+            matched_en.push(en_val.clone());
+            matched_vi.push(vi_val);
+        }
+    }
+    assert!(
+        !matched_en.is_empty(),
+        "command_palette/locales/en.json must define one of {en_candidates:?}"
+    );
+    (matched_en, matched_vi)
+}
+
+fn write_locale_setting(app: &TestApp, cx: &mut TestAppContext, locale: &str) {
+    let json = format!("{{\"language\": {{\"locale\": \"{locale}\"}}}}\n");
+    fs::write(app.paths().settings_file(), json).expect("write settings.json");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), locale));
+}
+
+#[test]
+fn command_palette_placeholder_and_empty_message_follow_language_live() {
+    let (en_placeholders, vi_placeholders) =
+        load_catalog_pair(&["Execute a command...", "Execute a command…"]);
+    let (en_empty, vi_empty) = load_catalog_pair(&["No matches"]);
+
+    let recorder = RecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        Arc::new(recorder.clone()),
+    );
+
+    let app = TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .boot(&mut cx);
+    cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
+
+    let mut visual = app.visual(&cx);
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(&mut cx);
+    assert!(
+        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        "command palette opens"
+    );
+
+    // 1. Placeholder starts in English.
+    recorder.clear(&cx);
+    app.draw(&mut cx);
+    let lines = recorder.snapshot();
+    assert!(
+        en_placeholders.iter().any(|en| lines.contains(en)),
+        "open command palette must show English placeholder ({en_placeholders:?}), got {lines:?}"
+    );
+    assert!(
+        vi_placeholders.iter().all(|vi| !lines.contains(vi)),
+        "in English, command palette must not show Vietnamese placeholder, got {lines:?}"
+    );
+
+    // 2. Switching to Vietnamese while open updates the placeholder live without reopening.
+    write_locale_setting(&app, &mut cx, "vi");
+    assert!(
+        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        "command palette remains open on live language switch"
+    );
+    recorder.clear(&cx);
+    app.draw(&mut cx);
+    let lines = recorder.snapshot();
+    assert!(
+        vi_placeholders.iter().any(|vi| lines.contains(vi)),
+        "after switching live to vi, command palette must show Vietnamese placeholder ({vi_placeholders:?}), got {lines:?}"
+    );
+    assert!(
+        en_placeholders.iter().all(|en| !lines.contains(en)),
+        "after switching live to vi, command palette must not keep English placeholder, got {lines:?}"
+    );
+
+    // 3. Typing an unmatched query shows the empty message in Vietnamese.
+    visual.simulate_input("zzzznomatch");
+    app.draw(&mut cx);
+    recorder.clear(&cx);
+    app.draw(&mut cx);
+    let lines = recorder.snapshot();
+    assert!(
+        vi_empty.iter().any(|vi| lines.contains(vi)),
+        "unmatched query in vi must show Vietnamese empty message ({vi_empty:?}), got {lines:?}"
+    );
+    assert!(
+        en_empty.iter().all(|en| !lines.contains(en)),
+        "unmatched query in vi must not show English empty message, got {lines:?}"
+    );
+
+    // 4. Switching back to English while still showing the empty list updates the empty message live.
+    write_locale_setting(&app, &mut cx, "en");
+    assert!(
+        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        "command palette remains open when switching back to en"
+    );
+    recorder.clear(&cx);
+    app.draw(&mut cx);
+    let lines = recorder.snapshot();
+    assert!(
+        en_empty.iter().any(|en| lines.contains(en)),
+        "after switching live back to en, empty message must update to English ({en_empty:?}), got {lines:?}"
+    );
+    assert!(
+        vi_empty.iter().all(|vi| !lines.contains(vi)),
+        "after switching live back to en, empty message must not stay Vietnamese, got {lines:?}"
+    );
+
+    // 5. Clearing the query reveals the placeholder updated back to English.
+    visual.simulate_keystrokes(SELECT_ALL);
+    visual.simulate_keystrokes("backspace");
+    app.draw(&mut cx);
+    recorder.clear(&cx);
+    app.draw(&mut cx);
+    let lines = recorder.snapshot();
+    assert!(
+        en_placeholders.iter().any(|en| lines.contains(en)),
+        "after clearing query in en, placeholder must be English ({en_placeholders:?}), got {lines:?}"
+    );
+    assert!(
+        vi_placeholders.iter().all(|vi| !lines.contains(vi)),
+        "after clearing query in en, placeholder must not be Vietnamese, got {lines:?}"
+    );
+}
+
+fn collect_palette_lines(
+    app: &TestApp,
+    visual: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+    recorder: &RecordingTextSystem,
+    steps: usize,
+) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    for step in 0..=steps {
+        if step > 0 {
+            visual.simulate_keystrokes("down");
+        }
+        recorder.clear(cx);
+        app.draw(cx);
+        seen.extend(recorder.snapshot());
+    }
+    seen
+}
+
+struct InputHost {
+    input: Entity<TextInput>,
+}
+
+impl Render for InputHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div()
+                .debug_selector(|| "HOST-INPUT".into())
+                .w(px(240.))
+                .h(px(32.))
+                .child(self.input.clone()),
+        )
+    }
+}
+
+fn init_input_host(cx: &mut gpui::App, ext: &Extension) {
+    ext.register(cx, "input_host.view", &[], |_, _, window, cx| {
+        let input = cx.new(|cx| TextInput::new(window, cx).label("Host input"));
+        window.focus(&input.focus_handle(cx), cx);
+        cx.new(|_| InputHost { input }).into()
+    });
+    ext.place_root(cx, "root", "input_host.view");
+}
+
+#[test]
+fn command_palette_builtin_rows_switch_live() {
+    let (en_new_window, vi_new_window) = load_catalog_pair(&["yard: new window"]);
+
+    let recorder = RecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        Arc::new(recorder.clone()),
+    );
+
+    let app = TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .boot(&mut cx);
+    cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
+
+    let mut visual = app.visual(&cx);
+    let action_count = visual.update(|window, cx| window.available_actions(cx).len());
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(&mut cx);
+    assert!(
+        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        "command palette opens"
+    );
+
+    // 1. Open palette lists built-in commands in English.
+    let en_lines = collect_palette_lines(&app, &mut visual, &mut cx, &recorder, action_count + 2);
+    assert!(
+        en_new_window.iter().any(|en| en_lines.contains(en)),
+        "open command palette in en must show New Window ({en_new_window:?}), got {en_lines:?}"
+    );
+    assert!(
+        en_lines.contains("yard: close window"),
+        "open command palette in en must show Close Window (\"yard: close window\"), got {en_lines:?}"
+    );
+    assert!(
+        vi_new_window.iter().all(|vi| !en_lines.contains(vi)),
+        "in en, command palette must not show Vietnamese New Window, got {en_lines:?}"
+    );
+
+    // 2. Switching to Vietnamese while open updates built-in command rows live without reopening.
+    write_locale_setting(&app, &mut cx, "vi");
+    assert!(
+        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        "command palette remains open on live language switch"
+    );
+    let vi_lines = collect_palette_lines(&app, &mut visual, &mut cx, &recorder, action_count + 2);
+    assert!(
+        vi_new_window.iter().any(|vi| vi_lines.contains(vi)),
+        "after switching live to vi, command palette must show Vietnamese New Window ({vi_new_window:?}), got {vi_lines:?}"
+    );
+    assert!(
+        en_new_window.iter().all(|en| !vi_lines.contains(en)),
+        "after switching live to vi, command palette must not keep English New Window, got {vi_lines:?}"
+    );
+    assert!(
+        !vi_lines.contains("yard: close window"),
+        "after switching live to vi, command palette must not keep raw English \"yard: close window\", got {vi_lines:?}"
+    );
+    let (en_close_window, vi_close_window) = load_catalog_pair(&["yard: close window"]);
+    assert!(
+        vi_close_window.iter().any(|vi| vi_lines.contains(vi)),
+        "after switching live to vi, command palette must show Vietnamese Close Window ({vi_close_window:?}), got {vi_lines:?}"
+    );
+
+    // 3. Switching back to English while still open restores the English rows live.
+    write_locale_setting(&app, &mut cx, "en");
+    assert!(
+        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        "command palette remains open when switching back to en"
+    );
+    let en_again = collect_palette_lines(&app, &mut visual, &mut cx, &recorder, action_count + 2);
+    assert!(
+        en_new_window.iter().any(|en| en_again.contains(en)),
+        "after switching live back to en, command palette must restore English New Window, got {en_again:?}"
+    );
+    assert!(
+        en_close_window.iter().any(|en| en_again.contains(en)),
+        "after switching live back to en, command palette must restore English Close Window, got {en_again:?}"
+    );
+    assert!(
+        vi_new_window.iter().all(|vi| !en_again.contains(vi)),
+        "after switching live back to en, Vietnamese New Window must not remain, got {en_again:?}"
+    );
+    assert!(
+        vi_close_window.iter().all(|vi| !en_again.contains(vi)),
+        "after switching live back to en, Vietnamese Close Window must not remain, got {en_again:?}"
+    );
+}
+
+#[test]
+fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
+    let (_, vi_new_window) = load_catalog_pair(&["yard: new window"]);
+
+    let recorder = RecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        Arc::new(recorder.clone()),
+    );
+
+    let app = TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .extension("input_host", init_input_host)
+        .boot(&mut cx);
+    write_locale_setting(&app, &mut cx, "vi");
+
+    let mut visual = app.visual(&cx);
+    let input_bounds = visual
+        .debug_bounds("HOST-INPUT")
+        .expect("host text input bounds");
+    visual.simulate_click(input_bounds.center(), Modifiers::default());
+    app.draw(&mut cx);
+
+    let platform_actions: BTreeSet<String> = visual.update(|window, cx| {
+        window
+            .available_actions(cx)
+            .into_iter()
+            .map(|action| action.name().to_owned())
+            .filter(|name| {
+                name.starts_with("yard::")
+                    || name.starts_with("text_input::")
+                    || name.starts_with("settings_editor::")
+                    || (name.starts_with("command_palette::") && name != "command_palette::Toggle")
+            })
+            .collect()
+    });
+    for required in [
+        "yard::NewWindow",
+        "yard::CloseWindow",
+        "yard::Quit",
+        "yard::ToggleZoom",
+        "yard::Hide",
+        "yard::SelectNextTab",
+        "yard::SelectPreviousTab",
+        "yard::FocusLeft",
+        "yard::FocusRight",
+        "yard::FocusUp",
+        "yard::FocusDown",
+        "text_input::Backspace",
+        "text_input::Copy",
+        "text_input::Undo",
+    ] {
+        assert!(
+            platform_actions.contains(required),
+            "expected {required:?} in available platform actions before opening palette, got {platform_actions:?}"
+        );
+    }
+
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(&mut cx);
+    assert!(
+        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        "command palette opens from focused TextInput"
+    );
+
+    let vi_lines = collect_palette_lines(
+        &app,
+        &mut visual,
+        &mut cx,
+        &recorder,
+        platform_actions.len() + 4,
+    );
+    assert!(
+        vi_new_window.iter().any(|vi| vi_lines.contains(vi)),
+        "open command palette in vi must render translated commands ({vi_new_window:?}), got {vi_lines:?}"
+    );
+
+    let untranslated: Vec<(String, String)> = platform_actions
+        .iter()
+        .filter_map(|name| {
+            let raw = command_palette::humanize_action_name(name);
+            vi_lines.contains(&raw).then(|| (name.clone(), raw))
+        })
+        .collect();
+    assert!(
+        untranslated.is_empty(),
+        "in vi, command palette must not show raw humanized English names for platform actions, found: {untranslated:#?}"
+    );
+}

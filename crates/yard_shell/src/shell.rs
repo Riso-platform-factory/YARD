@@ -1193,6 +1193,7 @@ fn slot_nodes(tree: &Tree, items: &ItemChildren, parent: &NodeId, slot: &str) ->
 type WindowOwner = Rc<Cell<Option<gpui::WindowId>>>;
 
 struct Registry {
+    catalogs_registered: bool,
     layout_observers: LayoutObservers,
     next_layout_observer: u64,
     extensions: BTreeMap<String, usize>,
@@ -1509,6 +1510,7 @@ impl Default for Registry {
             }
         }
         Self {
+            catalogs_registered: false,
             layout_observers: Rc::default(),
             next_layout_observer: 0,
             extensions: BTreeMap::new(),
@@ -2787,6 +2789,7 @@ impl Render for Tabs {
             });
         // As Zed's `render_tab_bar`: the new button at the bar's end.
         let bar = if item_tabs {
+            let label = yard_i18n::t(cx, "yard_shell.new_item");
             let new_node = self.node.clone();
             let selector = self.node.clone();
             bar.end_child(
@@ -2794,9 +2797,9 @@ impl Render for Tabs {
                     .debug_selector(move || format!("NEW-{selector}"))
                     .child(
                         yard_ui::IconButton::new("new item", yard_ui::IconName::Plus)
-                            .aria_label("New Item")
+                            .aria_label(label.clone())
                             .icon_size(yard_ui::IconSize::Small)
-                            .tooltip(yard_ui::Tooltip::text("New Item"))
+                            .tooltip(yard_ui::Tooltip::text(label))
                             .on_click(move |window, cx| new_item_clicked(&new_node, window, cx)),
                     ),
             )
@@ -3273,6 +3276,20 @@ pub fn set_window_title(cx: &mut App, title: impl Into<SharedString>) {
             cx.refresh_windows();
         }
     });
+}
+
+/// Initializes the shell registry and registers its built-in strings.
+pub fn init(cx: &mut App) {
+    let registry = cx.default_global::<Registry>();
+    if std::mem::replace(&mut registry.catalogs_registered, true) {
+        return;
+    }
+    for (locale, catalog) in [
+        ("en", include_str!("../locales/en.json")),
+        ("vi", include_str!("../locales/vi.json")),
+    ] {
+        let _ = yard_i18n::register(cx, "yard_shell", locale, catalog);
+    }
 }
 
 /// Binds the shell's default keys, including the application-wide quit key.
@@ -7305,6 +7322,7 @@ pub fn new_session_shell(
 }
 
 fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>) -> Entity<Shell> {
+    init(cx);
     let id = window.window_handle().window_id();
     let owned_state = {
         let registry = cx.default_global::<Registry>();
@@ -8663,7 +8681,46 @@ pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
     for menu in &menus {
         tracing::debug!(name = %menu.name, items = menu.items.len() as u64, "menu");
     }
+    #[cfg(target_os = "macos")]
+    let window_title = menus
+        .iter()
+        .any(|menu| menu.name == "Window")
+        .then(|| yard_i18n::t(cx, "yard_shell.window"));
     cx.set_menus(menus);
+    #[cfg(target_os = "macos")]
+    if let Some(title) = window_title.filter(|_| !cx.is_test()) {
+        set_native_window_menu_title(&title);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_native_window_menu_title(title: &str) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSString;
+
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main_thread);
+    let (Some(main_menu), Some(window_menu)) = (app.mainMenu(), app.windowsMenu()) else {
+        return;
+    };
+    // GPUI uses the English name to assign NSApplication.windowsMenu. Update the
+    // native titles after GPUI has built the menu and recorded its original name.
+    for index in 0..main_menu.numberOfItems() {
+        if let Some(item) = main_menu.itemAtIndex(index)
+            && item
+                .submenu()
+                .as_deref()
+                .is_some_and(|menu| std::ptr::eq(menu, &*window_menu))
+        {
+            let title = NSString::from_str(title);
+            item.setTitle(&title);
+            window_menu.setTitle(&title);
+            break;
+        }
+    }
 }
 
 /// Gives the shell the composition root's operation for opening another window.

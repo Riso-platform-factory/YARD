@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
     rems,
 };
@@ -12,6 +12,7 @@ use std::{
     path::Path,
     rc::Rc,
 };
+use yard_i18n::{t, t_with};
 use yard_settings::{DescribedSection, WriteOutcome, WriteRefusal};
 use yard_shell::Extension;
 use yard_ui::{
@@ -26,8 +27,18 @@ const OPEN_KEY: &str = "cmd-,";
 #[cfg(not(target_os = "macos"))]
 const OPEN_KEY: &str = "ctrl-,";
 
+struct LocaleChanged;
+impl Global for LocaleChanged {}
+
 /// Registers the settings editor action and key bindings.
 pub fn init(cx: &mut App, ext: &Extension) {
+    for (locale, catalog) in [
+        ("en", include_str!("../locales/en.json")),
+        ("vi", include_str!("../locales/vi.json")),
+    ] {
+        let _ = ext.register_strings(cx, locale, catalog);
+    }
+    yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
     ext.bind_keys(cx, &[(OPEN_KEY, Box::new(Open), "Shell")]);
     ext.on_action::<Open>(cx, {
         let ext = ext.clone();
@@ -42,30 +53,67 @@ pub fn init(cx: &mut App, ext: &Extension) {
 }
 
 mod fields;
+mod labels;
 use fields::{FieldControl, field_control};
 pub use fields::{FieldKind, NumberError, field_kind, field_title, parse_number};
+use labels::{field_help, localized_field_title, section_title};
 
-fn number_error_message(error: NumberError, kind: &FieldKind) -> String {
+enum FieldError {
+    Number(NumberError),
+    Write(WriteRefusal),
+    OpenFile,
+}
+
+fn number_error_message(error: NumberError, kind: Option<&FieldKind>, cx: &App) -> SharedString {
     match (error, kind) {
-        (NumberError::NotAnInteger, _) => "Enter a whole number.".into(),
+        (NumberError::NotAnInteger, _) => t(cx, "settings_editor.error.whole"),
         (
             NumberError::BelowMinimum,
-            FieldKind::Number {
+            Some(FieldKind::Number {
                 minimum: Some(bound),
                 ..
-            },
-        ) => format!("Enter a number of at least {bound}."),
+            }),
+        ) => t_with(
+            cx,
+            "settings_editor.error.minimum",
+            &[("bound", &bound.to_string())],
+        ),
         (
             NumberError::AboveMaximum,
-            FieldKind::Number {
+            Some(FieldKind::Number {
                 maximum: Some(bound),
                 ..
-            },
-        ) => format!("Enter a number of at most {bound}."),
+            }),
+        ) => t_with(
+            cx,
+            "settings_editor.error.maximum",
+            &[("bound", &bound.to_string())],
+        ),
         (NumberError::BelowMinimum | NumberError::AboveMaximum, _) => {
-            "Enter a number in the supported range.".into()
+            t(cx, "settings_editor.error.range")
         }
-        _ => "Enter a number.".into(),
+        _ => t(cx, "settings_editor.error.number"),
+    }
+}
+
+impl FieldError {
+    fn message(&self, input: Option<&FieldInput>, cx: &App) -> SharedString {
+        match self {
+            Self::Number(reason) => {
+                number_error_message(*reason, input.map(|input| &input.control.kind), cx)
+            }
+            Self::Write(reason) => match reason {
+                WriteRefusal::UnknownSection
+                | WriteRefusal::UnknownField
+                | WriteRefusal::TypeMismatch => t(cx, "settings_editor.error.unavailable"),
+                WriteRefusal::NonObjectSection => t(cx, "settings_editor.error.non_object"),
+                WriteRefusal::InvalidValue => t(cx, "settings_editor.error.invalid_value"),
+                WriteRefusal::UnreadableFile => t(cx, "settings_editor.error.read"),
+                WriteRefusal::WriteFailed => t(cx, "settings_editor.error.write"),
+                WriteRefusal::ConcurrentChange => t(cx, "settings_editor.error.concurrent"),
+            },
+            Self::OpenFile => t(cx, "settings_editor.error.open"),
+        }
     }
 }
 
@@ -95,7 +143,8 @@ pub struct SettingsEditor {
     focus: FocusHandle,
     selected: Option<&'static str>,
     inputs: HashMap<Rc<str>, FieldInput>,
-    errors: HashMap<Rc<str>, String>,
+    errors: HashMap<Rc<str>, FieldError>,
+    _locale_subscription: Subscription,
     _observe: Vec<Subscription>,
 }
 
@@ -108,6 +157,7 @@ impl SettingsEditor {
         let observe = yard_settings::observe_described_sections(cx, move |cx| {
             let _ = view.update(cx, |_, cx| cx.notify());
         });
+        let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
         tracing::debug!(sections = sections.len(), "opened");
         Self {
             ext,
@@ -116,7 +166,20 @@ impl SettingsEditor {
             inputs: HashMap::new(),
             errors: HashMap::new(),
             _observe: observe,
+            _locale_subscription: locale_subscription,
         }
+    }
+
+    fn refresh_language(&mut self, cx: &mut Context<Self>) {
+        if let Some(section) = self.selected {
+            for (field, input) in &self.inputs {
+                let title = localized_field_title(section, field, cx);
+                input
+                    .input
+                    .update(cx, |input, cx| input.set_label(title, cx));
+            }
+        }
+        cx.notify();
     }
 
     fn commit(&mut self, section: &'static str, field: &str, cx: &mut Context<Self>) {
@@ -148,36 +211,25 @@ impl SettingsEditor {
             }
             Err(reason) => {
                 tracing::info!(?reason, "refused");
-                let message = number_error_message(reason, &input.control.kind);
-                self.show_error(field, message, cx);
+                self.show_error(field, FieldError::Number(reason), cx);
             }
         }
     }
 
-    fn show_error(&mut self, field: &str, message: String, cx: &mut Context<Self>) {
+    fn show_error(&mut self, field: &str, error: FieldError, cx: &mut Context<Self>) {
         if let Some(input) = self.inputs.get(field) {
             input
                 .input
                 .update(cx, |text, cx| text.set_text(&input.published.text, cx));
         }
-        self.errors.insert(field.into(), message);
+        self.errors.insert(field.into(), error);
         cx.notify();
     }
 
     fn record_outcome(&mut self, field: &str, outcome: WriteOutcome, cx: &mut Context<Self>) {
         if let WriteOutcome::Refused(reason) = outcome {
             tracing::info!(?reason, "refused");
-            let message = match reason {
-                WriteRefusal::UnknownSection
-                | WriteRefusal::UnknownField
-                | WriteRefusal::TypeMismatch => "This setting is unavailable.",
-                WriteRefusal::NonObjectSection => "This section in settings.json is not an object.",
-                WriteRefusal::InvalidValue => "This value does not fit the setting.",
-                WriteRefusal::UnreadableFile => "Could not read settings.json.",
-                WriteRefusal::WriteFailed => "Could not save settings.json.",
-                WriteRefusal::ConcurrentChange => "Settings changed on disk. Try again.",
-            };
-            self.show_error(field, message.into(), cx);
+            self.show_error(field, FieldError::Write(reason), cx);
         } else {
             self.errors.remove(field);
             cx.notify();
@@ -217,8 +269,9 @@ impl SettingsEditor {
             }
             return input.input.clone();
         }
+        let title = localized_field_title(section, &field, cx);
         let input = cx.new(|cx| {
-            let mut input = TextInput::new(window, cx).label(field_title(&field));
+            let mut input = TextInput::new(window, cx).label(title);
             input.set_text(&published.text, cx);
             input
         });
@@ -257,7 +310,7 @@ impl SettingsEditor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = section.key;
-        let title = field_title(name);
+        let title = localized_field_title(key, name, cx);
         let field: Rc<str> = name.into();
         let id = format!("field:{key}.{name}");
         let value = &section.value[name];
@@ -291,8 +344,8 @@ impl SettingsEditor {
                 let labels = options
                     .iter()
                     .cloned()
-                    .map(Into::into)
-                    .chain(nullable.then(|| default_choice_label(&options).into()))
+                    .map(SharedString::from)
+                    .chain(nullable.then(|| default_choice_label(&options, cx)))
                     .collect();
                 Dropdown::new(id, title.clone(), labels, selected)
                     .on_select({
@@ -340,8 +393,12 @@ impl SettingsEditor {
                 div()
                     .debug_selector(|| id.clone())
                     .child(
-                        Button::new(id, "Edit in settings.json")
-                            .aria_label(format!("Edit {title} in settings.json"))
+                        Button::new(id, t(cx, "settings_editor.edit_file"))
+                            .aria_label(t_with(
+                                cx,
+                                "settings_editor.edit_field",
+                                &[("title", &title)],
+                            ))
                             .on_click({
                                 let field = field.clone();
                                 move |_, cx| {
@@ -354,10 +411,7 @@ impl SettingsEditor {
                                         if opened {
                                             this.errors.remove(field.as_ref());
                                         } else {
-                                            this.errors.insert(
-                                                field.clone(),
-                                                "Could not open settings.json.".into(),
-                                            );
+                                            this.errors.insert(field.clone(), FieldError::OpenFile);
                                         }
                                         cx.notify();
                                     });
@@ -370,8 +424,12 @@ impl SettingsEditor {
         let reset = modified.then(|| {
             let id = format!("reset:{key}.{name}");
             div().debug_selector(|| id.clone()).child(
-                Button::new(id, "Reset")
-                    .aria_label(format!("Reset {title}"))
+                Button::new(id, t(cx, "settings_editor.reset"))
+                    .aria_label(t_with(
+                        cx,
+                        "settings_editor.reset_field",
+                        &[("title", &title)],
+                    ))
                     .on_click(move |_, cx| change(None, cx)),
             )
         });
@@ -384,36 +442,43 @@ impl SettingsEditor {
                     .gap_2()
                     .child(Label::new(title))
                     .when(modified, |row| {
-                        row.child(Label::new("Modified").color(TextColor::Muted))
+                        row.child(
+                            Label::new(t(cx, "settings_editor.modified")).color(TextColor::Muted),
+                        )
                     })
                     .children(reset),
             )
             .children(
-                schema["description"]
-                    .as_str()
-                    .map(|help| Label::new(help.to_owned()).color(TextColor::Muted)),
+                field_help(key, name, schema, cx)
+                    .map(|help| Label::new(help).color(TextColor::Muted)),
             )
             .child(control)
-            .children(
-                self.errors
-                    .get(name)
-                    .cloned()
-                    .map(|message| Label::new(message).color(TextColor::Error)),
-            )
+            .children(self.errors.get(name).map(|error| {
+                Label::new(error.message(self.inputs.get(name), cx)).color(TextColor::Error)
+            }))
             .into_any_element()
     }
 }
 
-fn default_choice_label(options: &[String]) -> String {
-    for label in ["Use default", "Use default setting"] {
-        if !options.iter().any(|option| option == label) {
-            return label.into();
+fn default_choice_label(options: &[String], cx: &App) -> SharedString {
+    for label in [
+        t(cx, "settings_editor.use_default"),
+        t(cx, "settings_editor.use_default_setting"),
+    ] {
+        if !options.iter().any(|option| option == label.as_str()) {
+            return label;
         }
     }
     // An enum may contain both labels. Keep the reset entry distinct.
     (2..)
-        .map(|index| format!("Use default setting ({index})"))
-        .find(|label| !options.contains(label))
+        .map(|index| {
+            t_with(
+                cx,
+                "settings_editor.use_default_numbered",
+                &[("index", &index.to_string())],
+            )
+        })
+        .find(|label| !options.iter().any(|option| option == label.as_str()))
         .expect("finite option list")
 }
 
@@ -480,14 +545,15 @@ impl Render for SettingsEditor {
             let key = section.key;
             let id = format!("section:{key}");
             let selected = Some(key) == self.selected;
+            let title = section_title(&section, cx);
             let view = view.clone();
             div().debug_selector(|| id.clone()).child(
                 ListItem::new(id)
                     .aria_role(Role::ListBoxOption)
-                    .aria_label(section.title.clone())
+                    .aria_label(title.clone())
                     .aria_selected(selected)
                     .toggle_state(selected)
-                    .child(Label::new(section.title))
+                    .child(Label::new(title))
                     .on_click(move |window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             if this.selected != Some(key) {
@@ -509,15 +575,19 @@ impl Render for SettingsEditor {
         Modal::new("settings-editor")
             .width(width)
             .track_focus(&self.focus)
-            .header(ModalHeader::new().headline("Settings").on_dismiss({
-                let view = cx.weak_entity();
-                move |window, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.commit_focused(window, cx);
-                        cx.emit(DismissEvent);
-                    });
-                }
-            }))
+            .header(
+                ModalHeader::new()
+                    .headline(t(cx, "settings_editor.title"))
+                    .on_dismiss({
+                        let view = cx.weak_entity();
+                        move |window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.commit_focused(window, cx);
+                                cx.emit(DismissEvent);
+                            });
+                        }
+                    }),
+            )
             .section(
                 Section::new().child(
                     h_flex()
@@ -529,7 +599,7 @@ impl Render for SettingsEditor {
                             v_flex()
                                 .id("settings-sections")
                                 .role(Role::ListBox)
-                                .aria_label("Settings sections")
+                                .aria_label(t(cx, "settings_editor.sections"))
                                 .w_1_4()
                                 .h_full()
                                 .overflow_y_scroll()
@@ -545,7 +615,7 @@ impl Render for SettingsEditor {
                                 .gap_3()
                                 .pr_2()
                                 .when(empty, |panel| {
-                                    panel.child(Label::new("No settings available."))
+                                    panel.child(Label::new(t(cx, "settings_editor.empty")))
                                 })
                                 .children(fields),
                         ),

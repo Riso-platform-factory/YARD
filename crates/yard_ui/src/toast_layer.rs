@@ -16,6 +16,7 @@ use ui::{animation::DefaultAnimations, prelude::*};
 const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(10);
 const MINIMUM_RESUME_DURATION: Duration = Duration::from_millis(800);
 
+type LocalizedText = Box<dyn Fn(&App) -> SharedString>;
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The severity of a toast.
@@ -52,24 +53,40 @@ impl ToastKind {
 /// What a toast shows.
 pub struct Toast {
     kind: ToastKind,
-    text: SharedString,
-    action: Option<(SharedString, Handler)>,
+    text: LocalizedText,
+    action: Option<(LocalizedText, Handler)>,
 }
 impl Toast {
     pub fn new(kind: ToastKind, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        Self::localized(kind, move |_| text.clone())
+    }
+
+    /// Creates a toast whose message is resolved whenever the toast is drawn.
+    pub fn localized(kind: ToastKind, text: impl Fn(&App) -> SharedString + 'static) -> Self {
         Self {
             kind,
-            text: text.into(),
+            text: Box::new(text),
             action: None,
         }
     }
     /// Sets the toast's one button, replacing any previous button.
     pub fn action(
-        mut self,
+        self,
         label: impl Into<SharedString>,
         on_click: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.action = Some((label.into(), Rc::new(on_click)));
+        let label = label.into();
+        self.localized_action(move |_| label.clone(), on_click)
+    }
+
+    /// Sets a button whose label is resolved whenever the toast is drawn.
+    pub fn localized_action(
+        mut self,
+        label: impl Fn(&App) -> SharedString + 'static,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some((Box::new(label), Rc::new(on_click)));
         self
     }
 }
@@ -203,11 +220,12 @@ impl Render for ToastLayer {
         tracing::trace!(kind = kind.as_str(), "rendering toast layer");
         let (icon, color) = kind.icon();
         let id = self.id;
+        let text = (toast.text)(cx);
         let message = h_flex()
             .id("toast-message")
             .role(kind.a11y_role())
-            .aria_label(toast.text.clone())
-            .aria_value(toast.text.clone())
+            .aria_label(text.clone())
+            .aria_value(text.clone())
             .a11y_synthetic_children(move |builder| {
                 // GPUI's Div has no aria_live builder. Set the live state on
                 // the message so platform adapters can announce its value.
@@ -218,7 +236,7 @@ impl Render for ToastLayer {
             })
             .gap_2()
             .child(Icon::new(icon).size(IconSize::Small).color(color))
-            .child(Label::new(toast.text.clone()).color(Color::Default));
+            .child(Label::new(text).color(Color::Default));
         let mut row = h_flex()
             .id("toast")
             .debug_selector(|| "TOAST".into())
@@ -232,7 +250,7 @@ impl Render for ToastLayer {
             .shadow_lg()
             .child(message);
         if let Some((label, handler)) = &toast.action {
-            let label = label.clone();
+            let label = label(cx);
             let handler = handler.clone();
             let layer = cx.entity().downgrade();
             row = row.child(
@@ -269,7 +287,7 @@ impl Render for ToastLayer {
         row = row.child(
             div().debug_selector(|| "TOAST-DISMISS".into()).child(
                 IconButton::new("toast-dismiss", IconName::Close)
-                    .aria_label("Dismiss")
+                    .aria_label(yard_i18n::t(cx, "yard_ui.dismiss"))
                     .shape(ui::IconButtonShape::Square)
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted)

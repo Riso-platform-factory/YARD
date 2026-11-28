@@ -1,23 +1,24 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "5a457b2aa30ffed7",
+      "extensions/command_palette/src/palette.rs": "e87326d3f840031a",
       "extensions/command_palette/src/palette/matching.rs": "0dcb0101b9b3eb6d"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "8047240b29f6e982",
-      "extensions/settings_editor/src/editor/fields.rs": "8478785272dbd83d"
+      "extensions/settings_editor/src/editor.rs": "ea91595db77ef39c",
+      "extensions/settings_editor/src/editor/fields.rs": "8478785272dbd83d",
+      "extensions/settings_editor/src/editor/labels.rs": "76f8a8f8aa4969f6"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard/menus": {
     "files": {
-      "app/yard/src/menus.rs": "c3d9a289eb2bc0dc"
+      "app/yard/src/menus.rs": "f2f156310a85014c"
     },
-    "promoted": "2026-11-20"
+    "promoted": "2026-11-29"
   },
   "yard/startup": {
     "files": {
@@ -27,9 +28,9 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "70ae99e12e0c1e87"
+      "crates/yard_app/src/startup.rs": "cb56a3d60b3857a7"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_build_config/build_script": {
     "files": {
@@ -299,9 +300,9 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "cae9bdfe207bc9cc"
+      "crates/yard_shell/src/shell.rs": "a99b48a70ecff6e0"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_shell/tray": {
     "files": {
@@ -332,9 +333,9 @@
   },
   "yard_test/harness": {
     "files": {
-      "crates/yard_test/src/harness.rs": "54d1cc03e3f0d0d4"
+      "crates/yard_test/src/harness.rs": "9174243f0f702e28"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_test/logs": {
     "files": {
@@ -368,9 +369,9 @@
   },
   "yard_ui/dropdown": {
     "files": {
-      "crates/yard_ui/src/dropdown.rs": "f7e0ecb739d108b0"
+      "crates/yard_ui/src/dropdown.rs": "12ca1d9613de12ff"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_ui/icon": {
     "files": {
@@ -386,15 +387,15 @@
   },
   "yard_ui/list": {
     "files": {
-      "crates/yard_ui/src/list.rs": "08c2e199ac76de36"
+      "crates/yard_ui/src/list.rs": "b9e5c550d13350af"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_ui/modal": {
     "files": {
-      "crates/yard_ui/src/modal.rs": "78f2e6fdbc7bf503"
+      "crates/yard_ui/src/modal.rs": "caf360ab73efa7bf"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_ui/modal_layer": {
     "files": {
@@ -434,9 +435,9 @@
   },
   "yard_ui/tabs": {
     "files": {
-      "crates/yard_ui/src/tabs.rs": "f6936fedd735b69d"
+      "crates/yard_ui/src/tabs.rs": "97c5d515df763965"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_ui/text": {
     "files": {
@@ -446,11 +447,11 @@
   },
   "yard_ui/text_input": {
     "files": {
-      "crates/yard_ui/src/text_input.rs": "0f9c530460563215",
+      "crates/yard_ui/src/text_input.rs": "7b46846ea15596bb",
       "crates/yard_ui/src/text_input/editing.rs": "e2b5311acf788493",
       "crates/yard_ui/src/text_input/failure.rs": "ac76ae1ac650aa0d"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_ui/theme_description": {
     "files": {
@@ -472,10 +473,10 @@
   },
   "yard_ui/theming": {
     "files": {
-      "crates/yard_ui/src/theming.rs": "de35d4a5b03c1219",
+      "crates/yard_ui/src/theming.rs": "a11c21bf7f105371",
       "crates/yard_ui/src/theming/themes.rs": "0ab36c6557c592d2"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_ui/title_bar": {
     "files": {
@@ -485,9 +486,9 @@
   },
   "yard_ui/toast_layer": {
     "files": {
-      "crates/yard_ui/src/toast_layer.rs": "34674518133beb7c"
+      "crates/yard_ui/src/toast_layer.rs": "6e78e20d4cda0278"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_ui/tooltip": {
     "files": {
@@ -503,15 +504,15 @@
   },
   "yard_ui/window_controls": {
     "files": {
-      "crates/yard_ui/src/window_controls.rs": "3cc5e9839f5cbc23"
+      "crates/yard_ui/src/window_controls.rs": "42610e256e04fb34"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_update/check": {
     "files": {
-      "crates/yard_update/src/check.rs": "00fffd38c49eeca1"
+      "crates/yard_update/src/check.rs": "86576064a4ea0dff"
     },
-    "promoted": "2026-11-20"
+    "promoted": "2026-11-29"
   },
   "yard_update/install": {
     "files": {

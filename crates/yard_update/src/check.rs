@@ -59,6 +59,15 @@ struct Seen {
     not_installable: bool,
 }
 
+fn init(cx: &mut App) {
+    for (locale, catalog) in [
+        ("en", include_str!("../locales/en.json")),
+        ("vi", include_str!("../locales/vi.json")),
+    ] {
+        let _ = yard_i18n::register(cx, "yard_update", locale, catalog);
+    }
+}
+
 /// Starts checking `url` for a version newer than `product`'s, installing it
 /// and showing its toast through `extension`.
 #[cfg(target_os = "macos")]
@@ -69,6 +78,7 @@ pub fn start(
     url: &str,
     client: Arc<dyn HttpClient>,
 ) {
+    init(cx);
     let extension = extension.clone();
     let url = url.to_owned();
     cx.spawn(async move |cx| {
@@ -88,12 +98,13 @@ pub fn start(
 /// Checks nothing on this system, saying why inside `update-check`.
 #[cfg(not(target_os = "macos"))]
 pub fn start(
-    _cx: &mut App,
+    cx: &mut App,
     _extension: &Extension,
     product: Product,
     _url: &str,
     _client: Arc<dyn HttpClient>,
 ) {
+    init(cx);
     tracing::info_span!("update-check", current = product.version).in_scope(|| {
         tracing::debug!("{NOT_ON_THIS_SYSTEM}");
     });
@@ -160,9 +171,16 @@ async fn check(
     match super::running_bundle() {
         Ok(bundle) => {
             if install(cx, product, &release, bundle, client).await {
-                let text = format!("{} {version} is installed", product.name);
-                let toast = yard_ui::Toast::new(yard_ui::ToastKind::Info, text).action(
-                    "Restart",
+                let shown_version = version.to_string();
+                let toast = yard_ui::Toast::localized(yard_ui::ToastKind::Info, move |cx| {
+                    yard_i18n::t_with(
+                        cx,
+                        "yard_update.installed",
+                        &[("name", product.name), ("version", &shown_version)],
+                    )
+                })
+                .localized_action(
+                    |cx| yard_i18n::t(cx, "yard_update.restart"),
                     |_, cx| {
                         tracing::debug!("restart");
                         cx.restart();
@@ -192,12 +210,15 @@ async fn check(
         tracing::debug!(version = %version, "already shown");
         return;
     }
-    let text = format!("{} {version} is available", product.name);
-    if show_toast(
-        cx,
-        extension,
-        yard_ui::Toast::new(yard_ui::ToastKind::Info, text),
-    ) {
+    let shown_version = version.to_string();
+    let toast = yard_ui::Toast::localized(yard_ui::ToastKind::Info, move |cx| {
+        yard_i18n::t_with(
+            cx,
+            "yard_update.available",
+            &[("name", product.name), ("version", &shown_version)],
+        )
+    });
+    if show_toast(cx, extension, toast) {
         tracing::debug!(version = %version, "toast shown");
         seen.shown.push(version);
     } else {

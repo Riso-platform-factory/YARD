@@ -64,8 +64,19 @@ pub struct OpenUrls {
 pub fn run(
     app: Application,
     extensions: &[(&'static str, Init)],
-    menus: fn(&Product) -> Vec<gpui::Menu>,
+    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
 ) {
+    run_with_catalogs(app, extensions, menus, &[]);
+}
+
+/// Runs the application with its embedded catalogs registered under `app`.
+pub fn run_with_catalogs(
+    app: Application,
+    extensions: &[(&'static str, Init)],
+    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
+    catalogs: &[(&'static str, &'static str)],
+) {
+    let catalogs = catalogs.to_vec();
     let (product, paths) = start_trace(app.product);
     let app = Application { product, ..app };
     // A second start hands its arguments over and exits before it opens the
@@ -103,6 +114,9 @@ pub fn run(
         #[cfg(not(target_os = "macos"))]
         if let Some(listener) = instance {
             yard_shell::serve_instance_requests(cx, listener, app.url_scheme);
+        }
+        for (locale, catalog) in catalogs {
+            let _ = yard_i18n::register(cx, "app", locale, catalog);
         }
         let client = init_app(
             cx,
@@ -204,7 +218,7 @@ pub fn init(
     app: Application,
     paths: &yard_paths::Paths,
     extensions: &[(&'static str, Init)],
-    menus: fn(&Product) -> Vec<gpui::Menu>,
+    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     open_urls: &RefCell<OpenUrls>,
 ) {
     init_app(
@@ -232,7 +246,7 @@ pub fn init_with_backends(
     app: Application,
     paths: &yard_paths::Paths,
     extensions: &[(&'static str, Init)],
-    menus: fn(&Product) -> Vec<gpui::Menu>,
+    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     open_urls: &RefCell<OpenUrls>,
     backends: Backends,
 ) {
@@ -244,7 +258,7 @@ fn init_app(
     app: Application,
     paths: &yard_paths::Paths,
     extensions: &[(&'static str, Init)],
-    menus: fn(&Product) -> Vec<gpui::Menu>,
+    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     open_urls: &RefCell<OpenUrls>,
     backends: Backends,
 ) -> Option<HttpClient> {
@@ -254,6 +268,8 @@ fn init_app(
         yard_settings::init(cx);
         yard_settings::load(cx, paths.settings_file());
         yard_settings::watch(cx);
+        yard_i18n::init(cx);
+        yard_shell::init(cx);
         yard_ui::init(cx);
         yard_ui::load_user_themes(cx, &paths.themes_dir());
         yard_ui::apply_theme_setting(cx);
@@ -390,7 +406,11 @@ fn init_app(
     yard_shell::extensions_loaded(cx);
     yard_keymap::load_user_keymap(cx, &paths.keymap_file());
     yard_keymap::watch_user_keymap(cx, paths.keymap_file());
-    yard_shell::set_menus(cx, menus(&app.product));
+    let product = app.product;
+    yard_shell::set_menus(cx, menus(&product, cx));
+    yard_i18n::on_locale_change(cx, move |cx| {
+        yard_shell::set_menus(cx, menus(&product, cx));
+    });
     yard_shell::set_window_opener(cx, move |cx| {
         open_window(cx, app, None, None);
     });

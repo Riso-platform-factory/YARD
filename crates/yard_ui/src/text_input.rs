@@ -302,6 +302,18 @@ impl TextInput {
         self
     }
 
+    /// Updates the name announced by assistive technology without changing the input value.
+    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.label = Some(label.into());
+        cx.notify();
+    }
+
+    /// Updates the placeholder without changing the input value.
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = text.into();
+        cx.notify();
+    }
+
     fn accessible_name(&self) -> SharedString {
         self.label
             .clone()

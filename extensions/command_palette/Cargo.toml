@@ -10,9 +10,10 @@ path = "src/command_palette.rs"
 
 [features]
 default = ["dev"]
-dev = ["yard_shell/dev", "yard_ui/dev", "yard_test/dev"]
+dev = ["yard_i18n/dev", "yard_shell/dev", "yard_ui/dev", "yard_test/dev"]
 
 [dependencies]
+yard_i18n = { workspace = true, default-features = false }
 gpui.workspace = true
 yard_shell = { workspace = true, default-features = false }
 yard_ui = { workspace = true, default-features = false }

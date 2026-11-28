@@ -16,8 +16,8 @@ pub fn tab_bar_height(cx: &App) -> Pixels {
 }
 
 /// The accessible name of a tab's close button.
-fn tab_close_label(label: &str) -> SharedString {
-    format!("Close {label}").into()
+fn tab_close_label(label: &str, cx: &App) -> SharedString {
+    yard_i18n::t_with(cx, "yard_ui.close_named", &[("label", label)])
 }
 
 type OnClick = Box<dyn Fn(&mut Window, &mut App)>;
@@ -108,6 +108,7 @@ impl Tab {
         position: ui::TabPosition,
         index: usize,
         accessibility_active: bool,
+        cx: &App,
     ) -> ui::Tab {
         let icon_id = self.id.clone();
         let content = ui::h_flex()
@@ -146,12 +147,12 @@ impl Tab {
         if let Some(on_close) = self.on_close {
             let close = on_close.clone();
             let button = ui::IconButton::new("close tab", ui::IconName::Close)
-                .aria_label(tab_close_label(&self.label))
+                .aria_label(tab_close_label(&self.label, cx))
                 .shape(ui::IconButtonShape::Square)
                 .icon_color(ui::Color::Muted)
                 .size(ui::ButtonSize::None)
                 .icon_size(ui::IconSize::Small)
-                .tooltip(crate::Tooltip::text("Close Tab"))
+                .tooltip(crate::Tooltip::text(yard_i18n::t(cx, "yard_ui.close_tab")))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     close(window, cx);
@@ -183,8 +184,8 @@ impl Tab {
 }
 
 impl RenderOnce for Tab {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        self.element(ui::TabPosition::First, 0, window.is_a11y_active())
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.element(ui::TabPosition::First, 0, window.is_a11y_active(), cx)
     }
 }
 
@@ -251,7 +252,7 @@ impl TabBar {
                 } else {
                     ui::TabPosition::Middle(index.cmp(&selected_index))
                 };
-                tab.element(position, index, accessibility_active)
+                tab.element(position, index, accessibility_active, cx)
             },
         ));
         let bar = match &self.scroll_handle {

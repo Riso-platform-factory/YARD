@@ -62,7 +62,7 @@ fn reload_without_an_effective_extension_change_has_no_next_start_group(cx: &mut
                 },
                 &paths,
                 &[("known", |_, _| {})],
-                |_| Vec::new(),
+                |_, _| Vec::new(),
                 &RefCell::new(OpenUrls::default()),
                 yard_app::Backends {
                     tray_backend: Some(yard_shell::TrayBackend::memory()),

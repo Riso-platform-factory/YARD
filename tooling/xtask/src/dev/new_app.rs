@@ -200,7 +200,7 @@ fn make(root: &Path, args: &NewAppArgs) -> Result<Made, Failure> {
         .prefix(STAGING_PREFIX)
         .tempdir_in(root)
         .map_err(|error| filesystem(root, error))?;
-    for directory in ["src", "extensions", "tests"] {
+    for directory in ["src", "extensions", "tests", "locales"] {
         let path = staging.path().join(directory);
         fs::create_dir(&path).map_err(|error| filesystem(&path, error))?;
     }
@@ -208,6 +208,10 @@ fn make(root: &Path, args: &NewAppArgs) -> Result<Made, Failure> {
     for (file, contents) in [
         ("Cargo.toml", render(MANIFEST, &[("package", &package)])),
         ("product.toml", product),
+        (
+            "locales/en.json",
+            include_str!("../../templates/new-app/locales/en.json").into(),
+        ),
         (
             "README.md",
             render(README, &[("name", &args.name), ("package", &package)]),

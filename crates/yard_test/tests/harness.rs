@@ -99,7 +99,7 @@ impl Drop for RemoveDirOnDrop {
     }
 }
 
-fn product_menus(product: &Product) -> Vec<Menu> {
+fn product_menus(product: &Product, _: &gpui::App) -> Vec<Menu> {
     vec![
         Menu::new(product.name),
         Menu::new(product.version),

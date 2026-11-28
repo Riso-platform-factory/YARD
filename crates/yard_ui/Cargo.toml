@@ -11,9 +11,10 @@ path = "src/yard_ui.rs"
 [features]
 default = ["dev"]
 # Compiles the parts that are not in production.
-dev = ["yard_settings/dev"]
+dev = ["yard_i18n/dev", "yard_settings/dev"]
 
 [dependencies]
+yard_i18n = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false }
 gpui.workspace = true
 theme.workspace = true

@@ -1034,6 +1034,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_test",
  "yard_ui",
@@ -2782,6 +2783,19 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
+]
+
+[[package]]
+name = "i18n_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "serde_json",
+ "tracing",
+ "yard_i18n",
+ "yard_settings",
+ "yard_shell",
+ "yard_ui",
 ]
 
 [[package]]
@@ -5716,6 +5730,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "yard_i18n",
  "yard_settings",
  "yard_shell",
  "yard_ui",
@@ -8152,12 +8167,14 @@ version = "0.1.0"
 dependencies = [
  "command_palette",
  "gpui",
+ "i18n_tour",
  "serde_json",
  "settings_editor",
  "toggle_tour",
  "tracing",
  "yard_app",
  "yard_build_config",
+ "yard_i18n",
  "yard_product",
  "yard_shell",
 ]
@@ -8173,6 +8190,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "yard_i18n",
  "yard_keymap",
  "yard_log",
  "yard_paths",
@@ -8388,6 +8406,7 @@ dependencies = [
  "ui",
  "unicode-segmentation",
  "windows 0.62.2",
+ "yard_i18n",
  "yard_settings",
 ]
 
@@ -8406,7 +8425,9 @@ dependencies = [
  "sha2",
  "tempfile",
  "tracing",
+ "yard_i18n",
  "yard_product",
+ "yard_settings",
  "yard_shell",
  "yard_ui",
 ]

@@ -50,6 +50,7 @@ libc.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = [
     "std",
+    "NSApplication",
     "NSButton",
     "NSCell",
     "objc2-core-foundation",

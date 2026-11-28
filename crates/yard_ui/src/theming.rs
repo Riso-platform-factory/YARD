@@ -52,6 +52,12 @@ impl theme::ThemeSettingsProvider for Provider {
 /// Initializes the bundled UI fonts and themes, and activates One Dark.
 pub fn init(cx: &mut App) {
     let _span = tracing::info_span!("ui-init").entered();
+    for (locale, catalog) in [
+        ("en", include_str!("../locales/en.json")),
+        ("vi", include_str!("../locales/vi.json")),
+    ] {
+        let _ = yard_i18n::register(cx, "yard_ui", locale, catalog);
+    }
     let fonts: Vec<Cow<'static, [u8]>> = vec![
         Cow::Borrowed(include_bytes!(
             "../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"

@@ -1,12 +1,15 @@
 use super::{Tab, TabBar, tab_close_label};
 use gpui::{Element, Role, SharedString, TestAppContext, accesskit, div};
 
-#[test]
-fn tab_close_label_names_the_tabs_close_button() {
-    let notes: SharedString = tab_close_label("Notes");
-    assert_eq!(notes.as_ref(), "Close Notes");
-    assert_eq!(tab_close_label("Settings").as_ref(), "Close Settings");
-    assert_eq!(tab_close_label("My Tab").as_ref(), "Close My Tab");
+#[gpui::test]
+fn tab_close_label_names_the_tabs_close_button(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::init(cx);
+        let notes: SharedString = tab_close_label("Notes", cx);
+        assert_eq!(notes.as_ref(), "Close Notes");
+        assert_eq!(tab_close_label("Settings", cx).as_ref(), "Close Settings");
+        assert_eq!(tab_close_label("My Tab", cx).as_ref(), "Close My Tab");
+    });
 }
 
 #[gpui::test]

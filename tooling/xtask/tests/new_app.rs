@@ -573,6 +573,7 @@ fn makes_the_application_and_updates_the_workspace() {
             "README.md",
             "build.rs",
             "icon.png",
+            "locales/en.json",
             "product.toml",
             "src/lib.rs",
             "src/main.rs",
@@ -661,11 +662,11 @@ fn makes_the_application_and_updates_the_workspace() {
         .collect();
     assert!(
         compact_main.contains(
-            "yard_app::run(north_star::startup::application(),north_star::startup::EXTENSIONS,north_star::menus::menus)"
+            "yard_app::run_with_catalogs(north_star::startup::application(),north_star::startup::EXTENSIONS,north_star::menus::menus,north_star::menus::CATALOGS)"
         ) || compact_main.contains(
-            "yard_app::run(north_star::startup::application(),north_star::startup::EXTENSIONS,north_star::menus::menus,)"
+            "yard_app::run_with_catalogs(north_star::startup::application(),north_star::startup::EXTENSIONS,north_star::menus::menus,north_star::menus::CATALOGS,)"
         ),
-        "src/main.rs must call yard_app::run with north_star::startup::application(), north_star::startup::EXTENSIONS, and north_star::menus::menus:\n{main_rs}"
+        "src/main.rs must call yard_app::run_with_catalogs with the application, extensions, menus and catalogs:\n{main_rs}"
     );
     assert!(
         !main_rs.contains("feature = \"dev\"") && !main_rs.contains("yard::dev"),

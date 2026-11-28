@@ -23,12 +23,12 @@ gpui::actions!(yard, [CloseWindow]);
 pub type ButtonSide = [Option<WindowButton>; MAX_BUTTONS_PER_SIDE];
 
 /// The name announced for a window caption button.
-fn window_button_a11y_label(button: WindowButton, maximized: bool) -> &'static str {
+fn window_button_a11y_label(button: WindowButton, maximized: bool, cx: &App) -> gpui::SharedString {
     match button {
-        WindowButton::Minimize => "Minimize",
-        WindowButton::Maximize if maximized => "Restore",
-        WindowButton::Maximize => "Maximize",
-        WindowButton::Close => "Close",
+        WindowButton::Minimize => yard_i18n::t(cx, "yard_ui.minimize"),
+        WindowButton::Maximize if maximized => yard_i18n::t(cx, "yard_ui.restore"),
+        WindowButton::Maximize => yard_i18n::t(cx, "yard_ui.maximize"),
+        WindowButton::Close => yard_i18n::t(cx, "yard_ui.close"),
     }
 }
 
@@ -405,7 +405,7 @@ impl RenderOnce for WindowButtons {
                 h_flex()
                     .id((button.id(), slot))
                     .role(Role::Button)
-                    .aria_label(window_button_a11y_label(button, maximized))
+                    .aria_label(window_button_a11y_label(button, maximized, cx))
                     .group("window-button")
                     .justify_center()
                     .content_center()
@@ -613,7 +613,7 @@ impl RenderOnce for WindowsWindowButtons {
                 h_flex()
                     .id((kind.windows_id(), slot))
                     .role(Role::Button)
-                    .aria_label(window_button_a11y_label(button, maximized))
+                    .aria_label(window_button_a11y_label(button, maximized, cx))
                     .justify_center()
                     .content_center()
                     .occlude()

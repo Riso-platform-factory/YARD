@@ -11,6 +11,7 @@ path = "src/yard_app.rs"
 [features]
 default = ["dev"]
 dev = [
+    "yard_i18n/dev",
     "yard_log/dev",
     "yard_product/dev",
     "yard_paths/dev",
@@ -22,6 +23,7 @@ dev = [
 ]
 
 [dependencies]
+yard_i18n = { workspace = true, default-features = false }
 gpui.workspace = true
 gpui_platform.workspace = true
 yard_log = { workspace = true, default-features = false }

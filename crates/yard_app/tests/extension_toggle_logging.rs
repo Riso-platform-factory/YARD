@@ -325,7 +325,7 @@ fn test_app() -> Application {
     }
 }
 
-fn test_menus(product: &Product) -> Vec<Menu> {
+fn test_menus(product: &Product, _: &gpui::App) -> Vec<Menu> {
     vec![Menu::new(product.name).items(vec![MenuItem::action(
         format!("Quit {}", product.name),
         Quit,

@@ -6,11 +6,13 @@ pub use matching::humanize_action_name;
 
 use gpui::{
     Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div, rems,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollStrategy,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    Window, div, rems,
 };
 use matching::rank_candidates;
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use yard_i18n::t;
 use yard_shell::Extension;
 use yard_ui::ModalSurface;
 use yard_ui::{
@@ -31,8 +33,18 @@ const TOGGLE_KEY: &str = "cmd-shift-p";
 #[cfg(not(target_os = "macos"))]
 const TOGGLE_KEY: &str = "ctrl-shift-p";
 
+struct LocaleChanged;
+impl Global for LocaleChanged {}
+
 /// The extension's init, listed by a composition root.
 pub fn init(cx: &mut App, ext: &Extension) {
+    for (locale, catalog) in [
+        ("en", include_str!("../locales/en.json")),
+        ("vi", include_str!("../locales/vi.json")),
+    ] {
+        let _ = ext.register_strings(cx, locale, catalog);
+    }
+    yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
     ext.bind_keys(
         cx,
         &[
@@ -71,16 +83,66 @@ fn collect_commands(window: &Window, cx: &App) -> Vec<CommandEntry> {
         if is_excluded_action(name) || !seen.insert(name.to_owned()) {
             continue;
         }
-        let readable = SharedString::from(humanize_action_name(name));
+        let readable = command_label(name, cx);
         commands.push(CommandEntry { action, readable });
     }
+    sort_commands(&mut commands);
+    commands
+}
+
+fn sort_commands(commands: &mut [CommandEntry]) {
     commands.sort_by(|left, right| {
         left.readable
             .as_ref()
             .cmp(right.readable.as_ref())
             .then_with(|| left.action.name().cmp(right.action.name()))
     });
-    commands
+}
+
+fn command_label(name: &str, cx: &App) -> SharedString {
+    match name {
+        "command_palette::SelectNext" => t(cx, "command_palette.select_next"),
+        "command_palette::SelectPrevious" => t(cx, "command_palette.select_previous"),
+        "yard::ToggleZoom" => t(cx, "command_palette.action.toggle_zoom"),
+        "yard::Hide" => t(cx, "command_palette.action.hide"),
+        "yard::SelectNextTab" => t(cx, "command_palette.action.next_tab"),
+        "yard::SelectPreviousTab" => t(cx, "command_palette.action.previous_tab"),
+        "yard::FocusLeft" => t(cx, "command_palette.action.focus_left"),
+        "yard::FocusRight" => t(cx, "command_palette.action.focus_right"),
+        "yard::FocusUp" => t(cx, "command_palette.action.focus_up"),
+        "yard::FocusDown" => t(cx, "command_palette.action.focus_down"),
+        "yard::NewWindow" => t(cx, "command_palette.action.new_window"),
+        "yard::CloseWindow" => t(cx, "command_palette.action.close_window"),
+        "yard::Dismiss" => t(cx, "command_palette.action.dismiss"),
+        "yard::Quit" => t(cx, "command_palette.action.quit"),
+        "settings_editor::Open" => t(cx, "command_palette.action.settings"),
+        "text_input::Backspace" => t(cx, "command_palette.text_input.backspace"),
+        "text_input::Delete" => t(cx, "command_palette.text_input.delete"),
+        "text_input::DeleteWordBackward" => {
+            t(cx, "command_palette.text_input.delete_word_backward")
+        }
+        "text_input::DeleteToLineStart" => t(cx, "command_palette.text_input.delete_to_line_start"),
+        "text_input::Left" => t(cx, "command_palette.text_input.left"),
+        "text_input::Right" => t(cx, "command_palette.text_input.right"),
+        "text_input::WordLeft" => t(cx, "command_palette.text_input.word_left"),
+        "text_input::WordRight" => t(cx, "command_palette.text_input.word_right"),
+        "text_input::LineStart" => t(cx, "command_palette.text_input.line_start"),
+        "text_input::LineEnd" => t(cx, "command_palette.text_input.line_end"),
+        "text_input::SelectLeft" => t(cx, "command_palette.text_input.select_left"),
+        "text_input::SelectRight" => t(cx, "command_palette.text_input.select_right"),
+        "text_input::SelectWordLeft" => t(cx, "command_palette.text_input.select_word_left"),
+        "text_input::SelectWordRight" => t(cx, "command_palette.text_input.select_word_right"),
+        "text_input::SelectLineStart" => t(cx, "command_palette.text_input.select_line_start"),
+        "text_input::SelectLineEnd" => t(cx, "command_palette.text_input.select_line_end"),
+        "text_input::SelectAll" => t(cx, "command_palette.text_input.select_all"),
+        "text_input::Copy" => t(cx, "command_palette.text_input.copy"),
+        "text_input::Cut" => t(cx, "command_palette.text_input.cut"),
+        "text_input::Paste" => t(cx, "command_palette.text_input.paste"),
+        "text_input::Undo" => t(cx, "command_palette.text_input.undo"),
+        "text_input::Redo" => t(cx, "command_palette.text_input.redo"),
+        "text_input::Enter" => t(cx, "command_palette.text_input.enter"),
+        _ => humanize_action_name(name).into(),
+    }
 }
 
 struct CommandPalette {
@@ -92,7 +154,8 @@ struct CommandPalette {
     selected: usize,
     scroll_handle: UniformListScrollHandle,
     dispatched: bool,
-    _subscription: Subscription,
+    _input_subscription: Subscription,
+    _locale_subscription: Subscription,
 }
 
 impl CommandPalette {
@@ -101,11 +164,14 @@ impl CommandPalette {
         let commands = collect_commands(window, cx);
         tracing::debug!(count = commands.len(), "commands listed");
         let matches: Vec<usize> = (0..commands.len()).collect();
+        let label = t(cx, "command_palette.command");
+        let placeholder = t(cx, "command_palette.placeholder");
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
-                .label("Command")
-                .placeholder("Execute a command...")
+                .label(label)
+                .placeholder(placeholder)
         });
+        let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
         let subscription =
             cx.subscribe_in(
                 &input,
@@ -129,8 +195,24 @@ impl CommandPalette {
             selected: 0,
             scroll_handle: UniformListScrollHandle::new(),
             dispatched: false,
-            _subscription: subscription,
+            _input_subscription: subscription,
+            _locale_subscription: locale_subscription,
         }
+    }
+
+    fn refresh_language(&mut self, cx: &mut Context<Self>) {
+        let label = t(cx, "command_palette.command");
+        let placeholder = t(cx, "command_palette.placeholder");
+        self.input.update(cx, |input, cx| {
+            input.set_label(label, cx);
+            input.set_placeholder(placeholder, cx);
+        });
+        for command in &mut self.commands {
+            command.readable = command_label(command.action.name(), cx);
+        }
+        sort_commands(&mut self.commands);
+        let query = self.input.read(cx).text().to_owned();
+        self.update_matches(&query, cx);
     }
 
     fn update_matches(&mut self, query: &str, cx: &mut Context<Self>) {
@@ -250,7 +332,7 @@ impl Render for CommandPalette {
         let body = if count == 0 {
             List::new()
                 .id("command-palette-empty")
-                .empty_message("No matches")
+                .empty_message(t(cx, "command_palette.empty"))
                 .into_any_element()
         } else {
             // TODO(accessibility): Announce the highlighted command while typing.
@@ -346,7 +428,7 @@ impl Render for CommandPalette {
         div()
             .id("command-palette")
             .role(Role::Dialog)
-            .aria_label("Command palette")
+            .aria_label(t(cx, "command_palette.title"))
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))

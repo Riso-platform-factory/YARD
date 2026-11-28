@@ -1,0 +1,11 @@
+{
+  "close": "Close",
+  "close_tab": "Close Tab",
+  "close_named": "Close {label}",
+  "dismiss": "Dismiss",
+  "minimize": "Minimize",
+  "maximize": "Maximize",
+  "restore": "Restore",
+  "select": "Select…",
+  "no_items": "No items"
+}

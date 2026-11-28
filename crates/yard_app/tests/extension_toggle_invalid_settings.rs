@@ -89,7 +89,7 @@ fn invalid_extension_settings_warn_once_and_preserve_valid_entries(cx: &mut Test
                         cx.default_global::<Started>().0.push("other")
                     }),
                 ],
-                |_| Vec::new(),
+                |_, _| Vec::new(),
                 &RefCell::new(OpenUrls::default()),
                 yard_app::Backends {
                     tray_backend: Some(yard_shell::TrayBackend::memory()),

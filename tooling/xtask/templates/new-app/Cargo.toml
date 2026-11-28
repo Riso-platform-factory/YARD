@@ -10,6 +10,7 @@ name = "{{package}}"
 path = "src/main.rs"
 
 [dependencies]
+yard_i18n = { workspace = true, default-features = false }
 gpui.workspace = true
 yard_app = { workspace = true, default-features = false }
 yard_product = { workspace = true, default-features = false }

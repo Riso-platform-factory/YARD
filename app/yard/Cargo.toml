@@ -15,9 +15,12 @@ dev = [
     "yard_build_config/dev",
     "settings_editor/dev",
     "dep:toggle_tour",
+    "dep:i18n_tour",
+    "yard_i18n/dev",
 ]
 
 [dependencies]
+yard_i18n = { workspace = true, default-features = false }
 gpui.workspace = true
 
 yard_app = { workspace = true, default-features = false }
@@ -30,7 +33,10 @@ settings_editor = { workspace = true, default-features = false }
 
 toggle_tour = { path = "../../examples/toggle_tour", optional = true }
 
+i18n_tour = { path = "../../examples/i18n_tour", optional = true }
+
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 
 [build-dependencies]

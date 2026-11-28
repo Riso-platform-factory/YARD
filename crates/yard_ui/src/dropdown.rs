@@ -1,13 +1,17 @@
 //! Uses Zed's popover, context menu, and button at revision ddb90e5 (GPL-3.0-or-later).
 
 use gpui::{
-    Anchor, App, ClickEvent, CursorStyle, ElementId, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, Window, div, px,
+    Anchor, App, ClickEvent, CursorStyle, DismissEvent, ElementId, Global, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, Role, SharedString, Window, div, px,
 };
 use std::rc::Rc;
 use ui::{ButtonCommon, Clickable, Disableable, Toggleable};
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+#[derive(Default)]
+struct LocaleChanged;
+impl Global for LocaleChanged {}
 
 /// A named dropdown that reports the index of the chosen option.
 #[derive(IntoElement)]
@@ -69,7 +73,7 @@ impl RenderOnce for Trigger {
 }
 
 impl RenderOnce for Dropdown {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!(id = %self.id, options = self.options.len(), "rendering dropdown");
         let id = self.id;
         let selected = self
@@ -80,7 +84,9 @@ impl RenderOnce for Dropdown {
         let handle = ui::PopoverMenuHandle::<ui::ContextMenu>::default();
         let trigger = ui::Button::new(
             id.clone(),
-            selected.clone().unwrap_or_else(|| "Select…".into()),
+            selected
+                .clone()
+                .unwrap_or_else(|| yard_i18n::t(cx, "yard_ui.select")),
         )
         .aria_role(Role::ComboBox)
         .aria_label(self.label)
@@ -107,12 +113,19 @@ impl RenderOnce for Dropdown {
             .attach(Anchor::BottomLeft)
             .menu(move |window, cx| {
                 let on_select = self.on_select.as_ref().filter(|_| enabled)?;
+                if !cx.has_global::<LocaleChanged>() {
+                    cx.default_global::<LocaleChanged>();
+                    yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
+                }
                 // Preserve Zed's popup margins even when an option has a long label.
                 let width = (window.viewport_size().width - px(16.))
                     .max(px(1.))
                     .min(window.rem_size() * 20.);
                 // Each opening gets its own menu and dismissal subscription.
                 Some(ui::ContextMenu::build(window, cx, |menu, window, cx| {
+                    let language =
+                        cx.observe_global::<LocaleChanged>(|_, cx| cx.emit(DismissEvent));
+                    cx.on_release(move |_, _| drop(language)).detach();
                     let mut menu = menu.fixed_width(width.into());
                     for (index, option) in self.options.iter().enumerate() {
                         let on_select = on_select.clone();

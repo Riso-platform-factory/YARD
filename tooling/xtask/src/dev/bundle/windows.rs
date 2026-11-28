@@ -17,8 +17,8 @@ use yard_build_config::{BuildConfig, build_script};
 
 use super::{
     Arch, Failure, Interrupt, PackageSystem, Runner, Staging, arguments, build, interrupted_at_end,
-    log_outcome, not_interrupted, package_checks, read_product, resolve_package, setup_base_name,
-    setup_file_name, step, windows_zip_name,
+    log_outcome, log_package, not_interrupted, package_checks, read_product, resolve_package,
+    setup_base_name, setup_file_name, step, windows_zip_name,
 };
 
 /// The options of `cargo xtask bundle windows`.
@@ -196,7 +196,7 @@ fn bundle(
         &[],
     )?;
     let sign_variables = authenticode::sign_variables();
-    let (target, config) = resolve_package(
+    let (target, config, _) = resolve_package(
         options.package.as_deref(),
         options.dev,
         config,
@@ -204,6 +204,7 @@ fn bundle(
         interrupt,
         runner,
     )?;
+    log_package(&target, &config);
 
     tracing::debug!("config");
     let product = read_config(&config, options.dev, arch)?;

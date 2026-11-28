@@ -195,6 +195,14 @@ fn bundling_runs_inside_the_bundle_macos_group() {
     });
     let records = trace.records.lock().unwrap();
 
+    let preparations: Vec<_> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Group { id, name, .. } if *name == "bundle-macos-prepare" => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(preparations.len(), 5);
     let groups: Vec<(tracing::span::Id, Vec<(String, String)>)> = records
         .iter()
         .filter_map(|record| match record {
@@ -216,30 +224,29 @@ fn bundling_runs_inside_the_bundle_macos_group() {
             vec![
                 field("config", &config),
                 field("dev", "false"),
-                field("zip", "false")
+                field("zip", "false"),
+                field("universal", "false"),
             ],
             vec![
                 field("config", &config),
                 field("dev", "false"),
-                field("zip", "true")
-            ],
-            vec![
-                field("config", &config),
-                field("dev", "false"),
-                field("zip", "false")
+                field("zip", "false"),
+                field("universal", "false"),
             ],
             vec![
                 field("config", &signed_config),
                 field("dev", "false"),
-                field("zip", "false")
+                field("zip", "false"),
+                field("universal", "false"),
             ],
             vec![
                 field("config", &signed_config),
                 field("dev", "false"),
-                field("zip", "false")
+                field("zip", "false"),
+                field("universal", "false"),
             ],
         ],
-        "one group per run, with its fields"
+        "one bundle group per prepared run, with its fields"
     );
     let lines_in = |id: &tracing::span::Id| -> Vec<(Level, String)> {
         records
@@ -255,21 +262,23 @@ fn bundling_runs_inside_the_bundle_macos_group() {
             .collect()
     };
 
+    let prepared = lines_in(preparations[0]);
+    for step in ["arguments", "config"] {
+        assert!(
+            prepared
+                .iter()
+                .any(|(level, message)| *level == Level::DEBUG && message == step),
+            "a debug line for {step} during preparation: {prepared:?}"
+        );
+    }
+
     let bundled = lines_in(&groups[0].0);
     let debug_steps: Vec<&str> = bundled
         .iter()
         .filter(|(level, _)| *level == Level::DEBUG)
         .map(|(_, message)| message.as_str())
         .collect();
-    for step in [
-        "arguments",
-        "config",
-        "stages",
-        "build",
-        "icon",
-        "bundle",
-        "sign",
-    ] {
+    for step in ["stages", "build", "icon", "bundle", "sign"] {
         assert!(
             debug_steps.contains(&step),
             "a debug line for {step}: {bundled:?}"
@@ -280,7 +289,7 @@ fn bundling_runs_inside_the_bundle_macos_group() {
         "a run that succeeds logs only steps: {bundled:?}"
     );
 
-    let refusal = lines_in(&groups[1].0);
+    let refusal = lines_in(preparations[1]);
     assert!(
         refusal
             .iter()
@@ -293,14 +302,14 @@ fn bundling_runs_inside_the_bundle_macos_group() {
         "a refusal is never an ERROR: {refusal:?}"
     );
 
-    let failure = lines_in(&groups[2].0);
+    let failure = lines_in(&groups[1].0);
     assert!(
         failure.iter().any(|(level, message)| *level == Level::ERROR
             && message == "failed at sign: codesign exited with exit status: 1"),
         "a failed step is an ERROR with the reason: {failure:?}"
     );
 
-    let signed = lines_in(&groups[3].0);
+    let signed = lines_in(&groups[2].0);
     let messages: Vec<&str> = signed
         .iter()
         .filter(|(level, _)| *level == Level::DEBUG)
@@ -324,7 +333,7 @@ fn bundling_runs_inside_the_bundle_macos_group() {
         "a signed run that succeeds logs only steps: {signed:?}"
     );
 
-    let stuck = lines_in(&groups[4].0);
+    let stuck = lines_in(&groups[3].0);
     assert!(
         stuck.iter().any(|(level, message)| *level == Level::ERROR
             && message.starts_with("could not delete the keychain ")),

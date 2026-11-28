@@ -472,6 +472,7 @@ fn the_signed_config_reads_its_release_tables() {
         config.macos,
         yard_build_config::MacosRelease {
             dmg: true,
+            universal: false,
             entitlements: Some(
                 path.with_file_name("entitlements.plist")
                     .canonicalize()
@@ -497,6 +498,7 @@ fn release_tables_are_optional_with_their_defaults() {
     let (_folder, path) = config(ICON, Some(&icon));
     let config = yard_build_config::read(&path).unwrap();
     assert_eq!(config.macos, yard_build_config::MacosRelease::default());
+    assert!(!config.macos.universal);
     assert_eq!(config.windows, yard_build_config::WindowsRelease::default());
 
     let (_folder, path) = config_with_scheme(
@@ -508,6 +510,7 @@ fn release_tables_are_optional_with_their_defaults() {
     );
     let config = yard_build_config::read(&path).unwrap();
     assert!(!config.macos.dmg);
+    assert!(!config.macos.universal);
     assert_eq!(config.macos.entitlements, None);
     assert_eq!(
         config.macos.signing,
@@ -521,6 +524,27 @@ fn release_tables_are_optional_with_their_defaults() {
         config.windows.signing.unwrap().timestamp_url,
         yard_build_config::DEFAULT_TIMESTAMP_URL
     );
+}
+
+#[test]
+fn release_macos_universal_parses_and_defaults_to_false() {
+    let icon = png(512, 512);
+    assert!(!yard_build_config::MacosRelease::default().universal);
+
+    for (release, expected) in [
+        ("", false),
+        ("[release.macos]\n", false),
+        ("[release.macos]\nuniversal = false\n", false),
+        ("[release.macos]\nuniversal = true\n", true),
+    ] {
+        let (_folder, path) = config_with_scheme(
+            ICON,
+            Some(&icon),
+            &format!("url_scheme = \"sample\"\n{release}"),
+        );
+        let parsed = yard_build_config::read(&path).unwrap();
+        assert_eq!(parsed.macos.universal, expected, "{release:?}");
+    }
 }
 
 #[test]
@@ -572,6 +596,16 @@ fn a_bad_release_table_is_refused_naming_the_key() {
         (
             "[release.macos]\ndmg = \"yes\"\n",
             "release.macos.dmg",
+            "true or false",
+        ),
+        (
+            "[release.macos]\nuniversal = \"yes\"\n",
+            "release.macos.universal",
+            "true or false",
+        ),
+        (
+            "[release.macos]\nuniversal = 1\n",
+            "release.macos.universal",
             "true or false",
         ),
         (

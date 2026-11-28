@@ -13,8 +13,8 @@ use yard_build_config::BuildConfig;
 use super::signing::shell_quote;
 use super::{
     Arch, Failure, Interrupt, PackageSystem, Runner, Staging, arguments, build, env_pairs,
-    interrupted_at_end, linux_archive_name, log_outcome, make_executable, not_interrupted,
-    package_checks, read_product, resolve_package, set_mode, sha256, step,
+    interrupted_at_end, linux_archive_name, log_outcome, log_package, make_executable,
+    not_interrupted, package_checks, read_product, resolve_package, set_mode, sha256, step,
 };
 
 /// The options of `cargo xtask bundle linux`.
@@ -95,7 +95,7 @@ fn bundle(
         options.dev,
         &options.env,
     )?;
-    let (target, config) = resolve_package(
+    let (target, config, _) = resolve_package(
         options.package.as_deref(),
         options.dev,
         config,
@@ -103,6 +103,7 @@ fn bundle(
         interrupt,
         runner,
     )?;
+    log_package(&target, &config);
 
     tracing::debug!("config");
     let product = read_product(&config, options.dev, true)?;

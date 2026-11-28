@@ -321,8 +321,18 @@ fn package_resolution_logs_package_event_refusals_failures_and_interrupts() {
             .collect()
     };
 
+    let preparations = groups_named("bundle-macos-prepare");
+    assert_eq!(
+        preparations.len(),
+        4,
+        "four macOS preparations: {preparations:?}"
+    );
     let macos_groups = groups_named("bundle-macos");
-    assert_eq!(macos_groups.len(), 4, "four macOS runs: {macos_groups:?}");
+    assert_eq!(
+        macos_groups.len(),
+        1,
+        "one prepared macOS run: {macos_groups:?}"
+    );
 
     // 0: macOS ok without `--config`
     assert_eq!(
@@ -331,14 +341,23 @@ fn package_resolution_logs_package_event_refusals_failures_and_interrupts() {
         "bundle-macos opens without a config field when --config is absent: {:?}",
         macos_groups[0].1
     );
+    let prepared = lines_in(&preparations[0].0);
+    assert_package_event(&prepared, "north_star", "north_star", &expected_config);
+    for step in ["arguments", "package", "config"] {
+        assert!(
+            prepared
+                .iter()
+                .any(|line| line.level == Level::DEBUG && line.message == step),
+            "a debug line for {step} during preparation: {prepared:?}"
+        );
+    }
     let macos_ok = lines_in(&macos_groups[0].0);
-    assert_package_event(&macos_ok, "north_star", "north_star", &expected_config);
     let macos_steps: Vec<&str> = macos_ok
         .iter()
         .filter(|line| line.level == Level::DEBUG)
         .map(|line| line.message.as_str())
         .collect();
-    for step in ["arguments", "package", "config", "stages", "build"] {
+    for step in ["stages", "build"] {
         assert!(
             macos_steps.contains(&step),
             "a debug line for {step}: {macos_ok:?}"
@@ -351,12 +370,12 @@ fn package_resolution_logs_package_event_refusals_failures_and_interrupts() {
 
     // 1: macOS refused `--package north_star --dev`
     assert_eq!(
-        field_of(&macos_groups[1].1, "config"),
+        field_of(&preparations[1].1, "config"),
         None,
-        "refused bundle-macos opens without a config field: {:?}",
-        macos_groups[1].1
+        "refused bundle-macos-prepare opens without a config field: {:?}",
+        preparations[1].1
     );
-    let refusal = lines_in(&macos_groups[1].0);
+    let refusal = lines_in(&preparations[1].0);
     assert!(
         refusal.iter().any(|line| line.level == Level::INFO
             && line.message.starts_with("refused: ")
@@ -370,7 +389,7 @@ fn package_resolution_logs_package_event_refusals_failures_and_interrupts() {
     );
 
     // 2: macOS failed `cargo metadata`
-    let metadata_failure = lines_in(&macos_groups[2].0);
+    let metadata_failure = lines_in(&preparations[2].0);
     assert!(
         metadata_failure
             .iter()
@@ -386,7 +405,7 @@ fn package_resolution_logs_package_event_refusals_failures_and_interrupts() {
     );
 
     // 3: macOS interrupted before the run starts
-    let interrupted = lines_in(&macos_groups[3].0);
+    let interrupted = lines_in(&preparations[3].0);
     assert!(
         interrupted.iter().any(|line| line.level == Level::INFO
             && line.message == "stopped: interrupted"

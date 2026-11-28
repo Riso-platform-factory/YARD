@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub struct MacosRelease {
     /// Whether a disk image is made beside the zip.
     pub dmg: bool,
+    /// Whether the executable contains both Apple silicon and Intel slices.
+    pub universal: bool,
     /// The entitlements file's absolute, canonical path, `None` when the
     /// config names none.
     pub entitlements: Option<PathBuf>,
@@ -143,8 +145,9 @@ pub(super) fn read(
     release.table("linux", &[])?;
 
     let mut macos = MacosRelease::default();
-    if let Some(table) = release.table("macos", &["dmg", "entitlements", "signing"])? {
+    if let Some(table) = release.table("macos", &["dmg", "universal", "entitlements", "signing"])? {
         macos.dmg = table.bool("dmg", false)?;
+        macos.universal = table.bool("universal", false)?;
         if let Some(entitlements) = table.string("entitlements")? {
             macos.entitlements = Some(entitlements_path(path, &table, &entitlements)?);
         }

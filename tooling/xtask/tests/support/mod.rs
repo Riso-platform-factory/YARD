@@ -161,6 +161,14 @@ pub struct FakeRunner {
     /// The user's keychain search list, shared so a hook can change it
     /// during the run.
     pub search_list: Arc<Mutex<Vec<String>>>,
+    /// The targets `rustup target list --installed` prints, one per line.
+    pub installed_targets: Vec<&'static str>,
+    /// What `lipo -archs` prints on stdout.
+    pub lipo_archs: String,
+    /// The Cargo target folder `cargo metadata` reports as `target_directory`.
+    pub target_dir: PathBuf,
+    /// Optional custom artifact paths `cargo build --target <triple>` reports.
+    pub target_binaries: std::collections::BTreeMap<String, PathBuf>,
 }
 
 impl FakeRunner {
@@ -168,6 +176,8 @@ impl FakeRunner {
     pub fn new(folder: &Path) -> Self {
         let binary = folder.join("yard-binary");
         std::fs::write(&binary, b"the yard binary").unwrap();
+        let target_dir = folder.join("target");
+        std::fs::create_dir_all(&target_dir).unwrap();
         Self {
             commands: Vec::new(),
             binary,
@@ -190,6 +200,10 @@ impl FakeRunner {
             certificate_seen: None,
             no_keychains: false,
             search_list: Arc::new(Mutex::new(vec![LOGIN_KEYCHAIN.to_owned()])),
+            installed_targets: vec!["aarch64-apple-darwin", "x86_64-apple-darwin"],
+            lipo_archs: "x86_64 arm64\n".into(),
+            target_dir,
+            target_binaries: Default::default(),
         }
     }
 
@@ -271,12 +285,39 @@ fn write_setup(script: &Path) {
     std::fs::write(setup, b"setup").unwrap();
 }
 
+/// Writes `-output <path>` for `lipo -create`, after checking its inputs exist.
+fn write_lipo_output(args: &[String]) {
+    let mut output = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-create" => index += 1,
+            "-output" => {
+                output = args.get(index + 1).map(Path::new);
+                index += 2;
+            }
+            input => {
+                assert!(
+                    Path::new(input).is_file(),
+                    "lipo -create input must exist: {input}"
+                );
+                index += 1;
+            }
+        }
+    }
+    let output = output.expect("lipo -create needs -output <path>");
+    std::fs::write(output, b"the universal binary").unwrap();
+}
+
 impl xtask::Runner for FakeRunner {
     fn run(&mut self, command: &mut Command) -> Result<(), String> {
         let recorded = self.record(command, None)?;
         let last = recorded.args.last().map(PathBuf::from);
         match recorded.program.as_str() {
             "iconutil" | "ditto" | "hdiutil" => std::fs::write(last.unwrap(), b"made").unwrap(),
+            "lipo" if recorded.args.iter().any(|arg| arg == "-create") => {
+                write_lipo_output(&recorded.args);
+            }
             "tar" if recorded.args[0] == "-czf" => {
                 std::fs::write(&recorded.args[1], b"made").unwrap()
             }
@@ -483,9 +524,33 @@ impl xtask::Runner for FakeRunner {
                     ],
                     "workspace_members": [yard_id, north_star_id],
                     "workspace_default_members": [yard_id],
+                    "target_directory": self.target_dir,
                 })
                 .to_string()
                 .into_bytes()
+            }
+            "rustup" => self
+                .installed_targets
+                .iter()
+                .map(|target| format!("{target}\n"))
+                .collect::<String>()
+                .into_bytes(),
+            "lipo" if recorded.args.iter().any(|arg| arg == "-create") => {
+                write_lipo_output(&recorded.args);
+                Vec::new()
+            }
+            "lipo" if recorded.args.first().map(String::as_str) == Some("-archs") => {
+                let binary = recorded
+                    .args
+                    .get(1)
+                    .map(Path::new)
+                    .expect("lipo -archs needs <path>");
+                assert!(
+                    binary.is_file(),
+                    "lipo -archs target must exist: {}",
+                    binary.display()
+                );
+                self.lipo_archs.as_bytes().to_vec()
             }
             "cargo" | "cargo.exe" => {
                 let binary = recorded
@@ -494,6 +559,30 @@ impl xtask::Runner for FakeRunner {
                     .find(|pair| pair[0] == "--bin")
                     .map(|pair| pair[1].as_str())
                     .unwrap_or("yard");
+                let executable = match recorded
+                    .args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--target")
+                    .map(|pair| pair[1].as_str())
+                {
+                    Some(triple) => match self.target_binaries.get(triple) {
+                        Some(executable) => {
+                            if let Some(parent) = executable.parent() {
+                                std::fs::create_dir_all(parent).unwrap();
+                            }
+                            std::fs::write(executable, format!("the {triple} binary")).unwrap();
+                            executable.clone()
+                        }
+                        None => {
+                            let folder = self.target_dir.join(triple).join("release");
+                            std::fs::create_dir_all(&folder).unwrap();
+                            let executable = folder.join(binary);
+                            std::fs::write(&executable, format!("the {triple} binary")).unwrap();
+                            executable
+                        }
+                    },
+                    None => self.binary.clone(),
+                };
                 format!(
                     "{}\n{}\n{}\n{}\n",
                     serde_json::json!({
@@ -509,7 +598,7 @@ impl xtask::Runner for FakeRunner {
                     serde_json::json!({
                         "reason": "compiler-artifact",
                         "target": {"name": binary, "kind": ["bin"]},
-                        "executable": self.binary
+                        "executable": executable
                     }),
                     serde_json::json!({"reason": "build-finished", "success": true}),
                 )

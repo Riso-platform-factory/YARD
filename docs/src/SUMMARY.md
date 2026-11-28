@@ -46,5 +46,6 @@
   - [Accessibility](./development/accessibility.md)
   - [Settings UI](./development/settings-ui.md)
   - [Internationalization](./development/i18n.md)
+  - [Universal Binary](./development/universal-binary.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

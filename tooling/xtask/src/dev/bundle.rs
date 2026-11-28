@@ -39,6 +39,8 @@ use yard_product::Product;
 const PRODUCTION_CONFIG: &str = "app/yard/product.toml";
 /// The default `--out`, relative to the repository.
 const DEFAULT_OUT: &str = "dist";
+const MACOS_ARM_TARGET: &str = "aarch64-apple-darwin";
+const MACOS_INTEL_TARGET: &str = "x86_64-apple-darwin";
 
 #[derive(Parser)]
 #[command(name = "cargo xtask")]
@@ -99,6 +101,9 @@ pub struct MacosArgs {
     /// sha256.
     #[arg(long)]
     pub zip: bool,
+    /// Builds one executable for Apple silicon and Intel.
+    #[arg(long)]
+    pub universal: bool,
 }
 
 /// What `bundle_macos` made.
@@ -462,8 +467,8 @@ pub fn main() -> ExitCode {
 }
 
 /// Packages the selected application as `<out>/<name>.app`, inside the group
-/// `bundle-macos`. The group includes `config` when supplied, and the
-/// `package` debug event reports the resolved target and config. Build and
+/// `bundle-macos`. Resolves the product config in `bundle-macos-prepare`
+/// before opening the bundle group with the effective `universal` value. Build and
 /// packaging steps are printed on stdout. A refusal is logged at `info`,
 /// a failure at `error` in the diagnostic log.
 /// The secrets come from the environment through [`Secrets::from_env`].
@@ -478,6 +483,13 @@ pub fn bundle_macos(
     interrupt: &Interrupt,
     runner: &mut dyn Runner,
 ) -> Result<Bundled, Failure> {
+    let input = {
+        let _group = tracing::info_span!("bundle-macos-prepare").entered();
+        let result = MacosInput::prepare(options, interrupt, runner);
+        log_outcome(&result, interrupt);
+        result?
+    };
+    let universal = options.universal || input.product.macos.universal;
     let _group = tracing::info_span!(
         "bundle-macos",
         config = options
@@ -485,10 +497,11 @@ pub fn bundle_macos(
             .as_deref()
             .map(|path| tracing::field::display(path.display())),
         dev = options.dev,
-        zip = options.zip
+        zip = options.zip,
+        universal
     )
     .entered();
-    let result = bundle(options, secrets, interrupt, runner);
+    let result = bundle(input, options, universal, secrets, interrupt, runner);
     log_outcome(&result, interrupt);
     result
 }
@@ -609,7 +622,7 @@ fn is_binary(target: &Value) -> bool {
         .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
 }
 
-/// Resolves and logs the bundle target and the config it will use.
+/// Resolves the bundle target and the config it will use.
 fn resolve_package(
     package: Option<&str>,
     dev: bool,
@@ -617,7 +630,7 @@ fn resolve_package(
     removed: &[OsString],
     interrupt: &Interrupt,
     runner: &mut dyn Runner,
-) -> Result<(Target, PathBuf), Failure> {
+) -> Result<(Target, PathBuf, Option<PathBuf>), Failure> {
     not_interrupted("package", interrupt)?;
     let metadata = runner
         .output(cargo(removed).args(["metadata", "--no-deps", "--format-version", "1"]))
@@ -627,13 +640,17 @@ fn resolve_package(
     let target =
         select_target(&metadata, package, dev).map_err(|reason| Failure::new("package", reason))?;
     let config = config.unwrap_or_else(|| target.folder.join("product.toml"));
+    let target_dir = metadata["target_directory"].as_str().map(PathBuf::from);
+    Ok((target, config, target_dir))
+}
+
+fn log_package(target: &Target, config: &Path) {
     tracing::debug!(
         package = %target.package,
         binary = %target.binary,
         config = %config.display(),
         "package"
     );
-    Ok((target, config))
 }
 
 /// Runs YARD's stages check, then builds the selected binary in release mode
@@ -648,6 +665,22 @@ fn build(
     interrupt: &Interrupt,
     runner: &mut dyn Runner,
 ) -> Result<PathBuf, Failure> {
+    check_stages(removed, interrupt, runner)?;
+    Build {
+        target,
+        config,
+        dev,
+        envs,
+        removed,
+    }
+    .compile(None, interrupt, runner)
+}
+
+fn check_stages(
+    removed: &[OsString],
+    interrupt: &Interrupt,
+    runner: &mut dyn Runner,
+) -> Result<(), Failure> {
     step("stages", interrupt)?;
     runner
         .run(
@@ -655,32 +688,109 @@ fn build(
                 .args(["test", "-p", "yard", "--test", "stages"])
                 .env_remove("YARD_PROMOTE"),
         )
-        .map_err(|reason| Failure::new("stages", reason))?;
+        .map_err(|reason| Failure::new("stages", reason))
+}
 
-    step("build", interrupt)?;
-    let mut build = cargo(removed);
-    build
-        .args([
-            "build",
-            "--release",
-            "-p",
-            &target.package,
-            "--bin",
-            &target.binary,
-        ])
-        .env("PRODUCT_CONFIG", config)
-        .envs(envs.iter().copied());
-    if !dev {
-        build.arg("--no-default-features");
+struct Build<'a> {
+    target: &'a Target,
+    config: &'a Path,
+    dev: bool,
+    envs: &'a [(&'a str, &'a str)],
+    removed: &'a [OsString],
+}
+
+impl Build<'_> {
+    fn compile(
+        &self,
+        triple: Option<&str>,
+        interrupt: &Interrupt,
+        runner: &mut dyn Runner,
+    ) -> Result<PathBuf, Failure> {
+        let _group = triple.map(|target| tracing::info_span!("build", target).entered());
+        step("build", interrupt)?;
+        let mut build = cargo(self.removed);
+        build
+            .args([
+                "build",
+                "--release",
+                "-p",
+                &self.target.package,
+                "--bin",
+                &self.target.binary,
+            ])
+            .env("PRODUCT_CONFIG", self.config)
+            .envs(self.envs.iter().copied());
+        if !self.dev {
+            build.arg("--no-default-features");
+        }
+        if let Some(triple) = triple {
+            build.args(["--target", triple]);
+        }
+        build.arg("--message-format=json-render-diagnostics");
+        let report = runner
+            .output(&mut build)
+            .map_err(|reason| Failure::new("build", reason))?;
+        let binary = reported_executable(&report, &self.target.binary)
+            .map_err(|reason| Failure::new("build", reason))?;
+        tracing::debug!(binary = %binary.display(), "built");
+        Ok(binary)
     }
-    build.arg("--message-format=json-render-diagnostics");
-    let report = runner
-        .output(&mut build)
-        .map_err(|reason| Failure::new("build", reason))?;
-    let binary = reported_executable(&report, &target.binary)
-        .map_err(|reason| Failure::new("build", reason))?;
-    tracing::debug!(binary = %binary.display(), "built");
-    Ok(binary)
+}
+
+fn check_macos_targets(interrupt: &Interrupt, runner: &mut dyn Runner) -> Result<(), Failure> {
+    step("rustup", interrupt)?;
+    let output = runner
+        .output(Command::new("rustup").current_dir(repository()).args([
+            "target",
+            "list",
+            "--installed",
+        ]))
+        .map_err(|reason| Failure::new("rustup", reason))?;
+    let installed = String::from_utf8_lossy(&output);
+    for target in [MACOS_ARM_TARGET, MACOS_INTEL_TARGET] {
+        if !installed.lines().any(|line| line.trim() == target) {
+            return Err(Failure::new(
+                "rustup",
+                format!(
+                    "universal build needs the Rust target {target}: run `rustup target add {target}`"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn join_macos_binaries(
+    arm: &Path,
+    intel: &Path,
+    joined: &Path,
+    interrupt: &Interrupt,
+    runner: &mut dyn Runner,
+) -> Result<(), Failure> {
+    let _group = tracing::info_span!("lipo", archs = "arm64 x86_64").entered();
+    step("lipo", interrupt)?;
+    let failure = |reason| Failure::new("lipo", reason);
+    runner
+        .run(
+            Command::new("lipo")
+                .arg("-create")
+                .arg(arm)
+                .arg(intel)
+                .arg("-output")
+                .arg(joined),
+        )
+        .map_err(failure)?;
+    not_interrupted("lipo", interrupt)?;
+    let output = runner
+        .output(Command::new("lipo").arg("-archs").arg(joined))
+        .map_err(failure)?;
+    let output = String::from_utf8_lossy(&output);
+    let archs: Vec<_> = output.split_ascii_whitespace().collect();
+    if !matches!(archs.as_slice(), ["arm64", "x86_64"] | ["x86_64", "arm64"]) {
+        return Err(failure("lipo must report exactly arm64 and x86_64".into()));
+    }
+    tracing::debug!("joined");
+    Ok(())
 }
 
 /// A run that succeeded is still an interrupt when a signal arrived during
@@ -695,37 +805,101 @@ fn interrupted_at_end<T>(result: Result<T, Failure>, interrupt: &Interrupt) -> R
     }
 }
 
+struct MacosInput {
+    target: Target,
+    config: PathBuf,
+    out: PathBuf,
+    product: BuildConfig,
+    target_dir: Option<PathBuf>,
+}
+
+impl MacosInput {
+    fn prepare(
+        options: &MacosArgs,
+        interrupt: &Interrupt,
+        runner: &mut dyn Runner,
+    ) -> Result<Self, Failure> {
+        tracing::debug!("arguments");
+        let arch = Arch::host()?;
+        let (config, out) = arguments(
+            options.config.as_deref(),
+            options.out.as_deref(),
+            options.dev,
+            &options.env,
+        )?;
+        tracing::debug!("metadata");
+        let (target, config, target_dir) = resolve_package(
+            options.package.as_deref(),
+            options.dev,
+            config,
+            &[],
+            interrupt,
+            runner,
+        )?;
+        log_package(&target, &config);
+        tracing::debug!("config");
+        let product = read_product(&config, options.dev, false)?;
+        package_checks(&config, &product, PackageSystem::Macos, arch)
+            .map_err(|reason| Failure::new("config", reason))?;
+        Ok(Self {
+            target,
+            config,
+            out,
+            product,
+            target_dir,
+        })
+    }
+}
+
 fn bundle(
+    input: MacosInput,
     options: &MacosArgs,
+    universal: bool,
     secrets: &Secrets,
     interrupt: &Interrupt,
     runner: &mut dyn Runner,
 ) -> Result<Bundled, Failure> {
-    tracing::debug!("arguments");
-    let arch = Arch::host()?;
-    let (config, out) = arguments(
-        options.config.as_deref(),
-        options.out.as_deref(),
-        options.dev,
-        &options.env,
-    )?;
-    let (target, config) = resolve_package(
-        options.package.as_deref(),
-        options.dev,
+    let MacosInput {
+        target,
         config,
-        &[],
-        interrupt,
-        runner,
-    )?;
-
-    tracing::debug!("config");
-    let product = read_config(&config, options, arch)?;
+        out,
+        product,
+        target_dir,
+    } = input;
 
     tracing::debug!("secrets");
     let signing =
         Signing::new(&product, secrets).map_err(|reason| Failure::new("secrets", reason))?;
 
-    let binary = build(&target, &config, options.dev, &[], &[], interrupt, runner)?;
+    if universal {
+        check_macos_targets(interrupt, runner)?;
+    }
+    check_stages(&[], interrupt, runner)?;
+    let build = Build {
+        target: &target,
+        config: &config,
+        dev: options.dev,
+        envs: &[],
+        removed: &[],
+    };
+    let staging;
+    let binary = if universal {
+        let arm = build.compile(Some(MACOS_ARM_TARGET), interrupt, runner)?;
+        let intel = build.compile(Some(MACOS_INTEL_TARGET), interrupt, runner)?;
+        let target_dir = target_dir
+            .ok_or_else(|| Failure::new("lipo", "cargo metadata reported no target directory"))?;
+        staging = universal_staging(&target_dir, &std::env::temp_dir(), &out).map_err(|error| {
+            Failure::new(
+                "lipo",
+                format!("could not create a temporary folder: {error}"),
+            )
+        })?;
+        let joined = staging.path().join(&target.binary);
+        join_macos_binaries(&arm, &intel, &joined, interrupt, runner)?;
+        joined
+    } else {
+        build.compile(None, interrupt, runner)?
+    };
 
     let mut session = Session::default();
     let job = Job {
@@ -754,6 +928,36 @@ fn bundle(
         (Ok(_), Err(reason)) => Err(Failure::new("keychain", reason)),
     };
     interrupted_at_end(result, interrupt)
+}
+
+/// Uses the system temp root, the existing bundle output folder, or its
+/// nearest existing ancestor, outside Cargo's target directory.
+fn universal_staging(
+    target_dir: &Path,
+    temp_root: &Path,
+    out: &Path,
+) -> io::Result<tempfile::TempDir> {
+    let target_dir = target_dir.canonicalize()?;
+    let temp = temp_root.canonicalize()?;
+    if !temp.starts_with(&target_dir) {
+        return tempfile::Builder::new()
+            .prefix("yard-universal-")
+            .tempdir_in(temp);
+    }
+    for candidate in out.ancestors() {
+        match candidate.canonicalize() {
+            Ok(path) if !path.starts_with(&target_dir) && path.is_dir() => {
+                return tempfile::Builder::new()
+                    .prefix("yard-universal-")
+                    .tempdir_in(path);
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Err(io::Error::other(
+        "no staging folder outside the Cargo target directory",
+    ))
 }
 
 /// What one run bundles, and how.
@@ -851,13 +1055,6 @@ fn cargo(removed: &[OsString]) -> Command {
         command.env_remove(name);
     }
     command
-}
-
-fn read_config(config: &Path, options: &MacosArgs, arch: Arch) -> Result<BuildConfig, Failure> {
-    let product = read_product(config, options.dev, false)?;
-    package_checks(config, &product, PackageSystem::Macos, arch)
-        .map_err(|reason| Failure::new("config", reason))?;
-    Ok(product)
 }
 
 /// The system whose package names are checked.
@@ -1660,4 +1857,28 @@ fn rename(from: &Path, to: &Path) -> Result<(), String> {
             to.display()
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn universal_staging_prefers_existing_bundle_output() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let target = root.join("target");
+        let temp = target.join("tmp");
+        fs::create_dir_all(&temp).unwrap();
+        let out = root.join("out");
+        fs::create_dir(&out).unwrap();
+
+        let staging = universal_staging(&target, &temp, &out).unwrap();
+        assert_eq!(staging.path().parent(), Some(out.as_path()));
+
+        let missing = root.join("missing");
+        let staging = universal_staging(&target, &temp, &missing).unwrap();
+        assert_eq!(staging.path().parent(), Some(root.as_path()));
+        assert!(!missing.exists());
+    }
 }

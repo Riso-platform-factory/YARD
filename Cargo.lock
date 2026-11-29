@@ -8186,7 +8186,6 @@ version = "0.1.0"
 dependencies = [
  "command_palette",
  "gpui",
- "migrate_tour",
  "serde_json",
  "settings_editor",
  "toggle_tour",

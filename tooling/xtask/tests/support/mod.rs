@@ -764,6 +764,9 @@ pub fn new_app_manifest(manifest: &str) -> String {
     if !manifest.contains("[workspace.dependencies]") {
         manifest.push_str("\n[workspace.dependencies]\n");
     }
+    if !manifest.contains("\nyard_ui =") {
+        manifest.push_str("yard_ui = { path = \"crates/yard_ui\", default-features = false }\n");
+    }
     for dependency in NEW_APP_DEPENDENCIES {
         manifest.push_str(&format!(
             "{dependency} = {{ path = \"platform/{dependency}\", default-features = false }}\n"

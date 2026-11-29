@@ -511,9 +511,11 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
             })
             .collect()
     });
-    for required in [
+    let mut required = vec![
         "yard::NewWindow",
         "yard::CloseWindow",
+        "yard::Minimize",
+        "yard::Zoom",
         "yard::Quit",
         "yard::ToggleZoom",
         "yard::Hide",
@@ -524,9 +526,17 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
         "yard::FocusUp",
         "yard::FocusDown",
         "text_input::Backspace",
+        "text_input::SelectAll",
+        "text_input::Cut",
         "text_input::Copy",
+        "text_input::Paste",
         "text_input::Undo",
-    ] {
+        "text_input::Redo",
+    ];
+    #[cfg(target_os = "macos")]
+    required.extend(["yard::HideApp", "yard::HideOthers", "yard::ShowAll"]);
+
+    for required in required {
         assert!(
             platform_actions.contains(required),
             "expected {required:?} in available platform actions before opening palette, got {platform_actions:?}"
@@ -563,4 +573,150 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
         untranslated.is_empty(),
         "in vi, command palette must not show raw humanized English names for platform actions, found: {untranslated:#?}"
     );
+}
+
+#[test]
+fn command_palette_shows_standard_menu_actions_in_en_and_vi() {
+    let mut expected_actions: Vec<(&str, Vec<String>, Vec<String>)> = vec![
+        (
+            "yard::Minimize",
+            load_catalog_pair(&["yard: minimize", "yard: minimize window"]).0,
+            load_catalog_pair(&["yard: minimize", "yard: minimize window"]).1,
+        ),
+        (
+            "yard::Zoom",
+            load_catalog_pair(&["yard: zoom", "yard: zoom window"]).0,
+            load_catalog_pair(&["yard: zoom", "yard: zoom window"]).1,
+        ),
+        (
+            "yard::CloseWindow",
+            load_catalog_pair(&["yard: close window"]).0,
+            load_catalog_pair(&["yard: close window"]).1,
+        ),
+        (
+            "text_input::Undo",
+            load_catalog_pair(&["text input: undo"]).0,
+            load_catalog_pair(&["text input: undo"]).1,
+        ),
+        (
+            "text_input::Redo",
+            load_catalog_pair(&["text input: redo"]).0,
+            load_catalog_pair(&["text input: redo"]).1,
+        ),
+        (
+            "text_input::Cut",
+            load_catalog_pair(&["text input: cut"]).0,
+            load_catalog_pair(&["text input: cut"]).1,
+        ),
+        (
+            "text_input::Copy",
+            load_catalog_pair(&["text input: copy"]).0,
+            load_catalog_pair(&["text input: copy"]).1,
+        ),
+        (
+            "text_input::Paste",
+            load_catalog_pair(&["text input: paste"]).0,
+            load_catalog_pair(&["text input: paste"]).1,
+        ),
+        (
+            "text_input::SelectAll",
+            load_catalog_pair(&["text input: select all"]).0,
+            load_catalog_pair(&["text input: select all"]).1,
+        ),
+    ];
+    #[cfg(target_os = "macos")]
+    {
+        let (en_hide, vi_hide) = load_catalog_pair(&["yard: hide app", "yard: hide application"]);
+        let (en_hide_others, vi_hide_others) = load_catalog_pair(&[
+            "yard: hide others",
+            "yard: hide other apps",
+            "yard: hide other applications",
+        ]);
+        let (en_show_all, vi_show_all) = load_catalog_pair(&[
+            "yard: show all",
+            "yard: show all apps",
+            "yard: show all windows",
+        ]);
+        expected_actions.push(("yard::HideApp", en_hide, vi_hide));
+        expected_actions.push(("yard::HideOthers", en_hide_others, vi_hide_others));
+        expected_actions.push(("yard::ShowAll", en_show_all, vi_show_all));
+    }
+
+    let recorder = RecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        Arc::new(recorder.clone()),
+    );
+
+    let app = TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .extension("input_host", init_input_host)
+        .boot(&mut cx);
+    cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
+
+    let mut visual = app.visual(&cx);
+    let input_bounds = visual
+        .debug_bounds("HOST-INPUT")
+        .expect("host text input bounds");
+    visual.simulate_click(input_bounds.center(), Modifiers::default());
+    app.draw(&mut cx);
+
+    let action_count = visual.update(|window, cx| window.available_actions(cx).len());
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(&mut cx);
+    assert!(
+        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        "command palette opens from focused TextInput"
+    );
+
+    // 1. In English, every standard menu action shows its English label.
+    let en_lines = collect_palette_lines(&app, &mut visual, &mut cx, &recorder, action_count + 4);
+    for (action_name, en_labels, vi_labels) in &expected_actions {
+        assert!(
+            en_labels.iter().any(|label| en_lines.contains(label)),
+            "in en, command palette must show {action_name} ({en_labels:?}), got {en_lines:?}"
+        );
+        assert!(
+            vi_labels.iter().all(|label| !en_lines.contains(label)),
+            "in en, command palette must not show Vietnamese {action_name} ({vi_labels:?}), got {en_lines:?}"
+        );
+    }
+
+    // 2. Switching live to Vietnamese replaces every action label with its Vietnamese string.
+    write_locale_setting(&app, &mut cx, "vi");
+    assert!(
+        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        "command palette stays open on live switch to vi"
+    );
+    let vi_lines = collect_palette_lines(&app, &mut visual, &mut cx, &recorder, action_count + 4);
+    for (action_name, en_labels, vi_labels) in &expected_actions {
+        assert!(
+            vi_labels.iter().any(|label| vi_lines.contains(label)),
+            "in vi, command palette must show translated {action_name} ({vi_labels:?}), got {vi_lines:?}"
+        );
+        assert!(
+            en_labels.iter().all(|label| !vi_lines.contains(label)),
+            "in vi, command palette must not keep English {action_name} ({en_labels:?}), got {vi_lines:?}"
+        );
+        let raw = command_palette::humanize_action_name(action_name);
+        assert!(
+            !vi_lines.contains(&raw),
+            "in vi, command palette must not fall back to raw {raw:?} for {action_name}"
+        );
+    }
+
+    // 3. Switching back to English restores every English label.
+    write_locale_setting(&app, &mut cx, "en");
+    let en_again = collect_palette_lines(&app, &mut visual, &mut cx, &recorder, action_count + 4);
+    for (action_name, en_labels, vi_labels) in &expected_actions {
+        assert!(
+            en_labels.iter().any(|label| en_again.contains(label)),
+            "after switching back to en, command palette must restore {action_name} ({en_labels:?}), got {en_again:?}"
+        );
+        assert!(
+            vi_labels.iter().all(|label| !en_again.contains(label)),
+            "after switching back to en, Vietnamese {action_name} ({vi_labels:?}) must not remain"
+        );
+    }
 }

@@ -10,5 +10,19 @@
   "menu.focus_left": "Chuyển tiêu điểm sang trái",
   "menu.focus_right": "Chuyển tiêu điểm sang phải",
   "menu.focus_up": "Chuyển tiêu điểm lên trên",
-  "menu.focus_down": "Chuyển tiêu điểm xuống dưới"
+  "menu.focus_down": "Chuyển tiêu điểm xuống dưới",
+  "menu.hide_app": "Ẩn {name}",
+  "menu.hide_others": "Ẩn ứng dụng khác",
+  "menu.show_all": "Hiện tất cả",
+  "menu.close_window": "Đóng cửa sổ",
+  "menu.edit": "Sửa",
+  "menu.undo": "Hoàn tác",
+  "menu.redo": "Làm lại",
+  "menu.cut": "Cắt",
+  "menu.copy": "Sao chép",
+  "menu.paste": "Dán",
+  "menu.select_all": "Chọn tất cả",
+  "menu.minimize": "Thu nhỏ",
+  "menu.zoom_window": "Phóng to",
+  "menu.window": "Cửa sổ"
 }

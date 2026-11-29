@@ -20,6 +20,9 @@ gpui::actions!(
 
 gpui::actions!(yard, [Dismiss]);
 gpui::actions!(yard, [Quit]);
+gpui::actions!(yard, [Minimize, Zoom]);
+#[cfg(target_os = "macos")]
+gpui::actions!(yard, [HideApp, HideOthers, ShowAll]);
 use gpui::{
     A11ySubtreeBuilder, AccessibleAction, Action, Along, AnyEntity, AnyView, App, AppContext, Axis,
     Bounds, Context, DefiniteLength, Div, Element, ElementId, Entity, FocusHandle, Global,
@@ -45,6 +48,7 @@ use yard_migrate::{LoadStatus, Loaded};
 use yard_paths::write_atomic;
 use yard_state::{self as state_format, SavedNode, WindowStates};
 use yard_state::{StoreValues, encode_store, load_store};
+pub use yard_ui::{CloseWindow, text_input};
 
 /// A read-only snapshot of one node in the extension's layout tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3348,6 +3352,30 @@ pub fn init(cx: &mut App) {
         return;
     }
     set_app_action_handler(cx, |_: &NewWindow, cx| new_window(cx));
+    #[cfg(target_os = "macos")]
+    {
+        set_app_action_handler(cx, |_: &HideApp, cx| {
+            let _group = tracing::info_span!("app-hide").entered();
+            tracing::debug!("hiding the application");
+            if !cx.is_test() {
+                cx.hide();
+            }
+        });
+        set_app_action_handler(cx, |_: &HideOthers, cx| {
+            let _group = tracing::info_span!("app-hide-others").entered();
+            tracing::debug!("hiding other applications");
+            if !cx.is_test() {
+                cx.hide_other_apps();
+            }
+        });
+        set_app_action_handler(cx, |_: &ShowAll, cx| {
+            let _group = tracing::info_span!("app-show-all").entered();
+            tracing::debug!("showing all applications");
+            if !cx.is_test() {
+                cx.unhide_other_apps();
+            }
+        });
+    }
     for (locale, catalog) in [
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
@@ -3380,7 +3408,22 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl-k ctrl-up", LayoutAction::FocusUp),
         ("ctrl-k ctrl-down", LayoutAction::FocusDown),
     ];
-    let count = DEFAULT_KEYS.len() + 5;
+    #[cfg(target_os = "macos")]
+    let standard_menu_keys = [
+        (
+            "cmd-shift-w",
+            KeyBinding::new("cmd-shift-w", CloseWindow, Some("Shell")),
+        ),
+        ("cmd-m", KeyBinding::new("cmd-m", Minimize, Some("Shell"))),
+        ("cmd-h", KeyBinding::new("cmd-h", HideApp, None)),
+        ("alt-cmd-h", KeyBinding::new("alt-cmd-h", HideOthers, None)),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let standard_menu_keys = [(
+        "ctrl-shift-w",
+        KeyBinding::new("ctrl-shift-w", CloseWindow, Some("Shell")),
+    )];
+    let count = DEFAULT_KEYS.len() + 5 + standard_menu_keys.len();
     let _group = tracing::info_span!("keys-bind", count).entered();
     let mut logged = Vec::with_capacity(count);
     let mut bindings: Vec<KeyBinding> = DEFAULT_KEYS
@@ -3429,6 +3472,11 @@ pub fn bind_default_keys(cx: &mut App) {
     let new_window = KeyBinding::new(new_window_key, NewWindow, Some("Shell"));
     logged.push((new_window_key, new_window.action().name(), "Shell"));
     bindings.push(new_window);
+    for (keys, binding) in standard_menu_keys {
+        let context = binding.predicate().map_or("", |_| "Shell");
+        logged.push((keys, binding.action().name(), context));
+        bindings.push(binding);
+    }
     cx.bind_keys(bindings);
     for (keys, action, context) in logged {
         tracing::debug!(keys, action, context, "bound");
@@ -9008,7 +9056,29 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &FocusPrevious, window, cx| {
                 shell.move_focus(false, window, cx);
             }))
-            .on_action(|_: &yard_ui::CloseWindow, window, cx| request_window_close(window, cx))
+            .on_action(|_: &CloseWindow, window, cx| request_window_close(window, cx))
+            .on_action(|_: &Minimize, window, cx| {
+                let _group = tracing::info_span!(
+                    "window-minimize",
+                    window = window.window_handle().window_id().as_u64()
+                )
+                .entered();
+                tracing::debug!("minimizing the window");
+                if !cx.is_test() {
+                    window.minimize_window();
+                }
+            })
+            .on_action(|_: &Zoom, window, cx| {
+                let _group = tracing::info_span!(
+                    "window-zoom",
+                    window = window.window_handle().window_id().as_u64()
+                )
+                .entered();
+                tracing::debug!("zooming the window");
+                if !cx.is_test() {
+                    window.zoom_window();
+                }
+            })
             .on_action(|_: &ToggleZoom, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 layout_action(LayoutAction::ToggleZoom, None, window, cx);

@@ -5,6 +5,9 @@ pub(crate) const UNDER_REVIEW: &[&str] = &[
     "yard_shell/session",
     "yard_shell/instance",
     "yard_shell/tray",
+    "yard_ui/text_input",
+    "command_palette/palette",
+    "yard/menus",
 ];
 
 pub fn run() -> bool {

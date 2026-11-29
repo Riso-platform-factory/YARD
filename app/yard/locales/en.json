@@ -10,5 +10,19 @@
   "menu.focus_left": "Focus Left",
   "menu.focus_right": "Focus Right",
   "menu.focus_up": "Focus Up",
-  "menu.focus_down": "Focus Down"
+  "menu.focus_down": "Focus Down",
+  "menu.hide_app": "Hide {name}",
+  "menu.hide_others": "Hide Others",
+  "menu.show_all": "Show All",
+  "menu.close_window": "Close Window",
+  "menu.edit": "Edit",
+  "menu.undo": "Undo",
+  "menu.redo": "Redo",
+  "menu.cut": "Cut",
+  "menu.copy": "Copy",
+  "menu.paste": "Paste",
+  "menu.select_all": "Select All",
+  "menu.minimize": "Minimize",
+  "menu.zoom_window": "Zoom",
+  "menu.window": "Window"
 }

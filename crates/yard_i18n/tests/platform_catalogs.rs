@@ -16,7 +16,7 @@ const OWNERS: &[(&str, &str)] = &[
     ("app", "app/yard"),
 ];
 
-/// Scaffolded app template (ships `locales/en.json` only, under the `app` namespace).
+/// Scaffolded app template (ships `locales/en.json` and `locales/vi.json`, under the `app` namespace).
 const NEW_APP_TEMPLATE_DIR: &str = "tooling/xtask/templates/new-app";
 
 /// Proper names allowed to stay identical between `en` and `vi` catalogs, as `(namespace, key)`.
@@ -50,75 +50,69 @@ fn read_catalog(rel_dir: &str, locale: &str) -> (PathBuf, String, Map<String, Va
     (path, source, object)
 }
 
+fn assert_en_vi_catalogs_parse_and_match(cx: &mut TestAppContext, namespace: &str, rel_dir: &str) {
+    let (en_path, en_source, en) = read_catalog(rel_dir, "en");
+    let (vi_path, vi_source, vi) = read_catalog(rel_dir, "vi");
+
+    cx.update(|cx| {
+        yard_i18n::register(cx, namespace, "en", &en_source).unwrap_or_else(|error| {
+            panic!("{} failed yard_i18n::register: {error}", en_path.display())
+        });
+        yard_i18n::register(cx, namespace, "vi", &vi_source).unwrap_or_else(|error| {
+            panic!("{} failed yard_i18n::register: {error}", vi_path.display())
+        });
+    });
+
+    assert!(
+        !en.is_empty(),
+        "{} must contain at least one key",
+        en_path.display()
+    );
+
+    let en_keys: BTreeSet<&str> = en.keys().map(String::as_str).collect();
+    let vi_keys: BTreeSet<&str> = vi.keys().map(String::as_str).collect();
+    let missing_in_vi: Vec<&str> = en_keys.difference(&vi_keys).copied().collect();
+    let extra_in_vi: Vec<&str> = vi_keys.difference(&en_keys).copied().collect();
+    assert!(
+        missing_in_vi.is_empty() && extra_in_vi.is_empty(),
+        "{namespace} ({rel_dir}): en.json and vi.json keys differ (missing in vi: {missing_in_vi:?}, extra in vi: {extra_in_vi:?})"
+    );
+
+    for (key, en_value) in &en {
+        let vi_value = &vi[key];
+        match (en_value, vi_value) {
+            (Value::String(_), Value::String(_)) => {}
+            (Value::Object(en_plural), Value::Object(vi_plural)) => {
+                let en_cats: BTreeSet<&str> = en_plural.keys().map(String::as_str).collect();
+                let vi_cats: BTreeSet<&str> = vi_plural.keys().map(String::as_str).collect();
+                assert_eq!(
+                    en_cats, vi_cats,
+                    "{namespace} ({rel_dir}).{key}: plural categories differ between en.json and vi.json"
+                );
+            }
+            _ => panic!(
+                "{namespace} ({rel_dir}).{key}: en.json ({en_value:?}) and vi.json ({vi_value:?}) must have the same value shape"
+            ),
+        }
+    }
+}
+
 #[gpui::test]
 fn en_and_vi_catalogs_parse_and_have_matching_keys_and_plural_categories(cx: &mut TestAppContext) {
     for &(namespace, rel_dir) in OWNERS {
-        let (en_path, en_source, en) = read_catalog(rel_dir, "en");
-        let (vi_path, vi_source, vi) = read_catalog(rel_dir, "vi");
-
-        cx.update(|cx| {
-            yard_i18n::register(cx, namespace, "en", &en_source).unwrap_or_else(|error| {
-                panic!("{} failed yard_i18n::register: {error}", en_path.display())
-            });
-            yard_i18n::register(cx, namespace, "vi", &vi_source).unwrap_or_else(|error| {
-                panic!("{} failed yard_i18n::register: {error}", vi_path.display())
-            });
-        });
-
-        assert!(
-            !en.is_empty(),
-            "{} must contain at least one key",
-            en_path.display()
-        );
-
-        let en_keys: BTreeSet<&str> = en.keys().map(String::as_str).collect();
-        let vi_keys: BTreeSet<&str> = vi.keys().map(String::as_str).collect();
-        let missing_in_vi: Vec<&str> = en_keys.difference(&vi_keys).copied().collect();
-        let extra_in_vi: Vec<&str> = vi_keys.difference(&en_keys).copied().collect();
-        assert!(
-            missing_in_vi.is_empty() && extra_in_vi.is_empty(),
-            "{namespace}: en.json and vi.json keys differ (missing in vi: {missing_in_vi:?}, extra in vi: {extra_in_vi:?})"
-        );
-
-        for (key, en_value) in &en {
-            let vi_value = &vi[key];
-            match (en_value, vi_value) {
-                (Value::String(_), Value::String(_)) => {}
-                (Value::Object(en_plural), Value::Object(vi_plural)) => {
-                    let en_cats: BTreeSet<&str> = en_plural.keys().map(String::as_str).collect();
-                    let vi_cats: BTreeSet<&str> = vi_plural.keys().map(String::as_str).collect();
-                    assert_eq!(
-                        en_cats, vi_cats,
-                        "{namespace}.{key}: plural categories differ between en.json and vi.json"
-                    );
-                }
-                _ => panic!(
-                    "{namespace}.{key}: en.json ({en_value:?}) and vi.json ({vi_value:?}) must have the same value shape"
-                ),
-            }
-        }
+        assert_en_vi_catalogs_parse_and_match(cx, namespace, rel_dir);
     }
 
-    let (template_en_path, template_en_source, template_en) =
-        read_catalog(NEW_APP_TEMPLATE_DIR, "en");
-    assert!(
-        !template_en.is_empty(),
-        "{} must contain at least one key",
-        template_en_path.display()
-    );
-    cx.update(|cx| {
-        yard_i18n::register(cx, "app", "en", &template_en_source).unwrap_or_else(|error| {
-            panic!(
-                "{} failed yard_i18n::register: {error}",
-                template_en_path.display()
-            )
-        });
-    });
+    assert_en_vi_catalogs_parse_and_match(cx, "app", NEW_APP_TEMPLATE_DIR);
 }
 
 #[test]
 fn no_vi_value_equals_its_en_value_except_allowed_proper_names() {
-    for &(namespace, rel_dir) in OWNERS {
+    for (namespace, rel_dir) in OWNERS
+        .iter()
+        .copied()
+        .chain([("app", NEW_APP_TEMPLATE_DIR)])
+    {
         let (_, _, en) = read_catalog(rel_dir, "en");
         let (_, _, vi) = read_catalog(rel_dir, "vi");
 
@@ -133,7 +127,7 @@ fn no_vi_value_equals_its_en_value_except_allowed_proper_names() {
                 (Value::String(en_text), Value::String(vi_text)) => {
                     assert_ne!(
                         vi_text, en_text,
-                        "{namespace}.{key}: vi value equals en value ({en_text:?}); translate it or list it in ALLOWED_SAME_EN_VI if it is a proper name"
+                        "{namespace} ({rel_dir}).{key}: vi value equals en value ({en_text:?}); translate it or list it in ALLOWED_SAME_EN_VI if it is a proper name"
                     );
                 }
                 (Value::Object(en_plural), Value::Object(vi_plural)) => {
@@ -144,7 +138,7 @@ fn no_vi_value_equals_its_en_value_except_allowed_proper_names() {
                         ) {
                             assert_ne!(
                                 vi_text, en_text,
-                                "{namespace}.{key}.{category}: vi plural branch equals en value ({en_text:?}); translate it or list it in ALLOWED_SAME_EN_VI"
+                                "{namespace} ({rel_dir}).{key}.{category}: vi plural branch equals en value ({en_text:?}); translate it or list it in ALLOWED_SAME_EN_VI"
                             );
                         }
                     }
@@ -523,9 +517,12 @@ fn every_key_used_in_src_exists_in_its_owners_en_catalog() {
         );
     }
 
-    // Also check the new-app template's `src/` strictly against its own `locales/en.json`.
+    // Also check the new-app template's `src/` strictly against its own `locales/en.json`
+    // and `locales/vi.json`.
     let (_, _, template_en) = read_catalog(NEW_APP_TEMPLATE_DIR, "en");
-    let template_keys: BTreeSet<String> = template_en.keys().cloned().collect();
+    let (_, _, template_vi) = read_catalog(NEW_APP_TEMPLATE_DIR, "vi");
+    let template_en_keys: BTreeSet<String> = template_en.keys().cloned().collect();
+    let template_vi_keys: BTreeSet<String> = template_vi.keys().cloned().collect();
     let template_src = root.join(NEW_APP_TEMPLATE_DIR).join("src");
     let mut template_files = Vec::new();
     collect_src_files(&template_src, &mut template_files);
@@ -546,10 +543,17 @@ fn every_key_used_in_src_exists_in_its_owners_en_catalog() {
                 template_missing.push(format!(
                     "{rel_file}: template key {key:?} must use the \"app\" namespace"
                 ));
-            } else if !template_keys.contains(local_key) {
-                template_missing.push(format!(
-                    "{rel_file}: key {key:?} is missing from {NEW_APP_TEMPLATE_DIR}/locales/en.json"
-                ));
+            } else {
+                if !template_en_keys.contains(local_key) {
+                    template_missing.push(format!(
+                        "{rel_file}: key {key:?} is missing from {NEW_APP_TEMPLATE_DIR}/locales/en.json"
+                    ));
+                }
+                if !template_vi_keys.contains(local_key) {
+                    template_missing.push(format!(
+                        "{rel_file}: key {key:?} is missing from {NEW_APP_TEMPLATE_DIR}/locales/vi.json"
+                    ));
+                }
             }
         }
     }
@@ -596,4 +600,121 @@ fn key_scanner_handles_multiline_calls_comments_and_cfg_test() {
             "app.items",
         ]
     );
+}
+
+fn assert_en_vi_entry(
+    catalog_name: &str,
+    en: &Map<String, Value>,
+    vi: &Map<String, Value>,
+    en_candidates: &[&str],
+) {
+    let matched: Vec<(&str, &str)> = en
+        .iter()
+        .filter_map(|(key, value)| {
+            let text = value.as_str()?;
+            en_candidates
+                .contains(&text)
+                .then_some((key.as_str(), text))
+        })
+        .collect();
+    assert!(
+        !matched.is_empty(),
+        "{catalog_name}/locales/en.json must define one of {en_candidates:?}"
+    );
+    for (key, en_text) in matched {
+        let vi_text = vi
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{catalog_name}/locales/vi.json missing key {key:?}"));
+        assert!(
+            !vi_text.trim().is_empty(),
+            "{catalog_name}.{key}: vi translation must not be empty"
+        );
+        assert_ne!(
+            vi_text, en_text,
+            "{catalog_name}.{key}: vi translation must differ from en ({en_text:?})"
+        );
+        if en_text.contains("{name}") {
+            assert!(
+                vi_text.contains("{name}"),
+                "{catalog_name}.{key}: vi translation must preserve `{{name}}` placeholder, got {vi_text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn standard_menu_and_action_strings_exist_in_en_and_vi_catalogs() {
+    // 1. Sample app catalogs (`app/yard/locales/{en,vi}.json`).
+    let (_, _, app_en) = read_catalog("app/yard", "en");
+    let (_, _, app_vi) = read_catalog("app/yard", "vi");
+    let required_menu_labels = [
+        "Hide {name}",
+        "Hide Others",
+        "Show All",
+        "Quit {name}",
+        "File",
+        "New Window",
+        "Close Window",
+        "Edit",
+        "Undo",
+        "Redo",
+        "Cut",
+        "Copy",
+        "Paste",
+        "Select All",
+        "View",
+        "Minimize",
+        "Zoom",
+        "Window",
+    ];
+    for label in required_menu_labels {
+        assert_en_vi_entry("app/yard", &app_en, &app_vi, &[label]);
+    }
+
+    // 2. Scaffolded template catalogs (`tooling/xtask/templates/new-app/locales/{en,vi}.json`).
+    let (_, _, template_en) = read_catalog(NEW_APP_TEMPLATE_DIR, "en");
+    let (_, _, template_vi) = read_catalog(NEW_APP_TEMPLATE_DIR, "vi");
+    for label in required_menu_labels {
+        assert_en_vi_entry(NEW_APP_TEMPLATE_DIR, &template_en, &template_vi, &[label]);
+    }
+
+    // 3. `yard_shell` catalog holds the macOS Window menu title translation.
+    let (_, _, shell_en) = read_catalog("crates/yard_shell", "en");
+    let (_, _, shell_vi) = read_catalog("crates/yard_shell", "vi");
+    assert_en_vi_entry("crates/yard_shell", &shell_en, &shell_vi, &["Window"]);
+
+    // 4. `command_palette` catalogs hold English and Vietnamese names for all new actions
+    //    and the exposed `text_input` edit actions.
+    let (_, _, palette_en) = read_catalog("extensions/command_palette", "en");
+    let (_, _, palette_vi) = read_catalog("extensions/command_palette", "vi");
+    for candidates in [
+        &["yard: minimize", "yard: minimize window"][..],
+        &["yard: zoom", "yard: zoom window"][..],
+        &["yard: close window"][..],
+        &["yard: hide app", "yard: hide application"][..],
+        &[
+            "yard: hide others",
+            "yard: hide other apps",
+            "yard: hide other applications",
+        ][..],
+        &[
+            "yard: show all",
+            "yard: show all apps",
+            "yard: show all windows",
+        ][..],
+        &["text input: undo"][..],
+        &["text input: redo"][..],
+        &["text input: cut"][..],
+        &["text input: copy"][..],
+        &["text input: paste"][..],
+        &["text input: select all"][..],
+    ] {
+        assert_en_vi_entry(
+            "extensions/command_palette",
+            &palette_en,
+            &palette_vi,
+            candidates,
+        );
+    }
 }

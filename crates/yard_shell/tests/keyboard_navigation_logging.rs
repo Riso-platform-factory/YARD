@@ -12,9 +12,9 @@ use yard_shell::Extension;
 use yard_ui::{Button, Modal, ModalView, Section, v_flex};
 
 #[cfg(target_os = "macos")]
-const EXPECTED_KEYS_BIND_COUNT: usize = 14;
+const EXPECTED_KEYS_BIND_COUNT: usize = 18;
 #[cfg(not(target_os = "macos"))]
-const EXPECTED_KEYS_BIND_COUNT: usize = 12;
+const EXPECTED_KEYS_BIND_COUNT: usize = 13;
 
 #[derive(Clone, Debug)]
 struct SpanRecord {

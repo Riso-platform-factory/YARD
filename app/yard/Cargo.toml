@@ -17,6 +17,7 @@ dev = [
     "dep:toggle_tour",
     "dep:lifecycle_tour",
     "yard_i18n/dev",
+    "yard_test/dev",
 ]
 
 [dependencies]
@@ -37,6 +38,7 @@ lifecycle_tour = { path = "../../examples/lifecycle_tour", optional = true }
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
+yard_test = { workspace = true, default-features = false }
 
 [build-dependencies]
 yard_build_config = { workspace = true, default-features = false }

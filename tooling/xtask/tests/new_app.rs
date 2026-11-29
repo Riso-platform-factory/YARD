@@ -74,7 +74,7 @@ fn workspace_with_manifest(manifest: &str) -> TempDir {
     fs::create_dir_all(&yard_ui).unwrap();
     fs::write(
         yard_ui.join("Cargo.toml"),
-        "[package]\nname = \"yard_ui\"\nversion = \"0.1.0\"\nedition.workspace = true\n",
+        "[package]\nname = \"yard_ui\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\ndev = []\n",
     )
     .unwrap();
 
@@ -574,6 +574,7 @@ fn makes_the_application_and_updates_the_workspace() {
             "build.rs",
             "icon.png",
             "locales/en.json",
+            "locales/vi.json",
             "product.toml",
             "src/lib.rs",
             "src/main.rs",
@@ -1864,4 +1865,139 @@ fn adds_application_to_lock_without_moving_existing_packages() {
     let mut actual = lock_packages(&lock);
     actual.sort();
     assert_eq!(actual, expected);
+}
+
+fn extract_app_translation_keys(source: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"\"app.") {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += 1;
+            }
+            if end < bytes.len() {
+                keys.push(source[start..end].to_owned());
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    keys
+}
+
+#[test]
+fn new_app_includes_standard_menus_and_complete_en_catalog() {
+    let temp = workspace();
+    let root = temp.path();
+    let made = new_app(root, &north_star()).unwrap();
+    let app = &made.folder;
+
+    // 1. Cargo.toml depends on yard_ui with default-features = false for the Edit menu actions.
+    let cargo_toml = fs::read_to_string(app.join("Cargo.toml")).unwrap();
+    let deps = toml_section(&cargo_toml, "[dependencies]");
+    let yard_ui_line = deps
+        .iter()
+        .find(|line| line.starts_with("yard_ui"))
+        .unwrap_or_else(|| {
+            panic!("generated app Cargo.toml must depend on yard_ui:\n{cargo_toml}")
+        });
+    assert!(
+        yard_ui_line.contains("default-features = false"),
+        "yard_ui dependency must have default-features = false: {yard_ui_line}"
+    );
+
+    // 2. src/menus.rs wires App (macOS Hide/Hide Others/Show All + Quit), File
+    //    (New Window + Close Window), Edit (os_action Undo/Redo/Cut/Copy/Paste/SelectAll),
+    //    View, and Window (Minimize/Zoom, literal "Window" on macOS).
+    let menus_rs = fs::read_to_string(app.join("src/menus.rs")).unwrap();
+    for expected in [
+        "HideApp",
+        "HideOthers",
+        "ShowAll",
+        "Quit",
+        "NewWindow",
+        "CloseWindow",
+        "os_action",
+        "OsAction::Undo",
+        "OsAction::Redo",
+        "OsAction::Cut",
+        "OsAction::Copy",
+        "OsAction::Paste",
+        "OsAction::SelectAll",
+        "ToggleZoom",
+        "Hide",
+        "SelectNextTab",
+        "SelectPreviousTab",
+        "FocusLeft",
+        "FocusRight",
+        "FocusUp",
+        "FocusDown",
+        "Minimize",
+        "Zoom",
+        "\"Window\"",
+    ] {
+        assert!(
+            menus_rs.contains(expected),
+            "generated src/menus.rs must reference `{expected}`:\n{menus_rs}"
+        );
+    }
+
+    // 3. locales/en.json parses cleanly, defines every `app.*` key used in src/menus.rs,
+    //    and includes English strings for every standard menu label.
+    let en_source = fs::read_to_string(app.join("locales/en.json")).unwrap();
+    let en_json: serde_json::Value =
+        serde_json::from_str(&en_source).expect("generated locales/en.json must be valid JSON");
+    let en_obj = en_json
+        .as_object()
+        .expect("generated locales/en.json must be a JSON object");
+
+    let used_keys = extract_app_translation_keys(&menus_rs);
+    assert!(
+        !used_keys.is_empty(),
+        "generated src/menus.rs must look up translations under `app.*`"
+    );
+    let missing_keys: Vec<&str> = used_keys
+        .iter()
+        .filter_map(|full_key| {
+            let local = full_key.strip_prefix("app.")?;
+            (!en_obj.contains_key(local)).then_some(full_key.as_str())
+        })
+        .collect();
+    assert!(
+        missing_keys.is_empty(),
+        "generated locales/en.json is missing keys used in src/menus.rs: {missing_keys:?}"
+    );
+
+    let values: Vec<&str> = en_obj
+        .values()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    for required_label in [
+        "Hide {name}",
+        "Hide Others",
+        "Show All",
+        "Quit {name}",
+        "File",
+        "New Window",
+        "Close Window",
+        "Edit",
+        "Undo",
+        "Redo",
+        "Cut",
+        "Copy",
+        "Paste",
+        "Select All",
+        "View",
+        "Minimize",
+        "Zoom",
+    ] {
+        assert!(
+            values.contains(&required_label),
+            "generated locales/en.json must define English label {required_label:?}, got {en_obj:#?}"
+        );
+    }
 }

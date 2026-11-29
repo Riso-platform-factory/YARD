@@ -55,6 +55,7 @@ mod actions {
     );
 }
 use actions::*;
+pub use actions::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 /// Binds the platform's single-line editing keys.
 pub fn bind_text_input_keys(cx: &mut App) {

@@ -8215,6 +8215,7 @@ dependencies = [
  "yard_i18n",
  "yard_product",
  "yard_shell",
+ "yard_test",
 ]
 
 [[package]]

@@ -213,6 +213,10 @@ fn make(root: &Path, args: &NewAppArgs) -> Result<Made, Failure> {
             include_str!("../../templates/new-app/locales/en.json").into(),
         ),
         (
+            "locales/vi.json",
+            include_str!("../../templates/new-app/locales/vi.json").into(),
+        ),
+        (
             "README.md",
             render(README, &[("name", &args.name), ("package", &package)]),
         ),

@@ -61,7 +61,7 @@ Custom bindings live in `keymap.json` inside the application's config directory 
     "bindings": {
       "shift-escape": null,
       "cmd-shift-z": "yard::ToggleZoom",
-      "cmd-h": "yard::Hide"
+      "cmd-alt-shift-h": "yard::Hide"
     }
   },
   {

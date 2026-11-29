@@ -84,10 +84,10 @@ The lead closes the window, checks the process, clicks the Dock icon, and checks
 - **The menus of the sample app and the `new-app` template:**
   - the app menu: on macOS, `Hide <Name>`, `Hide Others`, `Show All`, and a separator; then `Quit <Name>`;
   - File: New Window, Close Window;
-  - Edit: Undo, Redo, Cut, Copy, Paste, Select All, as `MenuItem::os_action`, so they also work in native panels and are disabled when no text input has the focus;
+  - Edit: Undo, Redo, Cut, Copy, Paste, Select All, as `MenuItem::os_action`, disabled when no text input has the focus. All six work in YARD's text inputs. Cut, Copy, Paste, and Select All also reach native panels (an open or save dialog), because GPUI sends them as `cut:`, `copy:`, `paste:`, `selectAll:`; Undo and Redo do not yet, because GPUI at the pinned revision routes them through its own handler instead of `undo:`/`redo:` (`gpui_macos/src/platform.rs`). `TODO(app-lifecycle): Undo and Redo in native panels. Unblocked by GPUI sending undo:/redo:.`
   - View: as today;
   - Window: Minimize, Zoom. On macOS its name stays the literal `"Window"`, so macOS keeps it as the Window menu, as #21 does.
-- **Strings:** every new menu item and action has English and Vietnamese strings, in the app's and `yard_shell`'s catalogs and the palette's action names.
+- **Strings:** every new menu item has English and Vietnamese strings in the catalogs of the app that builds the menus (the sample app's, and the `new-app` template's `en.json` and `vi.json`), and every new action a name in the palette's catalogs. `yard_shell`'s catalogs keep only what the shell itself shows, such as the macOS Window menu's title.
 - **Linux and Windows draw no menu bar until #49.** The actions still work from their keys and the palette.
 
 ### Tests

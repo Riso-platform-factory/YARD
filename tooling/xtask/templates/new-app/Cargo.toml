@@ -15,6 +15,7 @@ gpui.workspace = true
 yard_app = { workspace = true, default-features = false }
 yard_product = { workspace = true, default-features = false }
 yard_shell = { workspace = true, default-features = false }
+yard_ui = { workspace = true, default-features = false }
 command_palette = { workspace = true, default-features = false }
 
 [dev-dependencies]

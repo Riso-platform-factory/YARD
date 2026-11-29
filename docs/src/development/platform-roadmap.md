@@ -78,6 +78,14 @@ The analysis, with its sources, is in the research `~/riso-codex/out/workbench-r
 - **Themes.** One Dark and One Light stay the default themes. VS Code's are added.
 - **What comes first.** `data-migrations` (#31) comes before any change to the format of saved layout, session, or settings files. `keyboard-navigation` (#33) comes before the bars and pickers, and `a11y-preferences` (#34) uses the high-contrast appearances of #41.
 
+The user chose on 2026-11-29 to do the workbench first. After #29 `file-associations` the order is:
+
+1. #31 `data-migrations`, #33 `keyboard-navigation`, #30 `app-lifecycle`;
+2. #41 `theme-color-registry`, #42 `vscode-themes`, #34 `a11y-preferences`, #43 `icon-registry`;
+3. #44 `workbench-frame`, #45 `sidebar-views`, #46 `editor-tabs`, #47 `settings-tab`;
+4. #48 `status-bar-items`, #49 `title-bar-workbench`, #50 `quick-pick`;
+5. #32 `cache-dir`, #35 `keyboard-layouts`, #51 `keymap-editor-tab`, then #36–#40 as before.
+
 ## Not planned
 
 - A webview. YARD draws with the GPU through GPUI; that is its point.

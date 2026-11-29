@@ -30,6 +30,37 @@ fn focused_handle(visual: &mut VisualTestContext) -> Option<FocusHandle> {
     visual.update(|window, cx| window.focused(cx))
 }
 
+const SELECTED_TAB: &str = "TAB-pane@one";
+
+fn observe_stop(
+    window: gpui::WindowHandle<yard_shell::Shell>,
+    cx: &mut TestAppContext,
+    visual: &mut VisualTestContext,
+    visited: &RefCell<Vec<&'static str>>,
+) {
+    let bounds = visual.debug_bounds(SELECTED_TAB).expect("the selected tab");
+    let tab_focused = visual.update(|window, cx| {
+        let color = yard_ui::palette(cx).border_focused;
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            if quad.border_color != color || quad.border_widths.top.as_f32() == 0. {
+                return false;
+            }
+            let ring = quad.bounds.map(|edge| px(edge.as_f32() / scale));
+            (f32::from(ring.left() - bounds.left())).abs() <= 2.
+                && (f32::from(ring.right() - bounds.right())).abs() <= 2.
+                && (f32::from(ring.top() - bounds.top())).abs() <= 2.
+                && (f32::from(ring.bottom() - bounds.bottom())).abs() <= 2.
+        })
+    });
+    if tab_focused {
+        visited.borrow_mut().push(SELECTED_TAB);
+    } else {
+        press_key(visual, "space");
+        draw(window, cx);
+    }
+}
+
 struct RegionItems {
     names: Vec<SharedString>,
     activated: Rc<RefCell<Vec<&'static str>>>,
@@ -196,13 +227,14 @@ fn tab_and_shift_tab_visit_shell_regions_in_screen_order_with_nested_groups(
 
     // Expected screen order:
     // 1. Title bar (plain control, then nested group controls in their place)
-    // 2. Tab bar (new-item button)
+    // 2. Tab bar (selected tab, then new-item button)
     // 3. Body (plain control, then nested group controls)
     // 4. Status bar
     let expected = [
         "tb-plain",
         "tb-group-1",
         "tb-group-2",
+        SELECTED_TAB,
         "tab-bar-new",
         "body-plain",
         "body-group-1",
@@ -218,8 +250,7 @@ fn tab_and_shift_tab_visit_shell_regions_in_screen_order_with_nested_groups(
         let handle = focused_handle(&mut visual)
             .unwrap_or_else(|| panic!("expected focus at forward Tab step {step}"));
         visited_handles.push(handle);
-        press_key(&mut visual, "space");
-        draw(window, cx);
+        observe_stop(window, cx, &mut visual, &activated);
     }
     assert_eq!(
         *activated.borrow(),
@@ -259,8 +290,7 @@ fn tab_and_shift_tab_visit_shell_regions_in_screen_order_with_nested_groups(
             Some(expected_handle.clone()),
             "Shift+Tab step {step} must move in reverse screen order"
         );
-        press_key(&mut visual, "space");
-        draw(window, cx);
+        observe_stop(window, cx, &mut visual, &activated);
     }
     assert_eq!(
         *activated.borrow(),

@@ -7,7 +7,9 @@ use std::{
     rc::Rc,
 };
 use yard_shell::{Extension, FocusNext, FocusPrevious};
-use yard_ui::{Button, Dropdown, Label, Modal, ModalView, Section, TextInput, h_flex, v_flex};
+use yard_ui::{
+    Button, Dropdown, Label, Modal, ModalView, Section, TextInput, Toolbar, h_flex, v_flex,
+};
 
 fn press_key(visual: &mut VisualTestContext, key: &str) {
     let os = visual.read(|cx| cx.platform_info().os);
@@ -948,4 +950,177 @@ fn modal_with_only_nested_tab_stops_is_not_stuck_on_its_own_focus(cx: &mut TestA
         "Shift+Tab from the modal's own focus must enter the last nested stop, not stay stuck"
     );
     assert_eq!(bg_clicks.get(), 0);
+}
+
+struct OnlyToolbarModal {
+    focus: FocusHandle,
+    clicks: [Rc<Cell<usize>>; 3],
+}
+
+impl OnlyToolbarModal {
+    fn new(cx: &mut gpui::Context<Self>, clicks: [Rc<Cell<usize>>; 3]) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            clicks,
+        }
+    }
+}
+
+impl gpui::EventEmitter<gpui::DismissEvent> for OnlyToolbarModal {}
+impl Focusable for OnlyToolbarModal {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl ModalView for OnlyToolbarModal {}
+impl gpui::Render for OnlyToolbarModal {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let c0 = self.clicks[0].clone();
+        let c1 = self.clicks[1].clone();
+        let c2 = self.clicks[2].clone();
+        Modal::new("only-toolbar-modal")
+            .aria_label("Toolbar modal")
+            .track_focus(&self.focus)
+            .section(
+                Section::new().child(
+                    Toolbar::new("modal-only-toolbar")
+                        .aria_label("Modal actions")
+                        .child(Button::new("mtb-a", "Alpha").on_click(move |_, _| {
+                            c0.set(c0.get() + 1);
+                        }))
+                        .child(Button::new("mtb-b", "Beta").on_click(move |_, _| {
+                            c1.set(c1.get() + 1);
+                        }))
+                        .child(Button::new("mtb-c", "Gamma").on_click(move |_, _| {
+                            c2.set(c2.get() + 1);
+                        })),
+                ),
+            )
+    }
+}
+
+#[gpui::test]
+fn modal_with_only_toolbar_controls_enters_wraps_and_closes_on_escape(cx: &mut TestAppContext) {
+    let (ext, window, mut visual, bg_clicks) = open_two_panes(cx);
+
+    // Park keyboard focus on a background button so we can verify Escape restores it.
+    visual.simulate_keystrokes("tab");
+    draw(window, cx);
+    let prior_focus = focused_handle(&mut visual).expect("background button focused");
+
+    let clicks = [
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(0)),
+    ];
+    let clicks_for_build = clicks.clone();
+    let modal_focus_slot: Rc<RefCell<Option<FocusHandle>>> = Rc::default();
+    let slot_for_build = modal_focus_slot.clone();
+
+    show::<OnlyToolbarModal>(&ext, window, cx, move |_, cx| {
+        let modal = OnlyToolbarModal::new(cx, clicks_for_build);
+        *slot_for_build.borrow_mut() = Some(modal.focus.clone());
+        modal
+    });
+    step_frames(window, cx, 2);
+    assert!(has_modal(&mut visual));
+
+    let modal_focus = modal_focus_slot.borrow().clone().expect("modal handle");
+    assert_eq!(focused_handle(&mut visual), Some(modal_focus.clone()));
+
+    // Entry: Tab from modal focus enters the first toolbar button.
+    visual.simulate_keystrokes("tab");
+    draw(window, cx);
+    let tb_a = focused_handle(&mut visual).expect("mtb-a focused");
+    assert_ne!(tb_a, modal_focus);
+    press_key(&mut visual, "space");
+    draw(window, cx);
+    assert_eq!(clicks[0].get(), 1, "first Tab stop is mtb-a");
+
+    visual.simulate_keystrokes("tab");
+    draw(window, cx);
+    let tb_b = focused_handle(&mut visual).expect("mtb-b focused");
+    assert_ne!(tb_b, tb_a);
+    assert_ne!(tb_b, modal_focus);
+    press_key(&mut visual, "space");
+    draw(window, cx);
+    assert_eq!(clicks[1].get(), 1, "second Tab stop is mtb-b");
+
+    visual.simulate_keystrokes("tab");
+    draw(window, cx);
+    let tb_c = focused_handle(&mut visual).expect("mtb-c focused");
+    assert_ne!(tb_c, tb_b);
+    assert_ne!(tb_c, modal_focus);
+    press_key(&mut visual, "space");
+    draw(window, cx);
+    assert_eq!(clicks[2].get(), 1, "third Tab stop is mtb-c");
+
+    // Forward wrap: Tab past the last toolbar button wraps back to mtb-a inside the modal.
+    visual.simulate_keystrokes("tab");
+    draw(window, cx);
+    assert_eq!(
+        focused_handle(&mut visual),
+        Some(tb_a.clone()),
+        "Tab past last toolbar control in modal must wrap to first toolbar control"
+    );
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+        None,
+        "focus must remain inside the modal"
+    );
+
+    // Backward wrap: Shift+Tab from mtb-a wraps to mtb-c -> mtb-b -> mtb-a.
+    visual.simulate_keystrokes("shift-tab");
+    draw(window, cx);
+    assert_eq!(
+        focused_handle(&mut visual),
+        Some(tb_c.clone()),
+        "Shift+Tab from first toolbar control in modal must wrap to last toolbar control"
+    );
+    visual.simulate_keystrokes("shift-tab");
+    draw(window, cx);
+    assert_eq!(focused_handle(&mut visual), Some(tb_b.clone()));
+    visual.simulate_keystrokes("shift-tab");
+    draw(window, cx);
+    assert_eq!(focused_handle(&mut visual), Some(tb_a.clone()));
+
+    // Backward entry from the modal's own focus lands on mtb-c.
+    visual.update(|window, cx| window.focus(&modal_focus, cx));
+    draw(window, cx);
+    visual.simulate_keystrokes("shift-tab");
+    draw(window, cx);
+    assert_eq!(
+        focused_handle(&mut visual),
+        Some(tb_c.clone()),
+        "Shift+Tab from modal focus must enter last toolbar control"
+    );
+
+    // Arrows work inside the modal's toolbar and clamp at both ends.
+    visual.simulate_keystrokes("left");
+    draw(window, cx);
+    assert_eq!(focused_handle(&mut visual), Some(tb_b));
+    visual.simulate_keystrokes("left");
+    draw(window, cx);
+    assert_eq!(focused_handle(&mut visual), Some(tb_a.clone()));
+    visual.simulate_keystrokes("left");
+    draw(window, cx);
+    assert_eq!(focused_handle(&mut visual), Some(tb_a));
+
+    // Escape closes the modal and restores prior background focus.
+    visual.simulate_keystrokes("escape");
+    step_frames(window, cx, 2);
+    assert!(
+        !has_modal(&mut visual),
+        "Escape must close toolbar-only modal"
+    );
+    assert_eq!(
+        focused_handle(&mut visual),
+        Some(prior_focus),
+        "Escape must restore prior focus after closing toolbar-only modal"
+    );
+    assert_eq!(
+        bg_clicks.get(),
+        0,
+        "background controls were never activated"
+    );
 }

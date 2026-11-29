@@ -2,10 +2,11 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+use crate::toolbar::{Activate, RovingGroup, RovingKind, roving_member};
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, Div, ElementId, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, AnyView, App, AppContext, Context, Div, ElementId, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, RenderOnce, Role, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
 use std::rc::Rc;
 use ui::{ButtonCommon, Clickable, LabelCommon, Toggleable, VisibleOnHover};
@@ -20,7 +21,7 @@ fn tab_close_label(label: &str, cx: &App) -> SharedString {
     yard_i18n::t_with(cx, "yard_ui.close_named", &[("label", label)])
 }
 
-type OnClick = Box<dyn Fn(&mut Window, &mut App)>;
+type OnClick = Activate;
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 type TabModifier = Box<dyn FnOnce(ui::Tab) -> ui::Tab>;
 type BarModifier = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
@@ -69,7 +70,7 @@ impl Tab {
     }
 
     pub fn on_click(mut self, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(on_click));
+        self.on_click = Some(Rc::new(on_click));
         self
     }
 
@@ -189,6 +190,43 @@ impl RenderOnce for Tab {
     }
 }
 
+#[derive(IntoElement)]
+struct BarTab {
+    tab: Tab,
+    position: ui::TabPosition,
+    index: usize,
+    tab_stop: bool,
+    mouse_focus: Option<FocusHandle>,
+}
+
+impl RenderOnce for BarTab {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = crate::button::control_focus(&self.tab.id, window, cx);
+        let focus = roving_member(
+            RovingKind::Tabs,
+            focus,
+            true,
+            self.tab_stop,
+            self.tab.on_click.clone(),
+        );
+        let tab = self
+            .tab
+            .element(self.position, self.index, window.is_a11y_active(), cx);
+        let tab = tab
+            .track_focus(&focus)
+            .on_any_mouse_down(move |_, window, cx| {
+                if !window.default_prevented() {
+                    if let Some(focus) = &self.mouse_focus {
+                        focus.focus(window, cx);
+                    }
+                    window.prevent_default();
+                }
+            })
+            .render(window, cx);
+        crate::button::with_focus_ring(tab, &focus, window, cx)
+    }
+}
+
 /// A bar that arranges its tabs around the selected one.
 #[derive(IntoElement)]
 pub struct TabBar {
@@ -197,6 +235,7 @@ pub struct TabBar {
     drop_handlers: Vec<BarModifier>,
     scroll_handle: Option<ScrollHandle>,
     end_children: Vec<AnyElement>,
+    mouse_focus: Option<FocusHandle>,
 }
 
 impl TabBar {
@@ -207,6 +246,7 @@ impl TabBar {
             drop_handlers: Vec::new(),
             scroll_handle: None,
             end_children: Vec::new(),
+            mouse_focus: None,
         }
     }
 
@@ -228,6 +268,12 @@ impl TabBar {
         self
     }
 
+    /// Focuses the owning pane on a mouse press, keeping tab focus for keyboard navigation.
+    pub fn focus_on_mouse_down(mut self, focus: FocusHandle) -> Self {
+        self.mouse_focus = Some(focus);
+        self
+    }
+
     pub fn on_drop<T: 'static>(
         mut self,
         handler: impl Fn(&T, &mut Window, &mut App) + 'static,
@@ -239,7 +285,7 @@ impl TabBar {
         self
     }
 
-    fn element(self, accessibility_active: bool, cx: &App) -> Stateful<Div> {
+    fn element(self, cx: &App) -> RovingGroup {
         let selected_index = self.tabs.iter().position(|tab| tab.selected).unwrap_or(0);
         let count = self.tabs.len();
         let bar_id = self.id.clone();
@@ -252,7 +298,13 @@ impl TabBar {
                 } else {
                     ui::TabPosition::Middle(index.cmp(&selected_index))
                 };
-                tab.element(position, index, accessibility_active, cx)
+                BarTab {
+                    tab,
+                    position,
+                    index,
+                    tab_stop: index == selected_index,
+                    mouse_focus: self.mouse_focus.clone(),
+                }
             },
         ));
         let bar = match &self.scroll_handle {
@@ -275,7 +327,7 @@ impl TabBar {
             }
             bar.child(target)
         };
-        div()
+        let bar = div()
             .id(self.id)
             .tab_group()
             .role(Role::TabList)
@@ -284,13 +336,14 @@ impl TabBar {
             .flex()
             .flex_none()
             .w_full()
-            .child(bar)
+            .child(bar);
+        RovingGroup::new(bar, RovingKind::Tabs, true)
     }
 }
 
 impl RenderOnce for TabBar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.element(window.is_a11y_active(), cx)
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.element(cx)
     }
 }
 

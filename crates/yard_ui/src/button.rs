@@ -307,8 +307,18 @@ impl RenderOnce for Button {
             toggled = self.toggled,
             "rendering button",
         );
-        let focus = control_focus(&self.id, window, cx).tab_stop(self.clickable && !self.disabled);
-        with_focus_ring(self.inner.track_focus(&focus), &focus, window, cx)
+        let (focus, toolbar) = crate::toolbar::toolbar_control(
+            control_focus(&self.id, window, cx),
+            self.clickable && !self.disabled,
+            window,
+            cx,
+        );
+        toolbar.wrap(with_focus_ring(
+            self.inner.track_focus(&focus),
+            &focus,
+            window,
+            cx,
+        ))
     }
 }
 
@@ -434,13 +444,18 @@ impl RenderOnce for IconButton {
             toggled = self.toggled,
             "rendering icon button",
         );
-        let focus = control_focus(&self.id, window, cx).tab_stop(self.clickable && !self.disabled);
+        let (focus, toolbar) = crate::toolbar::toolbar_control(
+            control_focus(&self.id, window, cx),
+            self.clickable && !self.disabled,
+            window,
+            cx,
+        );
         let button = self.inner.track_focus(&focus).render(window, cx);
         let button = match self.aria_description {
             Some(description) => button.aria_description(description),
             None => button,
         };
-        with_focus_ring(button, &focus, window, cx)
+        toolbar.wrap(with_focus_ring(button, &focus, window, cx))
     }
 }
 

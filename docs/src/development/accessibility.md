@@ -65,7 +65,8 @@ Each change below is to a production part, as `close-guard` did. It is shown in 
   - Its buttons sit beside the message, not inside it, so they are not part of what is announced.
   - Its dismiss button is named "Dismiss".
 - **`yard_ui/window_controls`:** the drawn window buttons on Linux and Windows are named "Minimize", "Maximize" or "Restore", and "Close". Each button's id includes its slot, so a layout that repeats a button does not collide. A screen reader's click runs the same lifecycle group as a mouse click.
-- **`yard_ui/status_bar`:** the role `Status`.
+- **`yard_ui/status_bar`:** the role `Toolbar` since `keyboard-navigation` (#33): the status bar is a `yard_ui::Toolbar`, whose controls are tab stops and are also reached with the arrows. It was `Status` before.
+- **`yard_ui/toolbar`:** the role `Toolbar`, named by its label (see [keyboard-navigation](keyboard-navigation.md)).
 
 The public API this adds is: `aria_label`, `aria_description`, and `aria_expanded` on `Button` and `IconButton`; `TextInput::label`; `ListItem::aria_role`, `aria_label`, and `aria_selected`; `List::id`; `ModalSurface::id`; `Modal::aria_label` and `Modal::track_focus`; and in `yard_shell`, `node_focus_handle`. The names YARD computes and the set-value handler stay private.
 

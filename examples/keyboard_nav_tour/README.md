@@ -20,3 +20,13 @@ Without `KEYBOARD_NAV_TOUR` it does nothing, so a plain `cargo run -p yard dev` 
 | `cmd-,` (settings), then `Tab` | The focus goes through the sections, then each field and "Reset" of the open section, and scrolls a hidden field into view. |
 
 With VoiceOver on, the focus VoiceOver reads follows the ring.
+
+## Part B
+
+| Command and keys | What to look for |
+|---|---|
+| `KEYBOARD_NAV_TOUR=composites cargo run -p yard dev`, then `Tab` | The tab bar is one stop: the ring lands on the selected tab, `Alpha`. |
+| `Right`, `Right`, `End`, `Home` | The ring moves, and the tab under it becomes the selected one (`Gamma`, then back to `Alpha`). `roving focus {index}` at `TRACE` for each move. |
+| `Tab`, then `Down`, `Down`, `Enter` | The list is one stop: the ring lands on Row 1, moves to Row 3, and `Enter` shows "Row 3"'s toast. `Up` at Row 1 and `Down` at Row 5 stay put. |
+| `Tab`, then `Right` three times, then `Left` | The ring lands on One; the arrows move to Two and Three and stop there, then go back to Two. Each toolbar button is also its own `Tab` stop, so `Tab` from Two goes to Three, then to the text input beside the toolbar, then wraps to the tab bar. The toolbar itself never takes the focus. |
+| In the text input, `Left`, `Right`, `Home`, `End` | The caret moves; the toolbar's focus does not change. |

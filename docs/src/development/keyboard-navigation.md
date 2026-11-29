@@ -69,21 +69,22 @@ The slice is built and committed in two parts.
 
 ## Part B: arrows inside groups
 
-Composite controls are one tab stop each. The arrows move inside them ("roving tab index"), and `Tab` leaves them.
+Tab bars and lists are one tab stop each: the arrows move inside them ("roving tab index"), and `Tab` leaves them. A toolbar groups its controls, each its own stop, and adds arrow keys between them.
 
-- **`TabBar` (`yard_ui`) and the shell's tabs:**
+- **`TabBar` (`yard_ui`) and the shell's tabs:** the arrows, `Home`, and `End` move only among the tabs that can be selected (that have a selection callback), skipping the others; a bar with none ignores the arrows, and the focus stays on the selected tab.
   - `Left` and `Right` move between tabs and select them as they move;
   - `Home` and `End` go to the first and last;
   - `Tab` enters the bar on the selected tab.
-- **`List` (`yard_ui`) with focusable rows:**
+- **`List` (`yard_ui`) with focusable rows and an explicit id:** a list without an id keeps its earlier behavior, with no roving and no id scope, so two lists made at the same place never share state. A list without an id inside one with an id is not roved by it either.
   - `Up` and `Down` move;
   - `Home` and `End` go to the ends;
   - `Enter` and `Space` activate the row.
 
   The settings editor's section list uses it.
-- **Toolbars:** `StatusBar`, and a toolbar pattern in `yard_ui` for later bars, is a group with the accessibility role `Toolbar`.
-  - `Left` and `Right` move between its controls and stop at the ends.
-  - `Tab` enters it on the last focused control, or else the first.
+- **Toolbars:** `yard_ui::Toolbar` is public, a group with the accessibility role `Toolbar` and a label. `StatusBar` is built on it, and later bars use it.
+  - **Each enabled control inside it is its own tab stop,** in drawing order, where the toolbar is drawn. This includes controls drawn by descendant views and by views GPUI caches and replays. `Tab` and `Shift+Tab` go through them like any other controls.
+  - **`Left` and `Right` move between its controls** (`Button`, `IconButton`, `Switch`, `Dropdown` trigger) and stop at the ends. A `TextInput` inside keeps its arrows for its text.
+  - **Why not one stop for the whole toolbar,** as WAI-ARIA recommends: GPUI at the pinned revision replays a cached view's tab stops privately, so a toolbar cannot make its members' stops depend on which member was used last without changing GPUI. A first attempt, which redirected the focus with a keystroke hook, broke accessibility focus and `Tab`-prefixed shortcuts. `TODO(keyboard-navigation): make a toolbar one tab stop. Unblocked when GPUI lets an element set the tab stops of cached descendants.`
 - **Arrows never leak:** arrows inside a `TextInput` keep their text meaning, because the input's context is deeper.
 
 ## Logging

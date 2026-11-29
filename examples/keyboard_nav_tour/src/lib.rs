@@ -1,17 +1,18 @@
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement, Render, Styled, Window,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
 };
 use yard_shell::Extension;
 use yard_ui::{
-    Button, Dropdown, IconButton, IconName, Label, Modal, ModalView, Section, Switch, TextInput,
-    TextInputEvent, Toast, ToastKind, v_flex,
+    Button, Dropdown, IconButton, IconName, Label, List, ListItem, Modal, ModalView, Section,
+    Switch, Tab, TabBar, TextInput, TextInputEvent, Toast, ToastKind, Toolbar, h_flex, v_flex,
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
     let mode = match std::env::var("KEYBOARD_NAV_TOUR").as_deref() {
         Ok("controls") => "controls",
         Ok("modal") => "modal",
+        Ok("composites") => "composites",
         _ => return,
     };
     let _group = tracing::info_span!("keyboard-nav-tour-init", mode).entered();
@@ -20,12 +21,12 @@ pub fn init(cx: &mut App, ext: &Extension) {
         cx,
         "keyboard_nav_tour.page",
         &[],
-        move |_, _, window, cx| {
-            if mode == "controls" {
-                cx.new(|cx| Controls::new(tour.clone(), window, cx)).into()
-            } else {
-                cx.new(|_| ModalLaunchers(tour.clone())).into()
-            }
+        move |_, _, window, cx| match mode {
+            "controls" => cx.new(|cx| Controls::new(tour.clone(), window, cx)).into(),
+            "composites" => cx
+                .new(|cx| Composites::new(tour.clone(), window, cx))
+                .into(),
+            _ => cx.new(|_| ModalLaunchers(tour.clone())).into(),
         },
     );
     ext.place_root(cx, "keyboard-nav-tour-page", "keyboard_nav_tour.page");
@@ -79,6 +80,84 @@ impl Controls {
 }
 
 const OPTIONS: [&str; 3] = ["Alpha", "Beta", "Gamma"];
+
+struct Composites {
+    ext: Extension,
+    selected: usize,
+    rows: [FocusHandle; 5],
+    input: Entity<TextInput>,
+}
+
+impl Composites {
+    fn new(ext: Extension, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            ext,
+            selected: 0,
+            rows: std::array::from_fn(|_| cx.focus_handle()),
+            input: cx.new(|cx| TextInput::new(window, cx).label("Tour input")),
+        }
+    }
+}
+
+impl Render for Composites {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        tracing::trace!("rendering keyboard navigation composites");
+        let tabs = TabBar::new("tour-tabs").tabs(
+            OPTIONS
+                .into_iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    let view = cx.weak_entity();
+                    Tab::new(index, label)
+                        .selected(index == self.selected)
+                        .on_click(move |_, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.selected = index;
+                                cx.notify();
+                            });
+                        })
+                })
+                .collect(),
+        );
+        let list = List::new()
+            .id("tour-list")
+            .children(self.rows.iter().enumerate().map(|(index, focus)| {
+                let ext = self.ext.clone();
+                let label = format!("Row {}", index + 1);
+                ListItem::new(index)
+                    .track_focus(focus)
+                    .child(Label::new(label.clone()))
+                    .on_click(move |window, cx| activated(&ext, "List", &label, window, cx))
+            }));
+        let toolbar = Toolbar::new("tour-toolbar")
+            .aria_label("Tour toolbar")
+            .children(["One", "Two", "Three"].map(|label| {
+                let ext = self.ext.clone();
+                Button::new(label, label)
+                    .on_click(move |window, cx| activated(&ext, "Toolbar", label, window, cx))
+            }));
+        // Prefix each region's tab-index path so nested groups follow visual order.
+        let region = |index| {
+            h_flex()
+                .tab_index(index)
+                .tab_stop(false)
+                .tab_group()
+                .w_full()
+        };
+        v_flex()
+            .size_full()
+            .gap_4()
+            .p_4()
+            .child(region(0).child(tabs))
+            .child(region(1).child(list))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(region(2).child(toolbar))
+                    .child(region(3).child(h_flex().w_64().child(self.input.clone()))),
+            )
+    }
+}
 
 impl Render for Controls {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

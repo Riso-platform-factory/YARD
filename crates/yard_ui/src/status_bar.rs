@@ -2,10 +2,10 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::h_flex;
+use crate::{Toolbar, h_flex};
 use gpui::{
     AnyElement, App, Decorations, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder, px,
+    RenderOnce, Styled, Window, prelude::FluentBuilder, px,
 };
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_ROUNDING};
 use ui::DynamicSpacing;
@@ -41,10 +41,8 @@ impl StatusBar {
 impl RenderOnce for StatusBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let background = cx.theme().colors().status_bar_background;
-        h_flex()
+        let bar = h_flex()
             .id(self.id)
-            .tab_group()
-            .role(Role::Status)
             .w_full()
             .flex_none()
             .justify_between()
@@ -89,6 +87,7 @@ impl RenderOnce for StatusBar {
                     .gap_1()
                     .overflow_x_hidden()
                     .children(self.right),
-            )
+            );
+        Toolbar::navigation(bar)
     }
 }

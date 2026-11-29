@@ -1,8 +1,14 @@
 /// Names the parts under review, as `<crate>/<part>`.
 pub(crate) const UNDER_REVIEW: &[&str] = &[
-    "yard_ui/dropdown",
-    "yard_ui/modal_layer",
+    "settings_editor/editor",
     "yard_shell/shell",
+    "yard_ui/button",
+    "yard_ui/dropdown",
+    "yard_ui/list",
+    "yard_ui/status_bar",
+    "yard_ui/switch",
+    "yard_ui/tabs",
+    "yard_ui/toolbar",
 ];
 
 pub fn run() -> bool {

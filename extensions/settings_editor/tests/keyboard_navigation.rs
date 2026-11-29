@@ -87,6 +87,18 @@ impl Settings for BetaSettings {
     const KEY: &'static str = "beta";
 }
 
+/// Gamma section
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+struct GammaSettings {
+    /// Enable gamma.
+    flag: bool,
+}
+
+impl Settings for GammaSettings {
+    const KEY: &'static str = "gamma";
+}
+
 /// Long section with enough fields to overflow the settings viewport.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
@@ -241,6 +253,26 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
     draw_frames(window, cx, 2);
     assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
 
+    // Part B: the section list is a single Tab stop (roving focus), so Tab visits the
+    // active section once and skips non-active section rows.
+    let expected_tab_stops = [
+        "section:alpha",
+        "reset:alpha.a_greeting",
+        "field:alpha.a_greeting",
+        "field:alpha.b_preview",
+        "field:alpha.c_order",
+    ];
+    for selector in expected_tab_stops {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} must be drawn in the open settings editor"
+        );
+    }
+    assert!(
+        visual.debug_bounds("section:beta").is_some(),
+        "section:beta must be drawn in the open settings editor"
+    );
+
     let tracked = [
         "section:alpha",
         "section:beta",
@@ -249,15 +281,9 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
         "field:alpha.b_preview",
         "field:alpha.c_order",
     ];
-    for selector in tracked {
-        assert!(
-            visual.debug_bounds(selector).is_some(),
-            "{selector} must be drawn in the open settings editor"
-        );
-    }
 
     // Walk one full Tab cycle through the settings editor and record the order
-    // in which the sections and fields receive keyboard focus.
+    // in which the section list and fields receive keyboard focus.
     let mut first_stop = None;
     let mut visited = Vec::new();
     for _ in 0..20 {
@@ -274,13 +300,17 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
         }
     }
 
-    for selector in tracked {
+    for selector in expected_tab_stops {
         assert_eq!(
             visited.iter().filter(|&&seen| seen == selector).count(),
             1,
             "{selector} must be visited once in one Tab cycle: {visited:#?}"
         );
     }
+    assert!(
+        !visited.contains(&"section:beta"),
+        "section list must be a single Tab stop (Tab must not visit section:beta): {visited:#?}"
+    );
 
     let pos = |selector: &str| {
         visited
@@ -289,14 +319,10 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
             .unwrap_or_else(|| panic!("{selector} in {visited:#?}"))
     };
 
-    // Sections come first in order, followed by every field (and its Reset button) in order.
+    // The section list comes first, followed by every field (and its Reset button) in order.
     assert!(
-        pos("section:alpha") < pos("section:beta"),
-        "section:alpha precedes section:beta: {visited:#?}"
-    );
-    assert!(
-        pos("section:beta") < pos("reset:alpha.a_greeting")
-            && pos("section:beta") < pos("field:alpha.a_greeting"),
+        pos("section:alpha") < pos("reset:alpha.a_greeting")
+            && pos("section:alpha") < pos("field:alpha.a_greeting"),
         "section list precedes the open section's fields: {visited:#?}"
     );
     assert!(
@@ -349,24 +375,187 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
             "Enter on the focused Reset button restores the default value"
         );
     });
+}
 
-    // Tab to section:beta and activate it via Space to switch sections.
-    let mut reached_beta = false;
-    for _ in 0..20 {
-        if ring_visible_on(&mut visual, "section:beta") {
-            reached_beta = true;
-            break;
-        }
+#[gpui::test]
+fn section_list_arrows_move_and_change_shown_section(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let settings_path = temp.path().join("settings.json");
+    fs::write(
+        &settings_path,
+        "{\n  \"alpha\": { \"a_greeting\": \"abcd\" }\n}\n",
+    )
+    .unwrap();
+
+    cx.update(|cx| {
+        yard_settings::init(cx);
+        yard_settings::load(cx, settings_path.clone());
+        yard_settings::watch(cx);
+        yard_ui::init(cx);
+        yard_shell::bind_default_keys(cx);
+        yard_ui::bind_text_input_keys(cx);
+
+        let editor = Extension::new(cx, "settings_editor").unwrap();
+        settings_editor::init(cx, &editor);
+
+        let alpha = Extension::new(cx, "alpha").unwrap();
+        alpha.register_editable_settings::<AlphaSettings>(cx);
+        let beta = Extension::new(cx, "beta").unwrap();
+        beta.register_editable_settings::<BetaSettings>(cx);
+        let gamma = Extension::new(cx, "gamma").unwrap();
+        gamma.register_editable_settings::<GammaSettings>(cx);
+
+        let sample = Extension::new(cx, "sample").unwrap();
+        sample.register(cx, "sample.card", &[], |_, _, _, cx| {
+            cx.new(|_| Card).into()
+        });
+        sample.place_root(cx, "root", "sample.card");
+    });
+
+    let window = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    cx.simulate_window_resize(window.into(), size(px(1000.), px(800.)));
+    draw_frames(window, cx, 1);
+
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.dispatch_action(settings_editor::Open);
+    draw_frames(window, cx, 2);
+    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    assert!(visual.debug_bounds("field:alpha.a_greeting").is_some());
+    assert!(visual.debug_bounds("field:beta.enabled").is_none());
+    assert!(visual.debug_bounds("field:gamma.flag").is_none());
+
+    // Tab into the section list (lands on section:alpha).
+    let mut reached_sections = false;
+    for _ in 0..10 {
         visual.simulate_keystrokes("tab");
         draw_frames(window, cx, 1);
+        if ring_visible_on(&mut visual, "section:alpha") {
+            reached_sections = true;
+            break;
+        }
     }
-    assert!(reached_beta, "Tab reaches section:beta");
-    press_key(&mut visual, "space");
+    assert!(
+        reached_sections,
+        "Tab enters the section list on section:alpha"
+    );
+
+    // Up at the top clamps at section:alpha.
+    visual.simulate_keystrokes("up");
+    draw_frames(window, cx, 1);
+    assert!(ring_visible_on(&mut visual, "section:alpha"));
+    assert!(visual.debug_bounds("field:alpha.a_greeting").is_some());
+
+    // Down moves to section:beta and switches the shown section to beta.
+    visual.simulate_keystrokes("down");
     draw_frames(window, cx, 2);
     assert!(
-        visual.debug_bounds("field:beta.enabled").is_some(),
-        "Space on section:beta switches to the beta section"
+        ring_visible_on(&mut visual, "section:beta"),
+        "Down moves focus to section:beta"
     );
+    assert!(
+        visual.debug_bounds("field:beta.enabled").is_some()
+            && visual.debug_bounds("field:alpha.a_greeting").is_none(),
+        "Down in the settings section list must change the shown section to beta"
+    );
+
+    // Down moves to section:gamma and switches the shown section to gamma.
+    visual.simulate_keystrokes("down");
+    draw_frames(window, cx, 2);
+    assert!(ring_visible_on(&mut visual, "section:gamma"));
+    assert!(
+        visual.debug_bounds("field:gamma.flag").is_some()
+            && visual.debug_bounds("field:beta.enabled").is_none(),
+        "Down in the settings section list must change the shown section to gamma"
+    );
+
+    // Down at the bottom clamps at section:gamma.
+    visual.simulate_keystrokes("down");
+    draw_frames(window, cx, 1);
+    assert!(ring_visible_on(&mut visual, "section:gamma"));
+    assert!(visual.debug_bounds("field:gamma.flag").is_some());
+
+    // Up moves back to section:beta and switches the shown section back to beta.
+    visual.simulate_keystrokes("up");
+    draw_frames(window, cx, 2);
+    assert!(ring_visible_on(&mut visual, "section:beta"));
+    assert!(
+        visual.debug_bounds("field:beta.enabled").is_some(),
+        "Up in the settings section list must change the shown section back to beta"
+    );
+
+    // Home jumps to section:alpha, End jumps to section:gamma.
+    visual.simulate_keystrokes("home");
+    draw_frames(window, cx, 2);
+    assert!(ring_visible_on(&mut visual, "section:alpha"));
+    assert!(
+        visual.debug_bounds("field:alpha.a_greeting").is_some(),
+        "Home jumps to the first section (alpha)"
+    );
+
+    visual.simulate_keystrokes("end");
+    draw_frames(window, cx, 2);
+    assert!(ring_visible_on(&mut visual, "section:gamma"));
+    assert!(
+        visual.debug_bounds("field:gamma.flag").is_some(),
+        "End jumps to the last section (gamma)"
+    );
+
+    // Tab leaves the section list directly to gamma's field (one stop).
+    visual.simulate_keystrokes("tab");
+    draw_frames(window, cx, 1);
+    assert!(
+        ring_visible_on(&mut visual, "field:gamma.flag"),
+        "Tab must leave the section list directly to the open section's first field"
+    );
+
+    // Switch back to alpha and verify arrows in alpha's TextInput do not leak to the section list.
+    visual.simulate_keystrokes("shift-tab");
+    draw_frames(window, cx, 1);
+    visual.simulate_keystrokes("home");
+    draw_frames(window, cx, 2);
+    assert!(visual.debug_bounds("field:alpha.a_greeting").is_some());
+
+    let mut reached_input = false;
+    for _ in 0..10 {
+        visual.simulate_keystrokes("tab");
+        draw_frames(window, cx, 1);
+        if ring_visible_on(&mut visual, "field:alpha.a_greeting") {
+            reached_input = true;
+            break;
+        }
+    }
+    assert!(reached_input, "Tab reaches field:alpha.a_greeting");
+
+    visual.simulate_keystrokes("end");
+    visual.simulate_keystrokes("left");
+    visual.simulate_keystrokes("left");
+    visual.simulate_input("X");
+    visual.simulate_keystrokes("right");
+    visual.simulate_input("Y");
+    visual.simulate_keystrokes("up");
+    visual.simulate_keystrokes("down");
+    visual.simulate_keystrokes("home");
+    visual.simulate_input("^");
+    visual.simulate_keystrokes("end");
+    visual.simulate_input("$");
+    press_key(&mut visual, "enter");
+    draw_frames(window, cx, 2);
+
+    assert!(
+        visual.debug_bounds("field:alpha.a_greeting").is_some()
+            && visual.debug_bounds("field:beta.enabled").is_none(),
+        "arrows in a settings TextInput must not change the shown section"
+    );
+    cx.read(|cx| {
+        assert_eq!(
+            yard_settings::get::<AlphaSettings>(cx).a_greeting,
+            "^abXcYd$",
+            "arrows and Home/End in a settings TextInput must move the caret"
+        );
+    });
 }
 
 #[gpui::test]

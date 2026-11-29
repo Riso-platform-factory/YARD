@@ -17,10 +17,7 @@ fn tab_list_exposes_the_number_of_tabs(cx: &mut TestAppContext) {
     cx.update(|cx| {
         for count in [0, 1, 3] {
             let tabs = (0..count).map(|index| Tab::new(index, "Tab")).collect();
-            let list = TabBar::new("tabs")
-                .tabs(tabs)
-                .end_child(div())
-                .element(false, cx);
+            let list = TabBar::new("tabs").tabs(tabs).end_child(div()).element(cx);
 
             assert_eq!(list.a11y_role(), Some(Role::TabList));
             let mut node = accesskit::Node::new(Role::TabList);

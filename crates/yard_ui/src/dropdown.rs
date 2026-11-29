@@ -172,7 +172,12 @@ impl RenderOnce for Dropdown {
             .and_then(|index| self.options.get(index))
             .cloned();
         let enabled = !self.options.is_empty() && self.on_select.is_some();
-        let focus = crate::button::control_focus(&id, window, cx).tab_stop(enabled);
+        let (focus, toolbar) = crate::toolbar::toolbar_control(
+            crate::button::control_focus(&id, window, cx),
+            enabled,
+            window,
+            cx,
+        );
         let popup = window
             .use_keyed_state((id.clone(), "popup"), cx, |_, _| {
                 Rc::new(RefCell::new(Popup::default()))
@@ -242,7 +247,10 @@ impl RenderOnce for Dropdown {
         div()
             .on_children_prepainted({
                 let popup = popup.clone();
-                move |children, _, _| popup.borrow_mut().trigger_bounds = children.first().copied()
+                move |children, _, _| {
+                    popup.borrow_mut().trigger_bounds = children.first().copied();
+                    toolbar.position(&children);
+                }
             })
             .id((id.clone(), "dropdown"))
             .relative()

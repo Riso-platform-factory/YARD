@@ -2,13 +2,14 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+use crate::toolbar::{Activate, RovingGroup, RovingKind, WithoutRoving, roving_member};
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div,
 };
+use std::rc::Rc;
 use ui::{Disableable, Toggleable};
-
-type Click = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// Vertical spacing of a [`ListItem`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +59,14 @@ impl List {
         self
     }
 
+    /// Adds row navigation to a list with a custom layout or scroll container.
+    ///
+    /// The container should have a stable ID and contain focusable [`ListItem`] rows.
+    /// Set `activate_on_move` to activate each newly focused row during arrow navigation.
+    pub fn navigation(container: Stateful<Div>, activate_on_move: bool) -> impl IntoElement {
+        RovingGroup::new(container, RovingKind::List, activate_on_move)
+    }
+
     pub fn header(mut self, header: ListHeader) -> Self {
         self.inner = self.inner.header(header.inner);
         self
@@ -82,13 +91,12 @@ impl RenderOnce for List {
             .unwrap_or_else(|| yard_i18n::t(cx, "yard_ui.no_items"));
         let list = self.inner.empty_message(ui::EmptyMessage::Text(message));
         match self.id {
-            Some(id) => crate::v_flex()
-                .id(id)
-                .role(Role::List)
-                .w_full()
-                .child(list)
-                .into_any_element(),
-            None => list.into_any_element(),
+            Some(id) => Self::navigation(
+                crate::v_flex().id(id).w_full().role(Role::List).child(list),
+                false,
+            )
+            .into_any_element(),
+            None => WithoutRoving(list.into_any_element()).into_any_element(),
         }
     }
 }
@@ -99,7 +107,7 @@ pub struct ListItem {
     inner: ui::ListItem,
     id: ElementId,
     disabled: bool,
-    on_click: Option<Click>,
+    on_click: Option<Activate>,
     focus: Option<FocusHandle>,
     aria_role: Option<Role>,
     aria_label: Option<SharedString>,
@@ -185,7 +193,7 @@ impl ListItem {
     }
 
     pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(handler));
+        self.on_click = Some(Rc::new(handler));
         self
     }
 }
@@ -199,7 +207,8 @@ impl ParentElement for ListItem {
 impl RenderOnce for ListItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut inner = self.inner;
-        let on_click = self.on_click.filter(|_| !self.disabled).map(|handler| {
+        let activate = self.on_click.filter(|_| !self.disabled);
+        let on_click = activate.clone().map(|handler| {
             let id = self.id.clone();
             move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                 let _group = tracing::debug_span!("list-item-click", id = %id).entered();
@@ -207,7 +216,13 @@ impl RenderOnce for ListItem {
             }
         });
         if let Some(focus) = self.focus {
-            let focus = focus.tab_stop(!self.disabled && on_click.is_some());
+            let focus = roving_member(
+                RovingKind::List,
+                focus,
+                on_click.is_some(),
+                self.selected,
+                activate,
+            );
             let mut row = div()
                 .id((self.id, "focusable"))
                 .relative()

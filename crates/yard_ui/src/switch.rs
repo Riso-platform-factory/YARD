@@ -46,7 +46,12 @@ impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!(id = %self.id, "rendering switch");
         let enabled = self.on_toggle.is_some() && !self.disabled;
-        let focus = crate::button::control_focus(&self.id, window, cx).tab_stop(enabled);
+        let (focus, toolbar) = crate::toolbar::toolbar_control(
+            crate::button::control_focus(&self.id, window, cx),
+            enabled,
+            window,
+            cx,
+        );
         let theme = cx.theme();
         let colors = theme.colors();
         let (track, border) = if self.on {
@@ -116,6 +121,6 @@ impl RenderOnce for Switch {
                             .opacity(thumb_opacity),
                     ),
             );
-        div().debug_selector(|| self.id.to_string()).child(switch)
+        toolbar.wrap(div().debug_selector(|| self.id.to_string()).child(switch))
     }
 }

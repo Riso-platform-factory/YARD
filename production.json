@@ -8,7 +8,7 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "f224079f8c42460b",
+      "extensions/settings_editor/src/editor.rs": "3b3e6ce3d5ca0e38",
       "extensions/settings_editor/src/editor/fields.rs": "8478785272dbd83d",
       "extensions/settings_editor/src/editor/labels.rs": "76f8a8f8aa4969f6"
     },
@@ -307,7 +307,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "6c6f74a60b0ee8f1"
+      "crates/yard_shell/src/shell.rs": "82f22bf17dfe6008"
     },
     "promoted": "2026-11-29"
   },
@@ -358,7 +358,7 @@
   },
   "yard_ui/button": {
     "files": {
-      "crates/yard_ui/src/button.rs": "092f2fa5367e8cad"
+      "crates/yard_ui/src/button.rs": "817c1cc2b8749a41"
     },
     "promoted": "2026-11-29"
   },
@@ -376,7 +376,7 @@
   },
   "yard_ui/dropdown": {
     "files": {
-      "crates/yard_ui/src/dropdown.rs": "83379cc24ee3d1c7"
+      "crates/yard_ui/src/dropdown.rs": "c138bc6f842f469d"
     },
     "promoted": "2026-11-29"
   },
@@ -394,7 +394,7 @@
   },
   "yard_ui/list": {
     "files": {
-      "crates/yard_ui/src/list.rs": "1fdaee45df4f0d75"
+      "crates/yard_ui/src/list.rs": "7efa1e4ea92f2cc9"
     },
     "promoted": "2026-11-29"
   },
@@ -430,19 +430,19 @@
   },
   "yard_ui/status_bar": {
     "files": {
-      "crates/yard_ui/src/status_bar.rs": "45ac4556c5d95416"
+      "crates/yard_ui/src/status_bar.rs": "800a127ce213f039"
     },
     "promoted": "2026-11-29"
   },
   "yard_ui/switch": {
     "files": {
-      "crates/yard_ui/src/switch.rs": "629b6d61f8d448fd"
+      "crates/yard_ui/src/switch.rs": "c714cac6b05957a7"
     },
     "promoted": "2026-11-29"
   },
   "yard_ui/tabs": {
     "files": {
-      "crates/yard_ui/src/tabs.rs": "678fe1bd4d0915eb"
+      "crates/yard_ui/src/tabs.rs": "667fc372368e1549"
     },
     "promoted": "2026-11-29"
   },
@@ -494,6 +494,14 @@
   "yard_ui/toast_layer": {
     "files": {
       "crates/yard_ui/src/toast_layer.rs": "6e78e20d4cda0278"
+    },
+    "promoted": "2026-11-29"
+  },
+  "yard_ui/toolbar": {
+    "files": {
+      "crates/yard_ui/src/toolbar.rs": "4c7bfcbc809f200d",
+      "crates/yard_ui/src/toolbar/navigation.rs": "ef7342b50e21f39b",
+      "crates/yard_ui/src/toolbar/roving.rs": "ca319710b70d8e24"
     },
     "promoted": "2026-11-29"
   },

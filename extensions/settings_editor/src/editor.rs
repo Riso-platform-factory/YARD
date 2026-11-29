@@ -17,8 +17,8 @@ use yard_i18n::{t, t_with};
 use yard_settings::{DescribedSection, WriteOutcome, WriteRefusal};
 use yard_shell::Extension;
 use yard_ui::{
-    Button, Dropdown, Label, ListItem, Modal, ModalHeader, ModalView, Section, Switch, TextColor,
-    TextInput, TextInputEvent, h_flex, v_flex,
+    Button, Dropdown, Label, List, ListItem, Modal, ModalHeader, ModalView, Section, Switch,
+    TextColor, TextInput, TextInputEvent, h_flex, v_flex,
 };
 
 gpui::actions!(settings_editor, [Open]);
@@ -639,7 +639,7 @@ impl Render for SettingsEditor {
                         .h(height)
                         .items_start()
                         .gap_4()
-                        .child(
+                        .child(List::navigation(
                             v_flex()
                                 .id("settings-sections")
                                 .role(Role::ListBox)
@@ -649,7 +649,8 @@ impl Render for SettingsEditor {
                                 .overflow_y_scroll()
                                 .track_scroll(&self.section_scroll)
                                 .children(rows),
-                        )
+                            true,
+                        ))
                         .child(
                             v_flex()
                                 .id("settings-fields")

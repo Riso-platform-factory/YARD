@@ -2810,9 +2810,15 @@ impl Render for Tabs {
             .collect();
         let bar_parent = self.node.clone();
         let bar_entity = cx.entity().downgrade();
+        let mouse_focus = window_state(cx)
+            .borrow()
+            .focus_handles
+            .get(&self.node)
+            .map(|focus| focus.handle.clone());
         let bar = yard_ui::TabBar::new(SharedString::from(self.node.to_string()))
             .tabs(tabs)
             .track_scroll(&self.scroll)
+            .when_some(mouse_focus, |bar, focus| bar.focus_on_mouse_down(focus))
             .on_drop::<DraggedNode>(move |dragged, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 drop_on_tab_bar(cx, &dragged.node, &bar_parent);
@@ -2823,7 +2829,7 @@ impl Render for Tabs {
             let new_node = self.node.clone();
             let selector = self.node.clone();
             bar.end_child(
-                div()
+                tab_region(1, div())
                     .debug_selector(move || format!("NEW-{selector}"))
                     .child(
                         yard_ui::IconButton::new("new item", yard_ui::IconName::Plus)

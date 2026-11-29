@@ -15,7 +15,6 @@ dev = [
     "yard_build_config/dev",
     "settings_editor/dev",
     "dep:toggle_tour",
-    "dep:themes_tour",
     "yard_i18n/dev",
     "yard_test/dev",
     "yard_ui/dev",
@@ -33,7 +32,6 @@ tracing = { workspace = true }
 command_palette = { workspace = true, default-features = false }
 settings_editor = { workspace = true, default-features = false }
 
-themes_tour = { path = "../../examples/themes_tour", optional = true }
 toggle_tour = { path = "../../examples/toggle_tour", optional = true }
 
 [dev-dependencies]

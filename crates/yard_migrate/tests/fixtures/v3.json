@@ -1,0 +1,17 @@
+{
+  "version": 3,
+  "name": "Workspace Alpha",
+  "items": [
+    {
+      "id": "inbox",
+      "open": true
+    },
+    {
+      "id": "notes",
+      "open": true
+    }
+  ],
+  "flags": {
+    "pinned": false
+  }
+}

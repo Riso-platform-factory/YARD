@@ -24,6 +24,7 @@ yard_data = { path = "crates/yard_data", default-features = false }
 yard_http = { path = "crates/yard_http", default-features = false }
 yard_i18n = { path = "crates/yard_i18n", default-features = false }
 yard_layout = { path = "crates/yard_layout", default-features = false }
+yard_migrate = { path = "crates/yard_migrate", default-features = false }
 yard_state = { path = "crates/yard_state", default-features = false }
 yard_shell = { path = "crates/yard_shell", default-features = false }
 yard_log = { path = "crates/yard_log", default-features = false }

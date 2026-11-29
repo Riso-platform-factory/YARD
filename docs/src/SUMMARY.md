@@ -49,5 +49,6 @@
   - [Internationalization](./development/i18n.md)
   - [Universal Binary](./development/universal-binary.md)
   - [File Associations](./development/file-associations.md)
+  - [Data Migrations](./development/data-migrations.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

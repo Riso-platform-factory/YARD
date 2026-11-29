@@ -1,11 +1,12 @@
 use gpui::{
     AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
-    rems,
+    Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px, rems,
 };
 use serde_json::Value;
 use std::{
+    cell::Cell,
     collections::HashMap,
     fs,
     io::{self, Write},
@@ -141,6 +142,8 @@ struct PublishedInput {
 pub struct SettingsEditor {
     ext: Extension,
     focus: FocusHandle,
+    section_scroll: ScrollHandle,
+    field_scroll: ScrollHandle,
     selected: Option<&'static str>,
     inputs: HashMap<Rc<str>, FieldInput>,
     errors: HashMap<Rc<str>, FieldError>,
@@ -162,6 +165,8 @@ impl SettingsEditor {
         Self {
             ext,
             focus: cx.focus_handle(),
+            section_scroll: ScrollHandle::new(),
+            field_scroll: ScrollHandle::new(),
             selected: sections.first().map(|section| section.key),
             inputs: HashMap::new(),
             errors: HashMap::new(),
@@ -304,15 +309,18 @@ impl SettingsEditor {
     fn render_field(
         &mut self,
         section: &DescribedSection,
-        name: &str,
+        field: (usize, &str),
         schema: &Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (index, name) = field;
         let key = section.key;
         let title = localized_field_title(key, name, cx);
         let field: Rc<str> = name.into();
         let id = format!("field:{key}.{name}");
+        let row_id = format!("field-row:{key}.{name}");
+        let focus = scroll_focus(&row_id, index, &self.field_scroll, window, cx);
         let value = &section.value[name];
         let modified = *value != section.defaults[name];
         let FieldControl { kind, nullable } = field_control(&section.schema, schema);
@@ -434,6 +442,9 @@ impl SettingsEditor {
             )
         });
         v_flex()
+            .id(row_id)
+            .role(Role::Group)
+            .track_focus(&focus)
             .w_full()
             .gap_1()
             .child(
@@ -458,6 +469,27 @@ impl SettingsEditor {
             }))
             .into_any_element()
     }
+}
+
+// Scroll on entry so a focused row stays reachable without pinning manual scrolling.
+fn scroll_focus(
+    id: &str,
+    index: usize,
+    scroll: &ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    let id = SharedString::from(id.to_owned());
+    let state = window.use_keyed_state((id, index), cx, |_, cx| {
+        (cx.focus_handle(), Cell::new(false))
+    });
+    let (focus, was_focused) = state.read(cx);
+    let focused = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
+    if focused && !was_focused.get() {
+        scroll.scroll_to_item(index);
+    }
+    was_focused.set(focused);
+    focus.clone()
 }
 
 fn default_choice_label(options: &[String], cx: &App) -> SharedString {
@@ -536,38 +568,50 @@ impl Render for SettingsEditor {
                     .iter()
                     .map(move |(name, schema)| (section, name, schema))
             })
-            .map(|(section, name, schema)| self.render_field(section, name, schema, window, cx))
+            .enumerate()
+            .map(|(index, (section, name, schema))| {
+                self.render_field(section, (index, name), schema, window, cx)
+            })
             .collect::<Vec<_>>();
 
         let view = cx.weak_entity();
         let empty = sections.is_empty();
-        let rows = sections.into_iter().map(|section| {
-            let key = section.key;
-            let id = format!("section:{key}");
-            let selected = Some(key) == self.selected;
-            let title = section_title(&section, cx);
-            let view = view.clone();
-            div().debug_selector(|| id.clone()).child(
-                ListItem::new(id)
-                    .aria_role(Role::ListBoxOption)
-                    .aria_label(title.clone())
-                    .aria_selected(selected)
-                    .toggle_state(selected)
-                    .child(Label::new(title))
-                    .on_click(move |window, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            if this.selected != Some(key) {
-                                this.commit_focused(window, cx);
-                                this.focus.focus(window, cx);
-                                this.selected = Some(key);
-                                this.inputs.clear();
-                                this.errors.clear();
-                                cx.notify();
-                            }
-                        });
-                    }),
-            )
-        });
+        let rows = sections
+            .into_iter()
+            .enumerate()
+            .map(|(index, section)| {
+                let key = section.key;
+                let id = format!("section:{key}");
+                let focus = scroll_focus(&id, index, &self.section_scroll, window, cx);
+                let selected = Some(key) == self.selected;
+                let title = section_title(&section, cx);
+                let view = view.clone();
+                div().debug_selector(|| id.clone()).child(
+                    ListItem::new(id)
+                        .track_focus(&focus)
+                        .aria_role(Role::ListBoxOption)
+                        .aria_label(title.clone())
+                        .aria_selected(selected)
+                        .toggle_state(selected)
+                        .child(Label::new(title))
+                        .on_click(move |window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                if this.selected != Some(key) {
+                                    this.commit_focused(window, cx);
+                                    if !window.last_input_was_keyboard() {
+                                        this.focus.focus(window, cx);
+                                    }
+                                    this.field_scroll.set_offset(gpui::Point::default());
+                                    this.selected = Some(key);
+                                    this.inputs.clear();
+                                    this.errors.clear();
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                )
+            })
+            .collect::<Vec<_>>();
         let size = window.viewport_size();
         let width =
             rems((f32::from(size.width) - 32.).clamp(1., 800.) / f32::from(window.rem_size()));
@@ -603,6 +647,7 @@ impl Render for SettingsEditor {
                                 .w_1_4()
                                 .h_full()
                                 .overflow_y_scroll()
+                                .track_scroll(&self.section_scroll)
                                 .children(rows),
                         )
                         .child(
@@ -617,6 +662,7 @@ impl Render for SettingsEditor {
                                 .when(empty, |panel| {
                                     panel.child(Label::new(t(cx, "settings_editor.empty")))
                                 })
+                                .track_scroll(&self.field_scroll)
                                 .children(fields),
                         ),
                 ),

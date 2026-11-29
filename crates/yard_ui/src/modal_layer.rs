@@ -74,11 +74,13 @@ struct ActiveModal {
     _subscription: Subscription,
     previous_focus_handle: Option<FocusHandle>,
     focus_handle: FocusHandle,
+    end_focus_handle: FocusHandle,
 }
 
 /// A window layer that shows at most one modal view at a time.
 pub struct ModalLayer {
     active_modal: Option<ActiveModal>,
+    focus_fallback: Option<FocusHandle>,
 }
 
 impl Default for ModalLayer {
@@ -94,7 +96,16 @@ fn short_type_name<V>() -> &'static str {
 
 impl ModalLayer {
     pub fn new() -> Self {
-        Self { active_modal: None }
+        Self {
+            active_modal: None,
+            focus_fallback: None,
+        }
+    }
+
+    /// Sets the window root to focus when the previous target has disappeared.
+    pub fn with_focus_fallback(mut self, root: &FocusHandle) -> Self {
+        self.focus_fallback = Some(root.clone());
+        self
     }
 
     /// Toggles a modal of type `V`: closes it if the same type is open, replaces a
@@ -141,6 +152,7 @@ impl ModalLayer {
             _subscription: dismiss_subscription,
             previous_focus_handle,
             focus_handle,
+            end_focus_handle: cx.focus_handle().tab_index(1),
         });
         cx.defer_in(window, move |_, window, cx| {
             window.focus(&modal_focus_handle, cx);
@@ -164,13 +176,65 @@ impl ModalLayer {
             reason = reason.as_str(),
         )
         .entered();
-        if let Some(previous_focus) = active_modal.previous_focus_handle
-            && active_modal.focus_handle.contains_focused(window, cx)
-        {
-            previous_focus.focus(window, cx);
-            tracing::debug!("focus restored");
+        if active_modal.focus_handle.contains_focused(window, cx) {
+            if let Some(previous_focus) = active_modal.previous_focus_handle.filter(|previous| {
+                self.focus_fallback
+                    .as_ref()
+                    .is_none_or(|root| root.contains(previous, window))
+            }) {
+                previous_focus.focus(window, cx);
+                tracing::debug!("focus restored");
+            } else if let Some(root) = &self.focus_fallback {
+                root.focus(window, cx);
+                tracing::debug!("focus fell back to shell");
+            }
         }
         cx.notify();
+    }
+
+    /// Traverses an open modal, returning whether it handled the request.
+    pub fn move_focus(&self, forward: bool, window: &mut Window, cx: &mut App) -> bool {
+        let Some(active) = &self.active_modal else {
+            return false;
+        };
+        let (direction, edge, step) = if forward {
+            (
+                "next",
+                &active.focus_handle,
+                Window::focus_next as fn(&mut Window, &mut App),
+            )
+        } else {
+            (
+                "previous",
+                &active.end_focus_handle,
+                Window::focus_prev as _,
+            )
+        };
+        let inside = |window: &Window, cx: &App| active.focus_handle.contains_focused(window, cx);
+        if inside(window, cx) {
+            step(window, cx);
+        }
+        let wrapped = !inside(window, cx);
+        if wrapped {
+            edge.focus(window, cx);
+            step(window, cx);
+        }
+        if !inside(window, cx) || edge.is_focused(window) {
+            active.modal.focus_handle(cx).focus(window, cx);
+        }
+        tracing::trace!(modal = active.name, direction, wrapped, "modal focus moved");
+        true
+    }
+
+    /// Chooses a mounted modal ancestor when a focused control is removed.
+    pub fn focus_target_on_loss(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let active = self.active_modal.as_ref()?;
+        Some(
+            window
+                .focus_lost_restore_target(cx)
+                .filter(|focus| active.focus_handle.contains(focus, window))
+                .unwrap_or_else(|| active.focus_handle.clone()),
+        )
     }
 
     pub fn has_active_modal(&self) -> bool {
@@ -210,14 +274,26 @@ impl Render for ModalLayer {
                     .id(ElementId::View(cx.entity_id()))
                     .role(Role::Group)
                     .key_context("ModalLayer")
+                    // Reserve the last top-level tab path for the modal. Nested
+                    // content stays under its first branch, before the end marker.
+                    .tab_index(isize::MAX)
+                    .tab_stop(false)
+                    .tab_group()
                     .track_focus(&active_modal.focus_handle)
                     .child(
                         h_flex()
+                            .tab_group()
                             .occlude()
                             .child(active_modal.modal.view())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             }),
+                    )
+                    .child(
+                        div()
+                            .id("modal-focus-end")
+                            .role(Role::Group)
+                            .track_focus(&active_modal.end_focus_handle),
                     ),
             )
             .into_any_element()

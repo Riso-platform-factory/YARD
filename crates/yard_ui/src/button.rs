@@ -3,7 +3,11 @@
 //! Copyright Zed Industries, Inc.
 
 use crate::{IconName, IconSize, TextColor};
-use gpui::{AnyView, App, ElementId, IntoElement, Rems, RenderOnce, SharedString, Window, rems};
+use gpui::{
+    AnyView, App, Div, ElementId, FocusHandle, IntoElement, ParentElement, Rems, RenderOnce,
+    SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
+};
+use std::sync::Arc;
 use ui::{ButtonCommon, Clickable, Disableable, SelectableButton, Toggleable};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -155,6 +159,38 @@ fn zed_color(value: TextColor) -> ui::Color {
     }
 }
 
+pub(crate) fn control_focus(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state(
+            ElementId::NamedChild(Arc::new(id.clone()), "control-focus".into()),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
+        .read(cx)
+        .clone()
+}
+
+pub(crate) fn focus_ring(cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded_sm()
+        .border_2()
+        .border_color(crate::palette(cx).border_focused)
+}
+
+pub(crate) fn with_focus_ring(
+    element: impl IntoElement,
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    div().relative().flex_none().child(element).when(
+        focus.is_focused(window) && window.last_input_was_keyboard(),
+        |element| element.child(focus_ring(cx)),
+    )
+}
+
 /// A labelled button in Zed's styles and sizes.
 #[derive(IntoElement)]
 pub struct Button {
@@ -164,6 +200,7 @@ pub struct Button {
     size: ButtonSize,
     layer: Option<ElevationIndex>,
     disabled: bool,
+    clickable: bool,
     toggled: bool,
 }
 
@@ -177,6 +214,7 @@ impl Button {
             size: ButtonSize::default(),
             layer: None,
             disabled: false,
+            clickable: false,
             toggled: false,
         }
     }
@@ -248,6 +286,7 @@ impl Button {
     }
 
     pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.clickable = true;
         let id = self.id.clone();
         self.inner = self.inner.on_click(move |_, window, cx| {
             let _group = tracing::debug_span!("button-click", id = %id).entered();
@@ -258,7 +297,7 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!(
             id = %self.id,
             style = ?self.style,
@@ -268,7 +307,8 @@ impl RenderOnce for Button {
             toggled = self.toggled,
             "rendering button",
         );
-        self.inner
+        let focus = control_focus(&self.id, window, cx).tab_stop(self.clickable && !self.disabled);
+        with_focus_ring(self.inner.track_focus(&focus), &focus, window, cx)
     }
 }
 
@@ -282,6 +322,7 @@ pub struct IconButton {
     size: ButtonSize,
     layer: Option<ElevationIndex>,
     disabled: bool,
+    clickable: bool,
     toggled: bool,
 }
 
@@ -296,6 +337,7 @@ impl IconButton {
             size: ButtonSize::default(),
             layer: None,
             disabled: false,
+            clickable: false,
             toggled: false,
         }
     }
@@ -371,6 +413,7 @@ impl IconButton {
     }
 
     pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.clickable = true;
         let id = self.id.clone();
         self.inner = self.inner.on_click(move |_, window, cx| {
             let _group = tracing::debug_span!("button-click", id = %id).entered();
@@ -391,11 +434,13 @@ impl RenderOnce for IconButton {
             toggled = self.toggled,
             "rendering icon button",
         );
-        let button = self.inner.render(window, cx);
-        match self.aria_description {
+        let focus = control_focus(&self.id, window, cx).tab_stop(self.clickable && !self.disabled);
+        let button = self.inner.track_focus(&focus).render(window, cx);
+        let button = match self.aria_description {
             Some(description) => button.aria_description(description),
             None => button,
-        }
+        };
+        with_focus_ring(button, &focus, window, cx)
     }
 }
 

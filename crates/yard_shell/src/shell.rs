@@ -12,6 +12,8 @@ gpui::actions!(
         FocusRight,
         FocusUp,
         FocusDown,
+        FocusNext,
+        FocusPrevious,
         NewWindow
     ]
 );
@@ -24,7 +26,7 @@ use gpui::{
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyBinding,
     KeyBindingContextPredicate, LayoutId, ParentElement, Pixels, Point, Rems, Render, Role,
     ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, canvas, div,
+    Subscription, WeakEntity, Window, canvas, div, prelude::FluentBuilder,
 };
 use std::{
     any::{Any, TypeId, type_name},
@@ -506,6 +508,12 @@ fn is_in_body(tree: &Tree, id: &NodeId) -> bool {
     false
 }
 
+// GPUI compares the full index path before paint order. Give sibling
+// regions distinct path prefixes so all of each region's nested stops stay together.
+fn tab_region(index: isize, region: Div) -> Div {
+    region.tab_index(index).tab_stop(false).tab_group()
+}
+
 struct WindowFrame {
     slots: Slots,
 }
@@ -514,18 +522,27 @@ impl Render for WindowFrame {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         yard_ui::v_flex()
             .size_full()
-            .children(self.slots.views("title_bar"))
-            .children(self.slots.views("body").into_iter().map(|view| {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .grid()
-                    .grid_cols(1)
-                    .grid_rows(1)
-                    .child(view)
-            }))
-            .children(self.slots.views("status_bar"))
+            .child(
+                tab_region(0, yard_ui::v_flex().flex_none())
+                    .children(self.slots.views("title_bar")),
+            )
+            .child(
+                tab_region(
+                    1,
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .grid()
+                        .grid_cols(1)
+                        .grid_rows(1),
+                )
+                .children(self.slots.views("body")),
+            )
+            .child(
+                tab_region(2, yard_ui::v_flex().flex_none())
+                    .children(self.slots.views("status_bar")),
+            )
     }
 }
 
@@ -879,11 +896,16 @@ impl Render for NodeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
         let node = self.node.clone();
-        let in_bar = try_window_state(cx).is_some_and(|state_handle| {
-            let layout_state = state_handle.borrow();
-            let tree_handle = layout_state.tree.clone();
-            let layers = tree_handle.borrow();
-            is_bar_item(layers.current(), &self.node)
+        let (in_bar, content_tab_group) = try_window_state(cx).map_or((false, false), |state| {
+            let state = state.borrow();
+            let layers = state.tree.borrow();
+            let tree = layers.current();
+            let in_bar = is_bar_item(tree, &self.node);
+            let is_container = component_of(tree, &self.node).is_some_and(|component| {
+                matches!(component.as_str(), "yard.row" | "yard.column" | "yard.tabs")
+            });
+            // Split and tab layouts assign ordered regions to their own children.
+            (in_bar, !in_bar && !is_container)
         });
         let container = if matches!(self.node.as_str(), "title_bar" | "status_bar") {
             div().relative().w_full().flex_none()
@@ -900,6 +922,7 @@ impl Render for NodeView {
         .id(SharedString::from(format!("drop:{}", self.node)));
         let container = if self.focus.is_some() {
             container
+                .when(content_tab_group, |container| container.tab_group())
                 .on_action(cx.listener(|view, _: &ToggleZoom, window, cx| {
                     let _window_scope = window_scope(window, cx);
                     layout_action(LayoutAction::ToggleZoom, Some(&view.node), window, cx);
@@ -2535,12 +2558,13 @@ impl Render for Split {
                     .cloned()
                     .map(|view| (id, view))
             })
-            .map(|(child_id, view)| {
+            .enumerate()
+            .map(|(index, (child_id, view))| {
                 div()
                     .id(SharedString::from(format!("{}:{child_id}", self.node)))
                     .relative()
                     .size_full()
-                    .child(view)
+                    .child(tab_region(index as isize, div().size_full()).child(view))
                     .into_any_element()
             })
             .collect();
@@ -2838,12 +2862,12 @@ impl Render for Tabs {
                     tracing::trace!(tabs = %tabs.node, offset = ?offset.x, "tab bar scrolled");
                 }
             }))
-            .child(bar)
+            .child(tab_region(0, div().flex_none().w_full()).child(bar))
             .children(
                 selected_index
                     .and_then(|index| nodes.get(index))
                     .and_then(|node| self.slots.views.borrow().get(node).cloned())
-                    .map(|view| div().flex_1().min_h_0().child(view)),
+                    .map(|view| tab_region(1, div().flex_1().min_h_0()).child(view)),
             )
     }
 }
@@ -3324,7 +3348,7 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl-k ctrl-up", LayoutAction::FocusUp),
         ("ctrl-k ctrl-down", LayoutAction::FocusDown),
     ];
-    let count = DEFAULT_KEYS.len() + 3;
+    let count = DEFAULT_KEYS.len() + 5;
     let _group = tracing::info_span!("keys-bind", count).entered();
     let mut logged = Vec::with_capacity(count);
     let mut bindings: Vec<KeyBinding> = DEFAULT_KEYS
@@ -3346,6 +3370,16 @@ pub fn bind_default_keys(cx: &mut App) {
             binding
         })
         .collect();
+    for (keys, binding) in [
+        ("tab", KeyBinding::new("tab", FocusNext, Some("Shell"))),
+        (
+            "shift-tab",
+            KeyBinding::new("shift-tab", FocusPrevious, Some("Shell")),
+        ),
+    ] {
+        logged.push((keys, binding.action().name(), "Shell"));
+        bindings.push(binding);
+    }
     let dismiss = KeyBinding::new("escape", Dismiss, Some("ModalLayer"));
     logged.push(("escape", dismiss.action().name(), "ModalLayer"));
     bindings.push(dismiss);
@@ -7553,6 +7587,23 @@ pub struct Shell {
 }
 
 impl Shell {
+    fn move_focus(&self, forward: bool, window: &mut Window, cx: &mut App) {
+        if self
+            .modal_layer
+            .update(cx, |layer, cx| layer.move_focus(forward, window, cx))
+        {
+            return;
+        }
+        let direction = if forward {
+            window.focus_next(cx);
+            "next"
+        } else {
+            window.focus_prev(cx);
+            "previous"
+        };
+        tracing::trace!(direction, "focus moved");
+    }
+
     fn sync_focus(&mut self, window: &Window, cx: &App) {
         let _window_scope = window_context(window, cx);
         let current = focused_node(window, cx);
@@ -7716,7 +7767,6 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     }
     state_changed(cx);
     let toast_layer = cx.new(|_| yard_ui::ToastLayer::new());
-    let modal_layer = cx.new(|_| yard_ui::ModalLayer::new());
     if matches!(
         *cx.global::<SavedFiles>().startup_notice.borrow(),
         StartupNotice::Queued(_)
@@ -7729,6 +7779,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     cx.new(|cx| {
         let handle = cx.focus_handle();
         owned_state.borrow_mut().root_focus_handle = Some(handle.clone());
+        let modal_layer = cx.new(|_| yard_ui::ModalLayer::new().with_focus_fallback(&handle));
         if window.focused(cx).is_none() {
             handle.focus(window, cx);
         }
@@ -7766,7 +7817,8 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
             }),
             _focus_lost: cx.on_focus_lost(window, |shell: &mut Shell, window, cx| {
                 let _window_scope = window_scope(window, cx);
-                shell.handle.focus(window, cx);
+                let focus = shell.modal_layer.read(cx).focus_target_on_loss(window, cx);
+                focus.as_ref().unwrap_or(&shell.handle).focus(window, cx);
                 shell.sync_focus(window, cx);
                 window.on_next_frame(|window, _| window.refresh());
             }),
@@ -8882,6 +8934,12 @@ impl Render for Shell {
             .role(Role::Group)
             .key_context("Shell")
             .track_focus(&self.handle)
+            .on_action(cx.listener(|shell, _: &FocusNext, window, cx| {
+                shell.move_focus(true, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &FocusPrevious, window, cx| {
+                shell.move_focus(false, window, cx);
+            }))
             .on_action(|_: &yard_ui::CloseWindow, window, cx| request_window_close(window, cx))
             .on_action(|_: &NewWindow, _, cx| {
                 let group = tracing::info_span!("window-new");

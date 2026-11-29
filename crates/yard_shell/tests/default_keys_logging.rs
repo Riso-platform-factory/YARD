@@ -134,7 +134,7 @@ fn bind_default_keys_logs_a_keys_bind_group_with_a_debug_line_per_binding(cx: &m
     });
     let captured = trace.0.lock().unwrap();
     assert!(captured.entered.is_empty());
-    let count = BINDINGS.len();
+    let count = BINDINGS.len() + 2;
     let group = format!("INFO keys-bind count={count}");
     let spans: Vec<String> = captured
         .spans

@@ -50,5 +50,6 @@
   - [Universal Binary](./development/universal-binary.md)
   - [File Associations](./development/file-associations.md)
   - [Data Migrations](./development/data-migrations.md)
+  - [Keyboard Navigation](./development/keyboard-navigation.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

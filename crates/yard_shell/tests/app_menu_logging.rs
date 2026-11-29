@@ -144,9 +144,9 @@ fn menus() -> Vec<gpui::Menu> {
 // `keys-bind` logs one more key than before app-menu: eleven on macOS, nine
 // elsewhere.
 #[cfg(target_os = "macos")]
-const BOUND_KEYS: usize = 12;
+const BOUND_KEYS: usize = 14;
 #[cfg(not(target_os = "macos"))]
-const BOUND_KEYS: usize = 10;
+const BOUND_KEYS: usize = 12;
 
 // `yard::Quit`'s key: `cmd-q` on macOS, `ctrl-q` elsewhere.
 #[cfg(target_os = "macos")]

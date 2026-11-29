@@ -43,6 +43,7 @@ impl RenderOnce for StatusBar {
         let background = cx.theme().colors().status_bar_background;
         h_flex()
             .id(self.id)
+            .tab_group()
             .role(Role::Status)
             .w_full()
             .flex_none()

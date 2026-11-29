@@ -109,6 +109,7 @@ impl RenderOnce for TitleBar {
 
         h_flex()
             .id(self.id)
+            .tab_group()
             .window_control_area(WindowControlArea::Drag)
             .w_full()
             .flex_none()

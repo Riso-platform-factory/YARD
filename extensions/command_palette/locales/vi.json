@@ -13,6 +13,8 @@
   "action.focus_right": "yard: chuyển tiêu điểm sang phải",
   "action.focus_up": "yard: chuyển tiêu điểm lên trên",
   "action.focus_down": "yard: chuyển tiêu điểm xuống dưới",
+  "action.focus_next": "yard: chuyển tiêu điểm đến mục tiếp theo",
+  "action.focus_previous": "yard: chuyển tiêu điểm về mục trước",
   "action.new_window": "yard: cửa sổ mới",
   "action.dismiss": "yard: bỏ qua",
   "action.quit": "yard: thoát",

@@ -277,6 +277,7 @@ impl TabBar {
         };
         div()
             .id(self.id)
+            .tab_group()
             .role(Role::TabList)
             // The AT-SPI and UI Automation adapters look up the count on ancestors.
             .aria_size_of_set(count)

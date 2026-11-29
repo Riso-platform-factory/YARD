@@ -461,7 +461,7 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
         .map(|span| span.replace('"', ""))
         .collect();
     // `keys-bind` counts one more key: `escape` for `yard::Dismiss` in `ModalLayer`.
-    let keys_bind = format!("keys-bind count={}", SHELL_KEYS + 3);
+    let keys_bind = format!("keys-bind count={}", SHELL_KEYS + 5);
     assert_eq!(
         spans.iter().filter(|span| **span == keys_bind).count(),
         1,
@@ -474,7 +474,7 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
         .collect();
     assert_eq!(
         inside.len(),
-        SHELL_KEYS + 3,
+        SHELL_KEYS + 5,
         "one line per bound key inside `{keys_bind}`: {inside:#?}"
     );
     assert_eq!(

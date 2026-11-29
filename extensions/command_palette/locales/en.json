@@ -13,6 +13,8 @@
   "action.focus_right": "yard: focus right",
   "action.focus_up": "yard: focus up",
   "action.focus_down": "yard: focus down",
+  "action.focus_next": "yard: focus next",
+  "action.focus_previous": "yard: focus previous",
   "action.new_window": "yard: new window",
   "action.dismiss": "yard: dismiss",
   "action.quit": "yard: quit",

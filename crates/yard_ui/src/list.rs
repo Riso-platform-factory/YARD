@@ -3,8 +3,8 @@
 //! Copyright Zed Industries, Inc.
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 use ui::{Disableable, Toggleable};
 
@@ -100,6 +100,10 @@ pub struct ListItem {
     id: ElementId,
     disabled: bool,
     on_click: Option<Click>,
+    focus: Option<FocusHandle>,
+    aria_role: Option<Role>,
+    aria_label: Option<SharedString>,
+    selected: bool,
 }
 
 impl ListItem {
@@ -110,16 +114,20 @@ impl ListItem {
             id,
             disabled: false,
             on_click: None,
+            focus: None,
+            aria_role: None,
+            aria_label: None,
+            selected: false,
         }
     }
 
     pub fn aria_role(mut self, role: Role) -> Self {
-        self.inner = self.inner.aria_role(role);
+        self.aria_role = Some(role);
         self
     }
 
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.inner = self.inner.aria_label(label);
+        self.aria_label = Some(label.into());
         self
     }
 
@@ -129,6 +137,7 @@ impl ListItem {
     }
 
     pub fn toggle_state(mut self, selected: bool) -> Self {
+        self.selected = selected;
         self.inner = self.inner.toggle_state(selected);
         self
     }
@@ -169,6 +178,12 @@ impl ListItem {
         self
     }
 
+    /// Tracks a focus handle on the row for keyboard navigation.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
         self
@@ -182,18 +197,52 @@ impl ParentElement for ListItem {
 }
 
 impl RenderOnce for ListItem {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut inner = self.inner;
-        if !self.disabled
-            && let Some(handler) = self.on_click
-        {
-            let id = self.id;
-            inner = inner.on_click(move |_, window, cx| {
+        let on_click = self.on_click.filter(|_| !self.disabled).map(|handler| {
+            let id = self.id.clone();
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                 let _group = tracing::debug_span!("list-item-click", id = %id).entered();
                 handler(window, cx);
-            });
+            }
+        });
+        if let Some(focus) = self.focus {
+            let focus = focus.tab_stop(!self.disabled && on_click.is_some());
+            let mut row = div()
+                .id((self.id, "focusable"))
+                .relative()
+                .role(self.aria_role.unwrap_or(Role::ListItem))
+                .aria_selected(self.selected)
+                .track_focus(&focus)
+                .child(inner);
+            if let Some(label) = self.aria_label {
+                row = row.aria_label(label);
+            }
+            if let Some(handler) = on_click {
+                row = row
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        handler(event, window, cx);
+                    });
+            }
+            if focus.is_focused(window) && window.last_input_was_keyboard() {
+                row = row.child(crate::button::focus_ring(cx));
+            }
+            row.into_any_element()
+        } else {
+            if let Some(role) = self.aria_role {
+                inner = inner.aria_role(role);
+            }
+            if let Some(label) = self.aria_label {
+                inner = inner.aria_label(label);
+            }
+            if let Some(handler) = on_click {
+                inner = inner.on_click(handler);
+            }
+            inner.into_any_element()
         }
-        inner
     }
 }
 

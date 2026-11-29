@@ -251,7 +251,7 @@ impl Focusable for TextInput {
 
 impl TextInput {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = vec![
             cx.on_focus(&focus, window, |this, _, cx| {
                 this.focused = true;
@@ -865,7 +865,7 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rem = crate::ui_font_size(cx);
         let font = crate::ui_font(cx);
         let font_size = rem * 0.875;
@@ -888,6 +888,7 @@ impl Render for TextInput {
             .id(ElementId::View(cx.entity_id()))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
+            .relative()
             .role(Role::TextInput)
             .aria_label(self.accessible_name())
             .when(!self.placeholder.is_empty(), |input| {
@@ -973,12 +974,15 @@ impl Render for TextInput {
             },
         )
         .child(TextElement { input: cx.entity() })
+        .when(self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
+            input.child(crate::button::focus_ring(cx))
+        })
     }
 }
 
 fn single_line(text: &str) -> String {
     text.replace("\r\n", " ")
-        .replace(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}'], " ")
+        .replace(['\r', '\n', '\t', '\u{0085}', '\u{2028}', '\u{2029}'], " ")
 }
 
 #[cfg(test)]

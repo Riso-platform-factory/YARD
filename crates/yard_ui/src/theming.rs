@@ -99,6 +99,7 @@ pub fn init(cx: &mut App) {
     theme::set_theme_settings_provider(Box::new(Provider), cx);
     tracing::debug!("theme settings provider installed");
     bind_menu_keys(cx);
+    crate::dropdown::bind_keys(cx);
 }
 
 fn bind_menu_keys(cx: &mut App) {
@@ -108,6 +109,9 @@ fn bind_menu_keys(cx: &mut App) {
         ("down", "menu::SelectNext"),
         ("up", "menu::SelectPrevious"),
         ("enter", "menu::Confirm"),
+        ("space", "menu::Confirm"),
+        ("home", "menu::SelectFirst"),
+        ("end", "menu::SelectLast"),
     ]
     .map(|(key, name)| {
         let action = cx
@@ -149,6 +153,7 @@ pub struct Palette {
     pub background: Hsla,
     pub text: Hsla,
     pub border: Hsla,
+    pub border_focused: Hsla,
     pub drop_target: Hsla,
 }
 
@@ -157,6 +162,7 @@ pub fn palette(cx: &App) -> Palette {
         background: cx.theme().colors().background,
         text: cx.theme().colors().text,
         border: cx.theme().colors().border,
+        border_focused: cx.theme().colors().border_focused,
         drop_target: cx.theme().colors().drop_target_background,
     }
 }

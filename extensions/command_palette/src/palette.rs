@@ -111,6 +111,8 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         "yard::FocusRight" => t(cx, "command_palette.action.focus_right"),
         "yard::FocusUp" => t(cx, "command_palette.action.focus_up"),
         "yard::FocusDown" => t(cx, "command_palette.action.focus_down"),
+        "yard::FocusNext" => t(cx, "command_palette.action.focus_next"),
+        "yard::FocusPrevious" => t(cx, "command_palette.action.focus_previous"),
         "yard::NewWindow" => t(cx, "command_palette.action.new_window"),
         "yard::CloseWindow" => t(cx, "command_palette.action.close_window"),
         "yard::Dismiss" => t(cx, "command_palette.action.dismiss"),
@@ -430,6 +432,8 @@ impl Render for CommandPalette {
             .role(Role::Dialog)
             .aria_label(t(cx, "command_palette.title"))
             .key_context(KEY_CONTEXT)
+            .on_action(|_: &yard_shell::FocusNext, _, _| {})
+            .on_action(|_: &yard_shell::FocusPrevious, _, _| {})
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .child(

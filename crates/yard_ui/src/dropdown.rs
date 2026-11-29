@@ -1,11 +1,22 @@
-//! Uses Zed's popover, context menu, and button at revision ddb90e5 (GPL-3.0-or-later).
+//! Uses Zed's context menu and button at revision ddb90e5 (GPL-3.0-or-later).
 
 use gpui::{
-    Anchor, App, ClickEvent, CursorStyle, DismissEvent, ElementId, Global, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, Role, SharedString, Window, div, px,
+    Anchor, App, Bounds, DismissEvent, ElementId, Entity, FocusHandle, Focusable, Global,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, RenderOnce,
+    Role, SharedString, Styled, Subscription, Window, anchored, deferred, div, point, px,
 };
-use std::rc::Rc;
-use ui::{ButtonCommon, Clickable, Disableable, Toggleable};
+use std::{cell::RefCell, rc::Rc};
+use ui::{ButtonCommon, Clickable, Disableable};
+
+gpui::actions!(yard_ui, [DismissDropdownOnTab, DismissOpeningDropdown]);
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", DismissDropdownOnTab, Some("Dropdown")),
+        KeyBinding::new("shift-tab", DismissDropdownOnTab, Some("Dropdown")),
+        KeyBinding::new("escape", DismissOpeningDropdown, Some("Dropdown")),
+    ]);
+}
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -45,43 +56,143 @@ impl Dropdown {
     }
 }
 
-// PopoverMenu communicates whether it is open via Toggleable. Use expansion
-// here because a toggled state takes precedence over the value on macOS.
-#[derive(IntoElement)]
-struct Trigger(ui::Button);
+#[derive(Default)]
+struct Popup {
+    trigger_bounds: Option<Bounds<Pixels>>,
+    open: Option<OpenMenu>,
+}
 
-impl Toggleable for Trigger {
-    fn toggle_state(self, expanded: bool) -> Self {
-        Self(self.0.aria_expanded(expanded))
+struct OpenMenu {
+    view: Entity<ui::ContextMenu>,
+    _dismiss: Subscription,
+}
+
+impl Popup {
+    fn dismiss(&mut self, window: &mut Window) -> bool {
+        if self.open.take().is_some() {
+            window.refresh();
+            true
+        } else {
+            false
+        }
     }
 }
 
-impl Clickable for Trigger {
-    fn on_click(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        Self(self.0.on_click(handler))
-    }
+impl Dropdown {
+    fn open_menu(
+        &self,
+        popup: &Rc<RefCell<Popup>>,
+        trigger: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(on_select) = self.on_select.as_ref() else {
+            return;
+        };
+        if self.options.is_empty() || popup.borrow().open.is_some() {
+            return;
+        }
+        let previous_focus = window.focused(cx);
+        if !cx.has_global::<LocaleChanged>() {
+            cx.default_global::<LocaleChanged>();
+            yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
+        }
+        let width = (window.viewport_size().width - px(16.))
+            .max(px(1.))
+            .min(window.rem_size() * 20.);
+        let menu = ui::ContextMenu::build(window, cx, |menu, window, cx| {
+            let language = cx.observe_global::<LocaleChanged>(|_, cx| cx.emit(DismissEvent));
+            cx.on_release(move |_, _| drop(language)).detach();
+            let mut menu = menu.fixed_width(width.into());
+            for (index, option) in self.options.iter().enumerate() {
+                let on_select = on_select.clone();
+                menu = menu.toggleable_entry(
+                    option.clone(),
+                    self.selected == Some(index),
+                    ui::IconPosition::Start,
+                    None,
+                    move |window, cx| on_select(index, window, cx),
+                );
+            }
+            // TODO(settings-ui): Scroll the keyboard selection into view in long menus. Update Zed once its context menu scrolls the selected row into view.
+            menu.select_toggled_or_first(window, cx);
+            menu
+        });
+        let dismiss = window.subscribe(&menu, cx, {
+            let popup = Rc::downgrade(popup);
+            move |menu, _: &DismissEvent, window, cx| {
+                if let Some(popup) = popup.upgrade()
+                    && popup.borrow_mut().dismiss(window)
+                    && menu.focus_handle(cx).contains_focused(window, cx)
+                    && let Some(previous_focus) = &previous_focus
+                {
+                    previous_focus.focus(window, cx);
+                }
+            }
+        });
+        let menu_focus = menu.focus_handle(cx);
+        let menu_id = menu.entity_id();
+        popup.borrow_mut().open = Some(OpenMenu {
+            view: menu,
+            _dismiss: dismiss,
+        });
+        // Keep keys routed to the trigger while the deferred menu mounts.
+        trigger.focus(window, cx);
+        window.refresh();
 
-    fn cursor_style(self, style: CursorStyle) -> Self {
-        Self(self.0.cursor_style(style))
-    }
-}
-
-impl RenderOnce for Trigger {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.0
+        let popup = Rc::downgrade(popup);
+        let trigger = trigger.clone();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                // The current opening and its menu must both still be mounted.
+                let still_open = popup.upgrade().is_some_and(|popup| {
+                    popup
+                        .borrow()
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.view.entity_id() == menu_id)
+                });
+                if still_open
+                    && trigger.is_focused(window)
+                    && window.is_action_available_in(&DismissDropdownOnTab, &menu_focus)
+                {
+                    menu_focus.focus(window, cx);
+                }
+            });
+        });
     }
 }
 
 impl RenderOnce for Dropdown {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!(id = %self.id, options = self.options.len(), "rendering dropdown");
-        let id = self.id;
+        let id = self.id.clone();
         let selected = self
             .selected
             .and_then(|index| self.options.get(index))
             .cloned();
         let enabled = !self.options.is_empty() && self.on_select.is_some();
-        let handle = ui::PopoverMenuHandle::<ui::ContextMenu>::default();
+        let focus = crate::button::control_focus(&id, window, cx).tab_stop(enabled);
+        let popup = window
+            .use_keyed_state((id.clone(), "popup"), cx, |_, _| {
+                Rc::new(RefCell::new(Popup::default()))
+            })
+            .read(cx)
+            .clone();
+        let (bounds, menu) = {
+            let popup = popup.borrow();
+            (
+                popup.trigger_bounds,
+                popup.open.as_ref().map(|open| open.view.clone()),
+            )
+        };
+        let expanded = menu.is_some();
+        let label = self.label.clone();
+        let open = Rc::new({
+            let popup = popup.clone();
+            let focus = focus.clone();
+            move |window: &mut Window, cx: &mut App| self.open_menu(&popup, &focus, window, cx)
+        });
         let trigger = ui::Button::new(
             id.clone(),
             selected
@@ -89,60 +200,107 @@ impl RenderOnce for Dropdown {
                 .unwrap_or_else(|| yard_i18n::t(cx, "yard_ui.select")),
         )
         .aria_role(Role::ComboBox)
-        .aria_label(self.label)
+        .aria_label(label)
         .aria_value(selected.unwrap_or_default())
+        .aria_expanded(expanded)
         .end_icon(ui::Icon::new(crate::IconName::ChevronDown.zed()).size(ui::IconSize::XSmall))
-        .tab_index(0_isize)
+        .track_focus(&focus)
         .disabled(!enabled)
-        .on_a11y_action(gpui::accesskit::Action::Expand, {
-            let handle = handle.clone();
+        .on_click({
+            let open = open.clone();
             move |_, window, cx| {
-                if enabled && !handle.is_deployed() {
-                    handle.show(window, cx);
+                if !expanded {
+                    open(window, cx);
                 }
             }
         })
+        .on_a11y_action(gpui::accesskit::Action::Expand, move |_, window, cx| {
+            open(window, cx)
+        })
         .on_a11y_action(gpui::accesskit::Action::Collapse, {
-            let handle = handle.clone();
-            move |_, _, cx| handle.hide(cx)
-        });
-        // TODO(settings-ui): Restore focus when the menu is dismissed in the frame it opens. Update Zed once its popover cancels the pending focus transfer.
-        // TODO(settings-ui): Keep an open menu aligned with its trigger and sized to the window. Update Zed once its popover follows layout moves and window resizes.
-        let popover = ui::PopoverMenu::new((id.clone(), "popover"))
-            .with_handle(handle)
-            .attach(Anchor::BottomLeft)
-            .menu(move |window, cx| {
-                let on_select = self.on_select.as_ref().filter(|_| enabled)?;
-                if !cx.has_global::<LocaleChanged>() {
-                    cx.default_global::<LocaleChanged>();
-                    yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
+            let popup = popup.clone();
+            let focus = focus.clone();
+            move |_, window, cx| {
+                if popup.borrow_mut().dismiss(window) {
+                    focus.focus(window, cx);
                 }
-                // Preserve Zed's popup margins even when an option has a long label.
-                let width = (window.viewport_size().width - px(16.))
-                    .max(px(1.))
-                    .min(window.rem_size() * 20.);
-                // Each opening gets its own menu and dismissal subscription.
-                Some(ui::ContextMenu::build(window, cx, |menu, window, cx| {
-                    let language =
-                        cx.observe_global::<LocaleChanged>(|_, cx| cx.emit(DismissEvent));
-                    cx.on_release(move |_, _| drop(language)).detach();
-                    let mut menu = menu.fixed_width(width.into());
-                    for (index, option) in self.options.iter().enumerate() {
-                        let on_select = on_select.clone();
-                        menu = menu.toggleable_entry(
-                            option.clone(),
-                            self.selected == Some(index),
-                            ui::IconPosition::Start,
-                            None,
-                            move |window, cx| on_select(index, window, cx),
-                        );
-                    }
-                    // TODO(settings-ui): Scroll the keyboard selection into view in long menus. Update Zed once its context menu scrolls the selected row into view.
-                    menu.select_toggled_or_first(window, cx);
-                    menu
-                }))
+            }
+        });
+        // Match the popover's anchor gap and window margin.
+        let gap = window.rem_size() * 0.625;
+        let drawn_menu = bounds.and(menu.as_ref()).map(Entity::entity_id);
+        let popup_view = menu.zip(bounds).map(|(menu, bounds)| {
+            deferred(
+                anchored()
+                    .attach(bounds, Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .offset(point(gap, gap))
+                    .child(div().occlude().child(menu)),
+            )
+            .with_priority(1)
+        });
+        div()
+            .on_children_prepainted({
+                let popup = popup.clone();
+                move |children, _, _| popup.borrow_mut().trigger_bounds = children.first().copied()
             })
-            .trigger(Trigger(trigger));
-        div().debug_selector(|| id.to_string()).child(popover)
+            .id((id.clone(), "dropdown"))
+            .relative()
+            .key_context("Dropdown")
+            .capture_any_mouse_down({
+                let popup = popup.clone();
+                let focus = focus.clone();
+                move |event, window, cx| {
+                    // Consume the press before the trigger can queue a click that
+                    // would reopen a menu dismissed before the next render.
+                    if event.button == MouseButton::Left && popup.borrow_mut().dismiss(window) {
+                        focus.focus(window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }
+            })
+            .on_mouse_down_out({
+                let popup = popup.clone();
+                move |_, window, _| {
+                    // The menu in the rendered frame handles its own outside clicks.
+                    // The trigger handles a new opening until its menu is drawn.
+                    let mut popup = popup.borrow_mut();
+                    if popup
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| Some(open.view.entity_id()) != drawn_menu)
+                    {
+                        popup.dismiss(window);
+                    }
+                }
+            })
+            .on_action({
+                let popup = popup.clone();
+                let focus = focus.clone();
+                move |_: &DismissDropdownOnTab, window, cx| {
+                    if popup.borrow_mut().dismiss(window) {
+                        focus.focus(window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                }
+            })
+            .on_action({
+                let focus = focus.clone();
+                move |_: &DismissOpeningDropdown, window, cx| {
+                    let opening = popup.borrow().open.as_ref().is_some_and(|open| {
+                        !open.view.focus_handle(cx).contains_focused(window, cx)
+                    });
+                    if opening && popup.borrow_mut().dismiss(window) {
+                        focus.focus(window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                }
+            })
+            .debug_selector(|| id.to_string())
+            .child(crate::button::with_focus_ring(trigger, &focus, window, cx))
+            .children(popup_view)
     }
 }

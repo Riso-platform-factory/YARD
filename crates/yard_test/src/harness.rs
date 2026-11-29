@@ -1,4 +1,7 @@
-use gpui::{AnyWindowHandle, App, Global, Menu, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{
+    AnyWindowHandle, App, Global, KeyUpEvent, Keystroke, Menu, TestAppContext, VisualTestContext,
+    WindowHandle,
+};
 use serde_json::Value;
 use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, time::Duration};
 use tempfile::TempDir;
@@ -17,6 +20,16 @@ const DEFAULT_APPLICATION: Application = Application {
     update_url: "",
     window_icon: None,
 };
+
+/// Sends both phases of a key press, including the key-up that activates focused buttons.
+pub fn press_key(visual: &mut VisualTestContext, key: &str) {
+    let os = visual.read(|cx| cx.platform_info().os);
+    let keystroke = Keystroke::parse_with_os(key, os)
+        .expect("valid keystroke")
+        .with_simulated_ime();
+    visual.update(|window, cx| window.dispatch_keystroke(keystroke.clone(), cx));
+    visual.simulate_event(KeyUpEvent { keystroke });
+}
 
 pub struct TestAppBuilder {
     application: Application,

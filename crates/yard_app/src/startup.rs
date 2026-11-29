@@ -104,7 +104,9 @@ pub(crate) fn run_with_preparation(
     prepare(product);
     open_log_files(&paths);
     let extensions = extensions.to_vec();
-    let platform = gpui_platform::application().with_assets(yard_ui::Assets);
+    let native_platform = gpui_platform::current_platform(false);
+    let platform =
+        gpui::Application::with_platform(native_platform.clone()).with_assets(yard_ui::Assets);
     let open_urls = Rc::new(RefCell::new(OpenUrls::default()));
     if !arguments.0.is_empty() || !arguments.1.is_empty() {
         open_urls.borrow_mut().early.push(arguments);
@@ -113,6 +115,7 @@ pub(crate) fn run_with_preparation(
         let open_urls = open_urls.clone();
         move |urls| deliver_urls(&open_urls, urls)
     });
+    platform.on_reopen(yard_shell::reopen);
     platform.run(move |cx: &mut App| {
         // Windows uses the same AppUserModelID as the Start-menu shortcut
         // to group windows and the taskbar button and to post toasts under
@@ -143,6 +146,13 @@ pub(crate) fn run_with_preparation(
             &open_urls,
             Backends::default(),
         );
+        #[cfg(target_os = "macos")]
+        // GPUI's default callback dispatches through the active handle even
+        // if that handle has already closed.
+        native_platform.on_app_menu_action(Box::new({
+            let app = cx.to_async();
+            move |action| app.update(|cx| yard_shell::dispatch_action(cx, action))
+        }));
         open_initial_windows(cx, app, &paths);
         start_update_check(cx, app, client);
         yard_log::startup_finished();
@@ -345,9 +355,11 @@ fn init_app(
         yard_shell::bind_default_keys(cx);
         yard_ui::bind_text_input_keys(cx);
         yard_shell::handle_quit(cx);
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                cx.quit();
+                // Let the shell capture its session and node state on release.
+                cx.defer(last_window_closed);
             }
         })
         .detach();
@@ -423,10 +435,53 @@ fn init_app(
     yard_i18n::on_locale_change(cx, move |cx| {
         yard_shell::set_menus(cx, menus(&product, cx));
     });
+    let reopen_paths = paths.clone();
+    yard_shell::set_reopen_handler(cx, move |cx| {
+        if let Some(saved) = yard_shell::kept_session_window(cx) {
+            tracing::debug!("restoring last window");
+            open_session_window(cx, app, &saved, Some(reopen_paths.window_file()));
+        } else {
+            tracing::debug!("opening default window");
+            open_fresh_main_window(cx, app, &reopen_paths);
+        }
+    });
+    let paths = paths.clone();
     yard_shell::set_window_opener(cx, move |cx| {
-        open_window(cx, app, None, None);
+        if cx.windows().is_empty() {
+            open_fresh_main_window(cx, app, &paths);
+        } else {
+            open_window(cx, app, None, None);
+        }
     });
     client
+}
+
+fn open_fresh_main_window(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
+    yard_shell::track_session(cx, paths.session_file());
+    open_window(cx, app, Some(paths.window_file()), None);
+    yard_shell::files_ready(cx);
+}
+
+fn last_window_closed(cx: &mut App) {
+    if !cx.windows().is_empty() {
+        return;
+    }
+    let policy = yard_shell::last_window_policy(cx);
+    let keep_alive = yard_shell::has_keep_alive(cx);
+    let _group = tracing::info_span!("last-window-closed", ?policy, keep_alive).entered();
+    let stay_alive = keep_alive
+        || match policy {
+            yard_shell::LastWindowPolicy::PlatformDefault => cfg!(target_os = "macos"),
+            yard_shell::LastWindowPolicy::Quit => false,
+            yard_shell::LastWindowPolicy::KeepAlive => true,
+        };
+    if stay_alive {
+        tracing::debug!("staying alive");
+        yard_shell::save_closed_window_state(cx);
+    } else {
+        tracing::debug!("quitting");
+        cx.quit();
+    }
 }
 
 /// Starts checking the product's update address, when it names one, and

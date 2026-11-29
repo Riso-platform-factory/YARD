@@ -69,8 +69,14 @@ pub enum Origin {
 }
 
 type WindowOpener = Rc<dyn Fn(&mut App)>;
+type AppActionHandler = Rc<dyn Fn(&dyn Action, &mut App)>;
 type UrlHandler = Rc<dyn Fn(&str, &mut App)>;
 type FileHandler = Rc<dyn Fn(&[PathBuf], &mut App)>;
+
+#[derive(Default)]
+struct AppActionHandlers(BTreeMap<TypeId, AppActionHandler>);
+
+impl Global for AppActionHandlers {}
 
 pub(crate) struct CloseRequestHook {
     pub(crate) close_window: fn(gpui::AnyWindowHandle, &mut App),
@@ -1219,6 +1225,19 @@ fn slot_nodes(tree: &Tree, items: &ItemChildren, parent: &NodeId, slot: &str) ->
 
 type WindowOwner = Rc<Cell<Option<gpui::WindowId>>>;
 
+/// What the app does when the last window closes, unless an extension
+/// needs it to stay alive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LastWindowPolicy {
+    /// Stay alive on macOS and quit on other systems.
+    #[default]
+    PlatformDefault,
+    /// Quit on every system.
+    Quit,
+    /// Stay alive on every system.
+    KeepAlive,
+}
+
 struct Registry {
     catalogs_registered: bool,
     layout_observers: LayoutObservers,
@@ -1253,6 +1272,9 @@ struct Registry {
     logged_window: WindowOwner,
     active_history: RefCell<Vec<gpui::WindowId>>,
     ever_opened: bool,
+    last_window_policy: LastWindowPolicy,
+    keep_alive: BTreeSet<String>,
+    reopen_handler: Option<WindowOpener>,
     window_opener: Option<WindowOpener>,
     warned_window_opener: bool,
 }
@@ -1570,6 +1592,9 @@ impl Default for Registry {
             logged_window: Rc::new(Cell::new(None)),
             active_history: RefCell::new(Vec::new()),
             ever_opened: false,
+            last_window_policy: LastWindowPolicy::default(),
+            keep_alive: BTreeSet::new(),
+            reopen_handler: None,
             window_opener: None,
             warned_window_opener: false,
         }
@@ -3322,6 +3347,7 @@ pub fn init(cx: &mut App) {
     if std::mem::replace(&mut registry.catalogs_registered, true) {
         return;
     }
+    set_app_action_handler(cx, |_: &NewWindow, cx| new_window(cx));
     for (locale, catalog) in [
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
@@ -5725,6 +5751,23 @@ pub struct Extension {
 }
 
 impl Extension {
+    /// Keeps the app alive without windows until this extension clears its request.
+    pub fn set_keep_alive(&self, keep_alive: bool, cx: &mut App) {
+        let extension = self.name.as_str();
+        let _group = tracing::info_span!("keep-alive-set", extension, keep_alive).entered();
+        let requests = &mut cx.default_global::<Registry>().keep_alive;
+        let changed = if keep_alive {
+            requests.insert(self.name.clone())
+        } else {
+            requests.remove(extension)
+        };
+        if changed {
+            tracing::debug!("changed");
+        } else {
+            tracing::trace!("unchanged");
+        }
+    }
+
     /// Claims file extensions case-insensitively, without their leading dots.
     pub fn on_open_files(
         &self,
@@ -7681,7 +7724,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
         state.startup_tree = state.tree.borrow().current().clone();
         state.tree.borrow_mut().set_default();
         state.default_fixed = true;
-        state.main = !registry.ever_opened;
+        state.main = registry.windows.is_empty();
         Rc::new(RefCell::new(state))
     };
     {
@@ -8267,14 +8310,26 @@ pub fn set_state_file(cx: &mut App, file: PathBuf) {
 /// The calling view's state changed: save the states soon.
 pub fn state_changed(cx: &mut App) {
     tracing::trace!("state changed");
-    let now = cx.background_executor().now();
-    let Some(file) = cx.try_global::<StateFile>() else {
-        return;
-    };
-    if file.quitting || file.last_closed.borrow().is_some() {
-        return;
+    if cx
+        .try_global::<StateFile>()
+        .is_some_and(|file| !file.quitting && file.last_closed.borrow().is_none())
+    {
+        queue_state_save(cx);
     }
+}
 
+/// Schedules a state save for the kept window when the app stays alive.
+pub fn save_closed_window_state(cx: &mut App) {
+    if cx
+        .try_global::<StateFile>()
+        .is_some_and(|file| !file.quitting && file.last_closed.borrow().is_some())
+    {
+        queue_state_save(cx);
+    }
+}
+
+fn queue_state_save(cx: &mut App) {
+    let now = cx.background_executor().now();
     let file = cx.global_mut::<StateFile>();
     if file.writing && file.burst.is_none() {
         tracing::debug!("state save queued");
@@ -8337,8 +8392,11 @@ fn state_window_opened(
         return WindowStates::new();
     }
     let state_file = cx.global_mut::<StateFile>();
+    let last_closed = state_file.last_closed.get_mut().take();
     let pending = if from_session {
-        state_file.pending.pop_front().unwrap_or_default()
+        last_closed
+            .or_else(|| state_file.pending.pop_front())
+            .unwrap_or_default()
     } else if main {
         let first = state_file.pending.pop_front().unwrap_or_default();
         state_file.pending.clear();
@@ -8347,7 +8405,6 @@ fn state_window_opened(
         WindowStates::new()
     };
     state_file.windows.push(handle);
-    *state_file.last_closed.get_mut() = None;
     pending
 }
 
@@ -8430,7 +8487,12 @@ fn write_state_file(cx: &mut App, reason: StateSaveReason) -> gpui::Task<()> {
     state_file.sequence += 1;
     let sequence = state_file.sequence;
     let written = state_file.written.clone();
-    let (group, states) = if let Some(saved) = state_file.last_closed.get_mut().take() {
+    let last_closed = if reason == StateSaveReason::Quit {
+        state_file.last_closed.get_mut().take()
+    } else {
+        state_file.last_closed.borrow().clone()
+    };
+    let (group, states) = if let Some(saved) = last_closed {
         let group = tracing::info_span!(
             "state-save",
             windows = 1usize,
@@ -8947,24 +9009,6 @@ impl Render for Shell {
                 shell.move_focus(false, window, cx);
             }))
             .on_action(|_: &yard_ui::CloseWindow, window, cx| request_window_close(window, cx))
-            .on_action(|_: &NewWindow, _, cx| {
-                let group = tracing::info_span!("window-new");
-                let _group = group.enter();
-                let registry = cx.default_global::<Registry>();
-                if let Some(open) = registry.window_opener.clone() {
-                    let group = group.clone();
-                    // GPUI can cascade only after the source window leaves the update stack.
-                    cx.defer(move |cx| {
-                        let _group = group.enter();
-                        open(cx);
-                    });
-                } else if !registry.warned_window_opener {
-                    registry.warned_window_opener = true;
-                    log::warn!("no window opener registered");
-                } else {
-                    tracing::warn!("no window opener registered");
-                }
-            })
             .on_action(|_: &ToggleZoom, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 layout_action(LayoutAction::ToggleZoom, None, window, cx);
@@ -9031,7 +9075,7 @@ impl Render for Shell {
 /// Handles `yard::Quit` for the whole application.
 pub fn handle_quit(cx: &mut App) {
     // TODO(close-guard-session-end): the Dock's Quit, logout, and shutdown end the application without running the close guards. Unblocked by a GPUI hook on each system (applicationShouldTerminate:, WM_QUERYENDSESSION, a session-end hook on Linux). See https://github.com/Riso-platform-factory/YARD/issues/17.
-    cx.on_action(|_: &Quit, cx| {
+    set_app_action_handler(cx, |_: &Quit, cx| {
         if let Some(hook) = cx.try_global::<CloseRequestHook>() {
             (hook.quit)(cx);
             return;
@@ -9040,6 +9084,49 @@ pub fn handle_quit(cx: &mut App) {
         tracing::debug!("quitting");
         cx.quit();
     });
+}
+
+/// Registers the application's handler for an action. The handler also receives
+/// ordinary GPUI action dispatches when no window handler consumes the action.
+///
+/// A second registration for the same action type logs an error and leaves the
+/// first handler in place. This also applies to built-in actions.
+pub fn set_app_action_handler<A: Action>(cx: &mut App, handler: impl Fn(&A, &mut App) + 'static) {
+    let handlers = &mut cx.default_global::<AppActionHandlers>().0;
+    let Entry::Vacant(entry) = handlers.entry(TypeId::of::<A>()) else {
+        log::error!("{} already has an application handler", A::name_for_type());
+        return;
+    };
+    entry.insert(Rc::new(move |action, cx| {
+        handler(
+            action.as_any().downcast_ref::<A>().expect("action type"),
+            cx,
+        );
+    }));
+    cx.on_action(|action: &A, cx| dispatch_to_app_handler(cx, action));
+}
+
+fn dispatch_to_app_handler(cx: &mut App, action: &dyn Action) {
+    let handler = cx
+        .try_global::<AppActionHandlers>()
+        .and_then(|handlers| handlers.0.get(&action.as_any().type_id()))
+        .cloned();
+    if let Some(handler) = handler {
+        handler(action, cx);
+    }
+}
+
+/// Dispatches through GPUI when its active window is live or absent. If the
+/// active handle has closed, calls the handler set by `set_app_action_handler`.
+pub fn dispatch_action(cx: &mut App, action: &dyn Action) {
+    if cx
+        .active_window()
+        .is_some_and(|active| !cx.windows().contains(&active))
+    {
+        dispatch_to_app_handler(cx, action);
+    } else {
+        cx.dispatch_action(action);
+    }
 }
 
 /// Sets the application's menus.
@@ -9093,6 +9180,66 @@ fn set_native_window_menu_title(title: &str) {
 /// Gives the shell the composition root's operation for opening another window.
 pub fn set_window_opener(cx: &mut App, open: impl Fn(&mut App) + 'static) {
     cx.default_global::<Registry>().window_opener = Some(Rc::new(open));
+}
+
+fn new_window(cx: &mut App) {
+    let group = tracing::info_span!("window-new");
+    let _group = group.enter();
+    let registry = cx.global_mut::<Registry>();
+    if let Some(open) = registry.window_opener.clone() {
+        let group = group.clone();
+        // GPUI can cascade only after the source window leaves the update stack.
+        cx.defer(move |cx| group.in_scope(|| open(cx)));
+    } else if !registry.warned_window_opener {
+        registry.warned_window_opener = true;
+        log::warn!("no window opener registered");
+    } else {
+        tracing::warn!("no window opener registered");
+    }
+}
+
+/// Sets what the application does when its last window closes.
+pub fn set_last_window_policy(cx: &mut App, policy: LastWindowPolicy) {
+    let _group = tracing::info_span!("last-window-policy-set", ?policy).entered();
+    let current = &mut cx.default_global::<Registry>().last_window_policy;
+    if std::mem::replace(current, policy) == policy {
+        tracing::trace!("unchanged");
+    } else {
+        tracing::debug!("changed");
+    }
+}
+
+/// Returns the application's policy before applying extensions' requests.
+pub fn last_window_policy(cx: &App) -> LastWindowPolicy {
+    cx.try_global::<Registry>()
+        .map_or(LastWindowPolicy::default(), |registry| {
+            registry.last_window_policy
+        })
+}
+
+/// Whether any extension needs the application to stay alive.
+pub fn has_keep_alive(cx: &App) -> bool {
+    cx.try_global::<Registry>()
+        .is_some_and(|registry| !registry.keep_alive.is_empty())
+}
+
+/// Gives the shell the composition root's operation for reopening a window.
+pub fn set_reopen_handler(cx: &mut App, reopen: impl Fn(&mut App) + 'static) {
+    cx.default_global::<Registry>().reopen_handler = Some(Rc::new(reopen));
+}
+
+/// Reopens a window when the application has no open windows.
+pub fn reopen(cx: &mut App) {
+    let windows = cx.windows().len();
+    let _group = tracing::info_span!("app-reopen", windows).entered();
+    if windows > 0 {
+        tracing::debug!("window already open");
+    } else if let Some(reopen) = cx
+        .try_global::<Registry>()
+        .and_then(|registry| registry.reopen_handler.clone())
+    {
+        reopen(cx);
+    }
 }
 
 #[cfg(test)]

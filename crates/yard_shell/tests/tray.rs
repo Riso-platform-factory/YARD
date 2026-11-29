@@ -381,6 +381,50 @@ fn simulate_menu_with_no_window_dispatches_to_application(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn simulate_menu_with_stale_active_window_dispatches_to_live_window(cx: &mut TestAppContext) {
+    cx.update(yard_ui::init);
+    let backend = TrayBackend::memory();
+    let app_hits = Rc::new(Cell::new(0));
+    let window_hits = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        shell::set_tray_backend(cx, backend.clone());
+        let app_hits = app_hits.clone();
+        shell::set_app_action_handler(cx, move |_: &NewNote, _| {
+            app_hits.set(app_hits.get() + 1);
+        });
+        let ext = Extension::new(cx, "notes").unwrap();
+        let window_hits = window_hits.clone();
+        ext.on_action::<NewNote>(cx, move |_, window, _| {
+            window_hits.borrow_mut().push(window.window_handle());
+        });
+        let icon = png_bytes(16, 16);
+        ext.set_tray(
+            Tray::new(TrayIcon::png(&icon)).menu(vec![MenuItem::action("New Note", NewNote)]),
+            cx,
+        )
+        .unwrap();
+    });
+
+    let remaining: AnyWindowHandle = open_shell_window(cx).into();
+    let closed: AnyWindowHandle = open_shell_window(cx).into();
+    closed
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    closed
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(closed));
+    assert_eq!(cx.update(|cx| cx.windows()), vec![remaining]);
+
+    backend.simulate_menu(&[0]);
+    cx.run_until_parked();
+    assert_eq!(*window_hits.borrow(), vec![remaining]);
+    assert_eq!(app_hits.get(), 0);
+}
+
+#[gpui::test]
 fn simulate_activate_runs_handler_replaces_previous_and_ignores_missing(cx: &mut TestAppContext) {
     let backend = TrayBackend::memory();
     let ext = cx.update(|cx| {

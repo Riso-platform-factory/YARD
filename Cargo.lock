@@ -3406,6 +3406,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lifecycle_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tracing",
+ "yard_shell",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8196,6 +8205,7 @@ version = "0.1.0"
 dependencies = [
  "command_palette",
  "gpui",
+ "lifecycle_tour",
  "serde_json",
  "settings_editor",
  "toggle_tour",
@@ -8211,6 +8221,7 @@ dependencies = [
 name = "yard_app"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui",
  "gpui_platform",
  "image",

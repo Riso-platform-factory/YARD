@@ -570,7 +570,7 @@ fn deliver(revision: u64, event: Event, cx: &mut App) {
                 tracing::debug!(target, "dispatched");
                 return;
             }
-            cx.dispatch_action(action.as_ref());
+            crate::dispatch_action(cx, action.as_ref());
             tracing::debug!(target = "application", "dispatched");
         }
         #[cfg(windows)]

@@ -51,5 +51,6 @@
   - [File Associations](./development/file-associations.md)
   - [Data Migrations](./development/data-migrations.md)
   - [Keyboard Navigation](./development/keyboard-navigation.md)
+  - [App Lifecycle](./development/app-lifecycle.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

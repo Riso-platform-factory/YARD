@@ -408,21 +408,29 @@ fn handle_request(cx: &mut App, request: &[u8], scheme: &str) {
     let (arguments, paths) = split_file_urls(arguments);
     let urls = argument_urls(&arguments, scheme);
     tracing::debug!(urls = urls.len(), paths = paths.len(), "received");
+    let reopen = cx.windows().is_empty();
+    if reopen {
+        crate::reopen(cx);
+    }
     if !urls.is_empty() {
         crate::open_urls(cx, urls);
     }
     if !paths.is_empty() {
         crate::open_files(cx, paths);
     }
-    activate_main_window(cx);
+    if !reopen {
+        activate_main_window(cx);
+    }
 }
 
 /// Asks the system to bring to the front the window the user last used, or
 /// else the first.
 fn activate_main_window(cx: &mut App) {
+    let windows = cx.windows();
     let Some(window) = cx
         .active_window()
-        .or_else(|| cx.windows().into_iter().next())
+        .filter(|window| windows.contains(window))
+        .or_else(|| windows.first().copied())
     else {
         tracing::debug!("no window to activate");
         return;

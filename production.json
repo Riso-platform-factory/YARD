@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "6771aa7c080ca8d7"
+      "crates/yard_app/src/startup.rs": "68c06ebe5d0a356c"
     },
     "promoted": "2026-11-29"
   },
@@ -271,7 +271,7 @@
   },
   "yard_shell/instance": {
     "files": {
-      "crates/yard_shell/src/instance.rs": "f5c1a162b3ceccde"
+      "crates/yard_shell/src/instance.rs": "2a06f7c005e5addd"
     },
     "promoted": "2026-11-29"
   },
@@ -301,24 +301,24 @@
   },
   "yard_shell/session": {
     "files": {
-      "crates/yard_shell/src/session.rs": "1a3e6c320e73e862"
+      "crates/yard_shell/src/session.rs": "93aafe91b425c915"
     },
     "promoted": "2026-11-29"
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "82f22bf17dfe6008"
+      "crates/yard_shell/src/shell.rs": "f3ba0a2663425777"
     },
     "promoted": "2026-11-29"
   },
   "yard_shell/tray": {
     "files": {
-      "crates/yard_shell/src/tray.rs": "08ebddd2e300ef6b",
+      "crates/yard_shell/src/tray.rs": "1e1f5173f6269450",
       "crates/yard_shell/src/tray/linux.rs": "25e5ec5111a45f54",
       "crates/yard_shell/src/tray/macos.rs": "e0e58311bdd5bc45",
       "crates/yard_shell/src/tray/windows.rs": "e93b64098b722341"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-29"
   },
   "yard_shell/window_bounds": {
     "files": {

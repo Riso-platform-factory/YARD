@@ -2,14 +2,15 @@
 //! next start, as Zed's session reopens its windows.
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, DisplayId, Global, Task, Window, WindowBounds, WindowId, point,
-    px, size,
+    AnyWindowHandle, App, Bounds, DisplayId, Global, PlatformDisplay, Task, Window, WindowBounds,
+    WindowId, point, px, size,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -52,7 +53,7 @@ struct SavedSession {
     windows: Vec<SavedWindow>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct SavedWindow {
     bounds: SavedBounds,
     display: Option<String>,
@@ -60,7 +61,7 @@ struct SavedWindow {
     layers: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct SavedBounds {
     state: State,
     x: f32,
@@ -125,20 +126,7 @@ pub fn saved_session(cx: &App, file: &Path) -> Option<Vec<SessionWindow>> {
     let windows = saved
         .into_iter()
         .map(|(window, layers)| {
-            let display = window.display.as_ref().and_then(|saved| {
-                let display = displays.iter().find(|display| {
-                    display
-                        .uuid()
-                        .is_ok_and(|uuid| uuid.to_string().eq_ignore_ascii_case(saved))
-                });
-                if display.is_none() {
-                    tracing::info!(
-                        display = saved.as_str(),
-                        "no screen has the saved UUID; the window opens at the default place"
-                    );
-                }
-                display.map(|display| display.id())
-            });
+            let display = restore_display(&displays, window.display.as_deref());
             SessionWindow {
                 bounds: display.map(|_| (&window.bounds).into()),
                 display,
@@ -150,6 +138,22 @@ pub fn saved_session(cx: &App, file: &Path) -> Option<Vec<SessionWindow>> {
         .collect::<Vec<_>>();
     tracing::debug!(windows = windows.len(), "restored");
     Some(windows)
+}
+
+fn restore_display(displays: &[Rc<dyn PlatformDisplay>], saved: Option<&str>) -> Option<DisplayId> {
+    let saved = saved?;
+    let display = displays.iter().find(|display| {
+        display
+            .uuid()
+            .is_ok_and(|uuid| uuid.to_string().eq_ignore_ascii_case(saved))
+    });
+    if display.is_none() {
+        tracing::info!(
+            display = saved,
+            "no screen has the saved UUID; the window opens at the default place"
+        );
+    }
+    display.map(|display| display.id())
 }
 
 type DecodedWindow = (SavedWindow, BTreeMap<String, Vec<Operation>>);
@@ -192,6 +196,13 @@ struct Session(RefCell<SessionState>);
 
 impl Global for Session {}
 
+struct KeptWindow {
+    bounds: WindowBounds,
+    display: Option<String>,
+    layout: String,
+    layers: BTreeMap<String, Vec<Operation>>,
+}
+
 #[derive(Default)]
 struct SessionState {
     /// The file the session is kept in, once `track_session` names it.
@@ -201,9 +212,8 @@ struct SessionState {
     /// Each open window's bounds and screen UUID at its last change, for
     /// the record of the last window after it closes.
     bounds: BTreeMap<WindowId, (WindowBounds, Option<String>)>,
-    /// The last window, closed: closing it quits the application, so it
-    /// stays in the session.
-    kept: Option<SavedWindow>,
+    /// The last closed window, retained for reopening and session saves.
+    kept: Option<KeptWindow>,
     /// The windows already logged as left out of a save.
     warned: BTreeSet<WindowId>,
     /// The save that waits.
@@ -288,8 +298,7 @@ pub(super) fn bounds_changed(window: &Window, cx: &App) {
     queue_save(cx);
 }
 
-/// A shell window closed during the run: it leaves the session, except
-/// the last one, whose closing quits the application.
+/// A shell window closed during the run: the session keeps the last one.
 pub(super) fn window_closed(cx: &mut App, id: WindowId) {
     let placement = {
         let Some(session) = cx.try_global::<Session>() else {
@@ -308,10 +317,28 @@ pub(super) fn window_closed(cx: &mut App, id: WindowId) {
         && let Some((layout, layers)) = super::shell::session_layers(cx, id)
     {
         tracing::debug!(window = id.as_u64(), "last window kept in the session");
-        cx.global::<Session>().0.borrow_mut().kept =
-            Some(saved_window(bounds, display, layout, &layers));
+        cx.global::<Session>().0.borrow_mut().kept = Some(KeptWindow {
+            bounds,
+            display,
+            layout,
+            layers,
+        });
     }
     queue_save(cx);
+}
+
+/// Returns the window kept after the last close, if there is one.
+pub fn kept_session_window(cx: &App) -> Option<SessionWindow> {
+    let state = cx.try_global::<Session>()?.0.borrow();
+    let kept = state.kept.as_ref()?;
+    let display = restore_display(&cx.displays(), kept.display.as_deref());
+    Some(SessionWindow {
+        bounds: (display.is_some() || kept.display.is_none()).then_some(kept.bounds),
+        display,
+        layout: kept.layout.clone(),
+        layers: kept.layers.clone(),
+        file: state.file.clone()?,
+    })
 }
 
 fn saved_window(
@@ -390,7 +417,15 @@ fn write(cx: &mut App) -> Option<Task<()>> {
     }
     let (handles, kept) = {
         let state = cx.try_global::<Session>()?.0.borrow();
-        (state.windows.clone(), state.kept.clone())
+        let kept = state.kept.as_ref().map(|kept| {
+            saved_window(
+                kept.bounds,
+                kept.display.clone(),
+                kept.layout.clone(),
+                &kept.layers,
+            )
+        });
+        (state.windows.clone(), kept)
     };
     let mut windows = Vec::with_capacity(handles.len() + 1);
     for handle in handles {

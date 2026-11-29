@@ -14,6 +14,8 @@ use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{Extension, NewWindow, Quit};
 
+static ROUTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -198,6 +200,9 @@ fn window_options_decode_each_applications_icon_independently(cx: &mut TestAppCo
 fn init_runs_the_extension_once_sets_menus_and_uses_the_applications_url_scheme(
     cx: &mut TestAppContext,
 ) {
+    let _lock = ROUTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = TempDir::new();
     let paths = Paths::under(temp.path());
     let app = north_star(None);
@@ -253,5 +258,176 @@ fn init_runs_the_extension_once_sets_menus_and_uses_the_applications_url_scheme(
             ["northstar://probe/hello?x=1"],
             "the shell takes the application's URL scheme `northstar`"
         );
+    });
+}
+
+#[allow(dead_code)]
+#[path = "../../yard_shell/tests/support/open_trace.rs"]
+mod open_trace;
+
+#[gpui::test]
+fn platform_batches_split_files_from_urls_at_cold_and_warm_start(cx: &mut TestAppContext) {
+    #[derive(Default)]
+    struct Files(Vec<PathBuf>);
+    impl Global for Files {}
+
+    fn enabled(cx: &mut App, extension: &Extension) {
+        probe_extension(cx, extension);
+        extension.on_open_files(cx, &["labnote"], |paths, cx| {
+            assert!(
+                !cx.windows().is_empty(),
+                "a window exists before document delivery"
+            );
+            cx.default_global::<Files>().0.extend_from_slice(paths);
+        });
+    }
+    fn disabled(cx: &mut App, extension: &Extension) {
+        extension.on_open_files(cx, &["labnote"], |_, _| panic!("disabled handler ran"));
+        panic!("disabled extension initialized");
+    }
+
+    let _lock = ROUTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = TempDir::new();
+    let paths = Paths::under(temp.path());
+    let settings = paths.settings_file();
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(settings, r#"{"extensions":{"disabled":false}}"#).unwrap();
+    let app = north_star(None);
+    let pending = RefCell::new(OpenUrls::default());
+    let trace = open_trace::Trace::default();
+    let (prefix, directory) = if cfg!(windows) {
+        ("file:///C:/tmp", Path::new(r"C:\tmp"))
+    } else {
+        ("file:///tmp", Path::new("/tmp"))
+    };
+
+    tracing::subscriber::with_default(trace.clone(), || {
+        yard_app::deliver_urls(
+            &pending,
+            vec![
+                format!("{prefix}/a%20note%20%231.labnote"),
+                "northstar://probe/cold?x=1".into(),
+            ],
+        );
+        cx.update(|cx| {
+            cx.set_app_identity(app.product.identifier, app.product.name);
+            yard_app::init_with_backends(
+                cx,
+                app,
+                &paths,
+                &[("disabled", disabled), ("probe", enabled)],
+                test_menus,
+                &pending,
+                yard_app::Backends {
+                    tray_backend: Some(yard_shell::TrayBackend::memory()),
+                    autostart_backend: Some(yard_shell::AutostartBackend::memory()),
+                    secret_store: Some(yard_shell::SecretStore::memory()),
+                },
+            );
+            assert_eq!(cx.global::<Probe>().urls, ["northstar://probe/cold?x=1"]);
+            assert!(cx.try_global::<Files>().is_none());
+        });
+        cx.update(|cx| {
+            yard_app::open_window(cx, app, None, None);
+            yard_shell::files_ready(cx);
+        });
+        cx.run_until_parked();
+        yard_app::deliver_urls(
+            &pending,
+            vec![
+                "northstar://probe/warm?x=2".into(),
+                format!("{prefix}/a%20second.LABNOTE"),
+            ],
+        );
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                cx.global::<Probe>().urls,
+                ["northstar://probe/cold?x=1", "northstar://probe/warm?x=2",]
+            );
+            assert_eq!(
+                cx.global::<Files>().0,
+                [
+                    directory.join("a note #1.labnote"),
+                    directory.join("a second.LABNOTE"),
+                ]
+            );
+        });
+    });
+    let lines = trace.since(0);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("url-open ") && line.contains("handled")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.contains("wrong scheme")),
+        "{lines:#?}"
+    );
+}
+
+#[gpui::test]
+fn restoring_two_windows_delivers_queued_files_once_after_the_first_opens(cx: &mut TestAppContext) {
+    #[derive(Default)]
+    struct Deliveries(Vec<(usize, Vec<PathBuf>)>);
+    impl Global for Deliveries {}
+
+    fn notes(cx: &mut App, extension: &Extension) {
+        extension.on_open_files(cx, &["labnote"], |paths, cx| {
+            let windows = cx.windows().len();
+            cx.default_global::<Deliveries>()
+                .0
+                .push((windows, paths.to_vec()));
+        });
+    }
+
+    let _lock = ROUTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = TempDir::new();
+    let paths = Paths::under(temp.path());
+    let session = paths.session_file();
+    fs::create_dir_all(session.parent().unwrap()).unwrap();
+    let window = serde_json::json!({
+        "display": null,
+        "bounds": {"state": "windowed", "x": 0., "y": 0., "width": 800., "height": 600.},
+        "layout": "yard.default",
+        "layers": {"yard.default": []},
+    });
+    fs::write(
+        session,
+        serde_json::json!({"version": 1, "windows": [window.clone(), window]}).to_string(),
+    )
+    .unwrap();
+
+    let app = north_star(None);
+    let pending = RefCell::new(OpenUrls::default());
+    let path = temp.path().join("queued.labnote");
+    cx.update(|cx| {
+        cx.set_app_identity(app.product.identifier, app.product.name);
+        yard_app::init_with_backends(
+            cx,
+            app,
+            &paths,
+            &[("notes", notes)],
+            test_menus,
+            &pending,
+            yard_app::Backends {
+                tray_backend: Some(yard_shell::TrayBackend::memory()),
+                autostart_backend: Some(yard_shell::AutostartBackend::memory()),
+                secret_store: Some(yard_shell::SecretStore::memory()),
+            },
+        );
+        yard_shell::open_files(cx, vec![path.clone()]);
+        assert!(cx.try_global::<Deliveries>().is_none());
+        yard_app::open_initial_windows(cx, app, &paths);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(cx.global::<Deliveries>().0, [(1, vec![path])]);
     });
 }

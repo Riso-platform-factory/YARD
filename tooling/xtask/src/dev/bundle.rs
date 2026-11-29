@@ -16,7 +16,7 @@ pub use windows::{
 };
 
 use std::ffi::OsString;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::{self, Write as _};
 use std::panic::{self, AssertUnwindSafe};
@@ -32,7 +32,7 @@ use super::update::{UpdateArgs, run_update};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 use signing::{SECRET_VARIABLES, Session, Signing};
-use yard_build_config::BuildConfig;
+use yard_build_config::{BuildConfig, FileRank, FileRole};
 use yard_product::Product;
 
 /// The sample application's production config, which its review bundle must differ from.
@@ -1813,7 +1813,89 @@ pub fn info_plist(product: &BuildConfig, env: &[(&str, &str)]) -> String {
         }
         text.push_str("    </dict>\n");
     }
+    if !product.file_types.is_empty() {
+        document_types(&mut text, product);
+    }
     text.push_str("</dict>\n</plist>\n");
+    text
+}
+
+fn document_types(text: &mut String, product: &BuildConfig) {
+    let mut exports = String::new();
+    text.push_str("    <key>CFBundleDocumentTypes</key>\n    <array>\n");
+    for file_type in &product.file_types {
+        let name = xml_escape(&file_type.name);
+        let role = match file_type.role {
+            FileRole::Editor => "Editor",
+            FileRole::Viewer => "Viewer",
+        };
+        let rank = match file_type.rank {
+            FileRank::Owner => "Owner",
+            FileRank::Default => "Default",
+            FileRank::Alternate => "Alternate",
+        };
+        let extensions = plist_strings(file_type.extensions.iter().map(String::as_str));
+        let mime_type = xml_escape(&file_type.mime_type);
+        write!(
+            text,
+            "        <dict>\n\
+             \x20           <key>CFBundleTypeName</key><string>{name}</string>\n\
+             \x20           <key>CFBundleTypeRole</key><string>{role}</string>\n\
+             \x20           <key>LSHandlerRank</key><string>{rank}</string>\n"
+        )
+        .unwrap();
+        if file_type.rank == FileRank::Owner {
+            let identifier = xml_escape(&format!(
+                "{}.{}",
+                product.identifier, file_type.extensions[0]
+            ));
+            writeln!(
+                text,
+                "            <key>LSItemContentTypes</key><array><string>{identifier}</string></array>"
+            ).unwrap();
+            write!(
+                exports,
+                "        <dict>\n\
+                 \x20           <key>UTTypeIdentifier</key><string>{identifier}</string>\n\
+                 \x20           <key>UTTypeDescription</key><string>{name}</string>\n\
+                 \x20           <key>UTTypeConformsTo</key><array><string>public.data</string></array>\n\
+                 \x20           <key>UTTypeTagSpecification</key>\n\
+                 \x20           <dict>\n\
+                 \x20               <key>public.filename-extension</key>{extensions}\n\
+                 \x20               <key>public.mime-type</key><string>{mime_type}</string>\n\
+                 \x20           </dict>\n\
+                 \x20       </dict>\n"
+            ).unwrap();
+        } else {
+            writeln!(
+                text,
+                "            <key>CFBundleTypeExtensions</key>{extensions}"
+            )
+            .unwrap();
+            writeln!(
+                text,
+                "            <key>CFBundleTypeMIMETypes</key><array><string>{mime_type}</string></array>"
+            )
+            .unwrap();
+        }
+        text.push_str("        </dict>\n");
+    }
+    text.push_str("    </array>\n");
+    if !exports.is_empty() {
+        write!(
+            text,
+            "    <key>UTExportedTypeDeclarations</key>\n    <array>\n{exports}    </array>\n"
+        )
+        .unwrap();
+    }
+}
+
+fn plist_strings<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    let mut text = String::from("<array>");
+    for value in values {
+        write!(text, "<string>{}</string>", xml_escape(value)).unwrap();
+    }
+    text.push_str("</array>");
     text
 }
 

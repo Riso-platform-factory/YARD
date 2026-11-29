@@ -1,5 +1,5 @@
 //! The log of one instance: `instance-check` names the socket and says what
-//! the start found, and `instance-request` counts the URLs of a request from
+//! the start found, and `instance-request` counts the URLs and paths of a request from
 //! a later start, with refused requests as warnings.
 //!
 //! This file installs the process-wide diagnostic logger, and its one test
@@ -44,8 +44,6 @@ impl tracing::field::Visit for Fields {
         let value = match field.name() {
             // The socket's folder differs from run to run.
             "socket" => value.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            // Only the start of a refusal's text, which names the error.
-            "message" => value.split(" (").next().unwrap().to_owned(),
             _ => value,
         };
         write!(self.0, " {}={value}", field.name()).unwrap();
@@ -242,26 +240,76 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
         let (requests, received) = futures::channel::mpsc::unbounded();
         cx.update(|cx| shell::handle_instance_requests(cx, received, "test"));
 
-        let with_urls = strings(&[
-            "dev",
+        let private_path = home.path().join("private-document.labnote");
+        let file_url = url::Url::from_file_path(&private_path).unwrap();
+        let mixed = strings(&[
             "test://tour/a?token=secret",
+            file_url.as_str(),
             "other://x?token=secret",
         ]);
         requests
-            .unbounded_send(shell::encode_request(&with_urls).unwrap())
+            .unbounded_send(shell::encode_request(&mixed).unwrap())
             .unwrap();
         cx.run_until_parked();
         let lines = trace.take();
         assert_eq!(
-            lines,
+            lines
+                .iter()
+                .filter(|line| line.starts_with("INFO instance-request: "))
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
             [
-                "INFO instance-request: DEBUG message=not a URL, ignored ignored=2",
-                "INFO instance-request: DEBUG message=received urls=1",
+                "INFO instance-request: DEBUG message=not a URL, ignored ignored=1",
+                "INFO instance-request: DEBUG message=received urls=1 paths=1",
+                "INFO instance-request: DEBUG message=activation requested",
+            ],
+            "{lines:#?}"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.starts_with("INFO url-open"))
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["INFO url-open scheme=test host=tour: DEBUG message=handled"],
+            "{lines:#?}"
+        );
+
+        let with_urls = strings(&["test://tour/a?token=secret"]);
+        requests
+            .unbounded_send(shell::encode_request(&with_urls).unwrap())
+            .unwrap();
+        cx.run_until_parked();
+        let url_lines = trace.take();
+        assert_eq!(
+            url_lines,
+            [
+                "INFO instance-request: DEBUG message=received urls=1 paths=0",
                 "INFO url-open scheme=test host=tour: DEBUG message=handled",
                 "INFO instance-request: DEBUG message=activation requested",
             ]
         );
-        assert!(lines.iter().all(|line| !line.contains("secret")));
+
+        let captured = trace.0.lock().unwrap();
+        let diagnostics = RECORDS.lock().unwrap();
+        let private_path = private_path.to_string_lossy();
+        for line in lines
+            .iter()
+            .chain(&url_lines)
+            .chain(&captured.spans)
+            .chain(diagnostics.iter())
+        {
+            for private in [
+                "secret",
+                "private-document.labnote",
+                private_path.as_ref(),
+                file_url.as_str(),
+            ] {
+                assert!(!line.contains(private), "private data in {line}");
+            }
+        }
+        drop(diagnostics);
+        drop(captured);
 
         requests
             .unbounded_send(shell::encode_request(&[]).unwrap())
@@ -270,7 +318,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
         assert_eq!(
             trace.take(),
             [
-                "INFO instance-request: DEBUG message=received urls=0",
+                "INFO instance-request: DEBUG message=received urls=0 paths=0",
                 "INFO instance-request: DEBUG message=activation requested",
             ]
         );

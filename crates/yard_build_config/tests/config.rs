@@ -425,6 +425,7 @@ fn the_configs_under_test_read_to_their_apps() {
                 update_url: None,
                 macos: Default::default(),
                 windows: Default::default(),
+                file_types: Vec::new(),
             },
             "{name}"
         );
@@ -690,4 +691,88 @@ fn an_entitlements_file_is_made_absolute_like_the_icon() {
                 .unwrap()
         )
     );
+}
+
+#[test]
+fn file_types_parse_with_defaults_and_explicit_values() {
+    use yard_build_config::{FileRank, FileRole};
+    let config = yard_build_config::read(&under_test("file-types")).unwrap();
+    assert_eq!(config.file_types.len(), 3);
+    let owner = &config.file_types[0];
+    assert_eq!(owner.name, "Lab & Notes");
+    assert_eq!(owner.extensions, ["labnote", "ln"]);
+    assert_eq!(owner.mime_type, "application/x-labnote");
+    assert_eq!(owner.role, FileRole::Editor);
+    assert_eq!(owner.rank, FileRank::Owner);
+    assert_eq!(config.file_types[1].role, FileRole::Viewer);
+    assert_eq!(config.file_types[1].rank, FileRank::Default);
+    assert_eq!(config.file_types[2].extensions, ["1lab+data"]);
+    assert_eq!(config.file_types[2].mime_type, "application/vnd.lab+data");
+    assert_eq!(config.file_types[2].rank, FileRank::Alternate);
+}
+
+#[test]
+fn invalid_file_types_name_the_index_and_key() {
+    let icon = include_bytes!("configs/plain/icon.png");
+    let valid = [
+        ("name", r#""Lab Note""#),
+        ("extensions", r#"["labnote", "ln"]"#),
+        ("mime_type", r#""application/x-labnote""#),
+    ];
+    let first = "[[file_types]]\nname = \"First\"\nextensions = [\"first\"]\nmime_type = \"application/x-first\"\n";
+    for (key, invalid) in [
+        ("name", r#""""#),
+        ("name", r#""two\nlines""#),
+        ("name", r#""{app""#),
+        ("name", r#""app}""#),
+        ("name", r#""a\tb""#),
+        ("extensions", ""),
+        ("extensions", r#""labnote""#),
+        ("extensions", "[1]"),
+        ("extensions", "[]"),
+        ("extensions", r#"[""]"#),
+        ("extensions", r#"["Labnote"]"#),
+        ("extensions", r#"["nöte"]"#),
+        ("extensions", r#"["+lab"]"#),
+        ("extensions", r#"["-lab"]"#),
+        ("extensions", r#"["lab_note"]"#),
+        ("extensions", r#"[".labnote"]"#),
+        ("extensions", r#"["tar.gz"]"#),
+        ("extensions", r#"["labnote", "first"]"#),
+        ("extensions", r#"["labnote", "labnote"]"#),
+        ("mime_type", ""),
+        ("mime_type", "15"),
+        ("mime_type", r#""application""#),
+        ("mime_type", r#""/x-labnote""#),
+        ("mime_type", r#""application/""#),
+        ("mime_type", r#""application/x/labnote""#),
+        ("mime_type", r#""Application/x-labnote""#),
+        ("mime_type", r#""application/X-labnote""#),
+        ("mime_type", r#""application/x labnote""#),
+        ("mime_type", r#""application/*""#),
+        ("mime_type", r#""application/x-labnote; charset=utf-8""#),
+        ("mime_type", r#""x-scheme-handler/yardlab""#),
+        ("mime_type", r#""application/x-first""#),
+        ("role", r#""writer""#),
+        ("rank", r#""preferred""#),
+        ("colour", r#""red""#),
+    ] {
+        let mut second = String::from("[[file_types]]\n");
+        for (field, value) in valid {
+            if field != key {
+                second.push_str(&format!("{field} = {value}\n"));
+            }
+        }
+        if !invalid.is_empty() {
+            second.push_str(&format!("{key} = {invalid}\n"));
+        }
+        refused(
+            config_with_scheme(
+                ICON,
+                Some(icon),
+                &format!("url_scheme = \"sample\"\n{first}{second}"),
+            ),
+            &format!("file_types[1].{key}"),
+        );
+    }
 }

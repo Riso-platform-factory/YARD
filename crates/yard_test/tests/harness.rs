@@ -20,6 +20,7 @@ struct Probe {
     initial_settings: Option<NotesSettings>,
     observed_titles: Vec<String>,
     opened_urls: Vec<String>,
+    opened_files: Vec<PathBuf>,
 }
 
 impl Global for Probe {}
@@ -746,5 +747,25 @@ fn second_boot_after_panicking_extension_init_panics_with_fresh_context_message(
         cx.app_identity(),
         expected_identity,
         "a rejected second boot after panicking init must keep the first boot's app identity"
+    );
+}
+
+#[gpui::test]
+fn test_app_delivers_files_after_boot(cx: &mut TestAppContext) {
+    fn notes(cx: &mut App, extension: &Extension) {
+        cx.default_global::<Probe>();
+        extension.on_open_files(cx, &["labnote"], |paths, cx| {
+            cx.default_global::<Probe>()
+                .opened_files
+                .extend_from_slice(paths);
+        });
+    }
+    let _app = TestApp::builder().extension("notes", notes).boot(cx);
+    let path = std::env::temp_dir().join("new.labnote");
+    cx.update(|cx| yard_shell::open_files(cx, vec![path.clone()]));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| cx.global::<Probe>().opened_files.clone()),
+        [path]
     );
 }

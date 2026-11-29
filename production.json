@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "cb56a3d60b3857a7"
+      "crates/yard_app/src/startup.rs": "a0a1adbd20ce7f22"
     },
     "promoted": "2026-11-29"
   },
@@ -40,7 +40,8 @@
   },
   "yard_build_config/config": {
     "files": {
-      "crates/yard_build_config/src/config.rs": "a6452f32ae2594c0",
+      "crates/yard_build_config/src/config.rs": "8517d620af0cbbba",
+      "crates/yard_build_config/src/config/file_types.rs": "82cabb8e8c5cdf4f",
       "crates/yard_build_config/src/config/release.rs": "52db679e284f5ee9"
     },
     "promoted": "2026-11-29"
@@ -264,9 +265,9 @@
   },
   "yard_shell/instance": {
     "files": {
-      "crates/yard_shell/src/instance.rs": "f5b59213c71f4fef"
+      "crates/yard_shell/src/instance.rs": "f5c1a162b3ceccde"
     },
-    "promoted": "2026-11-21"
+    "promoted": "2026-11-29"
   },
   "yard_shell/notification": {
     "files": {
@@ -300,7 +301,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "a99b48a70ecff6e0"
+      "crates/yard_shell/src/shell.rs": "6fac12f433c1eded"
     },
     "promoted": "2026-11-29"
   },
@@ -333,7 +334,7 @@
   },
   "yard_test/harness": {
     "files": {
-      "crates/yard_test/src/harness.rs": "9174243f0f702e28"
+      "crates/yard_test/src/harness.rs": "08b52fe3bd43b3af"
     },
     "promoted": "2026-11-29"
   },

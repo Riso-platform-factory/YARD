@@ -33,6 +33,10 @@ impl Setup {
     /// `home` is the home's folder name; `binary` is the app the fake build
     /// reports.
     fn with_home(home: &str, dev: bool, env: &[&str], binary: &[u8]) -> Self {
+        Self::with_config(home, dev, env, binary, "plain")
+    }
+
+    fn with_config(home: &str, dev: bool, env: &[&str], binary: &[u8], config: &str) -> Self {
         let temp = tempdir();
         let home = temp.path().join(home);
         let data = temp.path().join("data");
@@ -61,7 +65,7 @@ impl Setup {
         let mut runner = FakeRunner::new(temp.path());
         std::fs::write(&runner.binary, binary).unwrap();
         let options = LinuxArgs {
-            config: Some(under_test("plain")),
+            config: Some(under_test(config)),
             out: Some(temp.path().join("out")),
             dev,
             env: env.iter().map(|pair| pair.to_string()).collect(),
@@ -92,6 +96,10 @@ impl Setup {
     /// Runs `install.sh` with `sh <path>`, only these variables set, and
     /// `PATH` starting with `first` (when given), then the fake tools.
     fn install(&self, first: Option<&Path>, data: Option<&Path>) -> Output {
+        self.install_from(&self.app, first, data)
+    }
+
+    fn install_from(&self, app: &Path, first: Option<&Path>, data: Option<&Path>) -> Output {
         let mut path = String::new();
         if let Some(first) = first {
             path.push_str(&format!("{}:", first.display()));
@@ -99,7 +107,7 @@ impl Setup {
         path.push_str(&format!("{}:/usr/bin:/bin", self.fake.display()));
         let mut command = Command::new("/bin/sh");
         command
-            .arg(self.app.join("install.sh"))
+            .arg(app.join("install.sh"))
             .env_clear()
             .env("HOME", &self.home)
             .env("PATH", path);
@@ -463,4 +471,155 @@ fn exec_is_quoted_only_when_the_path_needs_it() {
             "{home:?}: {expected:?} in\n{entry}"
         );
     }
+}
+
+#[test]
+fn mime_package_is_installed_and_removed_on_upgrade_without_types() {
+    let with_types = Setup::with_config(
+        "home with spaces",
+        false,
+        &[],
+        b"the yard binary",
+        "file-types",
+    );
+    let plain = Setup::new(false, &[], b"the upgraded binary");
+    let mime = with_types.data.join("mime");
+    let packages = mime.join("packages");
+    let package = packages.join("test.yard.lab.xml");
+    let update = tool(
+        &with_types,
+        "update-mime-database",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n",
+            with_types
+                .home
+                .with_file_name("update-mime-database.log")
+                .display(),
+        ),
+    );
+    succeeded(&with_types.install(Some(&update), Some(&with_types.data)));
+    let update_argument = format!("{}\n", mime.display());
+    assert_eq!(with_types.log("update-mime-database"), update_argument);
+    assert_eq!(entries(&packages), ["test.yard.lab.xml"]);
+    assert_eq!(
+        std::fs::read(&package).unwrap(),
+        std::fs::read(with_types.app.join("share/mime/packages/test.yard.lab.xml")).unwrap()
+    );
+    let desktop =
+        std::fs::read_to_string(with_types.data.join("applications/test.yard.lab.desktop"))
+            .unwrap();
+    assert!(desktop.lines().any(|line| line ==
+        "MimeType=x-scheme-handler/yardlab;application/x-labnote;text/x-labnote;application/vnd.lab+data;"
+    ), "{desktop}");
+
+    let other = packages.join("another-app.xml");
+    std::fs::write(&other, "another package").unwrap();
+    // The upgrade uses the original home, but the bundle without types.
+    succeeded(&with_types.install_from(&plain.app, Some(&update), Some(&with_types.data)));
+    assert!(!package.exists());
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "another package");
+    let desktop =
+        std::fs::read_to_string(with_types.data.join("applications/test.yard.lab.desktop"))
+            .unwrap();
+    assert!(
+        desktop
+            .lines()
+            .any(|line| line == "MimeType=x-scheme-handler/yardlab;"),
+        "{desktop}"
+    );
+    assert_eq!(
+        with_types.log("update-mime-database"),
+        update_argument.repeat(2)
+    );
+}
+
+#[test]
+fn a_failed_mime_database_update_is_a_warning() {
+    let setup = Setup::with_config("home", false, &[], b"the yard binary", "file-types");
+    let fail = tool(&setup, "update-mime-database", "#!/bin/sh\nexit 1\n");
+    let (_, stderr) = succeeded(&setup.install(Some(&fail), Some(&setup.data)));
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("warning") && line.contains("update-mime-database")),
+        "{stderr}"
+    );
+    assert!(setup.data.join("mime/packages/test.yard.lab.xml").is_file());
+}
+
+#[test]
+fn a_failed_mime_package_rename_keeps_the_old_file_and_cleans_up() {
+    let setup = Setup::with_config("home", false, &[], b"the yard binary", "file-types");
+    let packages = setup.data.join("mime/packages");
+    std::fs::create_dir_all(&packages).unwrap();
+    let package = packages.join("test.yard.lab.xml");
+    std::fs::write(&package, "the previous package").unwrap();
+    let fail = tool(
+        &setup,
+        "mv",
+        "#!/bin/sh\ncase \"$1\" in */mime/packages/*.xml.*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+    );
+    let output = setup.install(Some(&fail), Some(&setup.data));
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(entries(&packages), ["test.yard.lab.xml"]);
+    assert_eq!(
+        std::fs::read_to_string(package).unwrap(),
+        "the previous package"
+    );
+}
+
+#[test]
+fn a_failed_desktop_rename_rolls_back_the_mime_package() {
+    assert_mime_rollback_after_desktop_rename_fails(false);
+}
+
+#[test]
+fn a_failed_desktop_rename_restores_a_symlinked_mime_package() {
+    assert_mime_rollback_after_desktop_rename_fails(true);
+}
+
+fn assert_mime_rollback_after_desktop_rename_fails(symlinked: bool) {
+    use std::os::unix::fs::symlink;
+    let previous = Setup::new(false, &[], b"the yard binary");
+    let before = installed_once(&previous);
+    let upgraded = Setup::with_config("home", false, &[], b"the upgraded app", "file-types");
+    let packages = previous.data.join("mime/packages");
+    std::fs::create_dir_all(&packages).unwrap();
+    let package = packages.join("test.yard.lab.xml");
+    let target = previous.home.join("saved mime package.xml");
+    if symlinked {
+        std::fs::write(&target, "old package").unwrap();
+        symlink(&target, &package).unwrap();
+    } else {
+        std::fs::write(&package, "old package").unwrap();
+    }
+    let desktop = previous.data.join("applications/test.yard.lab.desktop");
+    let old_desktop = std::fs::read(&desktop).unwrap();
+    let expected = upgraded.app.join("share/mime/packages/test.yard.lab.xml");
+    let fail = tool(
+        &previous,
+        "mv",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n  *.desktop.*)\n    if [ ! -L '{package}' ] && cmp -s '{package}' '{expected}'; then\n      echo 'new MIME package published before desktop rename' >&2\n    fi\n    exit 1 ;;\nesac\nexec /bin/mv \"$@\"\n",
+            package = package.display(),
+            expected = expected.display()
+        ),
+    );
+    let output = previous.install_from(&upgraded.app, Some(&fail), Some(&previous.data));
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("new MIME package published before desktop rename"),
+        "{stderr}"
+    );
+    assert_eq!(entries(&packages), ["test.yard.lab.xml"]);
+    assert_eq!(std::fs::read_to_string(&package).unwrap(), "old package");
+    if symlinked {
+        assert_eq!(std::fs::read_link(&package).unwrap(), target);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old package");
+    } else {
+        assert!(!package.is_symlink());
+    }
+    assert_eq!(std::fs::read(&desktop).unwrap(), old_desktop);
+    first_install_kept(&previous, &before);
 }

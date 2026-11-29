@@ -91,6 +91,7 @@ impl TestAppBuilder {
             let window = yard_app::open_window(cx, self.application, None, None)
                 .downcast::<Shell>()
                 .expect("application opened a Shell window");
+            yard_shell::files_ready(cx);
             cx.set_global(HomeRoot {
                 _dir: home.0.clone(),
             });

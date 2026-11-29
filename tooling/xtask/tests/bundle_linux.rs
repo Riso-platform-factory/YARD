@@ -150,16 +150,16 @@ fn each_config_lays_out_its_package() {
         assert_eq!(icon_size(&icon), (512, 512));
 
         let desktop =
-            std::fs::read_to_string(app.join(format!("share/applications/{identifier}.desktop")))
-                .unwrap();
+            std::fs::read(app.join(format!("share/applications/{identifier}.desktop"))).unwrap();
+        let expected_desktop = format!(
+            "[Desktop Entry]\nVersion=1.0\nType=Application\nName={product}\n\
+             Exec={name} %U\nTryExec={name}\nIcon={identifier}\nStartupNotify=true\n\
+             MimeType=x-scheme-handler/{scheme};\n"
+        );
         assert_eq!(
             desktop,
-            format!(
-                "[Desktop Entry]\nVersion=1.0\nType=Application\nName={product}\n\
-                 Exec={name} %U\nTryExec={name}\nIcon={identifier}\nStartupNotify=true\n\
-                 MimeType=x-scheme-handler/{scheme};\n"
-            ),
-            "{folder}: the .desktop file"
+            expected_desktop.as_bytes(),
+            "{folder}: the original .desktop bytes"
         );
 
         let install = std::fs::read_to_string(app.join("install.sh")).unwrap();
@@ -595,4 +595,58 @@ fn a_directory_where_the_archive_goes_is_refused_and_kept() {
     assert_eq!(std::fs::read(archive.join("inside/kept")).unwrap(), b"kept");
     assert_eq!(entries(&app), ["old"], "the new app was taken back");
     assert_eq!(entries(&out).len(), 2, "the temporary folder is gone");
+}
+
+#[test]
+fn file_types_are_listed_in_the_desktop_entry_and_mime_package() {
+    let temp = tempdir();
+    let mut runner = FakeRunner::new(temp.path());
+    let bundled = bundle(
+        &options(&under_test("file-types"), &temp.path().join("out")),
+        &mut runner,
+    )
+    .unwrap();
+    let desktop =
+        std::fs::read_to_string(bundled.app.join("share/applications/test.yard.lab.desktop"))
+            .unwrap();
+    assert!(
+        desktop.lines().any(|line| line == "Exec=lab %U"),
+        "{desktop}"
+    );
+    assert!(desktop.lines().any(|line| line ==
+        "MimeType=x-scheme-handler/yardlab;application/x-labnote;text/x-labnote;application/vnd.lab+data;"
+    ), "{desktop}");
+    let xml =
+        std::fs::read_to_string(bundled.app.join("share/mime/packages/test.yard.lab.xml")).unwrap();
+    assert!(
+        xml.contains(r#"xmlns="http://www.freedesktop.org/standards/shared-mime-info""#),
+        "{xml}"
+    );
+    assert_eq!(xml.matches("<mime-type ").count(), 3, "{xml}");
+    assert!(!xml.contains("glob-deleteall"), "{xml}");
+    for (mime, escaped_name, extensions) in [
+        (
+            "application/x-labnote",
+            "Lab &amp; Notes",
+            &["labnote", "ln"][..],
+        ),
+        ("text/x-labnote", "Lab Text", &["lab-text"][..]),
+        ("application/vnd.lab+data", "Lab Data", &["1lab+data"][..]),
+    ] {
+        let (_, entry) = xml
+            .split_once(&format!(r#"<mime-type type="{mime}">"#))
+            .unwrap_or_else(|| panic!("missing {mime}: {xml}"));
+        let (body, _) = entry.split_once("</mime-type>").unwrap();
+        assert!(
+            body.contains(&format!("<comment>{escaped_name}</comment>")),
+            "{body}"
+        );
+        assert_eq!(body.matches("<glob ").count(), extensions.len(), "{body}");
+        for extension in extensions {
+            assert!(
+                body.contains(&format!(r#"<glob pattern="*.{extension}""#)),
+                "{body}"
+            );
+        }
+    }
 }

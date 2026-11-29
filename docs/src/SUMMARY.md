@@ -24,6 +24,7 @@
 - [Logging](./building/logging.md)
 - [Bundling](./building/bundling.md)
 - [Opening URLs](./building/opening-urls.md)
+- [Opening Files](./building/opening-files.md)
 - [Updates](./building/updates.md)
 
 # Development
@@ -47,5 +48,6 @@
   - [Settings UI](./development/settings-ui.md)
   - [Internationalization](./development/i18n.md)
   - [Universal Binary](./development/universal-binary.md)
+  - [File Associations](./development/file-associations.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

@@ -302,6 +302,24 @@ fn each_config_lays_out_its_installer_and_zip() {
         assert_eq!(std::fs::read(out.join(&setup)).unwrap(), b"setup");
 
         let staged = staged.lock().unwrap().clone();
+        if folder == "plain" {
+            let expected = include_str!("configs/no_file_types/Lab.iss")
+                .replace("\r\n", "\n")
+                .replace(
+                    "Lab-0.1.0-aarch64-setup",
+                    &format!("Lab-0.1.0-{arch}-setup"),
+                );
+            let expected = match arch {
+                "aarch64" => expected,
+                "x86_64" => expected.replace("=arm64", "=x64compatible"),
+                _ => expected.replace(
+                    "ArchitecturesAllowed=arm64\nArchitecturesInstallIn64BitMode=arm64\n",
+                    "",
+                ),
+            };
+            assert_eq!(staged.iss.as_bytes(), expected.as_bytes());
+        }
+
         assert_eq!(
             staged.files,
             sorted(vec![
@@ -1060,4 +1078,149 @@ fn a_link_to_a_directory_where_an_output_goes_is_refused() {
     assert_eq!(failure.step, "zip");
     assert!(zip.symlink_metadata().unwrap().file_type().is_symlink());
     assert_eq!(std::fs::read(elsewhere.join("kept")).unwrap(), b"kept");
+}
+
+#[test]
+fn document_progids_offer_open_with_without_changing_the_default() {
+    for dev in [false, true] {
+        let temp = tempdir();
+        let mut runner = FakeRunner::new(temp.path());
+        let staged = watch_staging(&mut runner, "Lab");
+        let options = WindowsArgs {
+            dev,
+            ..options(&under_test("file-types"), &temp.path().join("out"))
+        };
+        bundle(&options, temp.path(), &mut runner).unwrap();
+        let staged = staged.lock().unwrap();
+        let iss = staged.iss.replace("\r\n", "\n");
+        let setup = iss
+            .split_once("[Setup]\n")
+            .unwrap()
+            .1
+            .split("\n[")
+            .next()
+            .unwrap();
+        assert!(
+            setup.lines().any(|line| line == "ChangesAssociations=yes"),
+            "{setup}"
+        );
+        let registry = iss
+            .split_once("[Registry]\n")
+            .unwrap()
+            .1
+            .split("\n[")
+            .next()
+            .unwrap();
+        let rows = |key: &str| -> Vec<&str> {
+            let subkey = format!("Subkey: \"Software\\Classes\\{key}\"");
+            registry
+                .lines()
+                .filter(|line| line.contains(&subkey))
+                .collect()
+        };
+        let check = |key: &str, fields: &[&str]| {
+            assert!(
+                rows(key).iter().any(|line| {
+                    line.starts_with("Root: HKCU;")
+                        && fields.iter().all(|field| line.contains(field))
+                }),
+                "no matching row for {key}: {fields:?}\n{registry}"
+            );
+        };
+        let dev = if dev { "dev " } else { "" };
+        let command = format!(r#"ValueData: """{{app}}\Lab.exe"" {dev}""%1""""#);
+        for (extension, name) in [
+            ("labnote", "Lab & Notes"),
+            ("ln", "Lab & Notes"),
+            ("lab-text", "Lab Text"),
+            ("1lab+data", "Lab Data"),
+        ] {
+            let progid = format!("test.yard.lab.{extension}");
+            check(
+                &progid,
+                &[
+                    "ValueType: string",
+                    "ValueName: \"\"",
+                    &format!("ValueData: \"{name}\""),
+                ],
+            );
+            assert!(
+                rows(&progid).iter().any(|line| line
+                    .split("; ")
+                    .find_map(|part| part.strip_prefix("Flags: "))
+                    .is_some_and(|flags| flags
+                        .split_whitespace()
+                        .any(|flag| flag == "uninsdeletekey"))),
+                "expected recursive cleanup for {progid}: {registry}"
+            );
+            check(
+                &format!("{progid}\\DefaultIcon"),
+                &[
+                    "ValueType: string",
+                    "ValueName: \"\"",
+                    r#"ValueData: """{app}\Lab.exe"",0""#,
+                ],
+            );
+            check(
+                &format!("{progid}\\shell\\open\\command"),
+                &["ValueType: string", "ValueName: \"\"", &command],
+            );
+            let dot = format!(".{extension}");
+            let open_with = format!("{dot}\\OpenWithProgids");
+            for key in [&dot, &open_with] {
+                check(key, &["uninsdeletekeyifempty"]);
+            }
+            check(
+                &open_with,
+                &[
+                    "ValueType: string",
+                    &format!("ValueName: \"{progid}\""),
+                    "ValueData: \"\"",
+                    "uninsdeletevalue",
+                ],
+            );
+            assert!(
+                rows(&dot).iter().all(|line| {
+                    line.starts_with("Root: HKCU;")
+                        && line.contains("ValueType: none")
+                        && !line.contains("ValueData:")
+                        && !line.split_whitespace().any(|word| word == "uninsdeletekey")
+                }),
+                "the installer must not overwrite the default for {dot}: {registry}"
+            );
+        }
+    }
+}
+
+#[test]
+fn document_names_escape_double_quotes_in_the_registry_value() {
+    let temp = tempdir();
+    let config = config_in(temp.path(), "Lab", "0.1.0", "test.yard.lab", "yardlab");
+    let mut product = std::fs::read_to_string(&config).unwrap();
+    product.push_str(
+        r#"
+[[file_types]]
+name = 'Lab "Notes"'
+extensions = ["labnote"]
+mime_type = "application/x-lab"
+"#,
+    );
+    std::fs::write(&config, product).unwrap();
+    let mut runner = FakeRunner::new(temp.path());
+    let staged = watch_staging(&mut runner, "Lab");
+    bundle(
+        &options(&config, &temp.path().join("out")),
+        temp.path(),
+        &mut runner,
+    )
+    .unwrap();
+    let staged = staged.lock().unwrap();
+    assert!(
+        staged.iss.lines().any(|line| {
+            line.starts_with(r#"Root: HKCU; Subkey: "Software\Classes\test.yard.lab.labnote";"#)
+                && line.contains(r#"ValueName: ""; ValueData: "Lab ""Notes""""#)
+        }),
+        "{}",
+        staged.iss
+    );
 }

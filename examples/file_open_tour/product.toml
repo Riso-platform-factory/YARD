@@ -1,0 +1,11 @@
+name = "yard-file-open"
+version = "0.1.0"
+identifier = "vn.risotech.yard.file-open"
+url_scheme = "yard-file-open"
+icon = "../../app/yard/icon.png"
+
+[[file_types]]
+name = "YARD Note"
+extensions = ["yardnote"]
+mime_type = "application/x-yardnote"
+rank = "owner"

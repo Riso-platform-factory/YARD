@@ -25,6 +25,7 @@ All top-level keys are validated strictly; unknown keys fail the build.
 | `icon` | yes | Path relative to `product.toml` pointing to a square PNG at least `512 × 512` pixels |
 | `update_url` | no | `https://` URL (or `http://` only for `127.0.0.1` or `localhost`) pointing to a release JSON file (see [Updates](./updates.md)) |
 | `[release]` | no | Optional packaging and signing configuration (see [Bundling](./bundling.md#signing-and-notarization)) |
+| `[[file_types]]` | no | File types the application opens: `name`, `extensions`, `mime_type`, and optional `role` and `rank` (see [Opening Files](./opening-files.md)) |
 
 ## Build Script (`yard_build_config`)
 

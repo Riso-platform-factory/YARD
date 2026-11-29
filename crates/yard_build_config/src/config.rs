@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+mod file_types;
+pub use file_types::{FileRank, FileRole, FileType};
 mod release;
 pub use release::*;
 
@@ -14,6 +16,8 @@ pub struct BuildConfig {
     /// The reverse-domain identifier, as macOS asks of a bundle identifier.
     pub identifier: String,
     pub url_scheme: String,
+    /// The document types registered by the bundle.
+    pub file_types: Vec<FileType>,
     /// The icon's absolute, canonical path.
     pub icon: PathBuf,
     /// The address of the newest release's file, `None` when the config
@@ -33,6 +37,7 @@ const KEYS: &[&str] = &[
     "version",
     "identifier",
     "url_scheme",
+    "file_types",
     "icon",
     "update_url",
     "release",
@@ -105,6 +110,10 @@ fn check(path: &Path) -> Result<BuildConfig, String> {
         ));
     }
     tracing::debug!(url_scheme, "url scheme");
+    let file_types = file_types::read(path, config.get("file_types"))?;
+    if !file_types.is_empty() {
+        tracing::debug!(count = file_types.len(), "file types");
+    }
     let icon = string("icon")?;
     if Path::new(&icon).is_absolute() {
         return Err(format!(
@@ -169,6 +178,7 @@ fn check(path: &Path) -> Result<BuildConfig, String> {
         version,
         identifier,
         url_scheme,
+        file_types,
         icon,
         update_url,
         macos,

@@ -208,6 +208,10 @@ Each store file (`<data>/store/<extension>.json`) uses format version `1` and wr
 
 Extensions can handle custom-scheme URLs addressed to them with `ext.on_open_url(cx, handler)`. See [Opening URLs](./opening-urls.md).
 
+## Opening Files
+
+Extensions receive the files the user opens from the system or the command line by claiming file extensions with `ext.on_open_files(cx, &["labnote"], handler)`. See [Opening Files](./opening-files.md).
+
 ## Reference
 
 ### Lifecycle Trace Groups

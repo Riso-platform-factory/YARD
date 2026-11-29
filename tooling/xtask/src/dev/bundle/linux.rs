@@ -3,6 +3,7 @@
 //! `install.sh`, from a product config. Laid out as Zed's `script/bundle-linux`
 //! lays out `zed.app`; the scripts are YARD's own.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use super::{
     Arch, Failure, Interrupt, PackageSystem, Runner, Staging, arguments, build, env_pairs,
     interrupted_at_end, linux_archive_name, log_outcome, log_package, make_executable,
     not_interrupted, package_checks, read_product, resolve_package, set_mode, sha256, step,
+    xml_escape,
 };
 
 /// The options of `cargo xtask bundle linux`.
@@ -244,6 +246,14 @@ fn lay_out(
     fs::write(&desktop, desktop_entry(product))?;
     set_mode(&desktop, 0o644)?;
 
+    if !product.file_types.is_empty() {
+        let packages = app.join("share/mime/packages");
+        fs::create_dir_all(&packages)?;
+        let package = packages.join(format!("{}.xml", product.identifier));
+        fs::write(&package, mime_package(product))?;
+        set_mode(&package, 0o644)?;
+    }
+
     for (size, icon) in icons {
         let apps = app.join(format!("share/icons/hicolor/{size}x{size}/apps"));
         fs::create_dir_all(&apps)?;
@@ -289,6 +299,11 @@ fn wrapper(name: &str, env: &[(&str, &str)]) -> String {
 /// value escaped.
 fn desktop_fields(product: &BuildConfig) -> Vec<(&'static str, String)> {
     let name = yard_product::file_name(&product.name);
+    let mut mime_types = format!("x-scheme-handler/{};", product.url_scheme);
+    for file_type in &product.file_types {
+        mime_types.push_str(&file_type.mime_type);
+        mime_types.push(';');
+    }
     vec![
         ("Version", "1.0".into()),
         ("Type", "Application".into()),
@@ -297,10 +312,7 @@ fn desktop_fields(product: &BuildConfig) -> Vec<(&'static str, String)> {
         ("TryExec", name),
         ("Icon", product.identifier.clone()),
         ("StartupNotify", "true".into()),
-        (
-            "MimeType",
-            format!("x-scheme-handler/{};", product.url_scheme),
-        ),
+        ("MimeType", mime_types),
     ]
 }
 
@@ -311,6 +323,25 @@ fn desktop_entry(product: &BuildConfig) -> String {
         text.push_str(&format!("{key}={value}\n"));
     }
     text
+}
+
+fn mime_package(product: &BuildConfig) -> String {
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n",
+    );
+    for file_type in &product.file_types {
+        let mime_type = xml_escape(&file_type.mime_type);
+        let name = xml_escape(&file_type.name);
+        writeln!(xml, "    <mime-type type=\"{mime_type}\">").unwrap();
+        writeln!(xml, "        <comment>{name}</comment>").unwrap();
+        for extension in &file_type.extensions {
+            writeln!(xml, "        <glob pattern=\"*.{extension}\"/>").unwrap();
+        }
+        xml.push_str("    </mime-type>\n");
+    }
+    xml.push_str("</mime-info>\n");
+    xml
 }
 
 /// A string value of a desktop entry, escaped as the Desktop Entry
@@ -393,6 +424,7 @@ case $data in
 esac
 applications="$data/applications"
 icon="$app/share/icons/hicolor/512x512/apps/$identifier.png"
+mime_package="$data/mime/packages/$identifier.xml"
 case "$app$applications" in
 *'
 '*)
@@ -429,10 +461,27 @@ old="$local_dir/.$name.app.old-$$"
 replaced=
 linked=
 desktop_temp=
+mime_temp=
+mime_previous=
+mime_changed=
 finished=
 clean_up() {
+    set +e
     if [ -n "$desktop_temp" ]; then
         rm -f "$desktop_temp"
+    fi
+    if [ -n "$mime_temp" ]; then
+        rm -f "$mime_temp"
+    fi
+    if [ -n "$mime_changed" ] && [ -z "$finished" ]; then
+        if [ -n "$mime_previous" ]; then
+            mv "$mime_previous" "$mime_package"
+        else
+            rm -f "$mime_package"
+        fi
+    fi
+    if [ -n "$mime_previous" ]; then
+        rm -f "$mime_previous"
     fi
     if [ -n "$finished" ]; then
         return
@@ -477,8 +526,38 @@ desktop_temp=$(mktemp "$applications/.$identifier.desktop.XXXXXX")
 @DESKTOP@
 } >"$desktop_temp"
 chmod 644 "$desktop_temp"
+
+# Publish the MIME package before the desktop entry. Keep its previous
+# contents until the desktop entry is in place, so a failed rename can be
+# retried without leaving the two declarations out of sync.
+mime_source="$app/share/mime/packages/$identifier.xml"
+if [ -f "$mime_source" ] || [ -e "$mime_package" ] || [ -L "$mime_package" ]; then
+    packages="$data/mime/packages"
+    mkdir -p "$packages"
+    if [ -e "$mime_package" ] || [ -L "$mime_package" ]; then
+        mime_previous=$(mktemp "$packages/.$identifier.previous.XXXXXX")
+        cp -fPp "$mime_package" "$mime_previous"
+    fi
+    if [ -f "$mime_source" ]; then
+        mime_temp=$(mktemp "$packages/.$identifier.xml.XXXXXX")
+        cat "$mime_source" >"$mime_temp"
+        chmod 644 "$mime_temp"
+        mime_changed=1
+        mv "$mime_temp" "$mime_package"
+        mime_temp=
+    else
+        mime_changed=1
+        rm -f "$mime_package"
+    fi
+fi
+
 mv "$desktop_temp" "$desktop"
 desktop_temp=
+
+if [ -n "$mime_changed" ] && command -v update-mime-database >/dev/null 2>&1; then
+    update-mime-database "$data/mime" ||
+        echo "install.sh: warning: update-mime-database failed" >&2
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$applications" ||

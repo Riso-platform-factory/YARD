@@ -1,0 +1,23 @@
+name = "Lab"
+version = "0.1.0"
+identifier = "test.yard.lab"
+url_scheme = "yardlab"
+icon = "../plain/icon.png"
+
+[[file_types]]
+name = "Lab & Notes"
+extensions = ["labnote", "ln"]
+mime_type = "application/x-labnote"
+rank = "owner"
+
+[[file_types]]
+name = "Lab Text"
+extensions = ["lab-text"]
+mime_type = "text/x-labnote"
+role = "viewer"
+
+[[file_types]]
+name = "Lab Data"
+extensions = ["1lab+data"]
+mime_type = "application/vnd.lab+data"
+rank = "alternate"

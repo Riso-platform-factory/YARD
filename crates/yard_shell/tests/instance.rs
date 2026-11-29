@@ -171,34 +171,44 @@ mod linux {
     }
 
     #[test]
-    fn a_second_start_sends_only_its_urls() {
+    fn a_second_start_skips_the_dev_argument_and_flags() {
         use std::os::unix::ffi::OsStringExt as _;
         let (_home, paths) = home();
         std::fs::create_dir(paths.instance_dir()).unwrap();
         std::fs::set_permissions(paths.instance_dir(), std::fs::Permissions::from_mode(0o700))
             .unwrap();
         let running = std::os::unix::net::UnixDatagram::bind(paths.instance_socket()).unwrap();
+        running
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let relative_path = "second-start note.labnote";
+        let absolute_path = std::env::current_dir().unwrap().join(relative_path);
         let arguments = vec![
             "dev".into(),
             "yard://tour/a?token=secret".into(),
             "--flag=secret".into(),
-            std::ffi::OsString::from_vec(vec![b'y', b':', 0xff]),
+            relative_path.into(),
+            std::ffi::OsString::from_vec(b"private-non-utf8-\xff.labnote".to_vec()),
         ];
-        let (instance, urls) = shell::start_instance(&paths, ID, arguments, "yard");
+        let (instance, (urls, files)) = shell::start_instance(&paths, ID, arguments, "yard");
         assert!(matches!(instance, shell::Instance::Forwarded));
         assert_eq!(urls, ["yard://tour/a?token=secret"]);
+        assert_eq!(files, [absolute_path.clone()]);
         let mut buffer = vec![0; 1024];
         let len = running.recv(&mut buffer).unwrap();
+        let file_url = url::Url::from_file_path(&absolute_path).unwrap();
         assert_eq!(
             shell::decode_request(&buffer[..len]).unwrap(),
-            ["yard://tour/a?token=secret"]
+            ["yard://tour/a?token=secret", file_url.as_str()]
         );
 
-        // Without URLs the request is empty: the running instance comes to
-        // the front.
-        let (instance, urls) = shell::start_instance(&paths, ID, vec!["dev".into()], "yard");
+        // Without URLs or files the request is empty and the running
+        // instance comes to the front.
+        let (instance, (urls, files)) =
+            shell::start_instance(&paths, ID, vec!["dev".into()], "yard");
         assert!(matches!(instance, shell::Instance::Forwarded));
         assert!(urls.is_empty());
+        assert!(files.is_empty());
         let len = running.recv(&mut buffer).unwrap();
         assert!(shell::decode_request(&buffer[..len]).unwrap().is_empty());
     }

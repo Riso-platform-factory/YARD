@@ -8,6 +8,7 @@ mod authenticode;
 pub use authenticode::{WindowsSecrets, check_authenticode, sign_windows_file};
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -497,6 +498,12 @@ pub fn inno_script(product: &BuildConfig, dev: bool, signed: bool, arch: &str) -
         ),
         _ => {}
     }
+    if !product.file_types.is_empty() {
+        text.push_str("ChangesAssociations=yes\n");
+    }
+    let icon = quoted(&format!("\"{exe}\",0"));
+    let command = quoted(&format!("\"{exe}\" {arguments}\"%1\""));
+    let file_associations = file_association_registry(product, &icon, &command);
     text.push_str(&format!(
         "OutputDir=.\n\
          OutputBaseFilename={setup}\n\
@@ -529,7 +536,7 @@ pub fn inno_script(product: &BuildConfig, dev: bool, signed: bool, arch: &str) -
          Root: HKCU; Subkey: {open_key}; ValueType: none; Flags: uninsdeletekeyifempty\n\
          Root: HKCU; Subkey: {command_key}; ValueType: none; Flags: uninsdeletekeyifempty\n\
          Root: HKCU; Subkey: {command_key}; ValueType: string; ValueName: \"\"; ValueData: {command}; Flags: uninsdeletevalue\n\
-         \n\
+         {file_associations}\n\
          ; Remove the login entry if the app created it after installation.\n\
          Root: HKCU; Subkey: \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\"; ValueType: none; ValueName: {model}; Flags: dontcreatekey uninsdeletevalue\n\
          \n\
@@ -557,9 +564,31 @@ pub fn inno_script(product: &BuildConfig, dev: bool, signed: bool, arch: &str) -
         open_key = quoted(&format!("Software\\Classes\\{scheme}\\shell\\open")),
         command_key = quoted(&format!("Software\\Classes\\{scheme}\\shell\\open\\command")),
         url_name = quoted(&format!("URL:{name}")),
-        icon = quoted(&format!("\"{exe}\",0")),
-        command = quoted(&format!("\"{exe}\" {arguments}\"%1\"")),
         launch = quoted(&format!("Launch {name}")),
     ));
+    text
+}
+
+fn file_association_registry(product: &BuildConfig, icon: &str, command: &str) -> String {
+    let mut text = String::new();
+    for file_type in &product.file_types {
+        let name = quoted(&file_type.name);
+        for extension in &file_type.extensions {
+            let progid = format!("{}.{extension}", product.identifier);
+            let key = format!("Software\\Classes\\{progid}");
+            let dot = format!("Software\\Classes\\.{extension}");
+            let open_with = format!("{dot}\\OpenWithProgids");
+            write!(
+                text,
+                "\n\
+                 Root: HKCU; Subkey: \"{key}\"; ValueType: string; ValueName: \"\"; ValueData: {name}; Flags: uninsdeletekey\n\
+                 Root: HKCU; Subkey: \"{key}\\DefaultIcon\"; ValueType: string; ValueName: \"\"; ValueData: {icon}\n\
+                 Root: HKCU; Subkey: \"{key}\\shell\\open\\command\"; ValueType: string; ValueName: \"\"; ValueData: {command}\n\
+                 Root: HKCU; Subkey: \"{dot}\"; ValueType: none; Flags: uninsdeletekeyifempty\n\
+                 Root: HKCU; Subkey: \"{open_with}\"; ValueType: none; Flags: uninsdeletekeyifempty\n\
+                 Root: HKCU; Subkey: \"{open_with}\"; ValueType: string; ValueName: \"{progid}\"; ValueData: \"\"; Flags: uninsdeletevalue\n"
+            ).unwrap();
+        }
+    }
     text
 }

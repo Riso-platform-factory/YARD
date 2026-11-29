@@ -1,5 +1,5 @@
 use gpui::{App, AsyncApp, WindowOptions};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 use yard_shell::yard_http::{self, HttpClient, NetworkSettings};
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
 
@@ -53,11 +53,13 @@ impl ExtensionSettings {
     }
 }
 
-/// The URLs the system hands over, kept until the app can open them.
+type OpenBatch = (Vec<String>, Vec<PathBuf>);
+
+/// The open requests the system hands over, kept until the app can open them.
 #[derive(Default)]
 pub struct OpenUrls {
     app: Option<AsyncApp>,
-    early: Vec<Vec<String>>,
+    early: Vec<OpenBatch>,
 }
 
 /// Runs the application with the product's identifier in the logs.
@@ -82,16 +84,19 @@ pub fn run_with_catalogs(
     // A second start hands its arguments over and exits before it opens the
     // log files, which belong to the running instance.
     #[cfg(not(target_os = "macos"))]
-    let (instance, argument_urls) = one_instance(app, &paths);
+    let (instance, arguments) = one_instance(app, &paths);
+    #[cfg(target_os = "macos")]
+    let arguments = yard_shell::classify_arguments(
+        std::env::args_os().skip(1),
+        app.url_scheme,
+        &std::env::current_dir().unwrap_or_default(),
+    );
     open_log_files(&paths);
     let extensions = extensions.to_vec();
     let platform = gpui_platform::application().with_assets(yard_ui::Assets);
     let open_urls = Rc::new(RefCell::new(OpenUrls::default()));
-    // GPUI calls `on_open_urls` only on macOS, so elsewhere the URLs given
-    // on the command line take the same way.
-    #[cfg(not(target_os = "macos"))]
-    if !argument_urls.is_empty() {
-        deliver_urls(&open_urls, argument_urls);
+    if !arguments.0.is_empty() || !arguments.1.is_empty() {
+        open_urls.borrow_mut().early.push(arguments);
     }
     platform.on_open_urls({
         let open_urls = open_urls.clone();
@@ -127,19 +132,7 @@ pub fn run_with_catalogs(
             &open_urls,
             Backends::default(),
         );
-        let session = yard_shell::saved_session(cx, &paths.session_file());
-        yard_shell::track_session(cx, paths.session_file());
-        match session {
-            Some(windows) => {
-                for (index, saved) in windows.iter().enumerate() {
-                    let window_file = (index == 0).then(|| paths.window_file());
-                    open_session_window(cx, app, saved, window_file);
-                }
-            }
-            None => {
-                open_window(cx, app, Some(paths.window_file()), None);
-            }
-        }
+        open_initial_windows(cx, app, &paths);
         start_update_check(cx, app, client);
         yard_log::startup_finished();
     });
@@ -170,16 +163,15 @@ fn open_log_files(paths: &yard_paths::Paths) {
     yard_log::open_files(paths.logs_dir());
 }
 
-/// Hands the command line's URLs to the instance already running and exits,
-/// or else returns this start's listener, if it is the one instance, with
-/// the URLs. macOS keeps one instance and hands URLs over itself.
+/// Hands the command line's URLs and paths to the running instance and
+/// exits, or returns them with this start's listener, if it has one.
 #[cfg(not(target_os = "macos"))]
 fn one_instance(
     app: Application,
     paths: &yard_paths::Paths,
-) -> (Option<yard_shell::InstanceListener>, Vec<String>) {
+) -> (Option<yard_shell::InstanceListener>, OpenBatch) {
     let product = app.product;
-    let (instance, urls) = yard_shell::start_instance(
+    let (instance, arguments) = yard_shell::start_instance(
         paths,
         product.identifier,
         std::env::args_os().skip(1),
@@ -194,20 +186,29 @@ fn one_instance(
         yard_shell::Instance::Listening(listener) => Some(listener),
         yard_shell::Instance::Alone(_) => None,
     };
-    (listener, urls)
+    (listener, arguments)
 }
 
-/// Opens URLs once the extensions are loaded: the system's on macOS, and
-/// elsewhere those of the command line.
-fn deliver_urls(open_urls: &RefCell<OpenUrls>, urls: Vec<String>) {
+/// Hands system URLs and file URLs to their respective startup routes.
+pub fn deliver_urls(open_urls: &RefCell<OpenUrls>, urls: Vec<String>) {
+    let batch = yard_shell::split_file_urls(urls);
     let mut listener = open_urls.borrow_mut();
     if let Some(app) = &listener.app {
         app.spawn(async move |cx| {
-            cx.update(|cx| yard_shell::open_urls(cx, urls));
+            cx.update(|cx| open_batch(cx, batch));
         })
         .detach();
     } else {
-        listener.early.push(urls);
+        listener.early.push(batch);
+    }
+}
+
+fn open_batch(cx: &mut App, (urls, paths): OpenBatch) {
+    if !urls.is_empty() {
+        yard_shell::open_urls(cx, urls);
+    }
+    if !paths.is_empty() {
+        yard_shell::open_files(cx, paths);
     }
 }
 
@@ -341,9 +342,9 @@ fn init_app(
         .detach();
         client
     };
-    let early_urls = std::mem::take(&mut open_urls.borrow_mut().early);
-    for urls in early_urls {
-        yard_shell::open_urls(cx, urls);
+    let early = std::mem::take(&mut open_urls.borrow_mut().early);
+    for batch in early {
+        open_batch(cx, batch);
     }
     {
         yard_settings::register::<ExtensionSettings>(cx);
@@ -393,15 +394,15 @@ fn init_app(
     if let Some(path) = yard_settings::settings_path(cx) {
         let _ = yard_settings::write_schema_file(cx, &path.with_file_name("settings.schema.json"));
     }
-    // Hand over any URLs that arrived during extension initialization.
+    // Hand over any requests that arrived during extension initialization.
     // GPUI queues subsequent deliveries on the main thread in callback order.
-    let early_urls = {
+    let early = {
         let mut listener = open_urls.borrow_mut();
         listener.app = Some(cx.to_async());
         std::mem::take(&mut listener.early)
     };
-    for urls in early_urls {
-        yard_shell::open_urls(cx, urls);
+    for batch in early {
+        open_batch(cx, batch);
     }
     yard_shell::extensions_loaded(cx);
     yard_keymap::load_user_keymap(cx, &paths.keymap_file());
@@ -470,6 +471,28 @@ fn app_icon(png: &[u8]) -> Option<Arc<image::RgbaImage>> {
         // `build.rs` wrote this PNG with the same crate, so a failure is a bug.
         .inspect_err(|error| tracing::error!("the window icon does not decode: {error}"))
         .ok()
+}
+
+/// Opens the saved session or a fresh window, then enables file delivery
+/// as soon as the first window is open.
+pub fn open_initial_windows(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
+    let session = yard_shell::saved_session(cx, &paths.session_file());
+    yard_shell::track_session(cx, paths.session_file());
+    match session {
+        Some(windows) => {
+            for (index, saved) in windows.iter().enumerate() {
+                let window_file = (index == 0).then(|| paths.window_file());
+                open_session_window(cx, app, saved, window_file);
+                if index == 0 {
+                    yard_shell::files_ready(cx);
+                }
+            }
+        }
+        None => {
+            open_window(cx, app, Some(paths.window_file()), None);
+            yard_shell::files_ready(cx);
+        }
+    }
 }
 
 /// Opens a window of the product at `bounds`, or else at the bounds saved in

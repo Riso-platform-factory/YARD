@@ -67,6 +67,7 @@ pub enum Origin {
 
 type WindowOpener = Rc<dyn Fn(&mut App)>;
 type UrlHandler = Rc<dyn Fn(&str, &mut App)>;
+type FileHandler = Rc<dyn Fn(&[PathBuf], &mut App)>;
 
 pub(crate) struct CloseRequestHook {
     pub(crate) close_window: fn(gpui::AnyWindowHandle, &mut App),
@@ -1200,6 +1201,7 @@ struct Registry {
     http_client_slot: OnceCell<Box<dyn Any>>,
     extensions_off: bool,
     urls: UrlRouting,
+    files: FileRouting,
     components: BTreeMap<ComponentId, Component>,
     action_handlers: Vec<ActionHandler>,
     states: BTreeMap<ComponentId, StateRegistration>,
@@ -1517,6 +1519,7 @@ impl Default for Registry {
             http_client_slot: OnceCell::new(),
             extensions_off: false,
             urls: UrlRouting::default(),
+            files: FileRouting::default(),
             components,
             action_handlers: Vec::new(),
             states: BTreeMap::new(),
@@ -5302,6 +5305,7 @@ pub fn extensions_loaded(cx: &mut App) {
         tracing::debug!(count, "handed over");
         drain_urls(cx);
     }
+    hand_over_files(cx);
 }
 
 fn drain_urls(cx: &mut App) {
@@ -5426,6 +5430,106 @@ fn name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=%".contains(&byte)
 }
 
+#[derive(Default)]
+struct FileRouting {
+    owners: BTreeMap<String, String>,
+    handlers: BTreeMap<String, FileHandler>,
+    pending: VecDeque<Vec<PathBuf>>,
+    ready: bool,
+    dispatching: bool,
+}
+
+/// Queues a batch of absolute paths and dispatches it once startup is ready.
+pub fn open_files(cx: &mut App, paths: Vec<PathBuf>) {
+    let registry = cx.default_global::<Registry>();
+    if !registry.files.ready || !registry.urls.extensions_loaded {
+        let _group = tracing::info_span!("files-open", count = paths.len()).entered();
+        registry.files.pending.push_back(paths);
+        tracing::debug!("kept until startup is ready");
+        return;
+    }
+    registry.files.pending.push_back(paths);
+    drain_files(cx, false);
+}
+
+/// Signals that startup has opened its first window.
+pub fn files_ready(cx: &mut App) {
+    let files = &mut cx.default_global::<Registry>().files;
+    if files.ready {
+        return;
+    }
+    files.ready = true;
+    hand_over_files(cx);
+}
+
+fn hand_over_files(cx: &mut App) {
+    let registry = cx.global::<Registry>();
+    if !registry.files.ready
+        || !registry.urls.extensions_loaded
+        || registry.files.pending.is_empty()
+    {
+        return;
+    }
+    drain_files(cx, true);
+}
+
+fn drain_files(cx: &mut App, hand_over: bool) {
+    let files = &mut cx.global_mut::<Registry>().files;
+    if files.dispatching {
+        return;
+    }
+    // Calls from a handler queue the next batch behind those already waiting.
+    files.dispatching = true;
+    if hand_over {
+        let kept = std::mem::take(&mut files.pending);
+        let count: usize = kept.iter().map(Vec::len).sum();
+        let _group = tracing::info_span!("files-ready", count).entered();
+        tracing::debug!("handing over");
+        for batch in kept {
+            dispatch_files(cx, batch);
+        }
+    }
+    while let Some(batch) = cx.global_mut::<Registry>().files.pending.pop_front() {
+        let _group = tracing::info_span!("files-open", count = batch.len()).entered();
+        dispatch_files(cx, batch);
+    }
+    cx.global_mut::<Registry>().files.dispatching = false;
+}
+
+fn dispatch_files(cx: &mut App, batch: Vec<PathBuf>) {
+    let mut deliveries = BTreeMap::<String, Vec<PathBuf>>::new();
+    for path in batch {
+        let Some(extension) = path.extension().filter(|ext| !ext.is_empty()) else {
+            let _group = tracing::info_span!("file-open").entered();
+            tracing::info!(reason = "no extension", "refused");
+            continue;
+        };
+        let owners = &cx.global::<Registry>().files.owners;
+        let claim = extension
+            .to_str()
+            .and_then(|extension| owners.get_key_value(&extension.to_lowercase()));
+        let Some((extension, owner)) = claim else {
+            let _group = tracing::info_span!("file-open").entered();
+            tracing::info!(reason = "no handler", "refused");
+            continue;
+        };
+        let _group = tracing::info_span!("file-open", extension = extension.as_str()).entered();
+        deliveries.entry(owner.clone()).or_default().push(path);
+        tracing::debug!("routed");
+    }
+    for (owner, paths) in deliveries {
+        let _group = tracing::info_span!(
+            "files-deliver",
+            handler = owner.as_str(),
+            count = paths.len()
+        )
+        .entered();
+        let handler = cx.global::<Registry>().files.handlers[&owner].clone();
+        handler(&paths, cx);
+        tracing::debug!("delivered");
+    }
+}
+
 /// The application-assigned namespace for an extension's contributions.
 #[derive(Clone)]
 pub struct Extension {
@@ -5433,6 +5537,40 @@ pub struct Extension {
 }
 
 impl Extension {
+    /// Claims file extensions case-insensitively, without their leading dots.
+    pub fn on_open_files(
+        &self,
+        cx: &mut App,
+        extensions: &[&str],
+        handler: impl Fn(&[PathBuf], &mut App) + 'static,
+    ) {
+        let _group =
+            tracing::info_span!("file-handler-register", extension = self.name.as_str()).entered();
+        let files = &mut cx.default_global::<Registry>().files;
+        let Entry::Vacant(entry) = files.handlers.entry(self.name.clone()) else {
+            log::error!("extension {} already has a file handler", self.name);
+            return;
+        };
+        entry.insert(Rc::new(handler));
+        let mut claimed = 0;
+        for &extension in extensions {
+            if extension.is_empty() || extension.starts_with('.') {
+                log::error!("a file extension claim must be non-empty and have no leading dot");
+                continue;
+            }
+            match files.owners.entry(extension.to_lowercase()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(self.name.clone());
+                    claimed += 1;
+                }
+                Entry::Occupied(entry) => {
+                    log::error!("file extension {} is already claimed", entry.key());
+                }
+            }
+        }
+        tracing::debug!(claimed, "registered");
+    }
+
     /// Registers the handler for URLs that name this extension.
     pub fn on_open_url(&self, cx: &mut App, handler: impl Fn(&str, &mut App) + 'static) {
         let _group =

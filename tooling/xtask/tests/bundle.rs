@@ -110,6 +110,13 @@ fn each_config_lays_out_its_bundle() {
             ("NSHighResolutionCapable".into(), Plist::Bool(true)),
         ]);
         assert_eq!(plist, expected, "{folder}: Info.plist");
+        if folder == "plain" {
+            let expected = include_str!("configs/no_file_types/Info.plist").replace("\r\n", "\n");
+            assert_eq!(
+                std::fs::read(app.join("Contents/Info.plist")).unwrap(),
+                expected.as_bytes()
+            );
+        }
 
         let programs = runner.programs();
         assert_eq!(
@@ -704,4 +711,117 @@ fn an_ad_hoc_production_bundle_signs_without_an_identifier() {
         codesigns[1].args,
         ["--verify", "--deep", "--strict", bundle.as_str()]
     );
+}
+
+#[test]
+fn file_types_declare_documents_and_export_only_owned_types() {
+    let temp = tempdir();
+    let mut runner = FakeRunner::new(temp.path());
+    let bundle = bundle_macos(
+        &options(&under_test("file-types"), &temp.path().join("out")),
+        &xtask::Secrets::default(),
+        &xtask::Interrupt::default(),
+        &mut runner,
+    )
+    .unwrap();
+    let plist = plist_of(&bundle.app);
+    let strings =
+        |values: &[&str]| Plist::Array(values.iter().map(|value| Plist::string(value)).collect());
+
+    let Some(Plist::Array(documents)) = plist.get("CFBundleDocumentTypes") else {
+        panic!("missing document types: {plist:#?}");
+    };
+    assert_eq!(documents.len(), 3);
+    for (doc, name, role, rank) in [
+        (&documents[0], "Lab & Notes", "Editor", "Owner"),
+        (&documents[1], "Lab Text", "Viewer", "Default"),
+        (&documents[2], "Lab Data", "Editor", "Alternate"),
+    ] {
+        assert_eq!(doc.get("CFBundleTypeName"), Some(&Plist::string(name)));
+        assert_eq!(doc.get("CFBundleTypeRole"), Some(&Plist::string(role)));
+        assert_eq!(doc.get("LSHandlerRank"), Some(&Plist::string(rank)));
+    }
+    let owner = &documents[0];
+    let uti = "test.yard.lab.labnote";
+    assert_eq!(owner.get("LSItemContentTypes"), Some(&strings(&[uti])));
+    assert_eq!(owner.get("CFBundleTypeExtensions"), None);
+    assert_eq!(owner.get("CFBundleTypeMIMETypes"), None);
+    for (doc, extension, mime) in [
+        (&documents[1], "lab-text", "text/x-labnote"),
+        (&documents[2], "1lab+data", "application/vnd.lab+data"),
+    ] {
+        assert_eq!(
+            doc.get("CFBundleTypeExtensions"),
+            Some(&strings(&[extension]))
+        );
+        assert_eq!(doc.get("CFBundleTypeMIMETypes"), Some(&strings(&[mime])));
+        assert_eq!(doc.get("LSItemContentTypes"), None);
+    }
+
+    let Some(Plist::Array(exports)) = plist.get("UTExportedTypeDeclarations") else {
+        panic!("missing exported type: {plist:#?}");
+    };
+    assert_eq!(exports.len(), 1);
+    let exported = &exports[0];
+    assert_eq!(exported.get("UTTypeIdentifier"), Some(&Plist::string(uti)));
+    assert_eq!(
+        exported.get("UTTypeDescription"),
+        Some(&Plist::string("Lab & Notes"))
+    );
+    assert_eq!(
+        exported.get("UTTypeConformsTo"),
+        Some(&strings(&["public.data"]))
+    );
+    let tags = exported.get("UTTypeTagSpecification").unwrap();
+    assert_eq!(
+        tags.get("public.filename-extension"),
+        Some(&strings(&["labnote", "ln"]))
+    );
+    assert_eq!(
+        tags.get("public.mime-type"),
+        Some(&Plist::string("application/x-labnote"))
+    );
+}
+
+#[test]
+fn default_and_alternate_document_types_do_not_export_any_uti() {
+    let temp = tempdir();
+    let config = config_in(temp.path(), "Lab", "0.1.0", "test.yard.lab", "yardlab");
+    let mut product = std::fs::read_to_string(&config).unwrap();
+    product.push_str(
+        r#"
+[[file_types]]
+name = "Lab Text"
+extensions = ["labtext"]
+mime_type = "text/x-lab"
+[[file_types]]
+name = "Lab Data"
+extensions = ["labdata"]
+mime_type = "application/x-lab"
+rank = "alternate"
+"#,
+    );
+    std::fs::write(&config, product).unwrap();
+    let mut runner = FakeRunner::new(temp.path());
+    let bundle = bundle_macos(
+        &options(&config, &temp.path().join("out")),
+        &xtask::Secrets::default(),
+        &xtask::Interrupt::default(),
+        &mut runner,
+    )
+    .unwrap();
+    let plist = plist_of(&bundle.app);
+    let Some(Plist::Array(documents)) = plist.get("CFBundleDocumentTypes") else {
+        panic!("missing document types: {plist:#?}");
+    };
+    assert_eq!(documents.len(), 2);
+    assert_eq!(
+        documents[0].get("LSHandlerRank"),
+        Some(&Plist::string("Default"))
+    );
+    assert_eq!(
+        documents[1].get("LSHandlerRank"),
+        Some(&Plist::string("Alternate"))
+    );
+    assert_eq!(plist.get("UTExportedTypeDeclarations"), None);
 }

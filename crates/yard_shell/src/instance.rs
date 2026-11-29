@@ -1,6 +1,6 @@
 //! One instance of the application: a second start hands its arguments to the
-//! instance already running, then exits. The running instance opens the URLs
-//! among them and brings its main window to the front.
+//! instance already running, then exits. The running instance opens the
+//! URLs and files and brings its main window to the front.
 //!
 //! The request format and its handling are the same on every system; only the
 //! transport differs. On Linux it is a Unix datagram socket in a private
@@ -10,6 +10,11 @@
 
 use futures::StreamExt as _;
 use gpui::App;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+use url::Url;
 
 /// The first byte of every request, which says how the rest is written.
 pub const REQUEST_VERSION: u8 = 1;
@@ -118,6 +123,120 @@ fn is_url(argument: &str, scheme: &str) -> bool {
             .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(scheme))
 }
 
+fn is_file_url(argument: &str) -> bool {
+    const PREFIX: &str = "file://";
+    argument
+        .get(..PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
+}
+
+fn file_url_path(argument: &str) -> Option<PathBuf> {
+    let url = Url::parse(argument).ok()?;
+    // The URL parser permits malformed percent escapes. A system file URL
+    // must represent a local path and every escape must name a byte.
+    if url.host_str().is_some_and(|host| host != "localhost")
+        || url.path().match_indices('%').any(|(index, _)| {
+            !url.path()
+                .as_bytes()
+                .get(index + 1..index + 3)
+                .is_some_and(|escape| escape.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return None;
+    }
+    let path = url.to_file_path().ok()?;
+    (path.is_absolute() && !path.as_os_str().as_encoded_bytes().contains(&0)).then_some(path)
+}
+
+/// Splits system file URLs from the rest of an incoming URL batch.
+pub fn split_file_urls(arguments: Vec<String>) -> (Vec<String>, Vec<PathBuf>) {
+    let mut urls = Vec::new();
+    let mut paths = Vec::new();
+    let mut unreadable = 0;
+    for argument in arguments {
+        if is_file_url(&argument) {
+            if let Some(path) = file_url_path(&argument) {
+                paths.push(path);
+            } else {
+                unreadable += 1;
+            }
+        } else {
+            urls.push(argument);
+        }
+    }
+    log_unreadable_file_urls(unreadable);
+    (urls, paths)
+}
+
+fn log_unreadable_file_urls(count: usize) {
+    if count > 0 {
+        tracing::info!(count, "could not resolve file URLs");
+    }
+}
+
+/// Reads launch arguments after the executable, resolving relative paths
+/// against the launching process's current folder.
+pub fn classify_arguments(
+    arguments: impl IntoIterator<Item = OsString>,
+    scheme: &str,
+    cwd: &Path,
+) -> (Vec<String>, Vec<PathBuf>) {
+    let _group = tracing::info_span!("instance-arguments").entered();
+    let mut urls = Vec::new();
+    let mut paths = Vec::new();
+    let mut options = true;
+    let mut non_utf8 = 0;
+    let mut invalid = 0;
+    let mut unreadable = 0;
+    for (index, argument) in arguments.into_iter().enumerate() {
+        let bytes = argument.as_encoded_bytes();
+        if bytes.is_empty() || (index == 0 && bytes == b"dev") {
+            continue;
+        }
+        if options && bytes.starts_with(b"-") {
+            options = bytes != b"--";
+            continue;
+        }
+        let Some(argument) = argument.to_str() else {
+            non_utf8 += 1;
+            continue;
+        };
+        let drive_path = cfg!(windows)
+            && matches!(bytes, [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic());
+        let path = if is_file_url(argument) {
+            let Some(path) = file_url_path(argument) else {
+                unreadable += 1;
+                continue;
+            };
+            Some(path)
+        } else if !drive_path && is_url(argument, scheme) {
+            urls.push(argument.to_owned());
+            continue;
+        } else {
+            let path = cwd.join(argument);
+            if cfg!(windows) && !path.is_absolute() {
+                std::path::absolute(path).ok()
+            } else {
+                Some(path)
+            }
+        };
+        match path {
+            Some(path) if !path.is_absolute() => invalid += 1,
+            Some(path) if path.to_str().is_some() => paths.push(path),
+            Some(_) => non_utf8 += 1,
+            None => invalid += 1,
+        }
+    }
+    if non_utf8 > 0 {
+        log::warn!("dropped {non_utf8} non-UTF-8 paths");
+    }
+    if invalid > 0 {
+        tracing::info!(count = invalid, "could not resolve paths");
+    }
+    log_unreadable_file_urls(unreadable);
+    (urls, paths)
+}
+
 /// The name of the one instance's mutex and pipe on Windows: the
 /// installer's [`yard_product::instance_name`] when the directories are the
 /// platform's, and otherwise that name with a hash of the data folder, so
@@ -166,25 +285,36 @@ pub struct InstanceListener {
     never: std::convert::Infallible,
 }
 
-/// Hands the command line's URLs of the product's `scheme` to the instance
-/// already running, or, when none runs, makes this start the one instance.
-/// The other arguments are never sent; with no URL, the running instance
-/// only comes to the front. Returns the URLs too, for this start to open
-/// when it is the one instance. Windows names the instance from the
-/// product's `identifier`, as [`instance_name`] does.
+/// Hands command-line URLs and files to the running instance or returns
+/// them for this start to open. Windows names the instance from the product's
+/// `identifier`, as [`instance_name`] does.
 pub fn start_instance(
     paths: &yard_paths::Paths,
     identifier: &str,
-    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+    arguments: impl IntoIterator<Item = OsString>,
     scheme: &str,
-) -> (Instance, Vec<String>) {
-    // An argument that is not UTF-8 is no URL; it stays to be counted.
-    let arguments: Vec<String> = arguments
-        .into_iter()
-        .map(|argument| argument.into_string().unwrap_or_default())
-        .collect();
-    let urls = argument_urls(&arguments, scheme);
-    (check_instance(paths, identifier, &urls), urls)
+) -> (Instance, (Vec<String>, Vec<PathBuf>)) {
+    let _group = tracing::info_span!("instance-start").entered();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let (urls, files) = classify_arguments(arguments, scheme, &cwd);
+    let mut request = urls.clone();
+    request.extend(
+        files
+            .iter()
+            .filter_map(|path| Url::from_file_path(path).ok().map(String::from)),
+    );
+    let encoded_paths = request.len() - urls.len();
+    if encoded_paths != files.len() {
+        log::warn!(
+            "could not encode {} file paths",
+            files.len() - encoded_paths
+        );
+    }
+    let instance = check_instance(paths, identifier, &request);
+    if matches!(instance, Instance::Forwarded) {
+        tracing::debug!(urls = urls.len(), paths = encoded_paths, "forwarded");
+    }
+    (instance, (urls, files))
 }
 
 /// Hands the arguments to the instance already running, or, when none runs,
@@ -249,9 +379,9 @@ pub fn serve_instance_requests(cx: &mut App, listener: InstanceListener, scheme:
 }
 
 /// Handles each request a transport receives, on the main thread, in the
-/// group `instance-request`: the URLs of the product's `scheme` among its
-/// arguments go to [`open_urls`](crate::open_urls), then the main window
-/// comes to the front. A request that cannot be read is refused.
+/// group `instance-request`. Product URLs and files go to their handlers,
+/// then the main window comes to the front. A request that cannot be read
+/// is refused.
 pub fn handle_instance_requests(
     cx: &mut App,
     mut requests: futures::channel::mpsc::UnboundedReceiver<Vec<u8>>,
@@ -275,10 +405,14 @@ fn handle_request(cx: &mut App, request: &[u8], scheme: &str) {
             return;
         }
     };
+    let (arguments, paths) = split_file_urls(arguments);
     let urls = argument_urls(&arguments, scheme);
-    tracing::debug!(urls = urls.len(), "received");
+    tracing::debug!(urls = urls.len(), paths = paths.len(), "received");
     if !urls.is_empty() {
         crate::open_urls(cx, urls);
+    }
+    if !paths.is_empty() {
+        crate::open_files(cx, paths);
     }
     activate_main_window(cx);
 }

@@ -65,6 +65,7 @@ Status is one of: planned, deferred (its turn is skipped until the user takes it
 | 49 | `title-bar-workbench` | A drawn menu bar in the title bar on Windows and Linux, with menus contributed by extensions, a Command Center that opens the palette, layout toggles, and a muted title bar for an inactive window | VS Code custom title bar, Command Center, `contributes.menus`; Zed `PlatformTitleBar` | M | workbench-frame, keyboard-navigation, app-lifecycle | planned |
 | 50 | `quick-pick` | A reusable Quick Pick and Input Box overlay for extensions (`Extension::show_quick_pick`, `show_input_box`), taken from the command palette's picker; pickers and notifications stay overlays | VS Code `showQuickPick`/`showInputBox`; Zed `Picker` | S | keyboard-navigation | planned |
 | 51 | `keymap-editor-tab` | A Keyboard Shortcuts editor as the tab `yard://keybindings`, with search, conflicts shown, and `keymap.json` edited live | VS Code Keyboard Shortcuts editor | M | editor-tabs, keyboard-layouts | planned |
+| 52 | `windows-forced-colors` | In a Windows high-contrast theme, YARD draws with the user's own system colors (`GetSysColor`, `UISettings.UIElementColor`) instead of its bundled high-contrast palette, as WinUI does | WinUI High Contrast, Electron `inForcedColorsMode` | M | a11y-preferences | planned |
 
 ## Workbench like VS Code (rows 41–51)
 

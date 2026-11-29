@@ -1,7 +1,11 @@
-use gpui::{App, Global, Window, px};
+use gpui::{App, Global, Window, WindowAppearance, px};
+use std::sync::Arc;
 use theme::{ActiveTheme, Appearance, SystemAppearance};
 
-use crate::{colors, theme_catalog::Catalog};
+use crate::{
+    a11y_preferences, colors,
+    theme_catalog::{Catalog, ThemeEntry},
+};
 
 use super::theming::{
     DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, set_ui_density, set_ui_font, ui_density, ui_font,
@@ -19,7 +23,7 @@ struct ConfiguredUiFont {
 
 impl Global for ConfiguredUiFont {}
 
-#[derive(Clone, Copy, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Mode {
     System,
@@ -122,11 +126,14 @@ pub fn finish_theme_startup(cx: &mut App) {
     cx.global_mut::<Catalog>().extension_registration_closed = true;
     crate::theming::themes::load_bundled_vscode(cx);
     crate::theme_description::describe_theme_settings(cx);
+    a11y_preferences::start(cx);
     activate(cx, true);
 }
 
 fn activate(cx: &mut App, fallback_by_appearance: bool) {
-    apply(cx, false, fallback_by_appearance);
+    if cx.try_global::<Frame>().is_none() {
+        apply(cx, false, fallback_by_appearance);
+    }
     apply_ui_font(cx, false);
     apply_density(cx, false);
     yard_settings::observe::<ThemeSettings>(cx, move |cx| {
@@ -182,15 +189,145 @@ impl ThemeSettings {
 struct MissingTheme(Option<String>);
 impl Global for MissingTheme {}
 
+struct Frame {
+    mode: Mode,
+    choice: String,
+    requested: bool,
+    high_contrast: bool,
+}
+
+impl Global for Frame {}
+
+#[cfg(feature = "test-support")]
+type SetAppearance = Box<dyn Fn(Option<WindowAppearance>, &App)>;
+
+#[cfg(feature = "test-support")]
+struct AppearanceAdapter {
+    set: SetAppearance,
+    read: Box<dyn Fn(&App) -> WindowAppearance>,
+}
+
+#[cfg(feature = "test-support")]
+impl Global for AppearanceAdapter {}
+
+#[cfg(feature = "test-support")]
+pub fn set_window_appearance_adapter_for_test(
+    cx: &mut App,
+    set: impl Fn(Option<WindowAppearance>, &App) + 'static,
+    read: impl Fn(&App) -> WindowAppearance + 'static,
+) {
+    cx.set_global(AppearanceAdapter {
+        set: Box::new(set),
+        read: Box::new(read),
+    });
+}
+
+fn update_native_frame(cx: &mut App, mode: Mode) {
+    let appearance = match mode {
+        Mode::System => None,
+        Mode::Dark => Some(WindowAppearance::Dark),
+        Mode::Light => Some(WindowAppearance::Light),
+    };
+    #[cfg(feature = "test-support")]
+    if let Some(adapter) = cx.try_global::<AppearanceAdapter>() {
+        (adapter.set)(appearance, cx);
+        if appearance.is_none() {
+            let sampled = (adapter.read)(cx);
+            SystemAppearance::global_mut(cx).0 = Appearance::from(sampled);
+        }
+        return;
+    }
+    cx.set_window_appearance(appearance);
+    if appearance.is_none() {
+        SystemAppearance::global_mut(cx).0 = Appearance::from(cx.window_appearance());
+    }
+}
+
+struct Selection {
+    appearance: Appearance,
+    name: String,
+    configured: Option<Arc<ThemeEntry>>,
+}
+
+impl Selection {
+    fn read(cx: &App) -> Self {
+        let (appearance, name) = yard_settings::get::<ThemeSettings>(cx).selection(cx);
+        Self {
+            appearance,
+            name: name.to_owned(),
+            configured: Catalog::get(cx, name),
+        }
+    }
+
+    fn effective_base(
+        &self,
+        cx: &App,
+        contrast: bool,
+        fallback_by_appearance: bool,
+    ) -> Arc<ThemeEntry> {
+        let selected = self.configured.clone().unwrap_or_else(|| {
+            if fallback_by_appearance {
+                Catalog::bundled_base(cx, self.appearance).expect("bundled fallback theme")
+            } else {
+                colors::base_theme(cx)
+            }
+        });
+        if contrast && !selected.high_contrast {
+            Catalog::bundled_high_contrast(cx, selected.theme.appearance()).unwrap_or(selected)
+        } else {
+            selected
+        }
+    }
+}
+
 fn apply(cx: &mut App, switch: bool, fallback_by_appearance: bool) -> bool {
-    let settings = yard_settings::get::<ThemeSettings>(cx);
-    let (appearance, name) = settings.selection(cx);
-    let name = name.to_owned();
-    let mode = settings.mode;
-    let overrides = settings.color_customizations.clone();
+    apply_theme(cx, switch, fallback_by_appearance, false)
+}
+
+fn apply_theme(
+    cx: &mut App,
+    switch: bool,
+    fallback_by_appearance: bool,
+    from_accessibility: bool,
+) -> bool {
+    let mode = yard_settings::get::<ThemeSettings>(cx).mode;
+    let requested = a11y_preferences::contrast_requested(cx);
+    let mut selection = Selection::read(cx);
+    let mut base = selection.effective_base(cx, requested, fallback_by_appearance);
+    if a11y_preferences::started(cx) {
+        if cx.try_global::<Frame>().is_none_or(|frame| {
+            frame.mode != mode
+                || frame.choice != selection.name
+                || frame.high_contrast != (requested || base.high_contrast)
+                || !Arc::ptr_eq(&base, &colors::base_theme(cx))
+        }) {
+            update_native_frame(cx, mode);
+            if mode == Mode::System {
+                selection = Selection::read(cx);
+                base = selection.effective_base(cx, requested, fallback_by_appearance);
+            }
+        }
+        cx.set_global(Frame {
+            mode,
+            choice: selection.name.clone(),
+            requested,
+            high_contrast: requested || base.high_contrast,
+        });
+    }
+
+    let _accessibility = if from_accessibility {
+        let high_contrast = colors::contrast_for(cx, &base, requested);
+        a11y_preferences::apply_span(cx, high_contrast)
+    } else {
+        tracing::Span::none()
+    }
+    .entered();
+    let overrides = yard_settings::get::<ThemeSettings>(cx)
+        .color_customizations
+        .clone();
+    let name = selection.name;
     let _group = tracing::info_span!("theme-apply", mode = %mode, theme = %name).entered();
-    let configured = Catalog::get(cx, &name);
-    let found = configured.is_some();
+    let found = selection.configured.is_some();
     let missing = cx.default_global::<MissingTheme>();
     if found {
         missing.0 = None;
@@ -198,14 +335,7 @@ fn apply(cx: &mut App, switch: bool, fallback_by_appearance: bool) -> bool {
         log::warn!("theme {name} is not registered");
         missing.0 = Some(name);
     }
-    let base = configured.unwrap_or_else(|| {
-        if fallback_by_appearance {
-            Catalog::bundled_base(cx, appearance).expect("bundled fallback theme")
-        } else {
-            colors::base_theme(cx)
-        }
-    });
-    let rebuilt = colors::apply(cx, base, overrides);
+    let rebuilt = colors::apply(cx, base, overrides, requested);
     if rebuilt && switch {
         cx.refresh_windows();
     }
@@ -217,22 +347,27 @@ fn apply(cx: &mut App, switch: bool, fallback_by_appearance: bool) -> bool {
     rebuilt
 }
 
+pub(crate) fn contrast_changed(cx: &mut App) {
+    let previous = cx.try_global::<Frame>();
+    if previous.is_none_or(|frame| frame.requested != a11y_preferences::contrast_requested(cx)) {
+        apply_theme(cx, previous.is_some(), true, true);
+    } else {
+        let _group = a11y_preferences::apply_span(cx, colors::high_contrast(cx)).entered();
+    }
+}
+
 /// Applies newly loaded definitions if they change the active theme.
 pub(crate) fn themes_reloaded(cx: &mut App) -> bool {
     if !colors::theme_settings_applied(cx) {
         return false;
     }
-    let settings = yard_settings::get::<ThemeSettings>(cx);
-    let (_, name) = settings.selection(cx);
-    let configured = Catalog::get(cx, name);
+    let selection = Selection::read(cx);
     let was_missing = cx
         .try_global::<MissingTheme>()
         .is_some_and(|missing| missing.0.is_some());
-    if let Some(configured) = configured {
-        if !was_missing && std::sync::Arc::ptr_eq(&configured, &colors::base_theme(cx)) {
-            return false;
-        }
-    } else if was_missing {
+    let base = selection.effective_base(cx, a11y_preferences::contrast_requested(cx), true);
+    if was_missing == selection.configured.is_none() && Arc::ptr_eq(&base, &colors::base_theme(cx))
+    {
         return false;
     }
     apply(cx, true, true)

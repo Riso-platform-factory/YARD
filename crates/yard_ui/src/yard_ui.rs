@@ -1,5 +1,6 @@
 //! The UI boundary, theme colors, and fonts.
 
+mod a11y_preferences;
 mod axis;
 mod button;
 mod client_decorations;
@@ -30,12 +31,17 @@ mod toolbar;
 mod tooltip;
 mod user_themes;
 mod window_controls;
+pub use a11y_preferences::register_accessibility_setting;
+#[cfg(feature = "test-support")]
+pub use a11y_preferences::{
+    A11yPreferences, set_system_a11y_preferences_for_test, set_system_a11y_read_error_for_test,
+};
 pub use axis::*;
 pub use button::*;
 pub use client_decorations::*;
 pub use colors::{
     Color, ColorDefinition, ColorNamespaceStatus, ColorOwner, claim_color_namespace,
-    close_color_namespace_claims, color, color_namespace_status, register_colors,
+    close_color_namespace_claims, color, color_namespace_status, high_contrast, register_colors,
     set_high_contrast,
 };
 pub use divider::*;

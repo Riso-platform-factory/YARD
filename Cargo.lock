@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "a11y_prefs_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "a11y_tour"
 version = "0.1.0"
 dependencies = [
@@ -8223,6 +8233,7 @@ checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 name = "yard"
 version = "0.1.0"
 dependencies = [
+ "a11y_prefs_tour",
  "command_palette",
  "gpui",
  "log",
@@ -8470,9 +8481,13 @@ dependencies = [
 name = "yard_ui"
 version = "0.1.0"
 dependencies = [
+ "ashpd",
  "gpui",
  "gpui_apple",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "schemars",
  "serde",
  "serde_json",

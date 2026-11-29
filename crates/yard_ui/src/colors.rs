@@ -99,6 +99,7 @@ struct Registry {
     revision: usize,
     registration_finished: bool,
     high_contrast: bool,
+    preference_contrast: bool,
     raw_overrides: Option<Value>,
     overrides: Customizations,
     warned_unknown: HashSet<String>,
@@ -107,6 +108,12 @@ struct Registry {
 }
 
 impl Global for Registry {}
+
+impl Registry {
+    fn contrast_for(&self, base: &ThemeEntry, requested: bool) -> bool {
+        self.high_contrast || requested || base.high_contrast
+    }
+}
 
 struct Snapshot {
     base: Arc<ThemeEntry>,
@@ -254,6 +261,17 @@ pub fn color(id: &str, cx: &App) -> Option<Hsla> {
     color
 }
 
+pub(crate) fn contrast_for(cx: &App, base: &ThemeEntry, requested: bool) -> bool {
+    cx.global::<Registry>().contrast_for(base, requested)
+}
+
+/// Returns whether the active color snapshot uses high-contrast defaults.
+pub fn high_contrast(cx: &App) -> bool {
+    cx.try_global::<Registry>()
+        .and_then(|registry| registry.snapshot.as_ref())
+        .is_some_and(|snapshot| snapshot.high_contrast)
+}
+
 /// Changes the application-wide contrast used to select registered color defaults.
 pub fn set_high_contrast(cx: &mut App, high_contrast: bool) {
     let registry = cx.default_global::<Registry>();
@@ -282,8 +300,14 @@ pub(crate) fn base_theme(cx: &App) -> Arc<ThemeEntry> {
         .clone()
 }
 
-pub(crate) fn apply(cx: &mut App, base: Arc<ThemeEntry>, raw_overrides: Value) -> bool {
+pub(crate) fn apply(
+    cx: &mut App,
+    base: Arc<ThemeEntry>,
+    raw_overrides: Value,
+    preference_contrast: bool,
+) -> bool {
     let registry = cx.global_mut::<Registry>();
+    registry.preference_contrast = preference_contrast;
     let mut changed = false;
     if registry.raw_overrides.as_ref() != Some(&raw_overrides) {
         let overrides = Customizations::parse(&raw_overrides);
@@ -314,7 +338,7 @@ fn refresh(cx: &mut App) {
 fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool {
     let registry = cx.default_global::<Registry>();
     let revision = registry.registration_finished.then_some(registry.revision);
-    let high_contrast = registry.high_contrast || base.high_contrast;
+    let high_contrast = registry.contrast_for(&base, registry.preference_contrast);
     let same_base = registry
         .snapshot
         .as_ref()

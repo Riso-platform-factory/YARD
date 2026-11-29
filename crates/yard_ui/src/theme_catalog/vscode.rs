@@ -131,7 +131,7 @@ impl WorkbenchTheme {
         )
     }
 
-    fn overlay(&mut self, document: &Value, file: &Path, warnings: &mut Warnings) {
+    pub(super) fn overlay(&mut self, document: &Value, file: &Path, warnings: &mut Warnings) {
         if let Some(kind) = document.get("type") {
             match kind.as_str() {
                 Some("dark") => self.kind = Kind::Dark,

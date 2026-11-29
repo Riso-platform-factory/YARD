@@ -1,0 +1,32 @@
+{
+  "Dark High Contrast": {
+    "colors": {
+      "panel.background": "#000000",
+      "sideBar.background": "#000000",
+      "dropdown.background": "#000000",
+      "descriptionForeground": "#C5C5C5",
+      "input.placeholderForeground": "#A6A6A6",
+      "textLink.foreground": "#9CDCFE",
+      "icon.foreground": "#FFFFFF",
+      "panel.border": "#858585",
+      "contrastBorder": "#6FC3DF",
+      "focusBorder": "#F38518"
+    }
+  },
+  "Light High Contrast": {
+    "colors": {
+      "editor.background": "#FFFFFF",
+      "editor.foreground": "#292929",
+      "panel.background": "#FFFFFF",
+      "sideBar.background": "#FFFFFF",
+      "dropdown.background": "#FFFFFF",
+      "descriptionForeground": "#515151",
+      "input.placeholderForeground": "#5A5A5A",
+      "textLink.foreground": "#0F4A85",
+      "icon.foreground": "#292929",
+      "panel.border": "#767676",
+      "contrastBorder": "#515151",
+      "focusBorder": "#0F4A85"
+    }
+  }
+}

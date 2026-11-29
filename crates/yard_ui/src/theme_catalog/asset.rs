@@ -1,4 +1,5 @@
 use gpui::App;
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
@@ -203,13 +204,22 @@ fn load_bundled_asset(
         warnings.emit(log::Level::Error);
         return None;
     };
-    warnings.emit_once(log::Level::Warn, seen);
     if let Some((appearance, contrast)) = appearance {
         parsed.set_appearance(appearance.to_internal());
         if contrast {
             parsed.set_high_contrast();
+            let overrides: Value = serde_json::from_str(include_str!(
+                "../../assets/themes/vscode/yard-hc-overrides.json"
+            ))
+            .expect("valid bundled high-contrast overrides");
+            parsed.overlay(
+                &overrides[name],
+                Path::new("yard-hc-overrides.json"),
+                &mut warnings,
+            );
         }
     }
+    warnings.emit_once(log::Level::Warn, seen);
     let Some(base) = Catalog::bundled_base(cx, parsed.appearance()) else {
         log::error!(
             "the bundled base theme for {} is unavailable",

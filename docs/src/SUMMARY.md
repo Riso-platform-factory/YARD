@@ -54,5 +54,6 @@
   - [App Lifecycle](./development/app-lifecycle.md)
   - [Theme Color Registry](./development/theme-color-registry.md)
   - [VS Code Themes](./development/vscode-themes.md)
+  - [Accessibility Preferences](./development/a11y-preferences.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

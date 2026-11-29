@@ -155,13 +155,23 @@ impl Catalog {
             Appearance::Dark => "One Dark",
             Appearance::Light => "One Light",
         };
-        Some(
-            cx.global::<Self>()
-                .entries
-                .get(name)?
-                .get(&Source::Bundled)?
-                .clone(),
-        )
+        Self::bundled(cx, name)
+    }
+
+    pub fn bundled_high_contrast(cx: &App, appearance: Appearance) -> Option<Arc<ThemeEntry>> {
+        let name = match appearance {
+            Appearance::Dark => "Dark High Contrast",
+            Appearance::Light => "Light High Contrast",
+        };
+        Self::bundled(cx, name)
+    }
+
+    fn bundled(cx: &App, name: &str) -> Option<Arc<ThemeEntry>> {
+        cx.global::<Self>()
+            .entries
+            .get(name)?
+            .get(&Source::Bundled)
+            .cloned()
     }
 }
 

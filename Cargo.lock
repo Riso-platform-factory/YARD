@@ -8196,9 +8196,9 @@ version = "0.1.0"
 dependencies = [
  "command_palette",
  "gpui",
- "keyboard_nav_tour",
  "serde_json",
  "settings_editor",
+ "toggle_tour",
  "tracing",
  "yard_app",
  "yard_build_config",

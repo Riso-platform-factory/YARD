@@ -59,3 +59,6 @@ target/
 docs/review/
 
 dist/
+
+# Local-only agent orchestration instructions (not tracked in git).
+CLAUDE.md

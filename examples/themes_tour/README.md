@@ -1,0 +1,23 @@
+# themes_tour
+
+A test extension for `vscode-themes`. When `app/yard/src/dev/review.rs` lists it as `("themes_tour", themes_tour::init)`, `cargo run -p yard dev` loads it into the running app.
+
+Without `THEMES_TOUR` it does nothing, so a plain `cargo run -p yard dev` shows only what the app really does. With `THEMES_TOUR=on`, it:
+
+- registers the color `themes_tour.swatch` (light `#888888`, dark `#444444`);
+- registers two themes from embedded files with `Extension::register_theme`: "Themes Tour VS Code" (a VS Code theme including a base file) and "Themes Tour Zed" (a Zed theme family). Each sets `themes_tour.swatch` through `yard.colors`;
+- shows the swatch with its id.
+
+Use a fresh home: `YARD_HOME=/tmp/yard-themes`. `YARD_LIFECYCLE=info,yard_ui=debug` shows `theme-register{extension=themes_tour}`, the bundled loads, `themes-watch`, and `themes-reconcile{added, changed, removed}`. Edit `config/settings.json` and `config/themes/` while the app runs; changes apply within a second or two.
+
+| Settings or action | What to look for |
+|---|---|
+| `{"theme": {"mode": "dark", "dark": "Dark Modern"}}` at startup | VS Code's Dark Modern, with no "missing theme" warning; the swatch is `#444444`. |
+| `"dark": "Themes Tour VS Code"` | The extension's theme; the swatch takes the theme's `yard.colors` value. |
+| Settings › Theme, the Dark dropdown | The bundled dark themes (Dark+, Dark Modern, Dark High Contrast with "(High Contrast)"), One Dark, and "Themes Tour VS Code". |
+| The Light dropdown | Light+, Light Modern, Light High Contrast with "(High Contrast)", One Light, and "Themes Tour Zed". |
+| `{"theme": {"mode": "light", "light": "Themes Tour Zed"}}` | The extension's Zed theme; the swatch takes that theme's `yard.colors` value. |
+| Add `config/themes/mine.json` (a VS Code theme named "Mine", with `editor.background` and a `yard.colors` value) and set `"dark": "Mine"` | The theme applies: `themes-reconcile{added=1, …}`. |
+| Edit its `editor.background` | The background changes live: `themes-reconcile{changed=1, …}`. |
+| Delete the file | One Dark takes over, with one `WARN` that "Mine" is not registered; `settings.json` still says "Mine". |
+| Put the file back | "Mine" applies again. |

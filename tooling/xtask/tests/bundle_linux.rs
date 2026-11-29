@@ -127,8 +127,14 @@ fn each_config_lays_out_its_package() {
             [archive_name, format!("{name}.app")],
             "{folder}: only the package stays"
         );
+        let notice = support::vscode_notice_in(&app)
+            .expect("the Linux app folder contains the original VS Code MIT notice");
+        let files_without_notice: Vec<_> = files(&app)
+            .into_iter()
+            .filter(|(path, _)| path != &notice)
+            .collect();
         assert_eq!(
-            files(&app),
+            files_without_notice,
             [
                 (format!("bin/{name}"), 0o755),
                 ("install.sh".to_owned(), 0o755),
@@ -332,14 +338,16 @@ fn a_dev_bundle_runs_libexec_with_dev_and_its_environment() {
         .into_iter()
         .filter(|(path, _)| !path.starts_with("share/"))
         .collect();
-    assert_eq!(
-        layout,
-        [
-            ("bin/lab".to_owned(), unix(0o755)),
-            ("install.sh".to_owned(), unix(0o755)),
-            ("libexec/lab".to_owned(), unix(0o755)),
-        ]
-    );
+    let notice = support::vscode_notice_in(app)
+        .expect("the Linux dev app folder contains the original VS Code MIT notice");
+    let mut expected_layout = [
+        (notice, unix(0o644)),
+        ("bin/lab".to_owned(), unix(0o755)),
+        ("install.sh".to_owned(), unix(0o755)),
+        ("libexec/lab".to_owned(), unix(0o755)),
+    ];
+    expected_layout.sort();
+    assert_eq!(layout, expected_layout);
     assert_eq!(
         std::fs::read(app.join("libexec/lab")).unwrap(),
         b"the yard binary"

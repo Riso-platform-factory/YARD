@@ -7,5 +7,7 @@
   "maximize": "Maximize",
   "restore": "Restore",
   "select": "Select…",
-  "no_items": "No items"
+  "no_items": "No items",
+  "theme_missing": "missing",
+  "theme_high_contrast": "High Contrast"
 }

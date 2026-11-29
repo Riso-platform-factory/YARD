@@ -4,6 +4,7 @@ use schemars::{Schema, generate::SchemaSettings, transform::transform_subschemas
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::{
+    cell::RefCell,
     fs, io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -113,6 +114,23 @@ pub fn describe_with_schema<T: Settings + Serialize + schemars::JsonSchema>(
     tracing::debug!("described");
 }
 
+/// Updates the schema of a described settings section with new runtime information.
+pub fn update_described_schema<T: Settings>(
+    cx: &mut App,
+    update: impl FnOnce(&mut Schema) -> bool,
+) -> bool {
+    if sections::is_registered_type::<T>(cx)
+        && let Some(section) = cx
+            .default_global::<Descriptions>()
+            .0
+            .iter_mut()
+            .find(|section| section.key == T::KEY)
+    {
+        return update(&mut section.schema);
+    }
+    false
+}
+
 /// Builds the Draft 07 schema for the whole settings file.
 pub fn json_schema(cx: &App) -> Value {
     let mut properties = Map::new();
@@ -167,38 +185,107 @@ fn rebase_references(schema: &mut Schema, prefix: &str) {
     );
 }
 
+/// A serialized background writer for one settings schema file.
+pub struct SchemaFileWriter {
+    path: PathBuf,
+    queue: Rc<RefCell<SchemaQueue>>,
+}
+
+#[derive(Default)]
+struct SchemaQueue {
+    pending: Option<SchemaDocument>,
+    running: bool,
+}
+
+impl SchemaFileWriter {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            queue: Rc::default(),
+        }
+    }
+
+    /// Builds the schema in memory and queues the newest version for writing.
+    pub fn schedule(&self, cx: &App) {
+        let mut queue = self.queue.borrow_mut();
+        queue.pending = Some(SchemaDocument::new(cx));
+        if queue.running {
+            return;
+        }
+        queue.running = true;
+        let path = self.path.clone();
+        let queue = self.queue.clone();
+        let background = cx.background_executor().clone();
+        cx.foreground_executor()
+            .spawn(async move {
+                loop {
+                    let document = queue.borrow_mut().pending.take();
+                    let Some(document) = document else {
+                        queue.borrow_mut().running = false;
+                        break;
+                    };
+                    let path = path.clone();
+                    background
+                        .spawn(async move {
+                            let _ = document.write(&path);
+                        })
+                        .await;
+                }
+            })
+            .detach();
+    }
+}
+
+struct SchemaDocument {
+    schema: Value,
+    sections: usize,
+}
+
+impl SchemaDocument {
+    fn new(cx: &App) -> Self {
+        Self {
+            schema: json_schema(cx),
+            sections: descriptions(cx).len(),
+        }
+    }
+
+    fn write(self, path: &Path) -> io::Result<SchemaWrite> {
+        // TODO(settings-ui): Add $schema to settings.json automatically. Decide whether YARD may write the reference into the user's file.
+        let _group =
+            tracing::info_span!("settings-schema-write", sections = self.sections).entered();
+        let prepared = (|| {
+            let mut bytes = serde_json::to_vec_pretty(&self.schema)?;
+            bytes.push(b'\n');
+            match fs::read(path) {
+                Ok(current) if current == bytes => return Ok(None),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            Ok(Some(bytes))
+        })()
+        .inspect_err(|error| {
+            log::warn!("settings schema could not be written: {error}");
+        });
+        prepared
+            .and_then(|bytes| {
+                if let Some(bytes) = bytes {
+                    // The atomic writer records its own diagnostic warning on failure.
+                    yard_paths::write_atomic(path, &bytes)?;
+                    tracing::debug!("written");
+                    Ok(SchemaWrite::Written)
+                } else {
+                    tracing::debug!("unchanged");
+                    Ok(SchemaWrite::Unchanged)
+                }
+            })
+            .inspect_err(|error| tracing::warn!(%error, "settings schema could not be written"))
+    }
+}
+
 /// Writes the schema atomically when its bytes differ from the existing file.
 pub fn write_schema_file(cx: &App, path: &Path) -> io::Result<SchemaWrite> {
-    // TODO(settings-ui): Add $schema to settings.json automatically. Decide whether YARD may write the reference into the user's file.
-    let _group =
-        tracing::info_span!("settings-schema-write", sections = descriptions(cx).len()).entered();
-    let prepared = (|| {
-        let mut bytes = serde_json::to_vec_pretty(&json_schema(cx))?;
-        bytes.push(b'\n');
-        match fs::read(path) {
-            Ok(current) if current == bytes => return Ok(None),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        Ok(Some(bytes))
-    })()
-    .inspect_err(|error| {
-        log::warn!("settings schema could not be written: {error}");
-    });
-    prepared
-        .and_then(|bytes| {
-            if let Some(bytes) = bytes {
-                // The atomic writer records its own diagnostic warning on failure.
-                yard_paths::write_atomic(path, &bytes)?;
-                tracing::debug!("written");
-                Ok(SchemaWrite::Written)
-            } else {
-                tracing::debug!("unchanged");
-                Ok(SchemaWrite::Unchanged)
-            }
-        })
-        .inspect_err(|error| tracing::warn!(%error, "settings schema could not be written"))
+    SchemaDocument::new(cx).write(path)
 }
 
 /// Removes a field override and republishes the effective settings.

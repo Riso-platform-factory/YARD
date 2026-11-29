@@ -1,0 +1,12 @@
+{
+  "name": "Themes Tour",
+  "author": "YARD",
+  "themes": [
+    {
+      "name": "Themes Tour Zed",
+      "appearance": "light",
+      "style": { "background": "#f4ebe7" },
+      "yard.colors": { "themes_tour.swatch": "#c06c4a" }
+    }
+  ]
+}

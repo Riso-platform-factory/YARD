@@ -73,9 +73,9 @@ pub(crate) struct ThemeSettings {
     /// Follow the system appearance or always use the dark or light theme.
     pub(crate) mode: Mode,
     /// The theme used in dark mode.
-    dark: String,
+    pub(crate) dark: String,
     /// The theme used in light mode.
-    light: String,
+    pub(crate) light: String,
     /// The font family used for the interface.
     ui_font_family: Option<String>,
     /// The font size used for the interface.
@@ -106,12 +106,31 @@ impl yard_settings::Settings for ThemeSettings {
 
 /// Registers the `theme` section, applies the chosen theme, UI font, and density, and switches on changes.
 pub fn apply_theme_setting(cx: &mut App) {
+    register_theme_setting(cx);
+    activate(cx, false);
+}
+
+/// Makes the theme settings available during extension initialization.
+#[doc(hidden)]
+pub fn register_theme_setting(cx: &mut App) {
     yard_settings::register::<ThemeSettings>(cx);
-    apply(cx, false);
+}
+
+/// Finalizes the theme catalog and applies settings after extension initialization.
+#[doc(hidden)]
+pub fn finish_theme_startup(cx: &mut App) {
+    cx.global_mut::<Catalog>().extension_registration_closed = true;
+    crate::theming::themes::load_bundled_vscode(cx);
+    crate::theme_description::describe_theme_settings(cx);
+    activate(cx, true);
+}
+
+fn activate(cx: &mut App, fallback_by_appearance: bool) {
+    apply(cx, false, fallback_by_appearance);
     apply_ui_font(cx, false);
     apply_density(cx, false);
-    yard_settings::observe::<ThemeSettings>(cx, |cx| {
-        apply(cx, true);
+    yard_settings::observe::<ThemeSettings>(cx, move |cx| {
+        apply(cx, true, fallback_by_appearance);
         apply_ui_font(cx, true);
         apply_density(cx, true);
     })
@@ -135,7 +154,8 @@ pub fn follow_appearance(window: &mut Window, _cx: &mut App) {
             }
             SystemAppearance::global_mut(cx).0 = appearance;
             if matches!(yard_settings::get::<ThemeSettings>(cx).mode, Mode::System) {
-                apply(cx, true);
+                let fallback_by_appearance = cx.global::<Catalog>().extension_registration_closed;
+                apply(cx, true, fallback_by_appearance);
             } else {
                 tracing::debug!("mode is not system");
             }
@@ -143,25 +163,48 @@ pub fn follow_appearance(window: &mut Window, _cx: &mut App) {
         .detach();
 }
 
-fn apply(cx: &mut App, switch: bool) {
+impl ThemeSettings {
+    fn selection(&self, cx: &App) -> (Appearance, &str) {
+        let appearance = match self.mode {
+            Mode::System => SystemAppearance::global(cx).0,
+            Mode::Dark => Appearance::Dark,
+            Mode::Light => Appearance::Light,
+        };
+        let name = match appearance {
+            Appearance::Light => &self.light,
+            Appearance::Dark => &self.dark,
+        };
+        (appearance, name)
+    }
+}
+
+#[derive(Default)]
+struct MissingTheme(Option<String>);
+impl Global for MissingTheme {}
+
+fn apply(cx: &mut App, switch: bool, fallback_by_appearance: bool) -> bool {
     let settings = yard_settings::get::<ThemeSettings>(cx);
+    let (appearance, name) = settings.selection(cx);
+    let name = name.to_owned();
     let mode = settings.mode;
-    let name = match mode {
-        Mode::System => match SystemAppearance::global(cx).0 {
-            Appearance::Light => settings.light.clone(),
-            Appearance::Dark => settings.dark.clone(),
-        },
-        Mode::Dark => settings.dark.clone(),
-        Mode::Light => settings.light.clone(),
-    };
+    let overrides = settings.color_customizations.clone();
     let _group = tracing::info_span!("theme-apply", mode = %mode, theme = %name).entered();
     let configured = Catalog::get(cx, &name);
     let found = configured.is_some();
-    let base = configured.unwrap_or_else(|| {
+    let missing = cx.default_global::<MissingTheme>();
+    if found {
+        missing.0 = None;
+    } else if missing.0.as_ref() != Some(&name) {
         log::warn!("theme {name} is not registered");
-        colors::base_theme(cx)
+        missing.0 = Some(name);
+    }
+    let base = configured.unwrap_or_else(|| {
+        if fallback_by_appearance {
+            Catalog::bundled_base(cx, appearance).expect("bundled fallback theme")
+        } else {
+            colors::base_theme(cx)
+        }
     });
-    let overrides = settings.color_customizations.clone();
     let rebuilt = colors::apply(cx, base, overrides);
     if rebuilt && switch {
         cx.refresh_windows();
@@ -171,13 +214,28 @@ fn apply(cx: &mut App, switch: bool) {
     } else if found {
         tracing::debug!("unchanged");
     }
+    rebuilt
 }
 
-/// Applies newly loaded theme definitions if the theme setting is already active.
-pub(crate) fn themes_reloaded(cx: &mut App) {
-    if colors::theme_settings_applied(cx) {
-        apply(cx, true);
+/// Applies newly loaded definitions if they change the active theme.
+pub(crate) fn themes_reloaded(cx: &mut App) -> bool {
+    if !colors::theme_settings_applied(cx) {
+        return false;
     }
+    let settings = yard_settings::get::<ThemeSettings>(cx);
+    let (_, name) = settings.selection(cx);
+    let configured = Catalog::get(cx, name);
+    let was_missing = cx
+        .try_global::<MissingTheme>()
+        .is_some_and(|missing| missing.0.is_some());
+    if let Some(configured) = configured {
+        if !was_missing && std::sync::Arc::ptr_eq(&configured, &colors::base_theme(cx)) {
+            return false;
+        }
+    } else if was_missing {
+        return false;
+    }
+    apply(cx, true, true)
 }
 
 fn apply_ui_font(cx: &mut App, switch: bool) {

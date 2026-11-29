@@ -1,0 +1,7 @@
+{
+  "name": "File name must not win",
+  "type": "light",
+  "include": "./base.json",
+  "colors": {"foreground": "#345678"},
+  "yard.colors": {"theme_lab.badge": "#2468ac"}
+}

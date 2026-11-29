@@ -7,5 +7,7 @@
   "maximize": "Phóng to",
   "restore": "Khôi phục",
   "select": "Chọn…",
-  "no_items": "Không có mục nào"
+  "no_items": "Không có mục nào",
+  "theme_missing": "thiếu",
+  "theme_high_contrast": "Tương phản cao"
 }

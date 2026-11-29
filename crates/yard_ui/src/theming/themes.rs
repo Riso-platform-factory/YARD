@@ -17,7 +17,7 @@ use theme::{
 };
 
 use crate::theme_catalog::{
-    Catalog, Format, Source, ThemeEntry, Warnings, YardColors, overlay_yard_colors,
+    Catalog, Format, Source, ThemeEntry, Warnings, YardColors, bundled_vscode, overlay_yard_colors,
 };
 
 fn color(value: &Value) -> Option<Hsla> {
@@ -137,7 +137,10 @@ pub(crate) fn family(entries: &[Value], file: &Path, warnings: &mut Warnings) ->
     entries
         .iter()
         .filter_map(|entry| {
-            let theme = theme(entry)?;
+            let Some(theme) = theme(entry) else {
+                warnings.warn(file, "invalid entry in Zed theme family");
+                return None;
+            };
             let mut yard_colors = YardColors::new();
             overlay_yard_colors(&mut yard_colors, entry, file, warnings);
             Some(ThemeEntry::new(
@@ -154,7 +157,13 @@ fn parse_family(bytes: &[u8], file: &Path) -> Option<Vec<ThemeEntry>> {
     let Format::Zed(entries) = Format::classify(&document) else {
         return None;
     };
-    Some(family(entries, file, &mut Warnings::default()))
+    let mut warnings = Warnings::default();
+    let themes = family(entries, file, &mut warnings);
+    if themes.len() != entries.len() {
+        return None;
+    }
+    warnings.emit(log::Level::Warn);
+    Some(themes)
 }
 
 /// Puts every bundled theme in the registry, replacing the fallback of the
@@ -171,7 +180,6 @@ pub(crate) fn load_bundled(cx: &mut App) {
             .iter()
             .all(|name| entries.iter().any(|entry| entry.theme.name == *name))
     });
-    let count = themes.as_ref().map_or(0, Vec::len);
     let entries = themes.unwrap_or_else(|| {
         log::error!("could not read the bundled theme one/one.json");
         let registry = ThemeRegistry::global(cx);
@@ -182,9 +190,24 @@ pub(crate) fn load_bundled(cx: &mut App) {
             .map(|theme| ThemeEntry::new(theme.as_ref().clone(), false, YardColors::new()))
             .collect()
     });
+    let count = entries.len();
     Catalog::insert(cx, Source::Bundled, entries);
     group.record("count", count);
     tracing::debug!(count, "bundled themes loaded");
+}
+
+pub(crate) fn load_bundled_vscode(cx: &mut App) {
+    let group = tracing::info_span!(
+        "theme-load",
+        source = "bundled",
+        count = tracing::field::Empty
+    );
+    let _entered = group.enter();
+    let (entries, ignored) = bundled_vscode(cx);
+    let count = entries.len();
+    Catalog::insert(cx, Source::Bundled, entries);
+    group.record("count", count);
+    tracing::debug!(count, ignored, "bundled VS Code themes loaded");
 }
 
 #[cfg(test)]

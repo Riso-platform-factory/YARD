@@ -146,6 +146,8 @@ ext.register_theme(cx, ThemeAsset::zed(include_bytes!("../themes/lab.json")));
 - **The settings editor:** `theme.dark` and `theme.light` become choices from the live catalog.
   - A configured name that is missing stays shown and selected, marked missing, and is never reset.
   - The settings schema suggests the names; it does not refuse others, since a theme may come later.
+  - An open theme dropdown closes when the catalog changes, as an open dropdown closes on a language change (#21), so it never offers a theme that is gone.
+  - The schema file is rebuilt in memory and written off the UI thread, only when its suggestions change. A write still pending when the app quits may be lost: the schema is rewritten at every startup, so the next launch repairs it, and it only feeds an editor's suggestions.
 
 ### Tests (part B)
 
@@ -168,7 +170,7 @@ Without `THEMES_TOUR` it does nothing. With `THEMES_TOUR=on`, it registers one V
 ## Logging
 
 - **Groups:** `theme-load{source, count}` (bundled, an extension, the folder; the count is known only when loading ends, so it is also in the group's `debug!` line, which the lifecycle trace shows), `theme-register{extension}`, `themes-watch`, `themes-reconcile{added, changed, removed}`, and `theme-apply` (as today) surround their work.
-- **`WARN`:** a recoverable problem (a broken file, a cycle, an escaping include, an invalid value) is a `WARN`, once per file and error.
+- **`WARN`:** a recoverable problem (a broken file, a cycle, an escaping include, an invalid value) is a `WARN`, once per file and error until that file changes or the error goes away, across reloads. A recoverable problem in a bundled theme is a `WARN` too.
 - **`ERROR`:** only a broken bundled theme or an internal failure is an `ERROR`.
 - **No color values in logs.**
 

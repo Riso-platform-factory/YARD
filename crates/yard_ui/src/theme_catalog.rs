@@ -1,9 +1,15 @@
+mod asset;
 pub(crate) mod vscode;
+
+pub(crate) use asset::bundled_vscode;
+#[cfg(feature = "test-support")]
+pub use asset::load_bundled_vscode_for_test;
+pub use asset::{ThemeAsset, register_theme_asset};
 
 use gpui::{App, Global, Hsla, SharedString};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -31,16 +37,17 @@ impl<'a> Format<'a> {
     }
 }
 
-// Source order is precedence order. Extension contributions will fall between
-// the bundled and user sources.
+// Source order is precedence order.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Source {
     Bundled,
+    Extension(usize),
     UserFile(PathBuf),
 }
 
 pub(crate) type YardColors = BTreeMap<String, Hsla>;
 
+#[derive(PartialEq)]
 pub(crate) struct ThemeEntry {
     pub theme: Arc<Theme>,
     pub high_contrast: bool,
@@ -58,64 +65,137 @@ impl ThemeEntry {
 }
 
 #[derive(Default)]
-pub(crate) struct Catalog(HashMap<SharedString, BTreeMap<Source, Arc<ThemeEntry>>>);
+pub(crate) struct Catalog {
+    entries: HashMap<SharedString, BTreeMap<Source, Arc<ThemeEntry>>>,
+    pub extension_registration_closed: bool,
+}
 
 impl Global for Catalog {}
 
 impl Catalog {
     pub fn insert(cx: &mut App, source: Source, entries: Vec<ThemeEntry>) {
+        Self::update(cx, [(source, entries)], false);
+    }
+
+    pub fn replace(cx: &mut App, changes: impl IntoIterator<Item = (Source, Vec<ThemeEntry>)>) {
+        Self::update(cx, changes, true);
+    }
+
+    fn update(
+        cx: &mut App,
+        changes: impl IntoIterator<Item = (Source, Vec<ThemeEntry>)>,
+        replace: bool,
+    ) {
         let registry = ThemeRegistry::global(cx);
         let catalog = cx.default_global::<Self>();
-        let mut published = Vec::new();
-        for entry in entries {
-            let by_source = catalog.0.entry(entry.theme.name.clone()).or_default();
-            if by_source
-                .last_key_value()
-                .is_none_or(|(winner, _)| *winner <= source)
-            {
-                published.push(entry.theme.as_ref().clone());
+        let mut previous = BTreeMap::new();
+        for (source, entries) in changes {
+            let mut affected: BTreeSet<_> = entries
+                .iter()
+                .map(|entry| entry.theme.name.clone())
+                .collect();
+            if replace {
+                affected.extend(
+                    catalog
+                        .entries
+                        .iter()
+                        .filter(|(_, by_source)| by_source.contains_key(&source))
+                        .map(|(name, _)| name.clone()),
+                );
             }
-            by_source.insert(source.clone(), Arc::new(entry));
+            for name in affected {
+                let by_source = catalog.entries.entry(name.clone()).or_default();
+                previous
+                    .entry(name)
+                    .or_insert_with(|| by_source.last_key_value().map(|(_, entry)| entry.clone()));
+                if replace {
+                    by_source.remove(&source);
+                }
+            }
+            for entry in entries {
+                catalog
+                    .entries
+                    .entry(entry.theme.name.clone())
+                    .or_default()
+                    .insert(source.clone(), Arc::new(entry));
+            }
         }
-        registry.insert_themes(published);
+        let mut removed = Vec::new();
+        let mut published = Vec::new();
+        for (name, previous) in previous {
+            let by_source = catalog.entries.get_mut(&name).expect("affected theme");
+            match (previous, by_source.last_entry()) {
+                (Some(previous), Some(mut current)) if previous == *current.get() => {
+                    current.insert(previous);
+                }
+                (_, Some(current)) => published.push(current.get().theme.as_ref().clone()),
+                (previous, None) => {
+                    catalog.entries.remove(&name);
+                    if previous.is_some() {
+                        removed.push(name);
+                    }
+                }
+            }
+        }
+        if !removed.is_empty() {
+            registry.remove_user_themes(&removed);
+        }
+        if !published.is_empty() {
+            registry.insert_themes(published);
+        }
     }
 
     pub fn get(cx: &App, name: &str) -> Option<Arc<ThemeEntry>> {
-        let (_, entry) = cx.global::<Self>().0.get(name)?.last_key_value()?;
+        let (_, entry) = cx.global::<Self>().entries.get(name)?.last_key_value()?;
         Some(entry.clone())
     }
 
-    pub fn bundled_base(cx: &App, appearance: Appearance) -> Option<&Theme> {
+    pub fn bundled_base(cx: &App, appearance: Appearance) -> Option<Arc<ThemeEntry>> {
         let name = match appearance {
             Appearance::Dark => "One Dark",
             Appearance::Light => "One Light",
         };
         Some(
             cx.global::<Self>()
-                .0
+                .entries
                 .get(name)?
                 .get(&Source::Bundled)?
-                .theme
-                .as_ref(),
+                .clone(),
         )
     }
 }
 
+pub(crate) type WarningKey = (PathBuf, String);
+
 #[derive(Default)]
-pub(crate) struct Warnings(HashSet<(PathBuf, String)>);
+pub(crate) struct Warnings(BTreeMap<WarningKey, String>);
 
 impl Warnings {
     pub fn warn(&mut self, file: &Path, reason: impl Into<String>) {
         let reason = reason.into();
-        if self.0.insert((file.to_owned(), reason.clone())) {
-            log::warn!("the theme file {} cannot be read: {reason}", file.display());
-        }
+        let message = format!("the theme file {} cannot be read: {reason}", file.display());
+        self.0.insert((file.to_owned(), reason), message);
     }
 
     pub fn invalid_color(&mut self, file: &Path, section: &str, key: &str) {
         let reason = format!("invalid color for {section} key {key:?}");
-        if self.0.insert((file.to_owned(), reason.clone())) {
-            log::warn!("the theme file {} has an {reason}", file.display());
+        let message = format!("the theme file {} has an {reason}", file.display());
+        self.0.insert((file.to_owned(), reason), message);
+    }
+
+    pub fn emit(self, level: log::Level) {
+        self.emit_once(level, &mut BTreeSet::new());
+    }
+
+    pub fn into_entries(self) -> BTreeMap<WarningKey, String> {
+        self.0
+    }
+
+    pub fn emit_once(self, level: log::Level, seen: &mut BTreeSet<WarningKey>) {
+        for (key, message) in self.0 {
+            if seen.insert(key) {
+                log::log!(level, "{message}");
+            }
         }
     }
 }

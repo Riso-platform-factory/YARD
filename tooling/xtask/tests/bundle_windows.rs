@@ -108,6 +108,7 @@ struct Staged {
     iss: String,
     ico: Vec<u8>,
     exe: Vec<u8>,
+    notice: Option<String>,
 }
 
 /// Keeps what the staging folder holds as `ISCC` starts.
@@ -121,6 +122,7 @@ fn watch_staging(runner: &mut FakeRunner, name: &str) -> Arc<Mutex<Staged>> {
             let folder = script.parent().unwrap();
             *seen.lock().unwrap() = Staged {
                 files: files(folder),
+                notice: support::vscode_notice_in(&folder.join("payload").join(&name)),
                 iss: std::fs::read_to_string(&script).unwrap(),
                 ico: std::fs::read(folder.join(format!("{name}.ico"))).unwrap(),
                 exe: std::fs::read(
@@ -302,6 +304,21 @@ fn each_config_lays_out_its_installer_and_zip() {
         assert_eq!(std::fs::read(out.join(&setup)).unwrap(), b"setup");
 
         let staged = staged.lock().unwrap().clone();
+        let notice = staged
+            .notice
+            .as_ref()
+            .expect("the Windows payload contains the original VS Code MIT notice");
+        let notice_source = format!("Source: \"payload\\{name}\\{notice}\"");
+        let notice_entry = staged
+            .iss
+            .lines()
+            .find(|line| line.starts_with(&notice_source))
+            .expect("Inno Setup installs the VS Code notice from the staged payload");
+        assert!(
+            notice_entry.contains("DestDir: \"{app}\""),
+            "{notice_entry}"
+        );
+        let script_without_notice = staged.iss.replace(&format!("{notice_entry}\n"), "");
         if folder == "plain" {
             let expected = include_str!("configs/no_file_types/Lab.iss")
                 .replace("\r\n", "\n")
@@ -317,7 +334,7 @@ fn each_config_lays_out_its_installer_and_zip() {
                     "",
                 ),
             };
-            assert_eq!(staged.iss.as_bytes(), expected.as_bytes());
+            assert_eq!(script_without_notice.as_bytes(), expected.as_bytes());
         }
 
         assert_eq!(
@@ -326,6 +343,7 @@ fn each_config_lays_out_its_installer_and_zip() {
                 format!("{name}.ico"),
                 format!("{name}.iss"),
                 format!("payload/{name}/{name}.exe"),
+                format!("payload/{name}/{notice}"),
             ]),
             "{folder}: the staged files"
         );
@@ -334,7 +352,7 @@ fn each_config_lays_out_its_installer_and_zip() {
             "{folder}: the app is the reported binary"
         );
         assert_eq!(
-            settings(&staged.iss),
+            settings(&script_without_notice),
             sorted(expected_lines(name, version, identifier, scheme, false)),
             "{folder}: every line of the .iss:\n{}",
             staged.iss
@@ -448,18 +466,17 @@ fn a_dev_bundle_runs_dev_from_its_shortcut_and_its_url_command() {
         ..options(&under_test("other"), &temp.path().join("out"))
     };
     bundle(&options, temp.path(), &mut runner).unwrap();
-    let iss = staged.lock().unwrap().iss.clone();
-    assert_eq!(
-        settings(&iss),
-        sorted(expected_lines(
-            "Other Lab",
-            "1.0.0",
-            "test.yard.other",
-            "yardother",
-            true
-        )),
-        "{iss}"
-    );
+    let staged = staged.lock().unwrap();
+    let notice = staged
+        .notice
+        .as_ref()
+        .expect("the Windows dev payload contains the original VS Code MIT notice");
+    let mut expected = expected_lines("Other Lab", "1.0.0", "test.yard.other", "yardother", true);
+    expected.push(format!(
+        "Source: \"payload\\Other Lab\\{notice}\"; DestDir: \"{{app}}\"; Flags: ignoreversion"
+    ));
+    let iss = &staged.iss;
+    assert_eq!(settings(iss), sorted(expected), "{iss}");
     assert!(
         !runner.commands[2]
             .args

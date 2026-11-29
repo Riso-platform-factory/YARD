@@ -1092,3 +1092,216 @@ fn theme_color_customizations_suggests_color_keys_and_opens_settings_json(cx: &m
         "Edit in settings.json opens a fresh settings file"
     );
 }
+#[gpui::test]
+fn theme_dropdowns_keep_missing_selection_and_follow_catalog_updates(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let settings = temp.path().join("settings.json");
+    let theme_dir = temp.path().join("themes");
+    fs::create_dir(&theme_dir).unwrap();
+    fs::write(
+        &settings,
+        r#"{"theme":{"mode":"dark","dark":"Missing Dark","light":"One Light"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        theme_dir.join("contrast.json"),
+        r#"{"name":"Editor HC","type":"hc-black","colors":{}}"#,
+    )
+    .unwrap();
+    cx.update(|cx| {
+        yard_settings::init(cx);
+        yard_settings::load(cx, settings.clone());
+        yard_i18n::init(cx);
+        yard_i18n::set_system_locale_for_tests(cx, Some("en"));
+        yard_ui::init(cx);
+        yard_ui::load_user_themes(cx, &theme_dir);
+        yard_ui::apply_theme_setting(cx);
+        yard_ui::describe_theme_settings(cx);
+        yard_shell::bind_default_keys(cx);
+        yard_ui::bind_text_input_keys(cx);
+        let editor = Extension::new(cx, "settings_editor").unwrap();
+        settings_editor::init(cx, &editor);
+    });
+    let window = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
+    draw_frames(window, cx, 1);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.dispatch_action(settings_editor::Open);
+    draw_frames(window, cx, 2);
+    click(&mut visual, "section:theme");
+    draw_frames(window, cx, 1);
+
+    let saved = read_json(&settings);
+    click(&mut visual, "field:theme.dark");
+    draw_frames(window, cx, 3);
+    assert!(
+        visual
+            .debug_bounds("MENU_ITEM-Missing Dark (missing)")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("MENU_ITEM-Editor HC (High Contrast)")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("MENU_ITEM-One Light").is_none());
+    // Selecting the initially highlighted item must keep the exact persisted name.
+    visual.simulate_keystrokes("enter");
+    draw_frames(window, cx, 3);
+    assert!(
+        visual
+            .debug_bounds("MENU_ITEM-Editor HC (High Contrast)")
+            .is_none()
+    );
+    assert_eq!(read_json(&settings), saved);
+
+    click(&mut visual, "field:theme.dark");
+    draw_frames(window, cx, 3);
+    assert!(visual.debug_bounds("MENU_ITEM-One Dark").is_some());
+    fs::remove_file(theme_dir.join("contrast.json")).unwrap();
+    let replacement = theme_dir.join("replacement.json");
+    fs::write(&replacement, r#"{"name":"Replacement Dark","colors":{}}"#).unwrap();
+    cx.update(|cx| {
+        yard_ui::load_user_themes(cx, &theme_dir);
+    });
+    draw_frames(window, cx, 3);
+    assert!(
+        visual.debug_bounds("MENU_ITEM-One Dark").is_none(),
+        "the open menu must close on catalog change"
+    );
+    click(&mut visual, "field:theme.dark");
+    draw_frames(window, cx, 3);
+    assert!(visual.debug_bounds("MENU_ITEM-Replacement Dark").is_some());
+    assert!(
+        visual
+            .debug_bounds("MENU_ITEM-Editor HC (High Contrast)")
+            .is_none()
+    );
+    visual.simulate_keystrokes("escape");
+    draw_frames(window, cx, 3);
+    assert_eq!(read_json(&settings), saved);
+    fs::remove_file(replacement).unwrap();
+    fs::write(
+        theme_dir.join("contrast.json"),
+        r#"{"name":"Editor HC","type":"hc-black","colors":{}}"#,
+    )
+    .unwrap();
+
+    // Publish to the catalog while the same editor remains open. The watcher
+    // has its own startup integration tests.
+    fs::write(
+        theme_dir.join("new-light.json"),
+        r#"{"name":"New Light","type":"light","colors":{}}"#,
+    )
+    .unwrap();
+    cx.update(|cx| {
+        yard_ui::load_user_themes(cx, &theme_dir);
+    });
+    draw_frames(window, cx, 1);
+    click(&mut visual, "field:theme.light");
+    draw_frames(window, cx, 3);
+    assert!(visual.debug_bounds("MENU_ITEM-New Light").is_some());
+    assert!(
+        visual
+            .debug_bounds("MENU_ITEM-Editor HC (High Contrast)")
+            .is_none()
+    );
+    click(&mut visual, "MENU_ITEM-New Light");
+    draw_frames(window, cx, 3);
+    assert_eq!(read_json(&settings)["theme"]["light"], "New Light");
+    assert_eq!(read_json(&settings)["theme"]["dark"], "Missing Dark");
+
+    cx.update(|cx| yard_i18n::set_system_locale_for_tests(cx, Some("vi")));
+    draw_frames(window, cx, 2);
+    click(&mut visual, "field:theme.dark");
+    draw_frames(window, cx, 3);
+    assert!(
+        visual
+            .debug_bounds("MENU_ITEM-Editor HC (Tương phản cao)")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("MENU_ITEM-Editor HC (High Contrast)")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn theme_schema_suggests_catalog_names_and_allows_future_names(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let settings = temp.path().join("settings.json");
+    let theme_dir = temp.path().join("themes");
+    fs::write(&settings, "{}").unwrap();
+    fs::create_dir(&theme_dir).unwrap();
+    for (file, document) in [
+        (
+            "schema-dark.json",
+            json!({"name":"Schema Dark","type":"dark","colors":{}}),
+        ),
+        (
+            "schema-light.json",
+            json!({"name":"Schema Light","type":"light","colors":{}}),
+        ),
+    ] {
+        fs::write(theme_dir.join(file), document.to_string()).unwrap();
+    }
+    cx.update(|cx| {
+        yard_settings::init(cx);
+        yard_settings::load(cx, settings.clone());
+        yard_ui::init(cx);
+        yard_ui::load_user_themes(cx, &theme_dir);
+        yard_ui::apply_theme_setting(cx);
+        yard_ui::describe_theme_settings(cx);
+        let schema = yard_settings::json_schema(cx);
+        for (field, appropriate, opposite) in [
+            ("dark", "Schema Dark", "Schema Light"),
+            ("light", "Schema Light", "Schema Dark"),
+        ] {
+            let field_schema = &schema["properties"]["theme"]["properties"][field];
+            let hints = field_schema.to_string();
+            assert!(hints.contains(appropriate), "{field}: {hints}");
+            assert!(!hints.contains(opposite), "{field}: {hints}");
+            assert!(
+                accepts_theme_name(field_schema, "Not Installed Yet"),
+                "{field} schema restricts names: {hints}"
+            );
+            assert_eq!(
+                yard_settings::write_value(cx, "theme", field, json!("Not Installed Yet")),
+                yard_settings::WriteOutcome::Written
+            );
+        }
+    });
+    let saved = read_json(&settings);
+    assert_eq!(saved["theme"]["dark"], "Not Installed Yet");
+    assert_eq!(saved["theme"]["light"], "Not Installed Yet");
+}
+
+// These are the Draft 7 keywords relevant to an open string field with
+// optional enum suggestions. In particular, two matching oneOf branches fail.
+fn accepts_theme_name(schema: &Value, name: &str) -> bool {
+    let allows = |branch: &Value| accepts_theme_name(branch, name);
+    schema != &Value::Bool(false)
+        && schema.get("type").is_none_or(|kind| kind == "string")
+        && schema.get("const").is_none_or(|value| value == name)
+        && schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .is_none_or(|values| values.iter().any(|value| value == name))
+        && schema.get("not").is_none_or(|excluded| !allows(excluded))
+        && schema
+            .get("allOf")
+            .and_then(Value::as_array)
+            .is_none_or(|branches| branches.iter().all(allows))
+        && schema
+            .get("anyOf")
+            .and_then(Value::as_array)
+            .is_none_or(|branches| branches.iter().any(allows))
+        && schema
+            .get("oneOf")
+            .and_then(Value::as_array)
+            .is_none_or(|branches| branches.iter().filter(|branch| allows(branch)).count() == 1)
+}

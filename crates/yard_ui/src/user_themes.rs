@@ -1,118 +1,490 @@
-//! Loads Zed and VS Code theme files from the user's `themes` folder.
+//! Loads and watches Zed and VS Code themes in the user's configuration folder.
 
-use gpui::App;
-use std::{fs, io, path::Path};
+use gpui::{App, Global, Task};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tracing::Instrument;
 
-use crate::theme_catalog::{Catalog, Format, Source, Warnings, vscode};
-use crate::theming::themes::family;
+use crate::{
+    theme_catalog::{Catalog, Format, Source, ThemeEntry, WarningKey, Warnings, vscode},
+    theming::themes::family,
+};
 
-/// Registers every theme file of `dir`. Returns how many themes were registered.
-pub fn load_user_themes(cx: &mut App, dir: &Path) -> usize {
-    let group = tracing::info_span!(
-        "theme-load", source = "user", path = %dir.display(), count = tracing::field::Empty
-    );
-    let _entered = group.enter();
-    let count = load(cx, dir);
-    group.record("count", count);
-    tracing::debug!(count, "user themes loaded");
-    count
+#[derive(Default)]
+struct UserThemes {
+    folders: BTreeMap<PathBuf, Arc<Folder>>,
+    watchers: BTreeMap<PathBuf, Task<()>>,
 }
 
-fn load(cx: &mut App, dir: &Path) -> usize {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            tracing::debug!("no themes folder");
-            return 0;
-        }
-        Err(error) => {
-            log::warn!(
-                "the themes folder {} cannot be read: {error}",
-                dir.display()
-            );
-            return 0;
-        }
-    };
-    let root = match dir.canonicalize() {
-        Ok(root) => root,
-        Err(error) => {
-            log::warn!(
-                "the themes folder {} cannot be resolved: {error}",
-                dir.display()
-            );
-            return 0;
-        }
-    };
+impl Global for UserThemes {}
 
-    let mut files = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".json") && !path.is_dir() {
-                    files.push((name, path));
+#[derive(Clone, Default)]
+struct Folder {
+    files: BTreeMap<PathBuf, FileState>,
+    scan_error: Option<String>,
+}
+
+#[derive(Clone)]
+struct FileState {
+    dependencies: BTreeMap<FileKey, FileRead>,
+    // Keep each root's current diagnostics so removing the last reference clears them.
+    warnings: BTreeMap<WarningKey, Option<FileRead>>,
+    good_count: usize,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct FileKey {
+    path: PathBuf,
+    include: bool,
+}
+
+type FileRead = Result<(PathBuf, Arc<[u8]>), String>;
+
+struct Disk {
+    root: PathBuf,
+    reads: BTreeMap<FileKey, FileRead>,
+}
+
+impl Disk {
+    fn read(&mut self, key: FileKey) -> FileRead {
+        self.reads
+            .entry(key)
+            .or_insert_with_key(|key| {
+                let path = key.path.canonicalize().map_err(|error| {
+                    if key.include {
+                        format!("VS Code theme include cannot be resolved: {error}")
+                    } else {
+                        error.to_string()
+                    }
+                })?;
+                if key.include && !path.starts_with(&self.root) {
+                    return Err("VS Code theme include escapes the themes folder".into());
+                }
+                let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+                Ok((path, bytes.into()))
+            })
+            .clone()
+    }
+}
+
+struct Scan {
+    disk: Disk,
+    changed: Vec<PathBuf>,
+    removed: Vec<PathBuf>,
+    error: Option<String>,
+    missing: bool,
+}
+
+impl Scan {
+    fn check(dir: &Path, previous: &Folder, initial: bool) -> Option<Self> {
+        let mut scan = Self {
+            disk: Disk {
+                root: dir.to_owned(),
+                reads: BTreeMap::new(),
+            },
+            changed: Vec::new(),
+            removed: Vec::new(),
+            error: None,
+            missing: false,
+        };
+        let paths = match list_files(dir) {
+            Ok((root, paths)) => {
+                scan.disk.root = root;
+                paths
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                scan.missing = true;
+                BTreeSet::new()
+            }
+            Err(error) => {
+                let error = error.to_string();
+                if previous.scan_error.as_ref() == Some(&error) {
+                    return None;
+                }
+                scan.error = Some(error);
+                return Some(scan);
+            }
+        };
+        scan.removed.extend(
+            previous
+                .files
+                .keys()
+                .filter(|path| !paths.contains(*path))
+                .cloned(),
+        );
+        for path in paths {
+            if previous.files.get(&path).is_none_or(|file| {
+                file.dependencies
+                    .iter()
+                    .any(|(key, read)| scan.disk.read(key.clone()) != *read)
+            }) {
+                scan.changed.push(path);
+            }
+        }
+        (initial
+            || !scan.removed.is_empty()
+            || !scan.changed.is_empty()
+            || previous.scan_error.is_some())
+        .then_some(scan)
+    }
+
+    fn load(mut self, dir: &Path, previous: &Folder, bases: &Bases) -> Batch {
+        let mut batch = Batch {
+            missing: self.missing,
+            ..Batch::default()
+        };
+        if let Some(error) = self.error {
+            let mut warnings = Warnings::default();
+            warnings.warn(dir, &error);
+            batch.loaded.push((
+                dir.to_owned(),
+                None,
+                warnings.into_entries().into_values().collect(),
+            ));
+            batch.scan_error = Some(error);
+            return batch;
+        }
+        for path in self.removed {
+            if previous.files[&path].good_count > 0 {
+                batch.removed += 1;
+                batch
+                    .updates
+                    .push((Source::UserFile(path.clone()), Vec::new()));
+            }
+            batch.files.insert(path, None);
+        }
+        let root = self.disk.root.clone();
+        let previous_warnings: BTreeMap<_, _> = previous
+            .files
+            .values()
+            .flat_map(|file| file.warnings.iter())
+            .collect();
+        let mut reported = BTreeSet::new();
+        for path in self.changed {
+            let mut dependencies = BTreeMap::new();
+            let mut read = |path: &Path, include| {
+                let key = FileKey {
+                    path: path.to_owned(),
+                    include,
+                };
+                let result = self.disk.read(key.clone());
+                dependencies.insert(key, result.clone());
+                result
+            };
+            let file = path.strip_prefix(dir).unwrap_or(&path);
+            let mut warnings = Warnings::default();
+            let entries = load_file(&root, &path, file, &mut read, bases, &mut warnings);
+            let mut diagnostics = Vec::new();
+            let mut active_warnings = BTreeMap::new();
+            for ((file, reason), message) in warnings.into_entries() {
+                // A child can report a problem in an included file. Its version
+                // is the included file's observation, independent of this root.
+                let owner = root.join(&file);
+                let lexical = dir.join(&file);
+                let (owner, version) = dependencies
+                    .iter()
+                    .find_map(|(key, read)| {
+                        if let Ok((canonical, _)) = read
+                            && (canonical == &owner || key.path == lexical)
+                        {
+                            return Some((canonical.clone(), Some(read.clone())));
+                        }
+                        (key.path == lexical).then(|| (owner.clone(), Some(read.clone())))
+                    })
+                    .unwrap_or((owner, None));
+                let warning = (owner, reason);
+                if previous_warnings.get(&warning).copied() != Some(&version)
+                    && reported.insert(warning.clone())
+                {
+                    diagnostics.push(message);
+                }
+                active_warnings.insert(warning, version);
+            }
+            batch.loaded.push((
+                file.to_owned(),
+                entries.as_ref().map(|(entries, _)| entries.len()),
+                diagnostics,
+            ));
+            let old_count = previous
+                .files
+                .get(&path)
+                .map_or(0, |state| state.good_count);
+            let mut good_count = old_count;
+            if let Some((entries, ignored)) = entries {
+                good_count = entries.len();
+                batch.count += good_count;
+                batch.ignored += ignored;
+                match (old_count > 0, good_count > 0) {
+                    (false, true) => batch.added += 1,
+                    (true, true) => batch.changed += 1,
+                    (true, false) => batch.removed += 1,
+                    (false, false) => {}
+                }
+                if old_count > 0 || good_count > 0 {
+                    batch
+                        .updates
+                        .push((Source::UserFile(path.clone()), entries));
                 }
             }
-            Err(error) => {
-                log::warn!("a theme file in {} cannot be read: {error}", dir.display());
-            }
+            batch.files.insert(
+                path,
+                Some(FileState {
+                    dependencies,
+                    warnings: active_warnings,
+                    good_count,
+                }),
+            );
+        }
+        batch
+    }
+}
+
+fn list_files(dir: &Path) -> io::Result<(PathBuf, BTreeSet<PathBuf>)> {
+    let entries = fs::read_dir(dir)?;
+    let root = dir.canonicalize()?;
+    let files = entries
+        .map(|entry| {
+            let path = entry?.path();
+            Ok(
+                (path.extension().is_some_and(|ext| ext == "json") && !path.is_dir())
+                    .then_some(path),
+            )
+        })
+        .filter_map(Result::transpose)
+        .collect::<io::Result<BTreeSet<_>>>()?;
+    Ok((root, files))
+}
+
+struct Bases {
+    dark: Arc<ThemeEntry>,
+    light: Arc<ThemeEntry>,
+}
+
+impl Bases {
+    fn get(cx: &App) -> Self {
+        Self {
+            dark: Catalog::bundled_base(cx, theme::Appearance::Dark).expect("bundled One Dark"),
+            light: Catalog::bundled_base(cx, theme::Appearance::Light).expect("bundled One Light"),
         }
     }
-    files.sort_by(|(left, _), (right, _)| left.cmp(right));
+}
 
-    let mut warnings = Warnings::default();
-    let mut count = 0;
-    let mut ignored = 0;
-    for (file, path) in files {
-        let file_path = Path::new(&file);
-        let canonical = match path.canonicalize() {
-            Ok(path) => path,
-            Err(error) => {
-                warnings.warn(file_path, error.to_string());
-                continue;
+fn load_file(
+    root: &Path,
+    path: &Path,
+    file: &Path,
+    read: &mut impl FnMut(&Path, bool) -> FileRead,
+    bases: &Bases,
+    warnings: &mut Warnings,
+) -> Option<(Vec<ThemeEntry>, usize)> {
+    let document = read(path, false).and_then(|(canonical, bytes)| {
+        vscode::parse_document(&bytes).map(|document| (canonical, document))
+    });
+    let (canonical, document) = match document {
+        Ok(document) => document,
+        Err(error) => {
+            warnings.warn(file, error);
+            return None;
+        }
+    };
+    match Format::classify(&document) {
+        Format::Zed(entries) => {
+            let themes = family(entries, file, warnings);
+            (themes.len() == entries.len()).then_some((themes, 0))
+        }
+        Format::VsCode => {
+            let parsed = vscode::load(root, &canonical, &document, warnings, |path| {
+                read(path, true)
+            })?;
+            let name = document["name"]
+                .as_str()
+                .map(Into::into)
+                .unwrap_or_else(|| file.file_stem().expect("JSON theme file").to_string_lossy());
+            let base = match parsed.appearance() {
+                theme::Appearance::Dark => &bases.dark,
+                theme::Appearance::Light => &bases.light,
+            };
+            let (entry, ignored) = parsed.into_entry(&name, &base.theme);
+            Some((vec![entry], ignored))
+        }
+        Format::Unknown => {
+            warnings.warn(file, "not a theme in Zed or VS Code format");
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    files: BTreeMap<PathBuf, Option<FileState>>,
+    updates: Vec<(Source, Vec<ThemeEntry>)>,
+    loaded: Vec<(PathBuf, Option<usize>, Vec<String>)>,
+    scan_error: Option<String>,
+    missing: bool,
+    count: usize,
+    ignored: usize,
+    added: usize,
+    changed: usize,
+    removed: usize,
+}
+
+impl Batch {
+    fn publish(self, cx: &mut App, dir: &Path, span: &tracing::Span, reload: bool) {
+        if self.missing {
+            tracing::debug!("no themes folder");
+        }
+        for (file, count, warnings) in self.loaded {
+            for warning in warnings {
+                log::warn!("{warning}");
             }
-        };
-        let document = match vscode::read_document(&canonical) {
-            Ok(document) => document,
-            Err(error) => {
-                warnings.warn(file_path, error);
-                continue;
+            if let Some(themes) = count {
+                tracing::debug!(file = %file.display(), themes, "theme file loaded");
             }
-        };
-        let entries = match Format::classify(&document) {
-            Format::Zed(entries) => family(entries, file_path, &mut warnings),
-            Format::VsCode => {
-                let Some(parsed) = vscode::load(&root, &canonical, &document, &mut warnings) else {
+        }
+        span.record("count", self.count);
+        tracing::debug!(count = self.count, "user themes loaded");
+        if self.ignored > 0 {
+            tracing::debug!(ignored = self.ignored, "ignored VS Code color IDs");
+        }
+        let mut next = (*folder(cx, dir)).clone();
+        next.scan_error = self.scan_error;
+        for (path, file) in self.files {
+            if let Some(file) = file {
+                next.files.insert(path, file);
+            } else {
+                next.files.remove(&path);
+            }
+        }
+        cx.default_global::<UserThemes>()
+            .folders
+            .insert(dir.to_owned(), Arc::new(next));
+
+        if !self.updates.is_empty() {
+            let _group = reload.then(|| {
+                tracing::info_span!(
+                    "themes-reconcile",
+                    added = self.added,
+                    changed = self.changed,
+                    removed = self.removed,
+                )
+                .entered()
+            });
+            let previous_choices = crate::theme_list(cx);
+            Catalog::replace(cx, self.updates);
+            let choices_changed = previous_choices != crate::theme_list(cx);
+            crate::theme_list::refresh(cx, choices_changed);
+        }
+    }
+}
+
+fn folder(cx: &App, dir: &Path) -> Arc<Folder> {
+    cx.try_global::<UserThemes>()
+        .and_then(|themes| themes.folders.get(dir))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn load_span(dir: &Path) -> tracing::Span {
+    tracing::info_span!(
+        "theme-load", source = "user", path = %dir.display(), count = tracing::field::Empty
+    )
+}
+
+/// Loads changes in `dir` and returns how many of its themes are registered.
+/// This waits for the initial load so the configured theme can be applied before opening a window.
+pub fn load_user_themes(cx: &mut App, dir: &Path) -> usize {
+    let group = load_span(dir);
+    let _entered = group.enter();
+    let previous = folder(cx, dir);
+    let bases = Bases::get(cx);
+    let batch = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                Scan::check(dir, &previous, true).map(|scan| scan.load(dir, &previous, &bases))
+            })
+            .join()
+            .expect("theme loading thread")
+    });
+    if let Some(batch) = batch {
+        batch.publish(cx, dir, &group, false);
+    } else {
+        group.record("count", 0);
+        tracing::debug!(count = 0, "user themes unchanged");
+    }
+    folder(cx, dir)
+        .files
+        .values()
+        .map(|file| file.good_count)
+        .sum()
+}
+
+/// Checks the themes folder once a second for the lifetime of the app.
+pub fn watch_user_themes(cx: &mut App, dir: PathBuf) {
+    let span = tracing::info_span!("themes-watch", path = %dir.display());
+    let _group = span.enter();
+    let themes = cx.default_global::<UserThemes>();
+    if themes.watchers.contains_key(&dir) {
+        return;
+    }
+    let first_watcher = themes.watchers.is_empty();
+    themes.folders.entry(dir.clone()).or_default();
+    tracing::debug!("started");
+    let task_span = span.clone();
+    let bases = Arc::new(Bases::get(cx));
+    let watched_dir = dir.clone();
+    let task = cx.spawn(async move |cx| {
+        async move {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let previous = cx.update(|cx| folder(cx, &dir));
+                let (scan, previous) = {
+                    let dir = dir.clone();
+                    cx.background_executor()
+                        .spawn(async move { (Scan::check(&dir, &previous, false), previous) })
+                        .await
+                };
+                let Some(scan) = scan else {
                     continue;
                 };
-                let name = document["name"]
-                    .as_str()
-                    .unwrap_or(file.strip_suffix(".json").expect("JSON theme file"));
-                let Some(base) = Catalog::bundled_base(cx, parsed.appearance()) else {
-                    log::error!("the bundled base theme for {file} is unavailable");
-                    continue;
-                };
-                let (entry, ignored_ids) = parsed.into_entry(name, base);
-                ignored += ignored_ids;
-                vec![entry]
+                let group = load_span(&dir);
+                async {
+                    let batch = {
+                        let previous = previous.clone();
+                        let dir = dir.clone();
+                        let bases = bases.clone();
+                        cx.background_executor()
+                            .spawn(
+                                async move { scan.load(&dir, &previous, &bases) }
+                                    .instrument(group.clone()),
+                            )
+                            .await
+                    };
+                    cx.update(|cx| {
+                        if Arc::ptr_eq(&folder(cx, &dir), &previous) {
+                            batch.publish(cx, &dir, &group, true);
+                        }
+                    });
+                }
+                .instrument(group.clone())
+                .await;
             }
-            Format::Unknown => {
-                warnings.warn(file_path, "not a theme in Zed or VS Code format");
-                continue;
-            }
-        };
-        let themes = entries.len();
-        let source = root.join(path.file_name().expect("theme directory entry"));
-        Catalog::insert(cx, Source::UserFile(source), entries);
-        count += themes;
-        tracing::debug!(file, themes, "theme file loaded");
+        }
+        .instrument(task_span)
+        .await;
+    });
+    cx.global_mut::<UserThemes>()
+        .watchers
+        .insert(watched_dir, task);
+    if first_watcher {
+        cx.on_app_quit(|cx| {
+            cx.global_mut::<UserThemes>().watchers.clear();
+            std::future::ready(())
+        })
+        .detach();
     }
-    if ignored > 0 {
-        tracing::debug!(ignored, "ignored VS Code color IDs");
-    }
-    if count > 0 {
-        crate::theme_setting::themes_reloaded(cx);
-    }
-    count
 }

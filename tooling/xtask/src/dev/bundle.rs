@@ -5,6 +5,10 @@
 //! [`linux`], and `cargo xtask bundle windows` in [`windows`]; what they all
 //! do is here.
 
+const VSCODE_NOTICE_NAME: &str = "VSCode-NOTICE";
+const VSCODE_NOTICE: &[u8] =
+    include_bytes!("../../../../crates/yard_ui/assets/themes/vscode/NOTICE");
+
 mod linux;
 mod signing;
 mod windows;
@@ -1728,7 +1732,9 @@ pub fn lay_out(
     let bundle = folder.join(format!("{}.app", product.name));
     let contents = bundle.join("Contents");
     fs::create_dir_all(contents.join("MacOS"))?;
-    fs::create_dir_all(contents.join("Resources"))?;
+    let resources = contents.join("Resources");
+    fs::create_dir_all(&resources)?;
+    fs::write(resources.join(VSCODE_NOTICE_NAME), VSCODE_NOTICE)?;
     let executable = contents.join("MacOS").join(&product.name);
     if options.dev {
         fs::copy(
@@ -1741,12 +1747,7 @@ pub fn lay_out(
         fs::copy(binary, &executable)?;
     }
     if let Some(icns) = icns {
-        fs::rename(
-            icns,
-            contents
-                .join("Resources")
-                .join(format!("{}.icns", product.name)),
-        )?;
+        fs::rename(icns, resources.join(format!("{}.icns", product.name)))?;
     }
     let env = env_pairs(&options.env).map_err(io::Error::other)?;
     fs::write(contents.join("Info.plist"), info_plist(product, &env))?;

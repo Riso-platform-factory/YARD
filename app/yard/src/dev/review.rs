@@ -1,7 +1,13 @@
 /// Names the parts under review, as `<crate>/<part>`.
 pub(crate) const UNDER_REVIEW: &[&str] = &[
-    "yard_ui/colors",
+    "settings_editor/editor",
+    "yard_app/startup",
+    "yard_settings/schema",
+    "yard_shell/shell",
+    "yard_ui/dropdown",
     "yard_ui/theme_catalog",
+    "yard_ui/theme_description",
+    "yard_ui/theme_list",
     "yard_ui/theme_setting",
     "yard_ui/theming",
     "yard_ui/user_themes",
@@ -29,6 +35,7 @@ pub fn run() -> bool {
         ("review", announce),
         ("toggle_host", toggle_tour::host),
         ("toggle_tour", toggle_tour::init),
+        ("themes_tour", themes_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
     yard_app::run_with_catalogs(

@@ -148,6 +148,7 @@ pub struct SettingsEditor {
     inputs: HashMap<Rc<str>, FieldInput>,
     errors: HashMap<Rc<str>, FieldError>,
     _locale_subscription: Subscription,
+    _theme_subscription: Subscription,
     _observe: Vec<Subscription>,
 }
 
@@ -161,6 +162,8 @@ impl SettingsEditor {
             let _ = view.update(cx, |_, cx| cx.notify());
         });
         let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
+        let theme_subscription =
+            cx.observe_global::<yard_ui::ThemeListChanged>(|_, cx| cx.notify());
         tracing::debug!(sections = sections.len(), "opened");
         Self {
             ext,
@@ -172,6 +175,7 @@ impl SettingsEditor {
             errors: HashMap::new(),
             _observe: observe,
             _locale_subscription: locale_subscription,
+            _theme_subscription: theme_subscription,
         }
     }
 
@@ -323,7 +327,20 @@ impl SettingsEditor {
         let focus = scroll_focus(&row_id, index, &self.field_scroll, window, cx);
         let value = &section.value[name];
         let modified = *value != section.defaults[name];
-        let FieldControl { kind, nullable } = field_control(&section.schema, schema);
+        let FieldControl { mut kind, nullable } = field_control(&section.schema, schema);
+        let appearance = match (key, name) {
+            ("theme", "dark") => Some(yard_ui::ThemeAppearance::Dark),
+            ("theme", "light") => Some(yard_ui::ThemeAppearance::Light),
+            _ => None,
+        };
+        let theme_choices = appearance
+            .zip(value.as_str())
+            .map(|(appearance, selected)| {
+                let choices = yard_ui::theme_choices(cx, appearance, selected);
+                kind =
+                    FieldKind::Choice(choices.iter().map(|entry| entry.name.to_string()).collect());
+                choices
+            });
         let view = cx.weak_entity();
         let change = {
             let field = field.clone();
@@ -349,16 +366,25 @@ impl SettingsEditor {
                     .as_str()
                     .and_then(|value| options.iter().position(|option| option == value))
                     .or_else(|| (nullable && value.is_null()).then_some(options.len()));
-                let labels = options
-                    .iter()
-                    .cloned()
-                    .map(SharedString::from)
-                    .chain(nullable.then(|| default_choice_label(&options, cx)))
-                    .collect();
+                let preserve_selection = theme_choices.is_some();
+                let labels = if let Some(choices) = theme_choices {
+                    choices.iter().map(|entry| entry.label(cx)).collect()
+                } else {
+                    options
+                        .iter()
+                        .cloned()
+                        .map(SharedString::from)
+                        .chain(nullable.then(|| default_choice_label(&options, cx)))
+                        .collect()
+                };
                 Dropdown::new(id, title.clone(), labels, selected)
+                    .dismiss_on_theme_list_change(preserve_selection)
                     .on_select({
                         let change = change.clone();
                         move |index, _, cx| {
+                            if preserve_selection && selected == Some(index) {
+                                return;
+                            }
                             if let Some(option) = options.get(index) {
                                 change(Some(Value::String(option.clone())), cx);
                             } else if nullable && index == options.len() {

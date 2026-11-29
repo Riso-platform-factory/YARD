@@ -78,10 +78,12 @@ fn each_config_lays_out_its_bundle() {
             "{folder}: the executable is the reported binary"
         );
         assert_eq!(entries(&app.join("Contents/MacOS")), [name]);
-        assert_eq!(
-            entries(&app.join("Contents/Resources")),
-            [format!("{name}.icns")]
-        );
+        let resources = app.join("Contents/Resources");
+        let notice = support::vscode_notice_in(&resources)
+            .expect("Contents/Resources contains the original VS Code MIT notice");
+        let mut resource_files = vec![format!("{name}.icns"), notice];
+        resource_files.sort();
+        assert_eq!(entries(&resources), resource_files);
 
         let plist = plist_of(&app);
         let expected = Plist::Dict(vec![

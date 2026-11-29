@@ -5800,6 +5800,14 @@ impl Extension {
         }
     }
 
+    /// Registers a compiled-in theme during initialization.
+    pub fn register_theme(&self, cx: &mut App, asset: yard_ui::ThemeAsset) {
+        let registry = cx.global::<Registry>();
+        if let Some(&order) = registry.extensions.get(&self.name) {
+            yard_ui::register_theme_asset(cx, &self.name, order, asset);
+        }
+    }
+
     /// Registers colors in this extension's namespace during initialization.
     pub fn register_colors(&self, cx: &mut App, definitions: &[yard_ui::ColorDefinition]) {
         if let Some(owner) = &self.color_owner {

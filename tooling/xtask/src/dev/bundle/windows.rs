@@ -429,6 +429,7 @@ fn lay_out(
     let app = folder.join(PAYLOAD).join(name);
     fs::create_dir_all(&app)?;
     fs::copy(binary, app.join(format!("{name}.exe")))?;
+    fs::write(app.join(super::VSCODE_NOTICE_NAME), super::VSCODE_NOTICE)?;
     let script = folder.join(format!("{name}.iss"));
     fs::write(
         &script,
@@ -520,6 +521,7 @@ pub fn inno_script(product: &BuildConfig, dev: bool, signed: bool, arch: &str) -
          \n\
          [Files]\n\
          Source: {source}; DestDir: \"{{app}}\"; Flags: ignoreversion\n\
+         Source: {notice}; DestDir: \"{{app}}\"; Flags: ignoreversion\n\
          \n\
          [Icons]\n\
          Name: {shortcut}; Filename: {target}; AppUserModelID: {model}{parameters}\n\
@@ -553,6 +555,7 @@ pub fn inno_script(product: &BuildConfig, dev: bool, signed: bool, arch: &str) -
             String::new()
         },
         source = quoted(&format!("{PAYLOAD}\\{name}\\{name}.exe")),
+        notice = quoted(&format!("{PAYLOAD}\\{name}\\{}", super::VSCODE_NOTICE_NAME)),
         shortcut = quoted(&format!("{{userprograms}}\\{name}")),
         target = quoted(&exe),
         model = quoted(identifier),

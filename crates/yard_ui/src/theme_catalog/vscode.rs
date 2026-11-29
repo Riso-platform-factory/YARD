@@ -2,8 +2,8 @@ use gpui::{Hsla, SharedString};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 use theme::{Appearance, Theme, ThemeColors};
 
@@ -91,6 +91,26 @@ impl WorkbenchTheme {
         }
     }
 
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.kind = match (appearance, &self.kind) {
+            (Appearance::Dark, Kind::HighContrastDark | Kind::HighContrastLight) => {
+                Kind::HighContrastDark
+            }
+            (Appearance::Light, Kind::HighContrastDark | Kind::HighContrastLight) => {
+                Kind::HighContrastLight
+            }
+            (Appearance::Dark, _) => Kind::Dark,
+            (Appearance::Light, _) => Kind::Light,
+        };
+    }
+
+    pub fn set_high_contrast(&mut self) {
+        self.kind = match self.appearance() {
+            Appearance::Dark => Kind::HighContrastDark,
+            Appearance::Light => Kind::HighContrastLight,
+        };
+    }
+
     pub fn into_entry(self, name: &str, base: &Theme) -> (ThemeEntry, usize) {
         let mut theme = base.clone();
         theme.id = format!("vscode:{name}");
@@ -121,42 +141,37 @@ impl WorkbenchTheme {
                 _ => warnings.warn(file, "invalid VS Code theme type"),
             }
         }
-        if let Some(colors) = document.get("colors") {
-            if let Some(colors) = colors.as_object() {
-                for (id, value) in colors {
-                    let mapped = MAPPINGS.iter().any(|mapping| {
-                        mapping.primary == id || mapping.fallback == Some(id.as_str())
-                    });
-                    match (mapped, value.as_str()) {
-                        (true, Some("default")) => {
-                            self.colors.remove(id);
-                        }
-                        (true, value) => {
-                            if let Some(color) = value.and_then(parse_hex) {
-                                self.colors.insert(id.clone(), color);
-                            } else {
-                                warnings.invalid_color(file, "colors", id);
-                            }
-                        }
-                        (false, Some("default")) => {
-                            self.ignored.remove(id);
-                        }
-                        (false, _) => {
-                            self.ignored.insert(id.clone());
+        if let Some(colors) = document["colors"].as_object() {
+            for (id, value) in colors {
+                let mapped = MAPPINGS
+                    .iter()
+                    .any(|mapping| mapping.primary == id || mapping.fallback == Some(id.as_str()));
+                match (mapped, value.as_str()) {
+                    (true, Some("default")) => {
+                        self.colors.remove(id);
+                    }
+                    (true, value) => {
+                        if let Some(color) = value.and_then(parse_hex) {
+                            self.colors.insert(id.clone(), color);
+                        } else {
+                            warnings.invalid_color(file, "colors", id);
                         }
                     }
+                    (false, Some("default")) => {
+                        self.ignored.remove(id);
+                    }
+                    (false, _) => {
+                        self.ignored.insert(id.clone());
+                    }
                 }
-            } else {
-                warnings.warn(file, "colors must be an object");
             }
         }
         overlay_yard_colors(&mut self.yard_colors, document, file, warnings);
     }
 }
 
-pub(crate) fn read_document(path: &Path) -> Result<Value, String> {
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    serde_json_lenient::from_slice(&bytes).map_err(|error| {
+pub(crate) fn parse_document(bytes: &[u8]) -> Result<Value, String> {
+    serde_json_lenient::from_slice(bytes).map_err(|error| {
         format!(
             "invalid JSON at line {} column {}",
             error.line(),
@@ -170,24 +185,37 @@ pub(crate) fn load(
     file: &Path,
     document: &Value,
     warnings: &mut Warnings,
+    read_include: impl FnMut(&Path) -> Result<(PathBuf, Arc<[u8]>), String>,
 ) -> Option<WorkbenchTheme> {
     let mut reader = Reader {
         root,
         chain: Vec::new(),
         warnings,
+        read_include,
     };
     reader.resolve(file, document)
 }
 
-struct Reader<'a> {
+struct Reader<'a, Read> {
     root: &'a Path,
     chain: Vec<PathBuf>,
     warnings: &'a mut Warnings,
+    read_include: Read,
 }
 
-impl Reader<'_> {
+impl<Read> Reader<'_, Read>
+where
+    Read: FnMut(&Path) -> Result<(PathBuf, Arc<[u8]>), String>,
+{
     fn resolve(&mut self, path: &Path, document: &Value) -> Option<WorkbenchTheme> {
         let file = path.strip_prefix(self.root).unwrap_or(path);
+        if document
+            .get("colors")
+            .is_some_and(|colors| !colors.is_object())
+        {
+            self.warnings.warn(file, "colors must be an object");
+            return None;
+        }
         let mut theme = if let Some(include) = document.get("include") {
             if self.chain.len() == MAX_INCLUDE_DEPTH {
                 let entry = self.chain[0]
@@ -221,18 +249,10 @@ impl Reader<'_> {
     fn read_include(&mut self, path: &Path, include: &Path) -> Option<WorkbenchTheme> {
         let file = path.strip_prefix(self.root).unwrap_or(path);
         let target = path.parent()?.join(include);
-        let target = match target.canonicalize() {
-            Ok(target) if target.starts_with(self.root) => target,
-            Ok(_) => {
-                self.warnings
-                    .warn(file, "VS Code theme include escapes the themes folder");
-                return None;
-            }
+        let (target, bytes) = match (self.read_include)(&target) {
+            Ok(target) => target,
             Err(error) => {
-                self.warnings.warn(
-                    file,
-                    format!("VS Code theme include cannot be resolved: {error}"),
-                );
+                self.warnings.warn(file, error);
                 return None;
             }
         };
@@ -244,7 +264,7 @@ impl Reader<'_> {
             return None;
         }
         let target_file = target.strip_prefix(self.root).unwrap_or(&target);
-        let document = match read_document(&target) {
+        let document = match parse_document(&bytes) {
             Ok(document) if matches!(Format::classify(&document), Format::VsCode) => document,
             Ok(_) => {
                 self.warnings

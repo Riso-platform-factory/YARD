@@ -10,6 +10,7 @@ path = "src/yard_ui.rs"
 
 [features]
 default = ["dev"]
+test-support = []
 # Compiles the parts that are not in production.
 dev = ["yard_i18n/dev", "yard_settings/dev"]
 

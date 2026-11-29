@@ -294,7 +294,7 @@ fn init_app(
         yard_shell::init(cx);
         yard_ui::init(cx);
         yard_ui::load_user_themes(cx, &paths.themes_dir());
-        yard_ui::apply_theme_setting(cx);
+        yard_ui::register_theme_setting(cx);
         yard_shell::set_window_title(cx, app.product.name);
         yard_shell::set_url_scheme(cx, app.url_scheme);
         yard_shell::set_layout_file(cx, paths.layout_file());
@@ -426,10 +426,15 @@ fn init_app(
         .detach();
         updater
     };
-    yard_ui::describe_theme_settings(cx);
+    yard_ui::finish_theme_startup(cx);
+    yard_ui::watch_user_themes(cx, paths.themes_dir());
     yard_settings::describe::<NetworkSettings>(cx);
     if let Some(path) = yard_settings::settings_path(cx) {
-        let _ = yard_settings::write_schema_file(cx, &path.with_file_name("settings.schema.json"));
+        let writer =
+            yard_settings::SchemaFileWriter::new(path.with_file_name("settings.schema.json"));
+        writer.schedule(cx);
+        cx.observe_global::<yard_ui::ThemeSuggestionsChanged>(move |cx| writer.schedule(cx))
+            .detach();
     }
     // Hand over any requests that arrived during extension initialization.
     // GPUI queues subsequent deliveries on the main thread in callback order.

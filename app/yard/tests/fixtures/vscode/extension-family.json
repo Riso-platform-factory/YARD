@@ -1,0 +1,13 @@
+{
+  "name": "Extension Family",
+  "author": "YARD tests",
+  "themes": [
+    {
+      "name": "Extension Light",
+      "appearance": "light",
+      "style": {"background": "#789abc"},
+      "yard.colors": {"theme_lab.badge": "#642086"}
+    },
+    {"name":"One Dark","appearance":"dark","style":{"background":"#516273"}}
+  ]
+}

@@ -32,6 +32,7 @@ pub struct Dropdown {
     options: Vec<SharedString>,
     selected: Option<usize>,
     on_select: Option<OnSelect>,
+    dismiss_on_theme_list_change: bool,
 }
 
 impl Dropdown {
@@ -47,7 +48,14 @@ impl Dropdown {
             options,
             selected,
             on_select: None,
+            dismiss_on_theme_list_change: false,
         }
+    }
+
+    /// Closes the popup when the available themes change.
+    pub fn dismiss_on_theme_list_change(mut self, enabled: bool) -> Self {
+        self.dismiss_on_theme_list_change = enabled;
+        self
     }
 
     pub fn on_select(mut self, callback: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -102,7 +110,11 @@ impl Dropdown {
             .min(window.rem_size() * 20.);
         let menu = ui::ContextMenu::build(window, cx, |menu, window, cx| {
             let language = cx.observe_global::<LocaleChanged>(|_, cx| cx.emit(DismissEvent));
-            cx.on_release(move |_, _| drop(language)).detach();
+            let theme_list = self.dismiss_on_theme_list_change.then(|| {
+                cx.observe_global::<crate::ThemeListChanged>(|_, cx| cx.emit(DismissEvent))
+            });
+            cx.on_release(move |_, _| drop((language, theme_list)))
+                .detach();
             let mut menu = menu.fixed_width(width.into());
             for (index, option) in self.options.iter().enumerate() {
                 let on_select = on_select.clone();

@@ -1,0 +1,5 @@
+{
+  "type": "light",
+  "colors": {"editor.background": "#123456"},
+  "yard.colors": {"theme_lab.inherited": "#13579b"}
+}

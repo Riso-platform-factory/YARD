@@ -2,7 +2,7 @@ use gpui::{
     App, AppContext, Context, IntoElement, ParentElement, Render, Role, Styled, Window, div,
 };
 use yard_ui::{Label, LabelSize, List, ListHeader, ListItem, TextColor};
-use yard_ui::{ThemeAppearance, choose_theme, theme_list};
+use yard_ui::{ThemeAppearance, choose_theme, theme_picker_list};
 
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
     let case = std::env::var("SETTINGS_TOUR").unwrap_or_default();
@@ -26,23 +26,28 @@ impl Render for Themes {
         let list = List::new()
             .id("settings-tour-themes")
             .header(ListHeader::new("Themes"))
-            .children(theme_list(cx).into_iter().map(|entry| {
+            .children(theme_picker_list(cx).into_iter().map(|entry| {
                 let appearance = match entry.appearance {
                     ThemeAppearance::Light => "light",
                     ThemeAppearance::Dark => "dark",
                 };
+                let label = entry.label(cx);
                 let name = entry.name;
-                ListItem::new(name.clone())
+                let item = ListItem::new(name.clone())
                     .aria_role(Role::ListBoxOption)
-                    .aria_label(name.clone())
+                    .aria_label(label.clone())
                     .aria_selected(name.as_ref() == active)
-                    .child(Label::new(name.clone()))
+                    .child(Label::new(label))
                     .end_slot(
                         Label::new(appearance)
                             .size(LabelSize::Small)
                             .color(TextColor::Muted),
-                    )
-                    .on_click(move |_, cx| choose_theme(cx, &name))
+                    );
+                if entry.missing {
+                    item
+                } else {
+                    item.on_click(move |_, cx| choose_theme(cx, &name))
+                }
             }));
         let palette = yard_ui::palette(cx);
         div()

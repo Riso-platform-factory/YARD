@@ -53,7 +53,10 @@ pub use switch::Switch;
 pub use tabs::*;
 pub use text::*;
 pub use text_input::{TextInput, TextInputEvent, bind_text_input_keys};
-pub use theme_description::describe_theme_settings;
+#[cfg(feature = "test-support")]
+pub use theme_catalog::load_bundled_vscode_for_test;
+pub use theme_catalog::{ThemeAsset, register_theme_asset};
+pub use theme_description::{ThemeSuggestionsChanged, describe_theme_settings};
 pub use theme_list::*;
 pub use theme_setting::*;
 pub use theming::*;

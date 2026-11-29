@@ -831,3 +831,16 @@ pub fn new_app_workspace_targets(root: &Path) {
     )
     .unwrap();
 }
+/// Finds the exact repository notice in the folder shipped to users.
+#[allow(dead_code)] // Only the platform bundle layout tests use this helper.
+pub fn vscode_notice_in(folder: &std::path::Path) -> Option<String> {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/yard_ui/assets/themes/vscode/NOTICE");
+    let expected = std::fs::read(source).ok()?;
+    std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .find(|entry| std::fs::read(entry.path()).is_ok_and(|bytes| bytes == expected))
+        .map(|entry| entry.file_name().into_string().expect("notice file name"))
+}

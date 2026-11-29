@@ -1,5 +1,14 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &["yard_app/startup", "yard_shell/shell"];
+pub(crate) const UNDER_REVIEW: &[&str] = &[
+    "yard_app/startup",
+    "yard_settings/schema",
+    "yard_shell/shell",
+    "yard_ui/colors",
+    "yard_ui/theme_description",
+    "yard_ui/theme_setting",
+    "yard_ui/theming",
+    "yard_ui/user_themes",
+];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
@@ -19,11 +28,8 @@ pub fn run() -> bool {
         // SAFETY: the logger and GPUI have not started any threads yet.
         unsafe { std::env::set_var(variable, filter) };
     }
-    let mut extensions: Vec<(&'static str, yard_app::Init)> = vec![
-        ("review", announce),
-        ("toggle_host", toggle_tour::host),
-        ("toggle_tour", toggle_tour::init),
-    ];
+    let mut extensions: Vec<(&'static str, yard_app::Init)> =
+        vec![("review", announce), ("colors_tour", colors_tour::init)];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
     yard_app::run_with_catalogs(
         app,

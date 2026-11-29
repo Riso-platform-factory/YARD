@@ -113,7 +113,8 @@ fn crate_of(target: &str) -> &str {
 }
 
 fn watched(target: &str) -> bool {
-    matches!(crate_of(target), "yard_ui" | "yard_settings")
+    !target.starts_with("yard_ui::colors")
+        && matches!(crate_of(target), "yard_ui" | "yard_settings")
 }
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());

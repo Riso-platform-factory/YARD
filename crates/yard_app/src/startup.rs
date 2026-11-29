@@ -137,7 +137,7 @@ pub(crate) fn run_with_preparation(
         for (locale, catalog) in catalogs {
             let _ = yard_i18n::register(cx, "app", locale, catalog);
         }
-        let client = init_app(
+        let updater = init_app(
             cx,
             app,
             &paths,
@@ -154,7 +154,7 @@ pub(crate) fn run_with_preparation(
             move |action| app.update(|cx| yard_shell::dispatch_action(cx, action))
         }));
         open_initial_windows(cx, app, &paths);
-        start_update_check(cx, app, client);
+        start_update_check(cx, app, updater);
         yard_log::startup_finished();
     });
 }
@@ -283,7 +283,7 @@ fn init_app(
     menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     open_urls: &RefCell<OpenUrls>,
     backends: Backends,
-) -> Option<HttpClient> {
+) -> Option<(HttpClient, yard_shell::Extension)> {
     let client = {
         let _group = tracing::info_span!("app-init").entered();
         yard_log::init_app(cx);
@@ -369,7 +369,7 @@ fn init_app(
     for batch in early {
         open_batch(cx, batch);
     }
-    {
+    let updater = {
         yard_settings::register::<ExtensionSettings>(cx);
         let settings = yard_settings::get::<ExtensionSettings>(cx);
         let (off, on): (Vec<_>, Vec<_>) = extensions
@@ -387,13 +387,26 @@ fn init_app(
             }
         }
         yard_shell::set_extensions_off(cx, !off.is_empty());
-        for &(name, init) in extensions {
+        // Claim every namespace before running any extension code.
+        let handles: Vec<_> = extensions
+            .iter()
+            .map(|&(name, init)| {
+                let enabled = !off.contains(&name);
+                let handle = yard_shell::Extension::new_for_startup(cx, name, enabled);
+                (name, init, enabled, handle)
+            })
+            .collect();
+        let updater = client
+            .filter(|_| !app.update_url.is_empty())
+            .and_then(|client| {
+                yard_shell::Extension::new(cx, "update").map(|extension| (client, extension))
+            });
+        yard_ui::close_color_namespace_claims(cx);
+        for (name, init, enabled, handle) in handles {
             let _group = tracing::info_span!("extension-init", extension = name).entered();
-            if off.contains(&name) {
+            if !enabled {
                 tracing::info!("turned off");
-                continue;
-            }
-            if let Some(extension) = yard_shell::Extension::new(cx, name) {
+            } else if let Some(extension) = handle {
                 init(cx, &extension);
             }
         }
@@ -411,7 +424,8 @@ fn init_app(
             }
         })
         .detach();
-    }
+        updater
+    };
     yard_ui::describe_theme_settings(cx);
     yard_settings::describe::<NetworkSettings>(cx);
     if let Some(path) = yard_settings::settings_path(cx) {
@@ -453,7 +467,7 @@ fn init_app(
             open_window(cx, app, None, None);
         }
     });
-    client
+    updater
 }
 
 fn open_fresh_main_window(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
@@ -487,17 +501,18 @@ fn last_window_closed(cx: &mut App) {
 /// Starts checking the product's update address, when it names one, and
 /// installing what it finds, through an extension handle named `update` for
 /// the toasts.
-fn start_update_check(cx: &mut App, app: Application, client: Option<HttpClient>) {
+fn start_update_check(
+    cx: &mut App,
+    app: Application,
+    updater: Option<(HttpClient, yard_shell::Extension)>,
+) {
     let product = app.product;
     let url = app.update_url;
     if url.is_empty() {
         tracing::debug!("no update address");
         return;
     }
-    let Some(client) = client else {
-        return;
-    };
-    let Some(extension) = yard_shell::Extension::new(cx, "update") else {
+    let Some((client, extension)) = updater else {
         return;
     };
     yard_update::start(

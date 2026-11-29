@@ -1011,3 +1011,84 @@ fn nullable_choice_with_use_default_variant_names_reset_option_use_default_setti
             .is_none()
     );
 }
+
+#[gpui::test]
+fn theme_color_customizations_suggests_color_keys_and_opens_settings_json(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("settings.json");
+    cx.update(|cx| {
+        yard_settings::init(cx);
+        // Keep file creation real while avoiding GPUI's unimplemented native opener.
+        let loaded_path = path_with_cur_dir_segment(temp.path(), "settings.json");
+        yard_settings::load(cx, loaded_path);
+        yard_ui::init(cx);
+        yard_ui::apply_theme_setting(cx);
+        yard_shell::bind_default_keys(cx);
+        yard_ui::bind_text_input_keys(cx);
+
+        let sample = Extension::new(cx, "sample").unwrap();
+        sample.register_colors(
+            cx,
+            &[yard_ui::ColorDefinition::new("badge", "Sample badge color")
+                .light(gpui::rgb(0x102030))
+                .dark(gpui::rgb(0x405060))],
+        );
+        yard_ui::describe_theme_settings(cx);
+
+        let schema = yard_settings::json_schema(cx);
+        let field = &schema["properties"]["theme"]["properties"]["color_customizations"];
+        assert_eq!(
+            settings_editor::field_kind(&schema, field),
+            settings_editor::FieldKind::FileOnly
+        );
+        let schema_text = schema["properties"]["theme"].to_string();
+        assert!(
+            schema_text.contains("\"background\""),
+            "schema suggests built-ins"
+        );
+        assert!(
+            schema_text.contains("\"sample.badge\""),
+            "schema suggests registered IDs"
+        );
+        assert!(
+            schema_text.contains("Sample badge color"),
+            "schema includes the token description"
+        );
+        assert!(
+            schema_text.contains("\"pattern\"") && schema_text.contains("[0-9"),
+            "schema constrains color strings to hex"
+        );
+
+        let editor = Extension::new(cx, "settings_editor").unwrap();
+        settings_editor::init(cx, &editor);
+    });
+
+    let window = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
+    draw_frames(window, cx, 1);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.dispatch_action(settings_editor::Open);
+    draw_frames(window, cx, 2);
+    click(&mut visual, "section:theme");
+    draw_frames(window, cx, 1);
+
+    assert!(!path.exists());
+    // The object field is at the end of the scrollable theme section.
+    let mode = visual.debug_bounds("field:theme.mode").unwrap();
+    visual.simulate_event(gpui::ScrollEvent {
+        position: mode.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+        ..Default::default()
+    });
+    draw_frames(window, cx, 1);
+    click(&mut visual, "field:theme.color_customizations");
+    draw_frames(window, cx, 2);
+    assert_eq!(
+        read_json(&path),
+        json!({}),
+        "Edit in settings.json opens a fresh settings file"
+    );
+}

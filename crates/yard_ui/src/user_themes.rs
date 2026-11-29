@@ -73,6 +73,9 @@ pub fn load_user_themes(cx: &mut App, dir: &Path) -> usize {
         count += themes;
         tracing::debug!(file, themes, "theme file loaded");
     }
+    if count > 0 {
+        crate::theme_setting::themes_reloaded(cx);
+    }
     tracing::debug!(count, "user themes loaded");
     count
 }

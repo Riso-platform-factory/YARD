@@ -1,5 +1,7 @@
 use gpui::{App, Global, Window, px};
-use theme::{ActiveTheme, Appearance, GlobalTheme, SystemAppearance, ThemeRegistry};
+use theme::{ActiveTheme, Appearance, SystemAppearance, ThemeRegistry};
+
+use crate::colors;
 
 use super::theming::{
     DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, set_ui_density, set_ui_font, ui_density, ui_font,
@@ -80,6 +82,8 @@ pub(crate) struct ThemeSettings {
     ui_font_size: Option<f32>,
     /// The spacing used for the interface.
     ui_density: Option<Density>,
+    /// Individual color overrides, globally or by theme.
+    color_customizations: serde_json::Value,
 }
 
 impl Default for ThemeSettings {
@@ -91,6 +95,7 @@ impl Default for ThemeSettings {
             ui_font_family: None,
             ui_font_size: None,
             ui_density: None,
+            color_customizations: serde_json::json!({}),
         }
     }
 }
@@ -150,19 +155,28 @@ fn apply(cx: &mut App, switch: bool) {
         Mode::Light => settings.light.clone(),
     };
     let _group = tracing::info_span!("theme-apply", mode = %mode, theme = %name).entered();
-    if switch && name == active_theme(cx) {
-        tracing::debug!("unchanged");
-        return;
+    let configured = ThemeRegistry::global(cx).get(&name);
+    let found = configured.is_ok();
+    let base = configured.unwrap_or_else(|_| {
+        log::warn!("theme {name} is not registered");
+        colors::base_theme(cx)
+    });
+    let overrides = settings.color_customizations.clone();
+    let rebuilt = colors::apply(cx, base, overrides);
+    if rebuilt && switch {
+        cx.refresh_windows();
     }
-    match ThemeRegistry::global(cx).get(&name) {
-        Ok(theme) => {
-            GlobalTheme::update_theme(cx, theme);
-            if switch {
-                cx.refresh_windows();
-            }
-            tracing::debug!("applied");
-        }
-        Err(_) => log::warn!("theme {name} is not registered"),
+    if rebuilt || (found && !switch) {
+        tracing::debug!("applied");
+    } else if found {
+        tracing::debug!("unchanged");
+    }
+}
+
+/// Applies newly loaded theme definitions if the theme setting is already active.
+pub(crate) fn themes_reloaded(cx: &mut App) {
+    if colors::theme_settings_applied(cx) {
+        apply(cx, true);
     }
 }
 

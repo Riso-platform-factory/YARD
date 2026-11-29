@@ -3,6 +3,7 @@
 mod axis;
 mod button;
 mod client_decorations;
+mod colors;
 mod divider;
 mod dropdown;
 mod icon;
@@ -31,6 +32,11 @@ mod window_controls;
 pub use axis::*;
 pub use button::*;
 pub use client_decorations::*;
+pub use colors::{
+    Color, ColorDefinition, ColorNamespaceStatus, ColorOwner, claim_color_namespace,
+    close_color_namespace_claims, color, color_namespace_status, register_colors,
+    set_high_contrast,
+};
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;

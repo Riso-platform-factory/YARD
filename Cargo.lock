@@ -1018,6 +1018,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
+name = "colors_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8203,11 +8213,12 @@ checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 name = "yard"
 version = "0.1.0"
 dependencies = [
+ "colors_tour",
  "command_palette",
  "gpui",
+ "log",
  "serde_json",
  "settings_editor",
- "toggle_tour",
  "tracing",
  "yard_app",
  "yard_build_config",
@@ -8215,6 +8226,7 @@ dependencies = [
  "yard_product",
  "yard_shell",
  "yard_test",
+ "yard_ui",
 ]
 
 [[package]]

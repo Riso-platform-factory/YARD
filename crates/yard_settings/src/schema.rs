@@ -57,6 +57,14 @@ pub fn register_described<T: Settings + Serialize + schemars::JsonSchema>(cx: &m
 
 /// Describes a registered settings section for the schema and editor.
 pub fn describe<T: Settings + Serialize + schemars::JsonSchema>(cx: &mut App) {
+    describe_with_schema::<T>(cx, |_| {});
+}
+
+/// Describes a registered section with runtime details added to its generated schema.
+pub fn describe_with_schema<T: Settings + Serialize + schemars::JsonSchema>(
+    cx: &mut App,
+    customize: impl FnOnce(&mut Schema),
+) {
     let _group = tracing::info_span!("settings-describe", section = T::KEY).entered();
     if !sections::is_registered(cx, T::KEY) {
         tracing::info!(reason = "section is not registered", "refused");
@@ -76,6 +84,7 @@ pub fn describe<T: Settings + Serialize + schemars::JsonSchema>(cx: &mut App) {
     let mut settings = SchemaSettings::draft07();
     settings.inline_subschemas = true;
     let mut schema = settings.into_generator().into_root_schema_for::<T>();
+    customize(&mut schema);
     let generated_title = T::schema_name();
     let title = schema
         .get("title")

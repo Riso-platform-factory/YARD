@@ -604,3 +604,42 @@ fn an_edit_of_only_the_theme_leaves_the_density_as_it_was(cx: &mut gpui::TestApp
         assert_density(cx, theme::UiDensity::Comfortable);
     });
 }
+
+#[gpui::test]
+fn missing_configured_theme_keeps_the_pristine_last_valid_base(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, r#"{"theme":{"mode":"dark"}}"#);
+    cx.update(|cx| startup(cx, path.clone()));
+    let original = cx.read(|cx| crate::palette(cx).background);
+
+    std::fs::write(
+        &path,
+        r##"{"theme":{"mode":"dark","dark":"Missing",
+            "color_customizations":{"background":"#234567"}}}"##,
+    )
+    .unwrap();
+    tick(cx);
+    cx.read(|cx| {
+        assert_eq!(active_theme(cx), "One Dark");
+        assert_eq!(rgb(crate::palette(cx).background), (0x23, 0x45, 0x67));
+    });
+
+    let themes = temp.path().join("themes");
+    std::fs::create_dir(&themes).unwrap();
+    std::fs::write(
+        themes.join("replacement.json"),
+        r##"{"name":"Replacement","author":"Test","themes":[
+            {"name":"One Dark","appearance":"dark","style":{"background":"#abcdef"}}
+        ]}"##,
+    )
+    .unwrap();
+    cx.update(|cx| assert_eq!(crate::load_user_themes(cx, &themes), 1));
+    std::fs::write(&path, r#"{"theme":{"mode":"dark","dark":"Missing"}}"#).unwrap();
+    tick(cx);
+
+    cx.read(|cx| {
+        assert_eq!(active_theme(cx), "One Dark");
+        assert_eq!(crate::palette(cx).background, original);
+        assert_eq!(crate::color("background", cx), Some(original));
+    });
+}

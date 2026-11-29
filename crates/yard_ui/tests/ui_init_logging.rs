@@ -19,6 +19,12 @@ impl tracing::field::Visit for TraceFields {
         write!(&mut self.0, " {}={value:?}", field.name()).unwrap();
     }
 }
+fn watched(target: &str) -> bool {
+    target.starts_with("yard_ui")
+        && target != "yard_ui::colors"
+        && !target.starts_with("yard_ui::colors::")
+}
+
 impl tracing::Subscriber for TraceCapture {
     fn register_callsite(
         &self,
@@ -35,7 +41,7 @@ impl tracing::Subscriber for TraceCapture {
         captured
             .spans
             .insert(id, attributes.metadata().name().into());
-        if attributes.metadata().target().starts_with("yard_ui") {
+        if watched(attributes.metadata().target()) {
             captured.records.push(format!(
                 "{} {}",
                 attributes.metadata().level(),
@@ -47,7 +53,7 @@ impl tracing::Subscriber for TraceCapture {
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_ui") {
+        if !watched(event.metadata().target()) {
             return;
         }
         let mut fields = TraceFields(event.metadata().level().to_string());

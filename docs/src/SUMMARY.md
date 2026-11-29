@@ -52,5 +52,6 @@
   - [Data Migrations](./development/data-migrations.md)
   - [Keyboard Navigation](./development/keyboard-navigation.md)
   - [App Lifecycle](./development/app-lifecycle.md)
+  - [Theme Color Registry](./development/theme-color-registry.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

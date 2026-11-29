@@ -1,0 +1,449 @@
+mod builtin;
+mod customizations;
+
+use self::{builtin::BUILTIN_COLORS, customizations::Customizations};
+use gpui::{App, Global, Hsla, Rgba};
+use serde_json::Value;
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, HashMap, HashSet, btree_map::Entry},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use theme::{Appearance, GlobalTheme, Theme};
+
+/// A literal color or a reference to another color id.
+#[derive(Clone, Copy)]
+pub enum Color {
+    Literal(Hsla),
+    Token(&'static str),
+}
+
+impl From<Hsla> for Color {
+    fn from(color: Hsla) -> Self {
+        Self::Literal(color)
+    }
+}
+
+impl From<Rgba> for Color {
+    fn from(color: Rgba) -> Self {
+        Self::Literal(color.into())
+    }
+}
+
+/// The defaults and description of a color owned by an extension.
+#[derive(Clone)]
+pub struct ColorDefinition {
+    name: &'static str,
+    description: &'static str,
+    light: Option<Color>,
+    dark: Option<Color>,
+    high_contrast_light: Option<Color>,
+    high_contrast_dark: Option<Color>,
+}
+
+impl ColorDefinition {
+    pub fn new(name: &'static str, description: &'static str) -> Self {
+        Self {
+            name,
+            description,
+            light: None,
+            dark: None,
+            high_contrast_light: None,
+            high_contrast_dark: None,
+        }
+    }
+
+    pub fn light(mut self, color: impl Into<Color>) -> Self {
+        self.light = Some(color.into());
+        self
+    }
+
+    pub fn dark(mut self, color: impl Into<Color>) -> Self {
+        self.dark = Some(color.into());
+        self
+    }
+
+    pub fn high_contrast_light(mut self, color: impl Into<Color>) -> Self {
+        self.high_contrast_light = Some(color.into());
+        self
+    }
+
+    pub fn high_contrast_dark(mut self, color: impl Into<Color>) -> Self {
+        self.high_contrast_dark = Some(color.into());
+        self
+    }
+
+    fn default_for(&self, appearance: Appearance, high_contrast: bool) -> Option<Color> {
+        let (normal, contrast) = match appearance {
+            Appearance::Light => (self.light, self.high_contrast_light),
+            Appearance::Dark => (self.dark, self.high_contrast_dark),
+        };
+        if high_contrast {
+            contrast.or(normal)
+        } else {
+            normal
+        }
+    }
+}
+
+#[derive(Default)]
+struct Registry {
+    owners: HashSet<Arc<str>>,
+    claims_closed: bool,
+    definitions: BTreeMap<String, Option<ColorDefinition>>,
+    revision: usize,
+    registration_finished: bool,
+    high_contrast: bool,
+    raw_overrides: Option<Value>,
+    overrides: Customizations,
+    warned_unknown: HashSet<String>,
+    snapshot: Option<Snapshot>,
+    last_miss: Cell<Option<Instant>>,
+}
+
+impl Global for Registry {}
+
+struct Snapshot {
+    base: Arc<Theme>,
+    revision: Option<usize>,
+    high_contrast: bool,
+    colors: HashMap<String, Hsla>,
+}
+
+fn valid_slug(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+/// An opaque key authorizing registration in one app's color namespace.
+pub struct ColorOwner(Arc<str>);
+
+/// Whether the shell can claim a namespace or the name is already reserved.
+#[doc(hidden)]
+pub enum ColorNamespaceStatus {
+    Available,
+    Claimed,
+    Closed,
+}
+
+#[doc(hidden)]
+pub fn color_namespace_status(cx: &App, namespace: &str) -> ColorNamespaceStatus {
+    if let Some(registry) = cx.try_global::<Registry>() {
+        if registry.owners.contains(namespace) {
+            return ColorNamespaceStatus::Claimed;
+        }
+        if registry.claims_closed {
+            return ColorNamespaceStatus::Closed;
+        }
+    }
+    ColorNamespaceStatus::Available
+}
+
+/// Closes color namespace claims for this application before extension initialization.
+pub fn close_color_namespace_claims(cx: &mut App) {
+    cx.default_global::<Registry>().claims_closed = true;
+}
+
+/// Claims a color namespace once for this application during startup.
+pub fn claim_color_namespace(cx: &mut App, namespace: &str) -> Option<ColorOwner> {
+    let registry = cx.default_global::<Registry>();
+    if registry.claims_closed {
+        log::warn!("cannot claim color namespace {namespace:?} after claims have closed");
+        return None;
+    }
+    if namespace == "yard" || !valid_slug(namespace) {
+        return None;
+    }
+    let owners = &mut registry.owners;
+    if owners.contains(namespace) {
+        return None;
+    }
+    let namespace = Arc::<str>::from(namespace);
+    owners.insert(namespace.clone());
+    Some(ColorOwner(namespace))
+}
+
+/// Registers colors in the namespace authorized by the owner key.
+pub fn register_colors(cx: &mut App, owner: &ColorOwner, definitions: &[ColorDefinition]) {
+    let extension = owner.0.as_ref();
+    let _group =
+        tracing::info_span!("color-register", extension, count = definitions.len()).entered();
+    let registry = cx.default_global::<Registry>();
+    if !registry
+        .owners
+        .get(extension)
+        .is_some_and(|key| Arc::ptr_eq(key, &owner.0))
+    {
+        log::warn!("color namespace {extension:?} is not owned by this key");
+        tracing::debug!(
+            accepted = 0,
+            refused = definitions.len(),
+            "registered colors"
+        );
+        return;
+    }
+    let schedule_refresh = registry.registration_finished
+        && registry
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.revision)
+            == Some(registry.revision);
+    let previous_revision = registry.revision;
+    let mut accepted = 0;
+    for definition in definitions {
+        if !valid_slug(definition.name) {
+            log::warn!(
+                "invalid color name {:?} for extension {extension:?}",
+                definition.name
+            );
+            continue;
+        }
+        let id = format!("{extension}.{}", definition.name);
+        match registry.definitions.entry(id) {
+            Entry::Occupied(mut entry) => {
+                log::warn!("duplicate color id {:?}", entry.key());
+                if entry.insert(None).is_some() {
+                    registry.revision += 1;
+                }
+            }
+            Entry::Vacant(entry) => {
+                registry.revision += 1;
+                if definition.light.is_some() && definition.dark.is_some() {
+                    entry.insert(Some(definition.clone()));
+                    accepted += 1;
+                } else {
+                    log::warn!("color {:?} needs light and dark defaults", entry.key());
+                    entry.insert(None);
+                }
+            }
+        }
+    }
+    tracing::debug!(
+        accepted,
+        refused = definitions.len() - accepted,
+        "registered colors"
+    );
+    if schedule_refresh && previous_revision != registry.revision {
+        cx.defer(refresh);
+    }
+}
+
+/// Looks up a built-in or registered color in the active snapshot.
+pub fn color(id: &str, cx: &App) -> Option<Hsla> {
+    let registry = cx.try_global::<Registry>()?;
+    let color = registry.snapshot.as_ref()?.colors.get(id).copied();
+    if color.is_none() && tracing::enabled!(tracing::Level::TRACE) {
+        let now = Instant::now();
+        if registry
+            .last_miss
+            .get()
+            .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1))
+        {
+            registry.last_miss.set(Some(now));
+            tracing::trace!(id, "color-resolve miss");
+        }
+    }
+    color
+}
+
+/// Changes the application-wide contrast used to select registered color defaults.
+pub fn set_high_contrast(cx: &mut App, high_contrast: bool) {
+    let registry = cx.default_global::<Registry>();
+    if registry.high_contrast != high_contrast {
+        registry.high_contrast = high_contrast;
+        refresh(cx);
+    }
+}
+
+pub(crate) fn init(cx: &mut App) {
+    rebuild(cx, GlobalTheme::theme(cx).clone(), false);
+}
+
+pub(crate) fn theme_settings_applied(cx: &App) -> bool {
+    cx.try_global::<Registry>()
+        .is_some_and(|registry| registry.raw_overrides.is_some())
+}
+
+pub(crate) fn base_theme(cx: &App) -> Arc<Theme> {
+    cx.global::<Registry>()
+        .snapshot
+        .as_ref()
+        .expect("color snapshot initialized")
+        .base
+        .clone()
+}
+
+pub(crate) fn apply(cx: &mut App, base: Arc<Theme>, raw_overrides: Value) -> bool {
+    let registry = cx.global_mut::<Registry>();
+    let mut changed = false;
+    if registry.raw_overrides.as_ref() != Some(&raw_overrides) {
+        let overrides = Customizations::parse(&raw_overrides);
+        changed = registry.overrides != overrides;
+        registry.overrides = overrides;
+        registry.raw_overrides = Some(raw_overrides);
+    }
+    rebuild(cx, base, changed)
+}
+
+pub(crate) fn finish_registration(cx: &mut App) {
+    let registry = cx.default_global::<Registry>();
+    if !registry.registration_finished {
+        registry.registration_finished = true;
+        refresh(cx);
+    }
+}
+
+fn refresh(cx: &mut App) {
+    let registry = cx.global::<Registry>();
+    if let Some(snapshot) = &registry.snapshot
+        && rebuild(cx, snapshot.base.clone(), false)
+    {
+        cx.refresh_windows();
+    }
+}
+
+fn rebuild(cx: &mut App, base: Arc<Theme>, overrides_changed: bool) -> bool {
+    let registry = cx.default_global::<Registry>();
+    let revision = registry.registration_finished.then_some(registry.revision);
+    let same_base = registry
+        .snapshot
+        .as_ref()
+        .is_some_and(|previous| Arc::ptr_eq(&previous.base, &base));
+    if same_base
+        && !overrides_changed
+        && registry.snapshot.as_ref().is_some_and(|previous| {
+            previous.revision == revision && previous.high_contrast == registry.high_contrast
+        })
+    {
+        return false;
+    }
+
+    let _group = tracing::info_span!("color-snapshot", theme = %base.name).entered();
+    let scoped = registry.overrides.scoped.get(base.name.as_ref());
+    let overrides = |id: &str| {
+        scoped
+            .and_then(|scope| scope.get(id))
+            .or_else(|| registry.overrides.global.get(id))
+            .copied()
+    };
+
+    let mut modified = None;
+    let mut overridden_builtins = 0;
+    for builtin in BUILTIN_COLORS {
+        if let Some(value) = overrides(builtin.name) {
+            let theme = modified.get_or_insert_with(|| base.as_ref().clone());
+            (builtin.set)(&mut theme.styles.colors, value);
+            overridden_builtins += 1;
+        }
+    }
+    let theme = modified.map_or_else(|| base.clone(), Arc::new);
+    let mut colors = HashMap::with_capacity(BUILTIN_COLORS.len() + registry.definitions.len());
+    colors.extend(
+        BUILTIN_COLORS
+            .iter()
+            .map(|builtin| (builtin.name.to_owned(), (builtin.get)(theme.colors()))),
+    );
+    let builtin_count = colors.len();
+    if registry.registration_finished {
+        let unknown = registry
+            .overrides
+            .keys()
+            .filter(|id| !registry.definitions.contains_key(*id) && !colors.contains_key(*id));
+        for id in unknown {
+            if !registry.warned_unknown.contains(id) {
+                registry.warned_unknown.insert(id.to_owned());
+                log::warn!("unknown color customization key {id:?}");
+            } else {
+                tracing::debug!(id, "unknown color customization key");
+            }
+        }
+        resolve_registered(&mut colors, registry, base.appearance(), overrides);
+    }
+
+    tracing::debug!(
+        builtins = builtin_count,
+        overridden_builtins,
+        registered = colors.len() - builtin_count,
+        "rebuilt colors"
+    );
+    registry.snapshot = Some(Snapshot {
+        base,
+        revision,
+        high_contrast: registry.high_contrast,
+        colors,
+    });
+
+    if !same_base || theme.colors() != GlobalTheme::theme(cx).colors() {
+        GlobalTheme::update_theme(cx, theme);
+    }
+    true
+}
+
+fn resolve_registered(
+    colors: &mut HashMap<String, Hsla>,
+    registry: &Registry,
+    appearance: Appearance,
+    overrides: impl Fn(&str) -> Option<Hsla>,
+) {
+    let mut resolved = HashMap::new();
+    let mut path = Vec::new();
+    let roots = registry
+        .definitions
+        .iter()
+        .filter_map(|(id, definition)| definition.as_ref().map(|_| id.as_str()));
+    for root in roots {
+        let mut id = root;
+        let value = loop {
+            if let Some(color) = colors.get(id) {
+                break Some(*color);
+            }
+            if let Some(color) = resolved.get(id) {
+                if path.contains(&id) {
+                    log::warn!("color reference cycle at {id:?}");
+                }
+                break *color;
+            }
+            // The provisional entry lets a back edge terminate without recursion.
+            resolved.insert(id, None);
+            let Some(definition) = registry.definitions.get(id).and_then(Option::as_ref) else {
+                log::warn!("unresolved color reference to {id:?}");
+                break None;
+            };
+            path.push(id);
+            if let Some(color) = overrides(id) {
+                break Some(color);
+            }
+            match definition.default_for(appearance, registry.high_contrast) {
+                Some(Color::Literal(color)) => break Some(color),
+                Some(Color::Token(target)) => id = target,
+                None => break None,
+            }
+        };
+        for id in path.drain(..) {
+            resolved.insert(id, value);
+        }
+    }
+    colors.extend(
+        resolved
+            .into_iter()
+            .filter_map(|(id, value)| value.map(|color| (id.to_owned(), color))),
+    );
+}
+
+pub(crate) fn customizations_schema(cx: &App) -> Value {
+    let registered = cx
+        .try_global::<Registry>()
+        .into_iter()
+        .flat_map(|registry| &registry.definitions)
+        .filter_map(|(id, definition)| {
+            Some((id.as_str(), definition.as_ref()?.description.to_owned()))
+        });
+    let builtins = BUILTIN_COLORS
+        .iter()
+        .map(|builtin| (builtin.name, builtin.name.replace('_', " ")));
+    customizations::schema(builtins.chain(registered))
+}

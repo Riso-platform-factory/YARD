@@ -2815,10 +2815,7 @@ impl Render for Tabs {
                     tab.on_close(move |window, cx| {
                         let _window_scope = window_context(window, cx);
                         tracing::debug!(node = %node, "tab close");
-                        Extension {
-                            name: "yard".into(),
-                        }
-                        .remove(cx, node.as_str());
+                        Extension::shell().remove(cx, node.as_str());
                     })
                 };
                 tab.selected(Some(node) == self.selected.as_ref())
@@ -3552,9 +3549,7 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
         tracing::info!(reason = "no node has the focus", "refused");
         return;
     };
-    let shell = Extension {
-        name: "yard".into(),
-    };
+    let shell = Extension::shell();
     let applied = match action {
         LayoutAction::ToggleZoom => {
             let previous = zoomed(cx);
@@ -5703,9 +5698,7 @@ fn post_saved_files_warning(cx: &mut App, window: gpui::AnyWindowHandle) -> bool
         let Some(layer) = toast_layer(window, cx) else {
             return false;
         };
-        let extension = Extension {
-            name: "yard".into(),
-        };
+        let extension = Extension::shell();
         let toast = yard_ui::Toast::localized(yard_ui::ToastKind::Warning, |cx| {
             yard_i18n::t(cx, "yard_shell.saved_files_warning")
         })
@@ -5796,9 +5789,24 @@ fn dispatch_files(cx: &mut App, batch: Vec<PathBuf>) {
 #[derive(Clone)]
 pub struct Extension {
     pub(crate) name: String,
+    color_owner: Option<Arc<yard_ui::ColorOwner>>,
 }
 
 impl Extension {
+    fn shell() -> Self {
+        Self {
+            name: "yard".into(),
+            color_owner: None,
+        }
+    }
+
+    /// Registers colors in this extension's namespace during initialization.
+    pub fn register_colors(&self, cx: &mut App, definitions: &[yard_ui::ColorDefinition]) {
+        if let Some(owner) = &self.color_owner {
+            yard_ui::register_colors(cx, owner, definitions);
+        }
+    }
+
     /// Keeps the app alive without windows until this extension clears its request.
     pub fn set_keep_alive(&self, keep_alive: bool, cx: &mut App) {
         let extension = self.name.as_str();
@@ -5868,6 +5876,11 @@ impl Extension {
 
     /// Creates an extension handle. Called only by the startup.
     pub fn new(cx: &mut App, name: &str) -> Option<Extension> {
+        Self::new_for_startup(cx, name, true)
+    }
+
+    /// Creates a handle, reserving its color namespace during startup even if disabled.
+    pub fn new_for_startup(cx: &mut App, name: &str, enabled: bool) -> Option<Extension> {
         if name == "yard" {
             log::error!("yard is the shell's own namespace");
             return None;
@@ -5881,14 +5894,32 @@ impl Extension {
             log::error!("invalid extension name {name:?}: {error}");
             return None;
         }
-        let extensions = &mut cx.default_global::<Registry>().extensions;
-        let order = extensions.len();
-        let Entry::Vacant(entry) = extensions.entry(name.into()) else {
+        if cx
+            .default_global::<Registry>()
+            .extensions
+            .contains_key(name)
+        {
             log::error!("extension {name} is already initialized");
             return None;
+        }
+        let color_owner = match yard_ui::color_namespace_status(cx, name) {
+            yard_ui::ColorNamespaceStatus::Available => {
+                Some(Arc::new(yard_ui::claim_color_namespace(cx, name)?))
+            }
+            yard_ui::ColorNamespaceStatus::Claimed => {
+                log::error!("extension {name} already has a claimed color namespace");
+                return None;
+            }
+            yard_ui::ColorNamespaceStatus::Closed => None,
         };
-        entry.insert(order);
-        Some(Self { name: name.into() })
+        if enabled {
+            let extensions = &mut cx.global_mut::<Registry>().extensions;
+            extensions.insert(name.into(), extensions.len());
+        }
+        Some(Self {
+            name: name.into(),
+            color_owner,
+        })
     }
 
     pub(crate) fn registration_order(&self, cx: &App) -> usize {
@@ -9026,10 +9057,7 @@ impl Render for Shell {
                     layout_state.zoomed.as_ref() == Some(&node)
                 }) {
                     tracing::debug!(node = %node, "zoomed node is empty");
-                    Extension {
-                        name: "yard".into(),
-                    }
-                    .zoom_out(cx);
+                    Extension::shell().zoom_out(cx);
                 }
             });
         }

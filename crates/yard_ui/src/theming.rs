@@ -90,6 +90,7 @@ pub fn init(cx: &mut App) {
         Ok(theme) => theme::GlobalTheme::update_theme(cx, theme),
         Err(error) => log::error!("could not activate One Dark, keeping the fallback: {error}"),
     }
+    crate::colors::init(cx);
     tracing::debug!(theme = %cx.theme().name, "theme active");
     cx.set_global(UiFont {
         font: font(DEFAULT_UI_FONT_FAMILY),

@@ -9,17 +9,23 @@ use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 use tracing::Instrument as _;
 use yard_layout::{Operation, decode, encode};
+use yard_migrate::{Format, LoadStatus};
 use yard_paths::write_atomic;
 
-/// The version of the file's format.
-const VERSION: u64 = 1;
+use super::shell::{SavedFiles, record_saved_file, saved_file_checked, skip_saved_file};
+
+/// Moves with `yard_layout::SAVED_FORMAT`; each step migrates every embedded layer.
+pub const SESSION_FORMAT: Format = Format {
+    name: "session",
+    current: yard_layout::SAVED_FORMAT.current,
+    steps: &[],
+};
 
 /// How long a save waits after a change, so that a drag, a resize, or a run
 /// of operations writes once at its end.
@@ -105,24 +111,12 @@ impl From<&SavedBounds> for WindowBounds {
 /// The windows of the saved session, or `None` to start as before.
 pub fn saved_session(cx: &App, file: &Path) -> Option<Vec<SessionWindow>> {
     let _group = tracing::info_span!("session-restore", file = %file.display()).entered();
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            tracing::debug!("no saved session");
-            return None;
-        }
-        Err(error) => {
-            log::warn!("the saved session cannot be read: {error}");
-            return None;
-        }
-    };
-    let saved = match decode_session(&text) {
-        Ok(saved) => saved,
-        Err(reason) => {
-            log::warn!("the saved session cannot be read: {reason}");
-            return None;
-        }
-    };
+    let loaded = yard_migrate::load(file, &SESSION_FORMAT, decode_session);
+    record_saved_file(cx, file, &loaded);
+    if loaded.status == LoadStatus::Missing {
+        tracing::debug!("no saved session");
+    }
+    let saved = loaded.value?;
     if saved.is_empty() {
         tracing::debug!("no saved session");
         return None;
@@ -160,13 +154,7 @@ pub fn saved_session(cx: &App, file: &Path) -> Option<Vec<SessionWindow>> {
 
 type DecodedWindow = (SavedWindow, BTreeMap<String, Vec<Operation>>);
 
-fn decode_session(text: &str) -> Result<Vec<DecodedWindow>, String> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    match value.get("version").and_then(serde_json::Value::as_u64) {
-        Some(VERSION) => {}
-        Some(version) => return Err(format!("version {version}, not {VERSION}")),
-        None => return Err(String::from("no version")),
-    }
+fn decode_session(value: serde_json::Value) -> Result<Vec<DecodedWindow>, String> {
     let saved: SavedSession = serde_json::from_value(value).map_err(|error| error.to_string())?;
     saved
         .windows
@@ -233,6 +221,10 @@ struct SessionState {
 
 /// Keeps `file` up to date with every open window, as described above.
 pub fn track_session(cx: &mut App, file: PathBuf) {
+    cx.default_global::<SavedFiles>();
+    if !saved_file_checked(cx, &file) {
+        saved_session(cx, &file);
+    }
     tracing::debug!(file = %file.display(), "session file set");
     let register_quit = {
         let mut state = cx.default_global::<Session>().0.borrow_mut();
@@ -392,13 +384,13 @@ fn left_out(cx: &App, id: WindowId, reason: &str) {
 /// Writes every open window on the background executor, inside the save's
 /// group.
 fn write(cx: &mut App) -> Option<Task<()>> {
-    let (file, handles, kept) = {
+    let file = cx.try_global::<Session>()?.0.borrow().file.clone()?;
+    if skip_saved_file(cx, &file, || tracing::info_span!("session-save")) {
+        return None;
+    }
+    let (handles, kept) = {
         let state = cx.try_global::<Session>()?.0.borrow();
-        (
-            state.file.clone()?,
-            state.windows.clone(),
-            state.kept.clone(),
-        )
+        (state.windows.clone(), state.kept.clone())
     };
     let mut windows = Vec::with_capacity(handles.len() + 1);
     for handle in handles {
@@ -418,7 +410,7 @@ fn write(cx: &mut App) -> Option<Task<()>> {
     windows.extend(kept);
     let group = tracing::info_span!("session-save", windows = windows.len());
     let bytes = serde_json::to_vec_pretty(&SavedSession {
-        version: VERSION,
+        version: SESSION_FORMAT.current,
         windows,
     })
     .expect("the session encodes as JSON");

@@ -44,7 +44,7 @@ impl Drop for TempDir {
 // under one lock, so a test never sees another test's records, and a test
 // that captures the lifecycle trace never runs beside another that reaches
 // the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 static LOCK: Mutex<()> = Mutex::new(());
 static INIT: Once = Once::new();
 
@@ -52,14 +52,17 @@ struct Diagnostics;
 
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_paths")
+        metadata.target().starts_with("yard_shell")
+            || metadata.target().starts_with("yard_paths")
+            || metadata.target().starts_with("yard_migrate")
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
+            RECORDS.lock().unwrap().push((
+                record.level(),
+                record.target().to_owned(),
+                record.args().to_string(),
+            ));
         }
     }
     fn flush(&self) {}
@@ -75,23 +78,42 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
     guard
 }
 
-fn records() -> Vec<(log::Level, String)> {
+fn records() -> Vec<(log::Level, String, String)> {
     RECORDS.lock().unwrap().clone()
 }
 
-fn warnings() -> Vec<String> {
+fn warnings() -> Vec<(String, String)> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Warn)
+        .map(|(_, target, message)| (target, message))
         .collect()
+}
+
+fn assert_one_migration_warning(before: usize) {
+    let warns = warnings();
+    let new = &warns[before..];
+    assert_eq!(
+        new.len(),
+        1,
+        "expected exactly one WARN from yard_migrate and zero from yard_shell: {new:?}"
+    );
+    assert!(
+        new[0].0.starts_with("yard_migrate"),
+        "expected WARN from yard_migrate, got: {new:?}"
+    );
+    assert!(
+        !new.iter()
+            .any(|(target, _)| target.starts_with("yard_shell")),
+        "unexpected duplicate WARN from yard_shell: {new:?}"
+    );
 }
 
 fn errors() -> Vec<String> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Error)
+        .map(|(_, _, message)| message)
         .collect()
 }
 
@@ -295,7 +317,7 @@ fn missing_unreadable_broken_and_other_version_files_give_none(cx: &mut TestAppC
         let before = warnings().len();
         let stacks = trace.stack_mark();
         assert!(app.update(|cx| saved_window_bounds(cx, &file)).is_none());
-        assert_eq!(warnings().len(), before + 1, "{:?}", warnings());
+        assert_one_migration_warning(before);
         assert_eq!(trace.groups(stacks, "window-bounds-restore"), 1);
         fs::remove_dir(&file).unwrap();
 
@@ -303,8 +325,12 @@ fn missing_unreadable_broken_and_other_version_files_give_none(cx: &mut TestAppC
         fs::write(&file, "this is not json").unwrap();
         let before = warnings().len();
         assert!(app.update(|cx| saved_window_bounds(cx, &file)).is_none());
-        assert_eq!(warnings().len(), before + 1, "{:?}", warnings());
-        assert_eq!(fs::read_to_string(&file).unwrap(), "this is not json");
+        assert_one_migration_warning(before);
+        assert!(!file.exists());
+        assert_eq!(
+            fs::read_to_string(file.with_file_name("window.json.corrupt.bak")).unwrap(),
+            "this is not json"
+        );
 
         // Another version.
         fs::write(
@@ -325,7 +351,7 @@ fn missing_unreadable_broken_and_other_version_files_give_none(cx: &mut TestAppC
         .unwrap();
         let before = warnings().len();
         assert!(app.update(|cx| saved_window_bounds(cx, &file)).is_none());
-        assert_eq!(warnings().len(), before + 1, "{:?}", warnings());
+        assert_one_migration_warning(before);
         let left: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(

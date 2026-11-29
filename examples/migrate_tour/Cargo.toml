@@ -1,0 +1,11 @@
+[package]
+name = "migrate_tour"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+tracing.workspace = true
+yard_paths.workspace = true
+yard_product.workspace = true

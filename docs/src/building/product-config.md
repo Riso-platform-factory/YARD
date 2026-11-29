@@ -92,6 +92,16 @@ Otherwise, platform defaults apply:
 - **Data directory:** `layout.json`, `layouts/<name>.json`, `window.json`, `session.json`, `state.json`, `store/<extension>.json`, `instance/instance.sock`, `instance/instance.lock`
 - **Logs directory:** `<Name>.log`, `<Name>.log.old`, `lifecycle.jsonl`
 
+### Saved Files Across Versions
+
+The data directory's JSON files each carry a `"version"`, read through `yard_migrate`:
+
+- **An older file** is upgraded when it is loaded. The original is first kept as `<file>.v<n>.bak` beside it.
+- **A corrupt file** is moved to `<file>.corrupt.bak`, and the application saves fresh state.
+- **A file from a newer version** (after installing an older build), or one that cannot be read or upgraded, is never written during that run. The first window shows one warning toast with a "Show folder" button.
+
+See [data-migrations](../development/data-migrations.md) for the rules and the logs.
+
 `yard_paths::write_atomic(path, bytes) -> io::Result<()>` creates missing parent directories, writes to a temporary file in the target directory, syncs the file, renames it over the destination, and on Unix syncs the parent directory (skipped on Windows, where directories cannot be opened as files and NTFS journals the rename). Each call runs inside a `file-write{path}` trace group; failures log a `WARN` naming the path and error, remove the temporary file, and return the `io::Error` to the caller.
 
 ## Composition Root and Startup

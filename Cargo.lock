@@ -3625,6 +3625,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "migrate_tour"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "yard_paths",
+ "yard_product",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8177,6 +8186,7 @@ version = "0.1.0"
 dependencies = [
  "command_palette",
  "gpui",
+ "migrate_tour",
  "serde_json",
  "settings_editor",
  "toggle_tour",
@@ -8287,6 +8297,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "yard_migrate",
 ]
 
 [[package]]
@@ -8375,6 +8386,7 @@ dependencies = [
  "yard_http",
  "yard_i18n",
  "yard_layout",
+ "yard_migrate",
  "yard_paths",
  "yard_product",
  "yard_settings",
@@ -8391,6 +8403,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-subscriber",
+ "yard_migrate",
 ]
 
 [[package]]

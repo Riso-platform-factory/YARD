@@ -38,10 +38,11 @@ use std::{
 use tracing::Instrument as _;
 use yard_layout::Layers;
 use yard_layout::{Applied, ComponentId, Node, NodeId, Operation, Position, Props, SlotName, Tree};
-use yard_layout::{decode, encode};
+use yard_layout::{encode, load_saved};
+use yard_migrate::{LoadStatus, Loaded};
 use yard_paths::write_atomic;
 use yard_state::{self as state_format, SavedNode, WindowStates};
-use yard_state::{StoreValues, decode_store, encode_store};
+use yard_state::{StoreValues, encode_store, load_store};
 
 /// A read-only snapshot of one node in the extension's layout tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,6 +291,7 @@ impl NamedLayout {
 
 /// Names the user-layer file for each registered named layout.
 pub fn set_named_layout_files(cx: &mut App, file: impl Fn(&str) -> PathBuf + 'static) {
+    cx.default_global::<SavedFiles>();
     cx.default_global::<Registry>().named_layout_files = Some(Rc::new(file));
     tracing::debug!("named layout files set");
 }
@@ -314,13 +316,14 @@ fn layout_path(registry: &Registry, layout_state: &WindowState) -> Option<PathBu
     if !layout_state.main {
         return None;
     }
-    if layout_state.shown_layout.as_str() == "yard.default" {
+    layout_file_for(registry, &layout_state.shown_layout)
+}
+
+fn layout_file_for(registry: &Registry, name: &str) -> Option<PathBuf> {
+    if name == "yard.default" {
         registry.layout_file.clone()
     } else {
-        registry
-            .named_layout_files
-            .as_ref()
-            .map(|file| file(&layout_state.shown_layout))
+        registry.named_layout_files.as_ref().map(|file| file(name))
     }
 }
 
@@ -3242,6 +3245,7 @@ pub fn window_user_layer_len(window: &Window, cx: &App) -> usize {
 /// Sets the file where the user layer is saved and from which it is restored.
 pub fn set_layout_file(cx: &mut App, path: PathBuf) {
     tracing::debug!(path = %path.display(), "layout file set");
+    cx.default_global::<SavedFiles>();
     cx.default_global::<Registry>().layout_file = Some(path);
 }
 
@@ -3283,6 +3287,7 @@ pub fn set_window_title(cx: &mut App, title: impl Into<SharedString>) {
 
 /// Initializes the shell registry and registers its built-in strings.
 pub fn init(cx: &mut App) {
+    cx.default_global::<SavedFiles>();
     let registry = cx.default_global::<Registry>();
     if std::mem::replace(&mut registry.catalogs_registered, true) {
         return;
@@ -3845,20 +3850,24 @@ fn find_in_drawn<T>(
 
 fn save(cx: &App) {
     super::session::layout_changed(cx);
-    let Some((path, len, encoded)) = cx.try_global::<Registry>().and_then(|registry| {
+    let Some((path, ops)) = cx.try_global::<Registry>().and_then(|registry| {
         let state_handle = window_state(cx);
         let layout_state = state_handle.borrow();
         if !layout_state.default_fixed {
             return None;
         }
         let path = layout_path(registry, &layout_state)?;
-        let ops = layout_state.saved_user_layer();
-        Some((path, ops.len(), encode(&ops)))
+        Some((path, layout_state.saved_user_layer()))
     }) else {
         return;
     };
-    let _group = tracing::info_span!("layout-save", operations = len).entered();
-    if write_atomic(&path, encoded.as_bytes()).is_ok() {
+    check_layout_file(cx, &path);
+    let save_group = || tracing::info_span!("layout-save", operations = ops.len());
+    if skip_saved_file(cx, &path, save_group) {
+        return;
+    }
+    let _group = save_group().entered();
+    if write_atomic(&path, encode(&ops).as_bytes()).is_ok() {
         tracing::debug!("saved");
     }
 }
@@ -5460,6 +5469,145 @@ pub fn files_ready(cx: &mut App) {
     }
     files.ready = true;
     hand_over_files(cx);
+}
+
+/// Save permissions are kept by path for the life of this app.
+#[derive(Default)]
+pub(super) struct SavedFiles {
+    permissions: RefCell<BTreeMap<PathBuf, SavePermission>>,
+    startup_notice: RefCell<StartupNotice>,
+}
+
+impl Global for SavedFiles {}
+
+#[derive(Default)]
+enum StartupNotice {
+    #[default]
+    Collecting,
+    Required,
+    Queued(PathBuf),
+    Clear,
+    Delivered,
+}
+
+enum SavePermission {
+    Writable,
+    Protected { skip_logged: bool },
+}
+
+pub(super) fn record_saved_file<T>(cx: &App, path: &Path, loaded: &Loaded<T>) {
+    let Some(files) = cx.try_global::<SavedFiles>() else {
+        return;
+    };
+    let mut permissions = files.permissions.borrow_mut();
+    let permission = permissions
+        .entry(path.to_path_buf())
+        .or_insert(SavePermission::Writable);
+    if !loaded.writable && matches!(permission, SavePermission::Writable) {
+        *permission = SavePermission::Protected { skip_logged: false };
+    }
+    if matches!(
+        loaded.status,
+        LoadStatus::Newer { .. } | LoadStatus::MigrationFailed { .. } | LoadStatus::Unreadable
+    ) {
+        let mut notice = files.startup_notice.borrow_mut();
+        if matches!(*notice, StartupNotice::Collecting) {
+            *notice = StartupNotice::Required;
+        }
+    }
+}
+
+pub(super) fn saved_file_checked(cx: &App, path: &Path) -> bool {
+    cx.try_global::<SavedFiles>()
+        .is_some_and(|files| files.permissions.borrow().contains_key(path))
+}
+
+/// Skips a protected write and logs the first attempt in the saver's span.
+pub(super) fn skip_saved_file(
+    cx: &App,
+    path: &Path,
+    save_group: impl FnOnce() -> tracing::Span,
+) -> bool {
+    let Some(files) = cx.try_global::<SavedFiles>() else {
+        return false;
+    };
+    let mut permissions = files.permissions.borrow_mut();
+    let Some(SavePermission::Protected { skip_logged }) = permissions.get_mut(path) else {
+        return false;
+    };
+    let first = !std::mem::replace(skip_logged, true);
+    drop(permissions);
+    if first {
+        let _group = save_group().entered();
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        tracing::info!(%file, "save skipped");
+    }
+    true
+}
+
+/// Finishes collecting startup notices and posts the warning to the first usable window.
+pub fn show_saved_files_warning(
+    cx: &mut App,
+    windows: &[gpui::AnyWindowHandle],
+    data_dir: PathBuf,
+) {
+    let Some(files) = cx.try_global::<SavedFiles>() else {
+        return;
+    };
+    {
+        let mut notice = files.startup_notice.borrow_mut();
+        match *notice {
+            StartupNotice::Collecting => {
+                *notice = StartupNotice::Clear;
+                return;
+            }
+            StartupNotice::Required => *notice = StartupNotice::Queued(data_dir),
+            StartupNotice::Queued(_) => {}
+            StartupNotice::Clear | StartupNotice::Delivered => return,
+        }
+    }
+    let other_windows = cx
+        .windows()
+        .into_iter()
+        .filter(|window| !windows.contains(window));
+    for window in windows.iter().copied().chain(other_windows) {
+        if post_saved_files_warning(cx, window) {
+            break;
+        }
+    }
+}
+
+fn post_saved_files_warning(cx: &mut App, window: gpui::AnyWindowHandle) -> bool {
+    let Some(files) = cx.try_global::<SavedFiles>() else {
+        return false;
+    };
+    let data_dir = match &*files.startup_notice.borrow() {
+        StartupNotice::Queued(data_dir) => data_dir.clone(),
+        _ => return false,
+    };
+    let posted = window.update(cx, |_, window, cx| {
+        let Some(layer) = toast_layer(window, cx) else {
+            return false;
+        };
+        let extension = Extension {
+            name: "yard".into(),
+        };
+        let toast = yard_ui::Toast::localized(yard_ui::ToastKind::Warning, |cx| {
+            yard_i18n::t(cx, "yard_shell.saved_files_warning")
+        })
+        .localized_action(
+            |cx| yard_i18n::t(cx, "yard_shell.show_data_folder"),
+            move |_, cx| {
+                let _ = extension.reveal_path(&data_dir, cx);
+            },
+        );
+        layer.update(cx, |layer, cx| layer.show_toast(toast, cx));
+        cx.global::<SavedFiles>()
+            .startup_notice
+            .replace(StartupNotice::Delivered);
+        true
+    });
+    posted.unwrap_or(false)
 }
 
 fn hand_over_files(cx: &mut App) {
@@ -7569,6 +7717,15 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     state_changed(cx);
     let toast_layer = cx.new(|_| yard_ui::ToastLayer::new());
     let modal_layer = cx.new(|_| yard_ui::ModalLayer::new());
+    if matches!(
+        *cx.global::<SavedFiles>().startup_notice.borrow(),
+        StartupNotice::Queued(_)
+    ) {
+        let window = window.window_handle();
+        cx.defer(move |cx| {
+            post_saved_files_warning(cx, window);
+        });
+    }
     cx.new(|cx| {
         let handle = cx.focus_handle();
         owned_state.borrow_mut().root_focus_handle = Some(handle.clone());
@@ -7623,25 +7780,23 @@ fn restore(cx: &mut App) -> bool {
         return false;
     };
     let _group = tracing::info_span!("layout-restore", file = %path.display()).entered();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::debug!("no saved layout");
-            return false;
-        }
-        Err(error) => {
-            log::warn!("the saved layout cannot be read: {error}");
-            return false;
-        }
-    };
-    let operations = match decode(&text) {
-        Ok(operations) => operations,
-        Err(error) => {
-            log::warn!("the saved layout cannot be read: {error}");
-            return false;
-        }
-    };
-    apply_restored(cx, operations)
+    read_layout_file(cx, &path).is_some_and(|operations| apply_restored(cx, operations))
+}
+
+fn read_layout_file(cx: &App, path: &Path) -> Option<Vec<Operation>> {
+    let loaded = load_saved(path);
+    record_saved_file(cx, path, &loaded);
+    if loaded.status == LoadStatus::Missing {
+        tracing::debug!("no saved layout");
+    }
+    loaded.value
+}
+
+fn check_layout_file(cx: &App, path: &Path) {
+    if !saved_file_checked(cx, path) {
+        let _group = tracing::info_span!("layout-restore", file = %path.display()).entered();
+        read_layout_file(cx, path);
+    }
 }
 
 /// Keeps operations skipped on restore when startup leaves extensions off.
@@ -7719,6 +7874,22 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
     } else {
         "yard.default"
     };
+    if window_state(cx).borrow().main {
+        // The session supplies the layers, but the main window still saves standalone layouts.
+        let registry = cx.global::<Registry>();
+        for name in saved
+            .layers
+            .keys()
+            .map(String::as_str)
+            .chain([shown, "yard.default"])
+        {
+            if (name == "yard.default" || registry.named_layouts.contains_key(name))
+                && let Some(path) = layout_file_for(registry, name)
+            {
+                check_layout_file(cx, &path);
+            }
+        }
+    }
     {
         let state_handle = window_state(cx);
         let mut layout_state = state_handle.borrow_mut();
@@ -7787,6 +7958,7 @@ struct ExtensionStore {
 
 /// Sets the folder used to load and persist extension values.
 pub fn set_store_dir(cx: &mut App, dir: PathBuf) {
+    cx.default_global::<SavedFiles>();
     let stores = cx.default_global::<ExtensionStores>();
     if stores.dir.is_some() || !stores.extensions.is_empty() {
         log::error!("the store folder must be set once before any extension store is read");
@@ -7835,46 +8007,42 @@ fn valid_store_key(key: &str) -> bool {
 
 fn extension_store<'a>(cx: &'a mut App, name: &str) -> &'a mut ExtensionStore {
     let stores = cx.default_global::<ExtensionStores>();
-    stores.extensions.entry(name.into()).or_insert_with(|| {
+    if !stores.extensions.contains_key(name) {
         let values = if let Some(dir) = &stores.dir {
-            read_store_file(name, &dir.join(format!("{name}.json")))
+            let path = dir.join(format!("{name}.json"));
+            read_store_file(cx, name, &path)
         } else {
             if !std::mem::replace(&mut stores.no_folder_logged, true) {
                 tracing::debug!("no store folder");
             }
             StoreValues::new()
         };
-        ExtensionStore {
-            values,
-            ..Default::default()
-        }
-    })
+        cx.global_mut::<ExtensionStores>().extensions.insert(
+            name.into(),
+            ExtensionStore {
+                values,
+                ..Default::default()
+            },
+        );
+    }
+    cx.global_mut::<ExtensionStores>()
+        .extensions
+        .get_mut(name)
+        .expect("store is loaded")
 }
 
-fn read_store_file(name: &str, path: &Path) -> StoreValues {
+fn read_store_file(cx: &App, name: &str, path: &Path) -> StoreValues {
     let _group =
         tracing::info_span!("store-read", extension = name, file = %path.display()).entered();
-    let result = match std::fs::read_to_string(path) {
-        Ok(text) => decode_store(&text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::debug!("no saved values");
-            return StoreValues::new();
-        }
-        Err(error) => Err(error.to_string()),
-    };
-    match result {
-        Ok(values) => {
-            tracing::debug!(keys = values.len(), "read");
-            values
-        }
-        Err(error) => {
-            log::warn!(
-                "the saved values at {} cannot be read: {error}",
-                path.display()
-            );
-            StoreValues::new()
-        }
+    let loaded = load_store(path);
+    record_saved_file(cx, path, &loaded);
+    if loaded.status == LoadStatus::Missing {
+        tracing::debug!("no saved values");
     }
+    if let Some(values) = &loaded.value {
+        tracing::debug!(keys = values.len(), "read");
+    }
+    loaded.value.unwrap_or_default()
 }
 
 fn store_changed(cx: &mut App, name: &str) {
@@ -7934,6 +8102,9 @@ fn write_store_file(cx: &mut App, name: &str, reason: StateSaveReason) -> gpui::
     let keys = values.len();
     let save_group =
         move || tracing::info_span!("store-save", extension, keys, reason = reason.as_str());
+    if skip_saved_file(cx, &path, &save_group) {
+        return gpui::Task::ready(());
+    }
     let group = (reason == StateSaveReason::Change).then(&save_group);
     cx.background_executor().spawn(async move {
         let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
@@ -8016,8 +8187,9 @@ impl Global for StateFile {}
 
 /// Reads the node states for startup and saves to the same file at quit.
 pub fn set_state_file(cx: &mut App, file: PathBuf) {
+    cx.default_global::<SavedFiles>();
     let first = cx.try_global::<StateFile>().is_none();
-    let pending = read_state_file(&file);
+    let pending = read_state_file(cx, &file);
     let state_file = cx.default_global::<StateFile>();
     state_file.path = file;
     state_file.pending = pending.into();
@@ -8080,33 +8252,21 @@ pub fn state_changed(cx: &mut App) {
     }
 }
 
-fn read_state_file(file: &Path) -> Vec<WindowStates> {
+fn read_state_file(cx: &App, file: &Path) -> Vec<WindowStates> {
     let _group = tracing::info_span!("state-restore", file = %file.display()).entered();
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::debug!("no saved state");
-            return Vec::new();
-        }
-        Err(error) => {
-            log::warn!("the saved state cannot be read: {error}");
-            return Vec::new();
-        }
-    };
-    match state_format::decode(&text) {
-        Ok(windows) => {
-            tracing::debug!(
-                windows = windows.len(),
-                nodes = windows.iter().map(BTreeMap::len).sum::<usize>(),
-                "read"
-            );
-            windows
-        }
-        Err(error) => {
-            log::warn!("the saved state cannot be read: {error}");
-            Vec::new()
-        }
+    let loaded = state_format::load_state(file);
+    record_saved_file(cx, file, &loaded);
+    if loaded.status == LoadStatus::Missing {
+        tracing::debug!("no saved state");
     }
+    if let Some(windows) = &loaded.value {
+        tracing::debug!(
+            windows = windows.len(),
+            nodes = windows.iter().map(BTreeMap::len).sum::<usize>(),
+            "read"
+        );
+    }
+    loaded.value.unwrap_or_default()
 }
 
 fn state_window_opened(
@@ -8197,8 +8357,13 @@ fn flush_state_file(cx: &mut App) -> Option<gpui::Task<()>> {
 }
 
 fn write_state_file(cx: &mut App, reason: StateSaveReason) -> gpui::Task<()> {
+    let path = cx.global::<StateFile>().path.clone();
+    if skip_saved_file(cx, &path, || {
+        tracing::info_span!("state-save", reason = reason.as_str())
+    }) {
+        return gpui::Task::ready(());
+    }
     let state_file = cx.global_mut::<StateFile>();
-    let path = state_file.path.clone();
     let handles = if reason == StateSaveReason::Quit {
         std::mem::take(&mut state_file.windows)
     } else {

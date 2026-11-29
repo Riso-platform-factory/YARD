@@ -3,21 +3,22 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc, sync::Mutex};
 use yard_shell as shell;
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+static DIAGNOSTICS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 
 struct CaptureDiagnostics;
 
 impl log::Log for CaptureDiagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
+        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_migrate")
     }
 
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
+            DIAGNOSTICS.lock().unwrap().push((
+                record.level(),
+                record.target().to_owned(),
+                record.args().to_string(),
+            ));
         }
     }
 
@@ -294,7 +295,8 @@ fn omitting_the_middle_window_keeps_session_and_state_aligned(
         assert!(
             diagnostics[diagnostics_start..]
                 .iter()
-                .any(|(level, message)| *level == log::Level::Warn && message.starts_with(&warning))
+                .any(|(level, _, message)| *level == log::Level::Warn
+                    && message.starts_with(&warning))
         );
     }
     let session = read(&session_file);
@@ -406,7 +408,7 @@ fn a_wrong_view_type_logs_once_and_drops_saved_state(cx: &mut TestAppContext) {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(level, message)| {
+            .filter(|(level, _, message)| {
                 *level == log::Level::Error
                     && message == "view of node wrong is not the type that gives its state"
             })
@@ -426,19 +428,30 @@ fn another_version_is_ignored_at_start(cx: &mut TestAppContext) {
     {
         let diagnostics = DIAGNOSTICS.lock().unwrap();
         let new = &diagnostics[start..];
-        assert!(
-            new.iter().any(|(level, message)| {
-                *level == log::Level::Warn
-                    && message.starts_with("the saved state cannot be read")
-                    && message.contains("42")
-            }),
-            "{new:?}"
+        let warns: Vec<_> = new
+            .iter()
+            .filter(|(level, _, _)| *level == log::Level::Warn)
+            .collect();
+        assert_eq!(
+            warns.len(),
+            1,
+            "expected exactly one WARN from yard_migrate and zero from yard_shell: {new:?}"
         );
         assert!(
-            !new.iter().any(|(level, _)| *level == log::Level::Error),
+            warns[0].1.starts_with("yard_migrate"),
+            "expected WARN from yard_migrate, got: {warns:?}"
+        );
+        assert!(
+            !warns
+                .iter()
+                .any(|(_, target, _)| target.starts_with("yard_shell")),
+            "unexpected duplicate WARN from yard_shell: {warns:?}"
+        );
+        assert!(
+            !new.iter().any(|(level, _, _)| *level == log::Level::Error),
             "{new:?}"
         );
     }
     cx.quit();
-    assert_eq!(read(&file)["version"], 1);
+    assert_eq!(read(&file)["version"], 42);
 }

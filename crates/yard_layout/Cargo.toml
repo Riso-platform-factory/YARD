@@ -10,9 +10,10 @@ path = "src/yard_layout.rs"
 
 [features]
 default = ["dev"]
-dev = []
+dev = ["yard_migrate/dev"]
 
 [dependencies]
+yard_migrate.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

@@ -1,5 +1,13 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &["yard_app/startup", "yard_shell/shell"];
+pub(crate) const UNDER_REVIEW: &[&str] = &[
+    "yard_app/startup",
+    "yard_layout/saved",
+    "yard_shell/session",
+    "yard_shell/shell",
+    "yard_shell/window_bounds",
+    "yard_state/format",
+    "yard_state/store",
+];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
@@ -25,11 +33,12 @@ pub fn run() -> bool {
         ("toggle_tour", toggle_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
-    yard_app::run_with_catalogs(
+    yard_app::dev::run_with_preparation(
         app,
         &extensions,
         crate::menus::menus,
         crate::menus::CATALOGS,
+        migrate_tour::init,
     );
     true
 }

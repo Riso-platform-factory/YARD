@@ -13,7 +13,7 @@ use yard_shell as shell;
 // under one lock, so a test never sees another test's records, and a test
 // that captures the lifecycle trace never runs beside another that reaches
 // the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 static LOCK: Mutex<()> = Mutex::new(());
 static INIT: Once = Once::new();
 
@@ -24,13 +24,18 @@ impl log::Log for Diagnostics {
         metadata.target().starts_with("yard_shell")
             || metadata.target().starts_with("yard_state")
             || metadata.target().starts_with("yard_paths")
+            || metadata.target().starts_with("yard_migrate")
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
             RECORDS
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .push((record.level(), record.args().to_string()));
+                .push((
+                    record.level(),
+                    record.target().to_owned(),
+                    record.args().to_string(),
+                ));
         }
     }
     fn flush(&self) {}
@@ -51,26 +56,45 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
     guard
 }
 
-fn records() -> Vec<(log::Level, String)> {
+fn records() -> Vec<(log::Level, String, String)> {
     RECORDS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
 }
 
-fn warnings() -> Vec<String> {
+fn warnings() -> Vec<(String, String)> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Warn)
+        .map(|(_, target, message)| (target, message))
         .collect()
+}
+
+fn assert_one_migration_warning(before: usize) {
+    let warns = warnings();
+    let new = &warns[before..];
+    assert_eq!(
+        new.len(),
+        1,
+        "expected exactly one WARN from yard_migrate and zero from yard_shell: {new:?}"
+    );
+    assert!(
+        new[0].0.starts_with("yard_migrate"),
+        "expected WARN from yard_migrate, got: {new:?}"
+    );
+    assert!(
+        !new.iter()
+            .any(|(target, _)| target.starts_with("yard_shell")),
+        "unexpected duplicate WARN from yard_shell: {new:?}"
+    );
 }
 
 fn errors() -> Vec<String> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Error)
+        .map(|(_, _, message)| message)
         .collect()
 }
 
@@ -478,11 +502,11 @@ fn a_broken_file_warns_and_the_next_save_writes_a_good_file(cx: &mut TestAppCont
         let host = extension(&app, dir.path());
         let warnings_before = warnings().len();
         assert!(app.update(|cx| host.stored(cx, "count")).is_none());
+        assert_one_migration_warning(warnings_before);
+        assert!(!file.exists());
         assert_eq!(
-            warnings().len(),
-            warnings_before + 1,
-            "a store file that cannot be read did not warn exactly once: {:?}",
-            warnings()
+            fs::read_to_string(file.with_file_name("tour.json.corrupt.bak")).unwrap(),
+            "this is not json"
         );
 
         app.update(|cx| host.store(cx, "count", json!(5)));
@@ -514,21 +538,16 @@ fn a_file_of_another_version_warns_and_the_next_save_writes_a_good_file(cx: &mut
         let host = extension(&app, dir.path());
         let warnings_before = warnings().len();
         assert!(app.update(|cx| host.stored(cx, "count")).is_none());
-        assert_eq!(
-            warnings().len(),
-            warnings_before + 1,
-            "a store file of another version did not warn exactly once: {:?}",
-            warnings()
-        );
+        assert_one_migration_warning(warnings_before);
 
         app.update(|cx| host.store(cx, "count", json!(5)));
         settle(&app);
         let json = store_json(&file);
-        assert_eq!(json["version"], json!(1), "{json}");
+        assert_eq!(json["version"], json!(2), "{json}");
         assert_eq!(
             json["values"],
-            json!({"count": 5}),
-            "the other version's values were not dropped: {json}"
+            json!({"count": 9}),
+            "the newer version's values were overwritten: {json}"
         );
         assert!(errors().is_empty(), "{:?}", errors());
     });

@@ -10,6 +10,7 @@ use yard_shell as shell;
 static TRACES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static LOCK: Mutex<()> = Mutex::new(());
 static LOGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LOG_RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 static INIT: Once = Once::new();
 struct Diagnostics;
 impl log::Log for Diagnostics {
@@ -17,7 +18,8 @@ impl log::Log for Diagnostics {
         true
     }
     fn log(&self, record: &log::Record) {
-        if record.target().starts_with("yard_shell")
+        if (record.target().starts_with("yard_shell")
+            || record.target().starts_with("yard_migrate"))
             && matches!(record.level(), log::Level::Warn | log::Level::Error)
         {
             match record.level() {
@@ -32,6 +34,11 @@ impl log::Log for Diagnostics {
             LOGS.lock()
                 .unwrap()
                 .push(format!("{} {}", record.level(), record.args()));
+            LOG_RECORDS.lock().unwrap().push((
+                record.level(),
+                record.target().to_owned(),
+                record.args().to_string(),
+            ));
         }
     }
     fn flush(&self) {}
@@ -43,6 +50,7 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
         log::set_max_level(log::LevelFilter::Trace);
     });
     LOGS.lock().unwrap().clear();
+    LOG_RECORDS.lock().unwrap().clear();
     TRACES.lock().unwrap().clear();
     guard
 }
@@ -261,6 +269,7 @@ fn a_broken_named_file_warns_and_keeps_the_named_operations(cx: &mut TestAppCont
     captured(cx, |cx| {
         let temp = TempFile::new();
         let path = temp.0.join("broken.json");
+        let saved_path = path.clone();
         std::fs::write(&path, "not json").unwrap();
         let mut app = cx.new_app();
         let (host, _) = setup(&mut app);
@@ -277,11 +286,32 @@ fn a_broken_named_file_warns_and_keeps_the_named_operations(cx: &mut TestAppCont
             visual.debug_bounds("CARD-c").unwrap().origin.x
                 < visual.debug_bounds("CARD-a").unwrap().origin.x
         );
+        let warns: Vec<_> = LOG_RECORDS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(level, _, _)| *level == log::Level::Warn)
+            .cloned()
+            .collect();
+        assert_eq!(
+            warns.len(),
+            1,
+            "expected exactly one WARN from yard_migrate and zero from yard_shell: {warns:?}"
+        );
         assert!(
-            LOGS.lock()
-                .unwrap()
+            warns[0].1.starts_with("yard_migrate"),
+            "expected WARN from yard_migrate, got: {warns:?}"
+        );
+        assert!(
+            !warns
                 .iter()
-                .any(|line| line.contains("saved layout cannot be read"))
+                .any(|(_, target, _)| target.starts_with("yard_shell")),
+            "unexpected duplicate WARN from yard_shell: {warns:?}"
+        );
+        assert!(!saved_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(saved_path.with_file_name("broken.json.corrupt.bak")).unwrap(),
+            "not json"
         );
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
     });

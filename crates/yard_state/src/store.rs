@@ -2,9 +2,14 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
+use yard_migrate::{Format, Loaded};
 
-const VERSION: u64 = 1;
+pub const STORE_FORMAT: Format = Format {
+    name: "store",
+    current: 1,
+    steps: &[],
+};
 
 pub type StoreValues = BTreeMap<String, Value>;
 
@@ -17,7 +22,7 @@ struct EncodedStore<'a> {
 pub fn encode_store(values: &StoreValues) -> String {
     let _group = tracing::info_span!("store-encode", keys = values.len()).entered();
     let text = serde_json::to_string_pretty(&EncodedStore {
-        version: VERSION,
+        version: STORE_FORMAT.current,
         values,
     })
     .expect("extension values encode as JSON");
@@ -27,12 +32,24 @@ pub fn encode_store(values: &StoreValues) -> String {
 
 pub fn decode_store(text: &str) -> Result<StoreValues, String> {
     let _group = tracing::info_span!("store-decode", bytes = text.len()).entered();
-    let mut root: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let root: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
     match root.get("version").and_then(Value::as_u64) {
-        Some(VERSION) => {}
+        Some(version) if version == STORE_FORMAT.current => {}
         Some(version) => return Err(format!("unsupported version {version}")),
         None => return Err("missing or invalid version".into()),
     }
+    decode_store_value(root)
+}
+
+/// Loads the file with its on-disk format.
+pub fn load_store(path: &Path) -> Loaded<StoreValues> {
+    yard_migrate::load(path, &STORE_FORMAT, |value| {
+        let _group = tracing::info_span!("store-decode").entered();
+        decode_store_value(value)
+    })
+}
+
+fn decode_store_value(mut root: Value) -> Result<StoreValues, String> {
     let Some(Value::Object(values)) = root.as_object_mut().and_then(|root| root.remove("values"))
     else {
         return Err("expected a map of extension values".into());

@@ -6,16 +6,22 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 use tracing::Instrument as _;
+use yard_migrate::{Format, LoadStatus};
 use yard_paths::write_atomic;
 
+use super::shell::{SavedFiles, record_saved_file, saved_file_checked, skip_saved_file};
+
 /// The version of the file's format.
-const VERSION: u64 = 1;
+pub const WINDOW_FORMAT: Format = Format {
+    name: "window",
+    current: 1,
+    steps: &[],
+};
 
 /// How long a save waits after a change, so that a drag or a resize writes
 /// once at its end.
@@ -89,24 +95,14 @@ impl From<&SavedBounds> for WindowBounds {
 /// The saved bounds and screen for the next window, or `None` for the default.
 pub fn saved_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, DisplayId)> {
     let _group = tracing::info_span!("window-bounds-restore", file = %file.display()).entered();
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            tracing::debug!("no saved window bounds");
-            return None;
-        }
-        Err(error) => {
-            log::warn!("the saved window bounds cannot be read: {error}");
-            return None;
-        }
-    };
-    let saved = match decode(&text) {
-        Ok(saved) => saved,
-        Err(reason) => {
-            log::warn!("the saved window bounds cannot be read: {reason}");
-            return None;
-        }
-    };
+    let loaded = yard_migrate::load(file, &WINDOW_FORMAT, |value| {
+        serde_json::from_value::<SavedWindow>(value).map_err(|error| error.to_string())
+    });
+    record_saved_file(cx, file, &loaded);
+    if loaded.status == LoadStatus::Missing {
+        tracing::debug!("no saved window bounds");
+    }
+    let saved = loaded.value?;
     let display = cx.displays().into_iter().find(|display| {
         display
             .uuid()
@@ -127,18 +123,19 @@ pub fn saved_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, Displ
     Some(((&saved.bounds).into(), display.id()))
 }
 
-fn decode(text: &str) -> Result<SavedWindow, String> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    match value.get("version").and_then(serde_json::Value::as_u64) {
-        Some(VERSION) => {}
-        Some(version) => return Err(format!("version {version}, not {VERSION}")),
-        None => return Err(String::from("no version")),
-    }
-    serde_json::from_value(value).map_err(|error| error.to_string())
-}
-
 /// Saves `window`'s bounds to `file` when they change, as described above.
 pub fn track_window_bounds(window: &mut Window, cx: &mut App, file: PathBuf) {
+    cx.default_global::<SavedFiles>();
+    // A standalone tracker can start before its parent directory exists.
+    // An ancestor that is a file precludes any saved bounds at this path,
+    // but the write should still be retried if the obstruction is removed.
+    if !saved_file_checked(cx, &file)
+        && !file
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotADirectory)
+    {
+        saved_window_bounds(cx, &file);
+    }
     let tracker = cx.new(|cx| {
         // The window is gone: write the save that waits, with the last
         // bounds it saw.
@@ -232,13 +229,17 @@ impl BoundsTracker {
     /// group.
     fn write(&mut self, cx: &App) -> Option<Task<()>> {
         let (bounds, display) = self.latest.take()?;
-        let group = tracing::info_span!("window-bounds-save", state = bounds.state.name());
+        let save_group = || tracing::info_span!("window-bounds-save", state = bounds.state.name());
+        if skip_saved_file(cx, &self.file, save_group) {
+            return None;
+        }
+        let group = save_group();
         let Some(display) = display else {
             group.in_scope(|| tracing::debug!("not saved: the window's screen has no UUID"));
             return None;
         };
         let saved = SavedWindow {
-            version: VERSION,
+            version: WINDOW_FORMAT.current,
             display,
             bounds,
         };

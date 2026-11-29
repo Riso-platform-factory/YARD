@@ -2,9 +2,15 @@
 
 use crate::{ComponentId, IdError, Node, NodeId, Operation, Position, Props, SlotName};
 use serde::{Deserialize, Serialize};
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, path::Path};
+use yard_migrate::{Format, Loaded};
 
-const FORMAT_VERSION: u32 = 1;
+/// The saved layout format and `yard_shell::SESSION_FORMAT` move together.
+pub const SAVED_FORMAT: Format = Format {
+    name: "layout",
+    current: 1,
+    steps: &[],
+};
 
 /// A saved user layer that could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +56,7 @@ impl Error for DecodeError {
 
 #[derive(Serialize)]
 struct EncodedFile<'a> {
-    version: u32,
+    version: u64,
     operations: Vec<EncodedOp<'a>>,
 }
 
@@ -134,7 +140,7 @@ struct VersionProbe {
 #[serde(deny_unknown_fields)]
 struct SavedFile {
     #[serde(rename = "version")]
-    _version: u32,
+    _version: u64,
     operations: Vec<serde_json::Value>,
 }
 
@@ -233,7 +239,7 @@ pub fn encode(ops: &[Operation]) -> String {
         })
         .collect();
     serde_json::to_string_pretty(&EncodedFile {
-        version: FORMAT_VERSION,
+        version: SAVED_FORMAT.current,
         operations,
     })
     .expect("operations serialize to JSON")
@@ -248,9 +254,24 @@ pub fn decode(text: &str) -> Result<Vec<Operation>, DecodeError> {
     }
     let probe: VersionProbe = serde_json::from_value(root.clone())
         .map_err(|error| DecodeError::InvalidJson(error.to_string()))?;
-    if probe.version != Some(i64::from(FORMAT_VERSION)) {
+    if probe
+        .version
+        .and_then(|version| u64::try_from(version).ok())
+        != Some(SAVED_FORMAT.current)
+    {
         return Err(DecodeError::Version(probe.version));
     }
+    decode_saved(root)
+}
+
+/// Loads a standalone user layer with its on-disk format.
+pub fn load_saved(path: &Path) -> Loaded<Vec<Operation>> {
+    yard_migrate::load(path, &SAVED_FORMAT, |value| {
+        decode_saved(value).map_err(|error| error.to_string())
+    })
+}
+
+fn decode_saved(root: serde_json::Value) -> Result<Vec<Operation>, DecodeError> {
     let file: SavedFile = serde_json::from_value(root)
         .map_err(|error| DecodeError::InvalidJson(error.to_string()))?;
     file.operations.into_iter().map(decode_operation).collect()

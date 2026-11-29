@@ -133,7 +133,8 @@ For each file, through `yard_test`'s `TestApp` where a window is needed:
   - the catalogs.
 
   They are stamped again after the review, by the standing approval.
-- **The test extension `examples/migrate_tour`** writes files of a given version into a fresh home before startup, so the lead can watch what the running app does with each one. Without `MIGRATE_TOUR` it does nothing.
+- **The test extension `examples/migrate_tour`** writes files of a given version into a fresh home before startup, so the lead can watch what the running app does with each one. Without `MIGRATE_TOUR` it does nothing, and without an explicit `<PREFIX>_HOME` it refuses with a `WARN`, so it never writes into a real data folder.
+- **How the tour runs early:** `yard_app/startup` has a crate-private `run_with_preparation(…, prepare)` that calls `prepare(product)` after tracing starts and before any saved file is read. Only the dev part `yard_app/tour` exposes it, as `yard_app::dev::run_with_preparation`, for `app/yard/src/dev/review.rs`. That dev part stays in dev: it serves tours and is never promoted.
 
 ## Not in this slice
 

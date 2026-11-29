@@ -47,7 +47,7 @@ impl Drop for TempDir {
 // under one lock, so a test never sees another test's records, and a test
 // that captures the lifecycle trace never runs beside another that reaches
 // the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 static LOCK: Mutex<()> = Mutex::new(());
 static INIT: Once = Once::new();
 
@@ -55,14 +55,15 @@ struct Diagnostics;
 
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
+        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_migrate")
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
+            RECORDS.lock().unwrap().push((
+                record.level(),
+                record.target().to_owned(),
+                record.args().to_string(),
+            ));
         }
     }
     fn flush(&self) {}
@@ -78,23 +79,23 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
     guard
 }
 
-fn records() -> Vec<(log::Level, String)> {
+fn records() -> Vec<(log::Level, String, String)> {
     RECORDS.lock().unwrap().clone()
 }
 
 fn errors() -> Vec<String> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Error)
+        .map(|(_, _, message)| message)
         .collect()
 }
 
-fn warnings() -> Vec<String> {
+fn warnings() -> Vec<(String, String)> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Warn)
+        .map(|(_, target, message)| (target, message))
         .collect()
 }
 
@@ -855,14 +856,29 @@ fn a_broken_named_layout_file_warns_and_applies_no_user_layer(cx: &mut TestAppCo
         let warns_before = warnings().len();
         show_layout(window, &mut app, &host, "tour.swap");
         draw(window, &mut app);
-        // The broken file warns, is left untouched, and the swap still applies.
+        // The broken file warns once via yard_migrate, is moved aside, and the swap still applies.
         let warns = warnings();
-        assert_eq!(warns.len(), warns_before + 1, "{warns:?}");
-        assert!(
-            warns.last().unwrap().contains("cannot be read"),
-            "the WARN is the unreadable saved layout: {warns:?}"
+        let new_warns = &warns[warns_before..];
+        assert_eq!(
+            new_warns.len(),
+            1,
+            "expected exactly one WARN from yard_migrate and zero from yard_shell: {new_warns:?}"
         );
-        assert_eq!(fs::read_to_string(&swap_path).unwrap(), "not json");
+        assert!(
+            new_warns[0].0.starts_with("yard_migrate"),
+            "expected WARN from yard_migrate, got: {new_warns:?}"
+        );
+        assert!(
+            !new_warns
+                .iter()
+                .any(|(target, _)| target.starts_with("yard_shell")),
+            "unexpected duplicate WARN from yard_shell: {new_warns:?}"
+        );
+        assert!(!swap_path.exists());
+        assert_eq!(
+            fs::read_to_string(layouts.join("tour.swap.json.corrupt.bak")).unwrap(),
+            "not json"
+        );
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
         assert_order(&mut visual, &["c", "a", "b"]);
 

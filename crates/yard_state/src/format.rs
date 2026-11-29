@@ -2,9 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
+use yard_migrate::{Format, Loaded};
 
-const VERSION: u64 = 1;
+pub const STATE_FORMAT: Format = Format {
+    name: "state",
+    current: 1,
+    steps: &[],
+};
 
 /// One node's state and the ID of the component that gave it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,7 +36,7 @@ struct SavedFile {
 pub fn encode(windows: &[WindowStates]) -> String {
     let _group = tracing::info_span!("state-encode", windows = windows.len()).entered();
     let text = serde_json::to_string_pretty(&EncodedFile {
-        version: VERSION,
+        version: STATE_FORMAT.current,
         windows,
     })
     .expect("node state encodes as JSON");
@@ -44,10 +49,22 @@ pub fn decode(text: &str) -> Result<Vec<WindowStates>, String> {
     let _group = tracing::info_span!("state-decode", bytes = text.len()).entered();
     let root: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
     match root.get("version").and_then(Value::as_u64) {
-        Some(VERSION) => {}
+        Some(version) if version == STATE_FORMAT.current => {}
         Some(version) => return Err(format!("unsupported version {version}")),
         None => return Err("missing or invalid version".into()),
     }
+    decode_state_value(root)
+}
+
+/// Loads the file with its on-disk format.
+pub fn load_state(path: &Path) -> Loaded<Vec<WindowStates>> {
+    yard_migrate::load(path, &STATE_FORMAT, |value| {
+        let _group = tracing::info_span!("state-decode").entered();
+        decode_state_value(value)
+    })
+}
+
+fn decode_state_value(root: Value) -> Result<Vec<WindowStates>, String> {
     let windows_are_maps = root
         .get("windows")
         .and_then(Value::as_array)

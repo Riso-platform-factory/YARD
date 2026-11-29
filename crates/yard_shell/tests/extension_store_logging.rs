@@ -13,7 +13,7 @@ use yard_shell as shell;
 // target, so one subscriber sees both logs, with the records' groups.
 const PROBE: &str = "extension_store_probe";
 
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 
 // The one process-wide diagnostic logger this file installs once; alone
 // here, it cannot collide with another test's logger.
@@ -24,6 +24,7 @@ impl log::Log for Diagnostics {
         metadata.target().starts_with("yard_shell")
             || metadata.target().starts_with("yard_state")
             || metadata.target().starts_with("yard_paths")
+            || metadata.target().starts_with("yard_migrate")
     }
     fn log(&self, record: &log::Record<'_>) {
         if !self.enabled(record.metadata()) {
@@ -32,7 +33,11 @@ impl log::Log for Diagnostics {
         RECORDS
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .push((record.level(), record.args().to_string()));
+            .push((
+                record.level(),
+                record.target().to_owned(),
+                record.args().to_string(),
+            ));
         match record.level() {
             log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
             log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
@@ -44,26 +49,26 @@ impl log::Log for Diagnostics {
     fn flush(&self) {}
 }
 
-fn records() -> Vec<(log::Level, String)> {
+fn records() -> Vec<(log::Level, String, String)> {
     RECORDS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
 }
 
-fn warnings() -> Vec<String> {
+fn warnings() -> Vec<(String, String)> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Warn)
+        .map(|(_, target, message)| (target, message))
         .collect()
 }
 
 fn errors() -> Vec<String> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Error)
+        .map(|(_, _, message)| message)
         .collect()
 }
 
@@ -382,17 +387,31 @@ fn extension_store_logging(cx: &mut TestAppContext) {
         let warnings_before = warnings().len();
         assert!(broken.update(|cx| host.stored(cx, "count")).is_none());
         let lines = trace.since(mark);
-        assert!(
-            lines
-                .iter()
-                .any(|line| { line.starts_with("store-read") && line.contains(": WARN") }),
-            "the unreadable store file did not warn inside store-read: {lines:#?}"
-        );
+        let store_read_warns: Vec<_> = lines
+            .iter()
+            .filter(|line| line.starts_with("store-read") && line.contains(": WARN"))
+            .collect();
         assert_eq!(
-            warnings().len(),
-            warnings_before + 1,
-            "an unreadable store file warned more than once: {:?}",
-            warnings()
+            store_read_warns.len(),
+            1,
+            "expected exactly one WARN inside store-read (from yard_migrate, no duplicate from yard_shell): {lines:#?}"
+        );
+        let warns = warnings();
+        let new_warns = &warns[warnings_before..];
+        assert_eq!(
+            new_warns.len(),
+            1,
+            "expected exactly one WARN from yard_migrate and zero from yard_shell: {new_warns:?}"
+        );
+        assert!(
+            new_warns[0].0.starts_with("yard_migrate"),
+            "expected WARN from yard_migrate, got: {new_warns:?}"
+        );
+        assert!(
+            !new_warns
+                .iter()
+                .any(|(target, _)| target.starts_with("yard_shell")),
+            "unexpected duplicate WARN from yard_shell: {new_warns:?}"
         );
         assert!(
             errors().is_empty(),

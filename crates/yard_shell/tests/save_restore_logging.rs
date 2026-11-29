@@ -41,22 +41,45 @@ impl Drop for TempDir {
     }
 }
 
-static WARNINGS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+static WARNINGS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_paths")
+        metadata.target().starts_with("yard_shell")
+            || metadata.target().starts_with("yard_paths")
+            || metadata.target().starts_with("yard_migrate")
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            WARNINGS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
+            WARNINGS.lock().unwrap().push((
+                record.level(),
+                record.target().to_owned(),
+                record.args().to_string(),
+            ));
         }
     }
     fn flush(&self) {}
+}
+
+fn assert_one_migration_warning(before: usize) {
+    let warnings = WARNINGS.lock().unwrap();
+    let new = &warnings[before..];
+    assert_eq!(
+        new.len(),
+        1,
+        "expected exactly one WARN from yard_migrate and zero from yard_shell: {new:#?}"
+    );
+    assert_eq!(new[0].0, log::Level::Warn, "{new:#?}");
+    assert!(
+        new[0].1.starts_with("yard_migrate"),
+        "expected WARN from yard_migrate, got: {new:#?}"
+    );
+    assert!(
+        !new.iter()
+            .any(|(_, target, _)| target.starts_with("yard_shell")),
+        "unexpected duplicate WARN from yard_shell: {new:#?}"
+    );
 }
 
 #[derive(Default)]
@@ -549,22 +572,21 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let _window = open_and_draw(&mut app, &shown);
             assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
             assert_eq!(*shown.borrow(), ["a", "inner", "b", "c"]);
-            assert_eq!(
-                fs::read_to_string(&layout_path).unwrap(),
-                bad_contents,
-                "invalid layout file must be left untouched"
-            );
-            let warnings = WARNINGS.lock().unwrap();
-            assert_eq!(warnings.len(), warnings_before + 1, "{warnings:#?}");
-            let (level, message) = warnings.last().unwrap();
-            assert_eq!(*level, log::Level::Warn);
-            assert!(
-                message.starts_with("the saved layout cannot be read: "),
-                "{message}"
-            );
+            if bad_contents.contains("\"version\": 2") {
+                assert_eq!(fs::read_to_string(&layout_path).unwrap(), bad_contents);
+            } else {
+                assert!(!layout_path.exists());
+                assert_eq!(
+                    fs::read_to_string(layout_path.with_file_name("layout.json.corrupt.bak"))
+                        .unwrap(),
+                    bad_contents
+                );
+            }
+            assert_one_migration_warning(warnings_before);
         }
 
-        // Unreadable path (a directory where layout.json is expected) warns on restore and on save.
+        // Unreadable path (a directory where layout.json is expected) warns once on restore via
+        // yard_migrate and skips saving on subsequent mutations while updating in-memory layout.
         let dir_path = temp.path().join("as_directory");
         fs::create_dir_all(&dir_path).unwrap();
         let warnings_before = WARNINGS.lock().unwrap().len();
@@ -575,22 +597,53 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let window = open_and_draw(&mut app, &shown);
             assert_eq!(*shown.borrow(), ["a", "inner", "b", "c"]);
             assert!(dir_path.is_dir());
-            {
-                let warnings = WARNINGS.lock().unwrap();
-                assert_eq!(warnings.len(), warnings_before + 1);
-                assert!(
-                    warnings
-                        .last()
-                        .unwrap()
-                        .1
-                        .starts_with("the saved layout cannot be read: ")
-                );
-            }
-            // Failed save warns via write_atomic, while the layout in memory still updates.
+            assert_one_migration_warning(warnings_before);
+            // Protected unreadable path skips the write, while the layout in memory still updates.
+            let warnings_after_restore = WARNINGS.lock().unwrap().len();
             app.update(|cx| guest.set_hidden(cx, "b", true));
             draw(window, &mut app, &shown);
             assert_eq!(*shown.borrow(), ["a", "inner", "c"]);
-            assert_eq!(WARNINGS.lock().unwrap().len(), warnings_before + 2);
+            assert_eq!(WARNINGS.lock().unwrap().len(), warnings_after_restore);
+        }
+
+        // Writable load whose subsequent write actually fails (a directory appears at the path
+        // after startup): write_atomic emits its write-failure WARN, while memory still updates.
+        let blocked_path = temp.path().join("blocked_after_load/layout.json");
+        let warnings_before = WARNINGS.lock().unwrap().len();
+        {
+            let mut app = cx.new_app();
+            app.update(|cx| shell::set_layout_file(cx, blocked_path.clone()));
+            let (_, guest, shown, _) = setup_default(&mut app);
+            let window = open_and_draw(&mut app, &shown);
+            assert_eq!(*shown.borrow(), ["a", "inner", "b", "c"]);
+            assert_eq!(
+                WARNINGS.lock().unwrap().len(),
+                warnings_before,
+                "missing layout file is writable and must not warn on restore"
+            );
+
+            fs::create_dir_all(&blocked_path).unwrap();
+            app.update(|cx| guest.set_hidden(cx, "b", true));
+            draw(window, &mut app, &shown);
+            assert_eq!(*shown.borrow(), ["a", "inner", "c"]);
+            assert!(blocked_path.is_dir());
+
+            let warnings = WARNINGS.lock().unwrap();
+            let new = &warnings[warnings_before..];
+            assert_eq!(
+                new.len(),
+                1,
+                "expected one write-failure WARN from write_atomic: {new:#?}"
+            );
+            assert_eq!(new[0].0, log::Level::Warn, "{new:#?}");
+            assert!(
+                new[0].1.starts_with("yard_paths"),
+                "expected write-failure WARN from yard_paths::write_atomic, got: {new:#?}"
+            );
+            assert!(
+                new[0].2.starts_with("could not write "),
+                "expected write-failure diagnostic message, got: {new:#?}"
+            );
         }
     });
 

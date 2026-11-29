@@ -78,6 +78,16 @@ pub fn run_with_catalogs(
     menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     catalogs: &[(&'static str, &'static str)],
 ) {
+    run_with_preparation(app, extensions, menus, catalogs, |_| {});
+}
+
+pub(crate) fn run_with_preparation(
+    app: Application,
+    extensions: &[(&'static str, Init)],
+    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
+    catalogs: &[(&'static str, &'static str)],
+    prepare: fn(Product),
+) {
     let catalogs = catalogs.to_vec();
     let (product, paths) = start_trace(app.product);
     let app = Application { product, ..app };
@@ -91,6 +101,7 @@ pub fn run_with_catalogs(
         app.url_scheme,
         &std::env::current_dir().unwrap_or_default(),
     );
+    prepare(product);
     open_log_files(&paths);
     let extensions = extensions.to_vec();
     let platform = gpui_platform::application().with_assets(yard_ui::Assets);
@@ -478,21 +489,25 @@ fn app_icon(png: &[u8]) -> Option<Arc<image::RgbaImage>> {
 pub fn open_initial_windows(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
     let session = yard_shell::saved_session(cx, &paths.session_file());
     yard_shell::track_session(cx, paths.session_file());
-    match session {
+    let windows = match session {
         Some(windows) => {
+            let mut opened = Vec::with_capacity(windows.len());
             for (index, saved) in windows.iter().enumerate() {
                 let window_file = (index == 0).then(|| paths.window_file());
-                open_session_window(cx, app, saved, window_file);
+                opened.push(open_session_window(cx, app, saved, window_file));
                 if index == 0 {
                     yard_shell::files_ready(cx);
                 }
             }
+            opened
         }
         None => {
-            open_window(cx, app, Some(paths.window_file()), None);
+            let window = open_window(cx, app, Some(paths.window_file()), None);
             yard_shell::files_ready(cx);
+            vec![window]
         }
-    }
+    };
+    yard_shell::show_saved_files_warning(cx, &windows, paths.data_dir().to_path_buf());
 }
 
 /// Opens a window of the product at `bounds`, or else at the bounds saved in
@@ -540,8 +555,11 @@ fn open_session_window(
     app: Application,
     saved: &yard_shell::SessionWindow,
     window_file: Option<std::path::PathBuf>,
-) {
+) -> gpui::AnyWindowHandle {
     let _group = tracing::info_span!("window-open").entered();
+    if let Some(file) = &window_file {
+        yard_shell::saved_window_bounds(cx, file);
+    }
     let options = window_options(app, cx);
     let window = cx
         .open_window(
@@ -565,4 +583,5 @@ fn open_session_window(
         })
         .unwrap_or_else(|error| panic!("{} window is open: {error}", app.product.name));
     cx.activate(true);
+    window.into()
 }

@@ -44,13 +44,15 @@ impl Drop for TempDir {
     }
 }
 
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_paths")
+        metadata.target().starts_with("yard_shell")
+            || metadata.target().starts_with("yard_paths")
+            || metadata.target().starts_with("yard_migrate")
     }
     fn log(&self, record: &log::Record<'_>) {
         if !self.enabled(record.metadata()) {
@@ -59,7 +61,11 @@ impl log::Log for Diagnostics {
         RECORDS
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .push((record.level(), record.args().to_string()));
+            .push((
+                record.level(),
+                record.target().to_owned(),
+                record.args().to_string(),
+            ));
         match record.level() {
             log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
             log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
@@ -71,26 +77,26 @@ impl log::Log for Diagnostics {
     fn flush(&self) {}
 }
 
-fn records() -> Vec<(log::Level, String)> {
+fn records() -> Vec<(log::Level, String, String)> {
     RECORDS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
 }
 
-fn warnings() -> Vec<String> {
+fn warnings() -> Vec<(String, String)> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Warn)
+        .map(|(_, target, message)| (target, message))
         .collect()
 }
 
 fn errors() -> Vec<String> {
     records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|(level, _, _)| *level == log::Level::Error)
+        .map(|(_, _, message)| message)
         .collect()
 }
 
@@ -340,18 +346,43 @@ fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             let _startup = tracing::info_span!("app-startup").entered();
             assert!(app.update(|cx| saved_session(cx, &file)).is_none());
         }
-        assert_eq!(warnings().len(), before + 1, "{:?}", warnings());
-        let lines = trace.since(mark);
+        let warns = warnings();
+        let new_warns = &warns[before..];
+        assert_eq!(
+            new_warns.len(),
+            1,
+            "expected exactly one WARN from yard_migrate and zero from yard_shell: {new_warns:?}"
+        );
         assert!(
-            lines.iter().any(|line| {
+            new_warns[0].0.starts_with("yard_migrate"),
+            "expected WARN from yard_migrate, got: {new_warns:?}"
+        );
+        assert!(
+            !new_warns
+                .iter()
+                .any(|(target, _)| target.starts_with("yard_shell")),
+            "unexpected duplicate WARN from yard_shell: {new_warns:?}"
+        );
+        let lines = trace.since(mark);
+        let restore_warns: Vec<_> = lines
+            .iter()
+            .filter(|line| {
                 line.starts_with("session-restore file=session.json") && line.contains(": WARN")
-            }),
-            "the broken session's WARN was not inside session-restore: {lines:#?}"
+            })
+            .collect();
+        assert_eq!(
+            restore_warns.len(),
+            1,
+            "expected exactly one WARN inside session-restore (from yard_migrate, no duplicate from yard_shell): {lines:#?}"
         );
 
         // A run of two windows: a save is `session-save{windows}` holding
         // `file-write{path}`.
-        fs::remove_file(&file).unwrap();
+        assert!(!file.exists());
+        assert_eq!(
+            fs::read_to_string(file.with_file_name("session.json.corrupt.bak")).unwrap(),
+            "this is not json"
+        );
         let host = extension(&mut app);
         app.update(|cx| track_session(cx, file.clone()));
         let first = open(&mut app);

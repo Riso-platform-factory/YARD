@@ -77,6 +77,7 @@ fn main() -> ExitCode {
         move || Ok(renderer.borrow_mut().take()),
     );
     cx.update(|cx| {
+        yard::menus::register_catalogs(cx);
         yard_app::init(
             cx,
             app,

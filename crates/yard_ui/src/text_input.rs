@@ -271,6 +271,11 @@ impl TextInput {
                     if !this.focused {
                         return;
                     }
+                    if crate::reduced_motion(cx) {
+                        this.blink_on = true;
+                        this.active = false;
+                        return;
+                    }
                     this.blink_on = this.active || !this.blink_on;
                     this.active = false;
                     cx.notify();
@@ -792,7 +797,10 @@ impl Element for TextElement {
                 player.selection,
             ));
         }
-        let cursor_quad = (selection.is_empty() && input.focused && input.blink_on).then(|| {
+        let cursor_quad = (selection.is_empty()
+            && input.focused
+            && (input.blink_on || crate::reduced_motion(cx)))
+        .then(|| {
             fill(
                 Bounds::new(
                     point(origin.x + cursor.x, origin.y),

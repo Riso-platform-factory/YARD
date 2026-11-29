@@ -4,8 +4,8 @@
 //! Copyright Zed Industries, Inc.
 
 use gpui::{
-    App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live, div, px,
+    App, Context, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live, div, px,
 };
 use std::{
     rc::Rc,
@@ -122,6 +122,7 @@ struct DismissTimer {
 pub struct ToastLayer {
     active_toast: Option<Toast>,
     id: usize,
+    entrance_snapped: bool,
     duration_remaining: Duration,
     dismiss_timer: Option<DismissTimer>,
 }
@@ -135,6 +136,7 @@ impl ToastLayer {
         Self {
             active_toast: None,
             id: 0,
+            entrance_snapped: false,
             duration_remaining: DEFAULT_TOAST_DURATION,
             dismiss_timer: None,
         }
@@ -143,6 +145,7 @@ impl ToastLayer {
         self.hide_toast(ToastHideReason::Replaced, cx);
         let _group = tracing::info_span!("toast-show", kind = toast.kind.as_str()).entered();
         self.id += 1;
+        self.entrance_snapped = false;
         self.active_toast = Some(toast);
         self.start_dismiss_timer(DEFAULT_TOAST_DURATION, cx);
         tracing::debug!(
@@ -296,41 +299,52 @@ impl Render for ToastLayer {
                     })),
             ),
         );
+        let container_id = ElementId::from(("toast-layer-container", id));
+        let container = v_flex()
+            .id(container_id.clone())
+            .absolute()
+            .w_full()
+            .bottom(px(0.))
+            .items_center()
+            .child(
+                h_flex()
+                    .id("active-toast-container")
+                    .occlude()
+                    .on_hover(cx.listener(|this, hovering, _, cx| {
+                        if *hovering {
+                            this.pause_dismiss_timer(cx);
+                        } else {
+                            this.restart_dismiss_timer(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(|this, _, _, cx| {
+                            this.hide_toast(ToastHideReason::MiddleClick, cx);
+                        }),
+                    )
+                    .child(row),
+            );
+        self.entrance_snapped |= crate::reduced_motion(cx);
+        let entrance = if self.entrance_snapped {
+            // Reuse Zed’s animation wrapper ID so the live region keeps its identity.
+            div()
+                .id(ElementId::from((container_id, "animate_from_bottom")))
+                .absolute()
+                .inset_0()
+                .child(container.bottom(px(40.)))
+                .into_any_element()
+        } else {
+            container.animate_in_from_bottom(true).into_any_element()
+        };
         div()
             .absolute()
             .size_full()
             .bottom_0()
             .left_0()
-            .child(
-                v_flex()
-                    .id(("toast-layer-container", id))
-                    .absolute()
-                    .w_full()
-                    .bottom(px(0.))
-                    .items_center()
-                    .child(
-                        h_flex()
-                            .id("active-toast-container")
-                            .occlude()
-                            .on_hover(cx.listener(|this, hovering, _, cx| {
-                                if *hovering {
-                                    this.pause_dismiss_timer(cx);
-                                } else {
-                                    this.restart_dismiss_timer(cx);
-                                }
-                                cx.stop_propagation();
-                            }))
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .on_mouse_down(
-                                MouseButton::Middle,
-                                cx.listener(|this, _, _, cx| {
-                                    this.hide_toast(ToastHideReason::MiddleClick, cx)
-                                }),
-                            )
-                            .child(row),
-                    )
-                    .animate_in(AnimationDirection::FromBottom, true),
-            )
+            .child(entrance)
             .into_any_element()
     }
 }

@@ -352,11 +352,11 @@
   },
   "yard_ui/a11y_preferences": {
     "files": {
-      "crates/yard_ui/src/a11y_preferences.rs": "f21d45a130aea5c4",
+      "crates/yard_ui/src/a11y_preferences.rs": "c2e8fec9e6940656",
       "crates/yard_ui/src/a11y_preferences/linux.rs": "953dcd1d318e168c",
       "crates/yard_ui/src/a11y_preferences/macos.rs": "ea4a6eacb663f0c7",
       "crates/yard_ui/src/a11y_preferences/signal.rs": "6583f0f56e0dd845",
-      "crates/yard_ui/src/a11y_preferences/windows.rs": "6c7774e8f03a46d4"
+      "crates/yard_ui/src/a11y_preferences/windows.rs": "fd4b1218f7905ae9"
     },
     "promoted": "2026-11-30"
   },
@@ -472,11 +472,11 @@
   },
   "yard_ui/text_input": {
     "files": {
-      "crates/yard_ui/src/text_input.rs": "6a3026fca0e3df8c",
+      "crates/yard_ui/src/text_input.rs": "2d5c6f4d8acb5444",
       "crates/yard_ui/src/text_input/editing.rs": "e2b5311acf788493",
       "crates/yard_ui/src/text_input/failure.rs": "ac76ae1ac650aa0d"
     },
-    "promoted": "2026-11-29"
+    "promoted": "2026-11-30"
   },
   "yard_ui/theme_catalog": {
     "files": {
@@ -500,28 +500,28 @@
   },
   "yard_ui/theme_setting": {
     "files": {
-      "crates/yard_ui/src/theme_setting.rs": "1c8480154386c77e"
+      "crates/yard_ui/src/theme_setting.rs": "d4c29640135347bd"
     },
     "promoted": "2026-11-30"
   },
   "yard_ui/theming": {
     "files": {
-      "crates/yard_ui/src/theming.rs": "6da978b3dd6b02e6",
+      "crates/yard_ui/src/theming.rs": "6228648c88f6bbfc",
       "crates/yard_ui/src/theming/themes.rs": "2c8b9b5711026300"
     },
     "promoted": "2026-11-30"
   },
   "yard_ui/title_bar": {
     "files": {
-      "crates/yard_ui/src/title_bar.rs": "e1aa50a209f8dc4e"
+      "crates/yard_ui/src/title_bar.rs": "f9dd9cb4d42e1de1"
     },
-    "promoted": "2026-11-29"
+    "promoted": "2026-11-30"
   },
   "yard_ui/toast_layer": {
     "files": {
-      "crates/yard_ui/src/toast_layer.rs": "6e78e20d4cda0278"
+      "crates/yard_ui/src/toast_layer.rs": "32a0fb3bf1368a9c"
     },
-    "promoted": "2026-11-29"
+    "promoted": "2026-11-30"
   },
   "yard_ui/toolbar": {
     "files": {

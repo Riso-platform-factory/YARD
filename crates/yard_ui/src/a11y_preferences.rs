@@ -2,6 +2,7 @@
 
 use gpui::{App, Global, Task};
 use std::collections::HashSet;
+use tracing::span::EnteredSpan;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -23,10 +24,28 @@ pub struct A11yPreferences {
     Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
-enum Contrast {
+enum Toggle {
     #[default]
     System,
     On,
+    Off,
+}
+
+impl Toggle {
+    fn resolve(self, detected: Option<bool>) -> bool {
+        match self {
+            Self::System => detected.unwrap_or(false),
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum TextScale {
+    #[default]
+    System,
     Off,
 }
 
@@ -35,22 +54,35 @@ enum Contrast {
 #[serde(default)]
 struct Accessibility {
     /// Follow the system high-contrast preference, or explicitly turn it on or off.
-    high_contrast: Contrast,
+    high_contrast: Toggle,
+    /// Follow the system reduced-motion preference, or explicitly turn it on or off.
+    reduce_motion: Toggle,
+    /// Follow the system text scale or keep the configured UI font size.
+    text_scale: TextScale,
 }
 
 impl yard_settings::Settings for Accessibility {
     const KEY: &'static str = "accessibility";
 }
 
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy)]
+enum FakeProvider {
+    Pending,
+    Read(Result<A11yPreferences, &'static str>),
+}
+
 #[derive(Default)]
 struct Provider {
     started: bool,
     detected: Option<A11yPreferences>,
+    first_read_timeout: Option<Task<()>>,
+    applied_text_scale: Option<f32>,
     unsupported: HashSet<&'static str>,
     failures: HashSet<String>,
     _watch: Option<Task<()>>,
     #[cfg(feature = "test-support")]
-    fake: Option<Result<A11yPreferences, &'static str>>,
+    fake: Option<FakeProvider>,
 }
 
 impl Global for Provider {}
@@ -67,14 +99,50 @@ pub(crate) fn contrast_requested(cx: &App) -> bool {
     else {
         return false;
     };
-    match yard_settings::get::<Accessibility>(cx).high_contrast {
-        Contrast::System => provider
-            .detected
-            .and_then(|prefs| prefs.high_contrast)
-            .unwrap_or(false),
-        Contrast::On => true,
-        Contrast::Off => false,
+    yard_settings::get::<Accessibility>(cx)
+        .high_contrast
+        .resolve(provider.detected.and_then(|prefs| prefs.high_contrast))
+}
+
+/// Whether non-essential motion should be reduced.
+pub fn reduced_motion(cx: &App) -> bool {
+    cx.reduce_motion()
+}
+
+/// The effective multiplier applied to the configured UI font size.
+pub fn text_scale(cx: &App) -> f32 {
+    cx.try_global::<Provider>()
+        .and_then(|provider| provider.applied_text_scale)
+        .unwrap_or(1.0)
+}
+
+pub(crate) fn apply(cx: &mut App, high_contrast: bool) -> EnteredSpan {
+    let settings = yard_settings::get::<Accessibility>(cx);
+    let provider = cx.global::<Provider>();
+    let detected = provider.detected.unwrap_or_default();
+    let reduce_motion = settings.reduce_motion.resolve(
+        detected
+            .reduce_motion
+            .or(provider.first_read_timeout.is_some().then_some(true)),
+    );
+    let scale = match settings.text_scale {
+        TextScale::System => detected.text_scale.unwrap_or(1.0),
+        TextScale::Off => 1.0,
+    };
+    let group = tracing::info_span!(
+        "a11y-apply",
+        high_contrast,
+        reduce_motion,
+        text_scale = f64::from(scale)
+    )
+    .entered();
+
+    cx.set_reduce_motion(reduce_motion);
+    if text_scale(cx) != scale {
+        cx.global_mut::<Provider>().applied_text_scale = Some(scale);
+        cx.refresh_windows();
     }
+    group
 }
 
 /// Registers the accessibility preferences section and its schema.
@@ -85,28 +153,65 @@ pub fn register_accessibility_setting(cx: &mut App) {
 
 pub(crate) fn start(cx: &mut App) {
     cx.default_global::<Provider>().started = true;
-    yard_settings::observe::<Accessibility>(cx, crate::theme_setting::contrast_changed).detach();
+    yard_settings::observe::<Accessibility>(cx, crate::theme_setting::accessibility_changed)
+        .detach();
 
     #[cfg(feature = "test-support")]
     if let Some(fake) = cx.global::<Provider>().fake {
-        read_fake(cx, fake);
+        match fake {
+            FakeProvider::Pending => {
+                wait_for_first_read(cx);
+                crate::theme_setting::accessibility_changed(cx);
+            }
+            FakeProvider::Read(result) => read_fake(cx, result),
+        }
         return;
     }
 
-    if cx.is_test() {
-        return;
+    if !cx.is_test() {
+        #[cfg(target_os = "linux")]
+        {
+            wait_for_first_read(cx);
+            linux::start(cx);
+        }
+        #[cfg(target_os = "macos")]
+        macos::start(cx);
+        #[cfg(target_os = "windows")]
+        windows::start(cx);
     }
 
-    #[cfg(target_os = "linux")]
-    linux::start(cx);
-    #[cfg(target_os = "macos")]
-    macos::start(cx);
-    #[cfg(target_os = "windows")]
-    windows::start(cx);
+    // Linux discovers the portal asynchronously. Apply the explicit overrides
+    // before the first window even when the system snapshot is still pending.
+    if cx.global::<Provider>().detected.is_none() {
+        crate::theme_setting::accessibility_changed(cx);
+    }
 }
 
-fn publish(cx: &mut App, detected: A11yPreferences) {
+#[cfg(any(target_os = "linux", feature = "test-support"))]
+fn wait_for_first_read(cx: &mut App) {
+    let timer = cx
+        .background_executor()
+        .timer(std::time::Duration::from_millis(500));
+    let timeout = cx.spawn(async move |cx| {
+        timer.await;
+        cx.update(|cx| {
+            let _elapsed = cx.global_mut::<Provider>().first_read_timeout.take();
+            crate::theme_setting::accessibility_changed(cx);
+        });
+    });
+    cx.global_mut::<Provider>().first_read_timeout = Some(timeout);
+}
+
+fn publish(cx: &mut App, mut detected: A11yPreferences) {
+    tracing::debug!(?detected, "detected preferences");
+    if let Some(scale) = detected.text_scale
+        && !(1.0..=2.25).contains(&scale)
+    {
+        warn(cx, format!("invalid text scale {scale}"));
+        detected.text_scale = None;
+    }
     let provider = cx.global_mut::<Provider>();
+    provider.first_read_timeout.take();
     for (key, available) in [
         ("high_contrast", detected.high_contrast.is_some()),
         ("reduce_motion", detected.reduce_motion.is_some()),
@@ -116,33 +221,30 @@ fn publish(cx: &mut App, detected: A11yPreferences) {
             tracing::debug!(preference = key, "unsupported or unavailable preference");
         }
     }
-    tracing::debug!(?detected, "detected preferences");
     let previous = provider.detected.replace(detected);
     if previous != Some(detected) {
-        crate::theme_setting::contrast_changed(cx);
+        crate::theme_setting::accessibility_changed(cx);
     }
     tracing::debug!(
         high_contrast = crate::colors::high_contrast(cx),
-        reduce_motion = cx.reduce_motion(),
-        text_scale = 1.0,
+        reduce_motion = reduced_motion(cx),
+        text_scale = text_scale(cx),
         "effective preferences"
     );
 }
 
-pub(crate) fn apply_span(cx: &App, high_contrast: bool) -> tracing::Span {
-    // TODO(a11y-preferences): Apply reduced motion and text scale in Part B.
-    tracing::info_span!(
-        "a11y-apply",
-        high_contrast,
-        reduce_motion = cx.reduce_motion(),
-        text_scale = 1.0
-    )
+fn warn(cx: &mut App, cause: String) {
+    warn_with(cx, cause, log_warning);
 }
 
-fn warn(cx: &mut App, cause: String) {
+fn log_warning(cause: &str) {
+    log::warn!("could not follow system accessibility preferences: {cause}");
+}
+
+fn warn_with(cx: &mut App, cause: String, emit: impl FnOnce(&str)) {
     tracing::debug!(%cause, "accessibility preferences unavailable");
     if cx.global_mut::<Provider>().failures.insert(cause.clone()) {
-        log::warn!("could not follow system accessibility preferences: {cause}");
+        emit(&cause);
     }
 }
 
@@ -159,11 +261,17 @@ fn read_fake(cx: &mut App, fake: Result<A11yPreferences, &'static str>) {
 #[cfg(feature = "test-support")]
 fn replace_provider(cx: &mut App, fake: Result<A11yPreferences, &'static str>) {
     let provider = cx.default_global::<Provider>();
-    provider.fake = Some(fake);
+    provider.fake = Some(FakeProvider::Read(fake));
     provider._watch = None;
     if provider.started {
         read_fake(cx, fake);
     }
+}
+
+/// Starts the test provider with its first read pending.
+#[cfg(feature = "test-support")]
+pub fn set_system_a11y_preferences_pending_for_test(cx: &mut App) {
+    cx.default_global::<Provider>().fake = Some(FakeProvider::Pending);
 }
 
 #[cfg(feature = "test-support")]

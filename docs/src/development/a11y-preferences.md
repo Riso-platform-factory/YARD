@@ -65,10 +65,12 @@ The bundled VS Code high-contrast themes set few colors, so YARD's surfaces inhe
 - **GPUI's flag:** the effective value sets GPUI's `App::set_reduce_motion`, which makes GPUI's animations jump to their end. That covers the toast's slide and fade, and the scrollbars fading out.
 - **The text input's caret** stops blinking: it stays visible while the input has the focus.
 - **For extensions:** `yard_ui::reduced_motion(cx) -> bool` tells them whether to animate.
+- **Before the first reading:** where the system's answer arrives asynchronously (the Linux portal), motion counts as reduced until it arrives, for at most 500 ms, so nothing animates at startup for a user who asked for less motion.
+- **A toast already in place stays in place:** an entrance completed under reduced motion does not resume if reduced motion is turned off a moment later.
 
 ### Text size
 
-- **On Windows**, the system's text scale (`UISettings.TextScaleFactor`, 1.0 to 2.25) multiplies the UI font size: the effective size is the configured `ui_font_size` (clamped to 6–100 px as today) times the factor.
+- **On Windows**, the system's text scale (`UISettings.TextScaleFactor`, 1.0 to 2.25; an invalid native value is ignored with one `WARN`, checked before any conversion) multiplies the UI font size: the effective size is the configured `ui_font_size` (clamped to 6–100 px as today) times the factor.
 - **The setting on disk is never changed.**
 - **What else scales:** the shell's and text input's sizes that follow the font size (`rem`) scale with it. Layouts must not clip text at 2.25.
 - **Other systems:** on macOS and Linux, no system text scale is read (there is no general one); the factor is 1.

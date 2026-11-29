@@ -9,7 +9,7 @@ use crate::{
 
 use super::theming::{
     DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, set_ui_density, set_ui_font, ui_density, ui_font,
-    ui_font_size,
+    unscaled_ui_font_size,
 };
 
 const MIN_UI_FONT_SIZE: f32 = 6.;
@@ -317,11 +317,10 @@ fn apply_theme(
 
     let _accessibility = if from_accessibility {
         let high_contrast = colors::contrast_for(cx, &base, requested);
-        a11y_preferences::apply_span(cx, high_contrast)
+        Some(a11y_preferences::apply(cx, high_contrast))
     } else {
-        tracing::Span::none()
-    }
-    .entered();
+        None
+    };
     let overrides = yard_settings::get::<ThemeSettings>(cx)
         .color_customizations
         .clone();
@@ -347,12 +346,13 @@ fn apply_theme(
     rebuilt
 }
 
-pub(crate) fn contrast_changed(cx: &mut App) {
+pub(crate) fn accessibility_changed(cx: &mut App) {
     let previous = cx.try_global::<Frame>();
     if previous.is_none_or(|frame| frame.requested != a11y_preferences::contrast_requested(cx)) {
         apply_theme(cx, previous.is_some(), true, true);
     } else {
-        let _group = a11y_preferences::apply_span(cx, colors::high_contrast(cx)).entered();
+        let high_contrast = colors::high_contrast(cx);
+        let _group = a11y_preferences::apply(cx, high_contrast);
     }
 }
 
@@ -420,7 +420,7 @@ fn apply_ui_font(cx: &mut App, switch: bool) {
         None => DEFAULT_UI_FONT_FAMILY.to_owned(),
     };
 
-    if switch && ui_font(cx).family == family && ui_font_size(cx) == size {
+    if switch && ui_font(cx).family == family && unscaled_ui_font_size(cx) == size {
         tracing::debug!("unchanged");
         return;
     }

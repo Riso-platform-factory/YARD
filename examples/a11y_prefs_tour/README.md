@@ -15,3 +15,13 @@ Use a fresh home: `YARD_HOME=/tmp/yard-a11y`. `YARD_LIFECYCLE=info,yard_ui=debug
 | Then `"mode": "light"` | "Light High Contrast"; the macOS title bar turns light (explicit mode). |
 | Remove `accessibility` | Back to One Dark. |
 | System Settings › Accessibility › Display › Increase Contrast, with `"high_contrast": "system"` | The same switch follows the system while the app runs. |
+
+## Part B: reduced motion and text size
+
+| Settings or action | What to look for |
+|---|---|
+| `"accessibility": {"reduce_motion": "on"}` | `a11y-apply{high_contrast=false, reduce_motion=true, text_scale=1.0}` at startup; "Reduced motion · on". |
+| `Tab` into the text input and wait | The caret stays visible and does not blink (screenshots a second apart are identical). |
+| "Show toast" | The toast appears at its final place and opacity at once, with no slide. |
+| Remove `reduce_motion` | The caret blinks again; toasts slide in. |
+| On Windows, Settings › Accessibility › Text size at 150% | Text in the app grows by 1.5; the title bar grows with it; `settings.json` keeps its `ui_font_size`. `"text_scale": "off"` ignores it. |

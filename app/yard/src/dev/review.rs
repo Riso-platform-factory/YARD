@@ -3,9 +3,11 @@ pub(crate) const UNDER_REVIEW: &[&str] = &[
     "yard_app/startup",
     "yard_shell/shell",
     "yard_ui/a11y_preferences",
-    "yard_ui/colors",
-    "yard_ui/theme_catalog",
+    "yard_ui/text_input",
     "yard_ui/theme_setting",
+    "yard_ui/theming",
+    "yard_ui/title_bar",
+    "yard_ui/toast_layer",
 ];
 
 pub fn run() -> bool {

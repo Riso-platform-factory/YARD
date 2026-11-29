@@ -17,7 +17,7 @@ use windows::{
     core::{IInspectable, Result, w},
 };
 
-use super::{A11yPreferences, Provider, publish, signal::Signal, warn};
+use super::{A11yPreferences, Provider, log_warning, publish, signal::Signal, warn, warn_with};
 
 struct SettingsWindow {
     handle: HWND,
@@ -178,15 +178,7 @@ fn read(cx: &mut App, subscribed: bool, winrt: Option<&WinRtSettings>) {
         });
     let text_scale = winrt
         .filter(|winrt| winrt.scale.is_some())
-        .and_then(|winrt| {
-            report(
-                cx,
-                "reading Windows text scale preference",
-                winrt.settings.TextScaleFactor(),
-            )
-            .filter(|scale| (1.0..=2.25).contains(scale))
-            .map(|scale| scale as f32)
-        });
+        .and_then(|winrt| read_text_scale(cx, winrt.settings.TextScaleFactor(), log_warning));
     publish(
         cx,
         A11yPreferences {
@@ -195,6 +187,31 @@ fn read(cx: &mut App, subscribed: bool, winrt: Option<&WinRtSettings>) {
             text_scale,
         },
     );
+}
+
+fn decode_windows_text_scale(scale: f64) -> Option<f32> {
+    if (1.0..=2.25).contains(&scale) {
+        Some(scale as f32)
+    } else {
+        None
+    }
+}
+
+fn read_text_scale(
+    cx: &mut App,
+    result: Result<f64>,
+    emit_warning: impl FnOnce(&str),
+) -> Option<f32> {
+    let scale = report(cx, "reading Windows text scale preference", result)?;
+    let decoded = decode_windows_text_scale(scale);
+    if decoded.is_none() {
+        warn_with(
+            cx,
+            format!("invalid Windows text scale {scale}"),
+            emit_warning,
+        );
+    }
+    decoded
 }
 
 fn report<T>(cx: &mut App, action: &str, result: Result<T>) -> Option<T> {
@@ -238,4 +255,38 @@ fn windows_high_contrast_flags() {
     assert!(decode_windows_high_contrast(on | 2 | 4));
     assert!(decode_windows_high_contrast(u32::MAX));
     assert!(!decode_windows_high_contrast(0));
+}
+
+#[cfg(test)]
+#[test]
+fn windows_text_scale_bounds_are_checked_before_narrowing() {
+    assert_eq!(decode_windows_text_scale(1.0), Some(1.0));
+    assert_eq!(decode_windows_text_scale(2.25), Some(2.25));
+    for invalid in [
+        0.0,
+        -0.5,
+        f64::NAN,
+        f64::INFINITY,
+        1.0_f64.next_down(),
+        2.25_f64.next_up(),
+    ] {
+        assert_eq!(decode_windows_text_scale(invalid), None, "{invalid:?}");
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn repeated_invalid_windows_text_scale_warns_once(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.default_global::<Provider>();
+        let mut warnings = Vec::new();
+        for _ in 0..2 {
+            let result = read_text_scale(cx, Ok(2.25_f64.next_up()), |cause| {
+                warnings.push(cause.to_owned());
+            });
+            assert_eq!(result, None);
+        }
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("invalid Windows text scale"));
+    });
 }

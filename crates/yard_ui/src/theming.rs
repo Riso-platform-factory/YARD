@@ -141,6 +141,10 @@ pub fn ui_font(cx: &App) -> Font {
 
 /// The size of UI text, used as a window's rem size.
 pub fn ui_font_size(cx: &App) -> Pixels {
+    unscaled_ui_font_size(cx) * crate::a11y_preferences::text_scale(cx)
+}
+
+pub(crate) fn unscaled_ui_font_size(cx: &App) -> Pixels {
     cx.global::<UiFont>().size
 }
 

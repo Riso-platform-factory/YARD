@@ -80,7 +80,9 @@ impl TitleBar {
 
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let height = ui::utils::platform_title_bar_height(window);
+        // GPUI uses a fixed caption height on Windows. Keep it as the minimum
+        // while giving the bar contents room to grow with the UI font.
+        let height = ui::utils::platform_title_bar_height(window).max(1.75 * window.rem_size());
         let fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
         let mac_traffic_lights = cfg!(target_os = "macos") && !fullscreen;
         let linux = Platform::CURRENT == Platform::Linux;

@@ -47,9 +47,12 @@ impl Render for Page {
                 )))
                 .child(Label::new(format!(
                     "Reduced motion · {}",
-                    preference(cx.reduce_motion())
+                    preference(yard_ui::reduced_motion(cx))
                 )))
-                .child(Label::new("Text scale · 100%"))
+                .child(Label::new(format!(
+                    "Text scale · {:.0}%",
+                    yard_ui::text_scale(cx) * 100.
+                )))
                 .child(Label::new("Muted text").color(TextColor::Muted))
                 .child(self.input.clone())
                 .child(

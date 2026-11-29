@@ -52,16 +52,21 @@ impl Customizations {
 }
 
 fn parse_entry(key: &str, value: &Value) -> Option<Hsla> {
-    let color = value.as_str().and_then(parse_hex);
+    let color = value
+        .as_str()
+        .filter(|value| value.len() != 5)
+        .and_then(parse_hex);
     if color.is_none() {
         log::warn!("invalid color customization for {key:?}");
     }
     color
 }
 
-fn parse_hex(value: &str) -> Option<Hsla> {
+pub(crate) fn parse_hex(value: &str) -> Option<Hsla> {
     let digits = value.strip_prefix('#')?;
-    if !matches!(digits.len(), 3 | 6 | 8) || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !matches!(digits.len(), 3 | 4 | 6 | 8)
+        || !digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
         return None;
     }
     let hex = u32::from_str_radix(digits, 16).ok()?;
@@ -73,6 +78,13 @@ fn parse_hex(value: &str) -> Option<Hsla> {
             rgb((red << 16) | (green << 8) | blue).into()
         }
         6 => rgb(hex).into(),
+        4 => {
+            let red = ((hex >> 12) & 0xf) * 17;
+            let green = ((hex >> 8) & 0xf) * 17;
+            let blue = ((hex >> 4) & 0xf) * 17;
+            let alpha = (hex & 0xf) * 17;
+            rgba((red << 24) | (green << 16) | (blue << 8) | alpha).into()
+        }
         _ => rgba(hex).into(),
     })
 }

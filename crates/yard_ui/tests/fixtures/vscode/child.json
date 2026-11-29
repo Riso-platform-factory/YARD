@@ -1,0 +1,13 @@
+{
+  "name": "Include Child",
+  "include": "./parents/base.json",
+  "colors": {
+    "foreground": "#304050",
+    "statusBar.background": "default",
+    "editor.badge": "#f01234",
+    "editor.colors_only": "#badbad"
+  },
+  "yard.colors": {
+    "editor.badge": "#708090"
+  }
+}

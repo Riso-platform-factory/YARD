@@ -1,0 +1,261 @@
+use gpui::{Hsla, SharedString};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Component, Path, PathBuf},
+};
+use theme::{Appearance, Theme, ThemeColors};
+
+use super::{Format, ThemeEntry, Warnings, YardColors, overlay_yard_colors};
+use crate::colors::parse_hex;
+
+const MAX_INCLUDE_DEPTH: usize = 8;
+
+struct Mapping {
+    primary: &'static str,
+    fallback: Option<&'static str>,
+    set: fn(&mut ThemeColors, Hsla),
+}
+
+macro_rules! workbench_colors {
+    ($($field:ident => $primary:literal $(or $fallback:literal)?),+ $(,)?) => {
+        const MAPPINGS: &[Mapping] = &[$(Mapping {
+            primary: $primary,
+            fallback: [$( $fallback )?].first().copied(),
+            set: |colors, value| colors.$field = value,
+        }),+];
+    };
+}
+
+workbench_colors!(
+    text => "foreground" or "editor.foreground",
+    text_disabled => "disabledForeground",
+    text_muted => "descriptionForeground",
+    text_placeholder => "input.placeholderForeground",
+    icon => "icon.foreground",
+    text_accent => "textLink.foreground",
+    link_text_hover => "textLink.activeForeground",
+    background => "editor.background",
+    editor_background => "editor.background",
+    editor_foreground => "editor.foreground",
+    panel_background => "sideBar.background" or "panel.background",
+    surface_background => "panel.background",
+    elevated_surface_background => "dropdown.background" or "quickInput.background",
+    element_background => "button.background",
+    element_hover => "button.hoverBackground" or "list.hoverBackground",
+    ghost_element_hover => "list.hoverBackground",
+    element_selected => "list.activeSelectionBackground",
+    ghost_element_selected => "list.activeSelectionBackground",
+    element_selection_background => "list.inactiveSelectionBackground",
+    drop_target_background => "list.dropBackground",
+    border_focused => "focusBorder" or "contrastActiveBorder",
+    border_selected => "contrastActiveBorder",
+    border_variant => "contrastBorder" or "panel.border",
+    border => "panel.border",
+    status_bar_background => "statusBar.background",
+    title_bar_background => "titleBar.activeBackground",
+    title_bar_inactive_background => "titleBar.inactiveBackground",
+    toolbar_background => "breadcrumb.background",
+    tab_bar_background => "editorGroupHeader.tabsBackground",
+    tab_active_background => "tab.activeBackground",
+    tab_inactive_background => "tab.inactiveBackground",
+    pane_group_border => "editorGroup.border",
+    scrollbar_thumb_background => "scrollbarSlider.background",
+    scrollbar_thumb_hover_background => "scrollbarSlider.hoverBackground",
+    scrollbar_thumb_active_background => "scrollbarSlider.activeBackground",
+);
+
+#[derive(Default)]
+pub(crate) struct WorkbenchTheme {
+    kind: Kind,
+    colors: BTreeMap<String, Hsla>,
+    ignored: BTreeSet<String>,
+    yard_colors: YardColors,
+}
+
+#[derive(Default)]
+enum Kind {
+    #[default]
+    Dark,
+    Light,
+    HighContrastDark,
+    HighContrastLight,
+}
+
+impl WorkbenchTheme {
+    pub fn appearance(&self) -> Appearance {
+        match self.kind {
+            Kind::Dark | Kind::HighContrastDark => Appearance::Dark,
+            Kind::Light | Kind::HighContrastLight => Appearance::Light,
+        }
+    }
+
+    pub fn into_entry(self, name: &str, base: &Theme) -> (ThemeEntry, usize) {
+        let mut theme = base.clone();
+        theme.id = format!("vscode:{name}");
+        theme.name = SharedString::from(name.to_owned());
+        for mapping in MAPPINGS {
+            let value = self
+                .colors
+                .get(mapping.primary)
+                .or_else(|| self.colors.get(mapping.fallback?));
+            if let Some(&color) = value {
+                (mapping.set)(&mut theme.styles.colors, color);
+            }
+        }
+        let high_contrast = matches!(self.kind, Kind::HighContrastDark | Kind::HighContrastLight);
+        (
+            ThemeEntry::new(theme, high_contrast, self.yard_colors),
+            self.ignored.len(),
+        )
+    }
+
+    fn overlay(&mut self, document: &Value, file: &Path, warnings: &mut Warnings) {
+        if let Some(kind) = document.get("type") {
+            match kind.as_str() {
+                Some("dark") => self.kind = Kind::Dark,
+                Some("light") => self.kind = Kind::Light,
+                Some("hc-black") => self.kind = Kind::HighContrastDark,
+                Some("hc-light") => self.kind = Kind::HighContrastLight,
+                _ => warnings.warn(file, "invalid VS Code theme type"),
+            }
+        }
+        if let Some(colors) = document.get("colors") {
+            if let Some(colors) = colors.as_object() {
+                for (id, value) in colors {
+                    let mapped = MAPPINGS.iter().any(|mapping| {
+                        mapping.primary == id || mapping.fallback == Some(id.as_str())
+                    });
+                    match (mapped, value.as_str()) {
+                        (true, Some("default")) => {
+                            self.colors.remove(id);
+                        }
+                        (true, value) => {
+                            if let Some(color) = value.and_then(parse_hex) {
+                                self.colors.insert(id.clone(), color);
+                            } else {
+                                warnings.invalid_color(file, "colors", id);
+                            }
+                        }
+                        (false, Some("default")) => {
+                            self.ignored.remove(id);
+                        }
+                        (false, _) => {
+                            self.ignored.insert(id.clone());
+                        }
+                    }
+                }
+            } else {
+                warnings.warn(file, "colors must be an object");
+            }
+        }
+        overlay_yard_colors(&mut self.yard_colors, document, file, warnings);
+    }
+}
+
+pub(crate) fn read_document(path: &Path) -> Result<Value, String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    serde_json_lenient::from_slice(&bytes).map_err(|error| {
+        format!(
+            "invalid JSON at line {} column {}",
+            error.line(),
+            error.column()
+        )
+    })
+}
+
+pub(crate) fn load(
+    root: &Path,
+    file: &Path,
+    document: &Value,
+    warnings: &mut Warnings,
+) -> Option<WorkbenchTheme> {
+    let mut reader = Reader {
+        root,
+        chain: Vec::new(),
+        warnings,
+    };
+    reader.resolve(file, document)
+}
+
+struct Reader<'a> {
+    root: &'a Path,
+    chain: Vec<PathBuf>,
+    warnings: &'a mut Warnings,
+}
+
+impl Reader<'_> {
+    fn resolve(&mut self, path: &Path, document: &Value) -> Option<WorkbenchTheme> {
+        let file = path.strip_prefix(self.root).unwrap_or(path);
+        let mut theme = if let Some(include) = document.get("include") {
+            if self.chain.len() == MAX_INCLUDE_DEPTH {
+                let entry = self.chain[0]
+                    .strip_prefix(self.root)
+                    .unwrap_or(&self.chain[0]);
+                self.warnings
+                    .warn(entry, "VS Code theme include depth exceeds 8");
+                return None;
+            }
+            let Some(include) = include.as_str().map(Path::new).filter(|path| {
+                !path.as_os_str().is_empty()
+                    && !path.components().any(|component| {
+                        matches!(component, Component::RootDir | Component::Prefix(_))
+                    })
+            }) else {
+                self.warnings
+                    .warn(file, "VS Code theme include must be a relative path");
+                return None;
+            };
+            self.chain.push(path.to_owned());
+            let inherited = self.read_include(path, include);
+            self.chain.pop();
+            inherited?
+        } else {
+            WorkbenchTheme::default()
+        };
+        theme.overlay(document, file, self.warnings);
+        Some(theme)
+    }
+
+    fn read_include(&mut self, path: &Path, include: &Path) -> Option<WorkbenchTheme> {
+        let file = path.strip_prefix(self.root).unwrap_or(path);
+        let target = path.parent()?.join(include);
+        let target = match target.canonicalize() {
+            Ok(target) if target.starts_with(self.root) => target,
+            Ok(_) => {
+                self.warnings
+                    .warn(file, "VS Code theme include escapes the themes folder");
+                return None;
+            }
+            Err(error) => {
+                self.warnings.warn(
+                    file,
+                    format!("VS Code theme include cannot be resolved: {error}"),
+                );
+                return None;
+            }
+        };
+        if self.chain.contains(&target) {
+            let entry = self.chain[0]
+                .strip_prefix(self.root)
+                .unwrap_or(&self.chain[0]);
+            self.warnings.warn(entry, "VS Code theme include cycle");
+            return None;
+        }
+        let target_file = target.strip_prefix(self.root).unwrap_or(&target);
+        let document = match read_document(&target) {
+            Ok(document) if matches!(Format::classify(&document), Format::VsCode) => document,
+            Ok(_) => {
+                self.warnings
+                    .warn(target_file, "included file is not a VS Code theme");
+                return None;
+            }
+            Err(error) => {
+                self.warnings.warn(target_file, error);
+                return None;
+            }
+        };
+        self.resolve(&target, &document)
+    }
+}

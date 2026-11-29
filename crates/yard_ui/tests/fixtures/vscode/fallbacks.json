@@ -1,0 +1,12 @@
+{
+  "name": "Fallbacks",
+  "type": "light",
+  "colors": {
+    "editor.foreground": "#010203",
+    "panel.background": "#020304",
+    "quickInput.background": "#030405",
+    "list.hoverBackground": "#040506",
+    "contrastActiveBorder": "#050607",
+    "panel.border": "#060708"
+  }
+}

@@ -398,9 +398,17 @@ fn scenario_groups<'a>(
     mode: &str,
     theme: &str,
 ) -> (&'a Group, &'a Group, &'a Group) {
-    let [init_g, load_g, watch_g, ui_init_g, register_g, applies @ ..] = &captured.groups[cursor..]
+    let [
+        init_g,
+        load_g,
+        watch_g,
+        ui_init_g,
+        bundled_g,
+        register_g,
+        applies @ ..,
+    ] = &captured.groups[cursor..]
     else {
-        panic!("expected 8 groups, got {:#?}", &captured.groups[cursor..]);
+        panic!("expected 9 groups, got {:#?}", &captured.groups[cursor..]);
     };
     assert_eq!(
         applies.len(),
@@ -421,6 +429,10 @@ fn scenario_groups<'a>(
         watch_g.fields
     );
     assert_group(ui_init_g, &captured.entered_groups, "ui-init");
+    assert_group(bundled_g, &captured.entered_groups, "theme-load");
+    assert_eq!(bundled_g.parent, Some(ui_init_g.id));
+    assert_eq!(bundled_g.fields["source"], "bundled");
+    assert_eq!(bundled_g.fields["count"], "2");
     assert!(
         ui_init_g.fields.is_empty(),
         "unexpected ui-init fields: {:#?}",

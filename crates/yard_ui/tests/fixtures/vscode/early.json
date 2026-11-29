@@ -1,0 +1,13 @@
+{
+  "name": "Early Family",
+  "author": "YARD tests",
+  "themes": [
+    {
+      "name": "Shared Sample",
+      "appearance": "dark",
+      "style": {
+        "background": "#111111"
+      }
+    }
+  ]
+}

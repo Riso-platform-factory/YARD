@@ -1,0 +1,16 @@
+{
+  "name": "Include Base",
+  "type": "light",
+  "colors": {
+    "foreground": "#102030",
+    "editor.background": "#203040",
+    "statusBar.background": "#304050",
+    "editor.drop": "#dd17af"
+  },
+  "yard.colors": {
+    "editor.badge": "#405060",
+    "editor.parent": "#506070",
+    "future.badge": "#607080",
+    "future.unregistered": "#8090a0"
+  }
+}

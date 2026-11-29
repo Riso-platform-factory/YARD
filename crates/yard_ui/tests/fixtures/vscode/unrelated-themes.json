@@ -1,0 +1,7 @@
+{
+  "name": "Unrelated Themes",
+  "themes": false,
+  "colors": {
+    "editor.background": "#314159"
+  }
+}

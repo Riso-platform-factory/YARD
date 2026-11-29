@@ -357,13 +357,14 @@ fn scenario_groups<'a>(
         init_g,
         load_g,
         ui_init_g,
+        bundled_g,
         register_g,
         apply_g,
         font_g,
         density_g,
     ] = &captured.groups[cursor..]
     else {
-        panic!("expected 7 groups, got {:#?}", &captured.groups[cursor..]);
+        panic!("expected 8 groups, got {:#?}", &captured.groups[cursor..]);
     };
     assert_group(init_g, &captured.entered_groups, "settings-init");
     assert!(
@@ -373,6 +374,10 @@ fn scenario_groups<'a>(
     );
     assert_load_group(load_g, &captured.entered_groups, path);
     assert_group(ui_init_g, &captured.entered_groups, "ui-init");
+    assert_group(bundled_g, &captured.entered_groups, "theme-load");
+    assert_eq!(bundled_g.parent, Some(ui_init_g.id));
+    assert_eq!(bundled_g.fields["source"], "bundled");
+    assert_eq!(bundled_g.fields["count"], "2");
     assert!(
         ui_init_g.fields.is_empty(),
         "unexpected ui-init fields: {:#?}",

@@ -1,7 +1,7 @@
 use gpui::{App, Global, Window, px};
-use theme::{ActiveTheme, Appearance, SystemAppearance, ThemeRegistry};
+use theme::{ActiveTheme, Appearance, SystemAppearance};
 
-use crate::colors;
+use crate::{colors, theme_catalog::Catalog};
 
 use super::theming::{
     DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, set_ui_density, set_ui_font, ui_density, ui_font,
@@ -155,9 +155,9 @@ fn apply(cx: &mut App, switch: bool) {
         Mode::Light => settings.light.clone(),
     };
     let _group = tracing::info_span!("theme-apply", mode = %mode, theme = %name).entered();
-    let configured = ThemeRegistry::global(cx).get(&name);
-    let found = configured.is_ok();
-    let base = configured.unwrap_or_else(|_| {
+    let configured = Catalog::get(cx, &name);
+    let found = configured.is_some();
+    let base = configured.unwrap_or_else(|| {
         log::warn!("theme {name} is not registered");
         colors::base_theme(cx)
     });

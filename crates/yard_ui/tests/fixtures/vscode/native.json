@@ -1,0 +1,23 @@
+{
+  "name": "Native Family",
+  "author": "YARD tests",
+  "themes": [
+    {
+      "name": "Native Example",
+      "appearance": "light",
+      "style": {
+        "background": "#eaeaea",
+        "editor.background": "#bbbbbb"
+      },
+      "yard.colors": {
+        "editor.badge": "#abbccd"
+      }
+    },
+    {
+      "name": "Native Contrast",
+      "appearance": "dark",
+      "contrast": "high",
+      "style": {}
+    }
+  ]
+}

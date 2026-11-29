@@ -1,0 +1,12 @@
+{
+  // The theme is named by the file stem.
+  "type": "dark",
+  "colors": {
+    "foreground": "#abc",
+    "disabledForeground": "#1234",
+    "descriptionForeground": "#123456",
+    "input.placeholderForeground": "#12345678",
+  },
+  "tokenColors": [{"scope": "keyword", "settings": {"foreground": "#123abc"}}],
+  "semanticTokenColors": {"variable": "#234abc"},
+}

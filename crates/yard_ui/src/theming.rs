@@ -84,12 +84,8 @@ pub fn init(cx: &mut App) {
         Err(error) => log::error!("could not load the bundled fonts: {error}"),
     }
     theme::init(theme::LoadThemes::JustBase, cx);
-    let themes = themes::load_bundled(cx);
-    tracing::debug!(themes, "bundled themes loaded");
-    match theme::ThemeRegistry::global(cx).get("One Dark") {
-        Ok(theme) => theme::GlobalTheme::update_theme(cx, theme),
-        Err(error) => log::error!("could not activate One Dark, keeping the fallback: {error}"),
-    }
+    cx.set_global(crate::theme_catalog::Catalog::default());
+    themes::load_bundled(cx);
     crate::colors::init(cx);
     tracing::debug!(theme = %cx.theme().name, "theme active");
     cx.set_global(UiFont {

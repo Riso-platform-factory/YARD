@@ -370,9 +370,9 @@
   },
   "yard_ui/colors": {
     "files": {
-      "crates/yard_ui/src/colors.rs": "337c4027b08a8f41",
+      "crates/yard_ui/src/colors.rs": "fb816e6f95db8173",
       "crates/yard_ui/src/colors/builtin.rs": "61c3a3c83c6a0c05",
-      "crates/yard_ui/src/colors/customizations.rs": "03812967562ea1f1"
+      "crates/yard_ui/src/colors/customizations.rs": "b4dded02bea80459"
     },
     "promoted": "2026-11-30"
   },
@@ -468,6 +468,13 @@
     },
     "promoted": "2026-11-29"
   },
+  "yard_ui/theme_catalog": {
+    "files": {
+      "crates/yard_ui/src/theme_catalog.rs": "a25bb5dfca4a6ecc",
+      "crates/yard_ui/src/theme_catalog/vscode.rs": "97033a392d2f6388"
+    },
+    "promoted": "2026-11-30"
+  },
   "yard_ui/theme_description": {
     "files": {
       "crates/yard_ui/src/theme_description.rs": "d9f82fa98f619191"
@@ -482,14 +489,14 @@
   },
   "yard_ui/theme_setting": {
     "files": {
-      "crates/yard_ui/src/theme_setting.rs": "097f061b4e928c11"
+      "crates/yard_ui/src/theme_setting.rs": "aeb190cb6039311b"
     },
     "promoted": "2026-11-30"
   },
   "yard_ui/theming": {
     "files": {
-      "crates/yard_ui/src/theming.rs": "7a0dfd1394c0253f",
-      "crates/yard_ui/src/theming/themes.rs": "0ab36c6557c592d2"
+      "crates/yard_ui/src/theming.rs": "6da978b3dd6b02e6",
+      "crates/yard_ui/src/theming/themes.rs": "32a15fedbf8e4fad"
     },
     "promoted": "2026-11-30"
   },
@@ -521,7 +528,7 @@
   },
   "yard_ui/user_themes": {
     "files": {
-      "crates/yard_ui/src/user_themes.rs": "91af9b4592cc91a7"
+      "crates/yard_ui/src/user_themes.rs": "27f8920b0f0693d3"
     },
     "promoted": "2026-11-30"
   },

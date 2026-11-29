@@ -6,6 +6,7 @@ use std::{
 #[derive(Default)]
 struct Captured {
     records: Vec<String>,
+    bundled_events: Vec<String>,
     spans: BTreeMap<u64, String>,
     entered: Vec<u64>,
 }
@@ -67,7 +68,15 @@ impl tracing::Subscriber for TraceCapture {
             "event outside ui-init: {}",
             fields.0
         );
-        captured.records.push(fields.0);
+        if captured
+            .entered
+            .iter()
+            .any(|id| captured.spans[id] == "theme-load")
+        {
+            captured.bundled_events.push(fields.0);
+        } else if !fields.0.contains("message=bundled themes loaded") {
+            captured.records.push(fields.0);
+        }
     }
     fn enter(&self, id: &tracing::span::Id) {
         self.0.lock().unwrap().entered.push(id.into_u64());
@@ -98,12 +107,19 @@ fn init_logs_fonts_and_themes_inside_ui_init(cx: &mut gpui::TestAppContext) {
     assert!(captured.entered.is_empty());
     // The test text system knows no font names, so whether the font was found is seen in the running application, not here.
     assert!(captured.records[1].starts_with("DEBUG message=bundled fonts loaded ibm_plex_sans="));
+    assert!(
+        captured.bundled_events.iter().any(|line| {
+            line.starts_with("DEBUG ") && line.split_whitespace().any(|field| field == "count=2")
+        }),
+        "expected a DEBUG count=2 inside the bundled theme-load group, got {:?}",
+        captured.bundled_events
+    );
     assert_eq!(
         captured.records,
         [
             "INFO ui-init",
             captured.records[1].as_str(),
-            "DEBUG message=bundled themes loaded themes=2",
+            "INFO theme-load",
             "DEBUG message=theme active theme=One Dark",
             "DEBUG message=theme settings provider installed",
         ]

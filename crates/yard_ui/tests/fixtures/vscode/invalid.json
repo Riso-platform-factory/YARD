@@ -1,0 +1,9 @@
+{
+  "name": "Invalid Values",
+  "colors": {
+    "foreground": "private-invalid-color",
+    "editor.background": "#d11a39",
+    "activityBar.background": "#e12b47",
+    "terminal.background": "#f13b57"
+  }
+}

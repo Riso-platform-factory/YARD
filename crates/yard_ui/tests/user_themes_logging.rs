@@ -309,30 +309,33 @@ fn assert_group(group: &Group, entered: &BTreeSet<u64>, name: &str) {
     assert_eq!(group.name, name);
 }
 
-fn assert_themes_load_group(
+fn assert_theme_load_group(
     group: &Group,
     entered: &BTreeSet<u64>,
     app_init: u64,
     expected_path: &Path,
+    count: usize,
 ) {
-    assert_group(group, entered, "themes-load");
+    assert_group(group, entered, "theme-load");
     assert_eq!(
         group.parent,
         Some(app_init),
-        "themes-load must sit inside the group open when load_user_themes is called"
+        "theme-load must sit inside the group open when load_user_themes is called"
     );
     assert_eq!(
         group.fields.keys().copied().collect::<Vec<_>>(),
-        ["path"],
-        "unexpected themes-load fields: {:#?}",
+        ["count", "path", "source"],
+        "unexpected theme-load fields: {:#?}",
         group.fields
     );
+    assert_eq!(group.fields["source"], "user");
+    assert_eq!(group.fields["count"], count.to_string());
     let actual = &group.fields["path"];
     let display = expected_path.display().to_string();
     let debug = format!("{expected_path:?}");
     assert!(
         actual == &display || actual == &debug,
-        "expected themes-load path {display} (or {debug}), got {actual}"
+        "expected theme-load path {display} (or {debug}), got {actual}"
     );
 }
 
@@ -374,7 +377,7 @@ fn load_user_themes_opens_themes_load_and_logs_every_contract_line(cx: &mut Test
         // 1. A folder whose files meet every fate, in the order of their
         //    names: a family is read, a file is not valid JSON, a file is JSON
         //    but not a theme family, a `.txt` is skipped without a word, and a
-        //    file in a subfolder is never read. `themes-load{path}` wraps it
+        //    file in a subfolder is never read. The user `theme-load` wraps it
         //    all inside `app-init`, and `user themes loaded` ends it.
         let dir = temp.path().join("themes");
         fs::create_dir_all(dir.join("sub")).unwrap();
@@ -392,20 +395,22 @@ fn load_user_themes_opens_themes_load_and_logs_every_contract_line(cx: &mut Test
         assert_eq!(count, 2);
         let (groups_cursor, events_cursor, diagnostics_cursor) = {
             let captured = CAPTURED.lock().unwrap();
-            let [ui_init, load] = &captured.groups[..] else {
+            let [ui_init, bundled, load] = &captured.groups[..] else {
                 panic!(
-                    "expected ui-init and themes-load, got {:#?}",
+                    "expected ui-init and two theme-load groups, got {:#?}",
                     captured.groups
                 );
             };
             assert_group(ui_init, &captured.entered_groups, "ui-init");
-            assert_themes_load_group(load, &captured.entered_groups, app_init, &dir);
+            assert_group(bundled, &captured.entered_groups, "theme-load");
+            assert_eq!(bundled.parent, Some(ui_init.id));
+            assert_theme_load_group(load, &captured.entered_groups, app_init, &dir, count);
 
             let events = events_in_group(&captured, 0, load.id);
             assert_eq!(
                 events.len(),
                 2,
-                "expected 2 events inside themes-load, got {events:#?}"
+                "expected 2 events inside theme-load, got {events:#?}"
             );
             let (loaded, done) = (events[0], events[1]);
             assert_debug_event(
@@ -432,7 +437,7 @@ fn load_user_themes_opens_themes_load_and_logs_every_contract_line(cx: &mut Test
             assert_eq!(family_warn.group, Some(load.id));
             assert_eq!(
                 family_warn.message,
-                "the theme file c-notafamily.json cannot be read: not a theme family in Zed's format"
+                "the theme file c-notafamily.json cannot be read: not a theme in Zed or VS Code format"
             );
 
             // The files are read in the order of their names.
@@ -449,8 +454,7 @@ fn load_user_themes_opens_themes_load_and_logs_every_contract_line(cx: &mut Test
             )
         };
 
-        // 2. A folder that is not there: `no themes folder` inside
-        //    `themes-load{path}`, and nothing more is said.
+        // 2. A missing folder logs its absence and zero themes inside theme-load.
         let missing = temp.path().join("absent");
         assert!(!missing.exists());
         let app = cx.new_app();
@@ -458,22 +462,25 @@ fn load_user_themes_opens_themes_load_and_logs_every_contract_line(cx: &mut Test
         assert_eq!(count, 0);
         {
             let captured = CAPTURED.lock().unwrap();
-            let [ui_init, load] = &captured.groups[groups_cursor..] else {
+            let [ui_init, bundled, load] = &captured.groups[groups_cursor..] else {
                 panic!(
-                    "expected ui-init and themes-load, got {:#?}",
+                    "expected ui-init and two theme-load groups, got {:#?}",
                     &captured.groups[groups_cursor..]
                 );
             };
             assert_group(ui_init, &captured.entered_groups, "ui-init");
-            assert_themes_load_group(load, &captured.entered_groups, app_init, &missing);
+            assert_group(bundled, &captured.entered_groups, "theme-load");
+            assert_eq!(bundled.parent, Some(ui_init.id));
+            assert_theme_load_group(load, &captured.entered_groups, app_init, &missing, count);
 
             let events = events_in_group(&captured, events_cursor, load.id);
             assert_eq!(
                 events.len(),
-                1,
-                "expected `no themes folder` alone inside themes-load, got {events:#?}"
+                2,
+                "expected `no themes folder` and a zero-count summary inside theme-load, got {events:#?}"
             );
             assert_debug_event(events[0], load.id, "no themes folder", &[]);
+            assert_debug_event(events[1], load.id, "user themes loaded", &[("count", "0")]);
             assert!(
                 captured.diagnostics[diagnostics_cursor..].is_empty(),
                 "expected no diagnostics, got {:#?}",

@@ -530,13 +530,14 @@ fn theme_switch_opens_theme_apply_and_logs_every_contract_line(cx: &mut TestAppC
                 load_g,
                 watch_g,
                 ui_init_g,
+                bundled_g,
                 register_g,
                 apply_g,
                 font_g,
                 density_g,
             ] = &captured.groups[..]
             else {
-                panic!("expected 8 startup groups, got {:#?}", captured.groups);
+                panic!("expected 9 startup groups, got {:#?}", captured.groups);
             };
             assert_group(init_g, &captured.entered_groups, "settings-init");
             assert!(
@@ -547,6 +548,10 @@ fn theme_switch_opens_theme_apply_and_logs_every_contract_line(cx: &mut TestAppC
             assert_load_group(load_g, &captured.entered_groups, &path);
             assert_watch_group(watch_g, &captured.entered_groups, app_init);
             assert_group(ui_init_g, &captured.entered_groups, "ui-init");
+            assert_group(bundled_g, &captured.entered_groups, "theme-load");
+            assert_eq!(bundled_g.parent, Some(ui_init_g.id));
+            assert_eq!(bundled_g.fields["source"], "bundled");
+            assert_eq!(bundled_g.fields["count"], "2");
             assert!(
                 ui_init_g.fields.is_empty(),
                 "unexpected ui-init fields: {:#?}",

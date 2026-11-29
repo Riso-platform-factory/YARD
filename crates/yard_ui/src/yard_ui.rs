@@ -19,6 +19,7 @@ mod switch;
 mod tabs;
 mod text;
 pub mod text_input;
+mod theme_catalog;
 mod theme_description;
 mod theme_list;
 mod theme_setting;

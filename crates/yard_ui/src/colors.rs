@@ -10,7 +10,11 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use theme::{Appearance, GlobalTheme, Theme};
+use theme::{Appearance, GlobalTheme};
+
+pub(crate) use customizations::parse_hex;
+
+use crate::theme_catalog::{Catalog, ThemeEntry};
 
 /// A literal color or a reference to another color id.
 #[derive(Clone, Copy)]
@@ -105,7 +109,7 @@ struct Registry {
 impl Global for Registry {}
 
 struct Snapshot {
-    base: Arc<Theme>,
+    base: Arc<ThemeEntry>,
     revision: Option<usize>,
     high_contrast: bool,
     colors: HashMap<String, Hsla>,
@@ -260,7 +264,8 @@ pub fn set_high_contrast(cx: &mut App, high_contrast: bool) {
 }
 
 pub(crate) fn init(cx: &mut App) {
-    rebuild(cx, GlobalTheme::theme(cx).clone(), false);
+    let base = Catalog::get(cx, "One Dark").expect("One Dark in theme catalog");
+    rebuild(cx, base, false);
 }
 
 pub(crate) fn theme_settings_applied(cx: &App) -> bool {
@@ -268,7 +273,7 @@ pub(crate) fn theme_settings_applied(cx: &App) -> bool {
         .is_some_and(|registry| registry.raw_overrides.is_some())
 }
 
-pub(crate) fn base_theme(cx: &App) -> Arc<Theme> {
+pub(crate) fn base_theme(cx: &App) -> Arc<ThemeEntry> {
     cx.global::<Registry>()
         .snapshot
         .as_ref()
@@ -277,7 +282,7 @@ pub(crate) fn base_theme(cx: &App) -> Arc<Theme> {
         .clone()
 }
 
-pub(crate) fn apply(cx: &mut App, base: Arc<Theme>, raw_overrides: Value) -> bool {
+pub(crate) fn apply(cx: &mut App, base: Arc<ThemeEntry>, raw_overrides: Value) -> bool {
     let registry = cx.global_mut::<Registry>();
     let mut changed = false;
     if registry.raw_overrides.as_ref() != Some(&raw_overrides) {
@@ -306,9 +311,10 @@ fn refresh(cx: &mut App) {
     }
 }
 
-fn rebuild(cx: &mut App, base: Arc<Theme>, overrides_changed: bool) -> bool {
+fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool {
     let registry = cx.default_global::<Registry>();
     let revision = registry.registration_finished.then_some(registry.revision);
+    let high_contrast = registry.high_contrast || base.high_contrast;
     let same_base = registry
         .snapshot
         .as_ref()
@@ -316,14 +322,14 @@ fn rebuild(cx: &mut App, base: Arc<Theme>, overrides_changed: bool) -> bool {
     if same_base
         && !overrides_changed
         && registry.snapshot.as_ref().is_some_and(|previous| {
-            previous.revision == revision && previous.high_contrast == registry.high_contrast
+            previous.revision == revision && previous.high_contrast == high_contrast
         })
     {
         return false;
     }
 
-    let _group = tracing::info_span!("color-snapshot", theme = %base.name).entered();
-    let scoped = registry.overrides.scoped.get(base.name.as_ref());
+    let _group = tracing::info_span!("color-snapshot", theme = %base.theme.name).entered();
+    let scoped = registry.overrides.scoped.get(base.theme.name.as_ref());
     let overrides = |id: &str| {
         scoped
             .and_then(|scope| scope.get(id))
@@ -335,12 +341,12 @@ fn rebuild(cx: &mut App, base: Arc<Theme>, overrides_changed: bool) -> bool {
     let mut overridden_builtins = 0;
     for builtin in BUILTIN_COLORS {
         if let Some(value) = overrides(builtin.name) {
-            let theme = modified.get_or_insert_with(|| base.as_ref().clone());
+            let theme = modified.get_or_insert_with(|| base.theme.as_ref().clone());
             (builtin.set)(&mut theme.styles.colors, value);
             overridden_builtins += 1;
         }
     }
-    let theme = modified.map_or_else(|| base.clone(), Arc::new);
+    let theme = modified.map_or_else(|| base.theme.clone(), Arc::new);
     let mut colors = HashMap::with_capacity(BUILTIN_COLORS.len() + registry.definitions.len());
     colors.extend(
         BUILTIN_COLORS
@@ -361,7 +367,7 @@ fn rebuild(cx: &mut App, base: Arc<Theme>, overrides_changed: bool) -> bool {
                 tracing::debug!(id, "unknown color customization key");
             }
         }
-        resolve_registered(&mut colors, registry, base.appearance(), overrides);
+        resolve_registered(&mut colors, registry, &base, high_contrast, overrides);
     }
 
     tracing::debug!(
@@ -373,7 +379,7 @@ fn rebuild(cx: &mut App, base: Arc<Theme>, overrides_changed: bool) -> bool {
     registry.snapshot = Some(Snapshot {
         base,
         revision,
-        high_contrast: registry.high_contrast,
+        high_contrast,
         colors,
     });
 
@@ -386,7 +392,8 @@ fn rebuild(cx: &mut App, base: Arc<Theme>, overrides_changed: bool) -> bool {
 fn resolve_registered(
     colors: &mut HashMap<String, Hsla>,
     registry: &Registry,
-    appearance: Appearance,
+    base: &ThemeEntry,
+    high_contrast: bool,
     overrides: impl Fn(&str) -> Option<Hsla>,
 ) {
     let mut resolved = HashMap::new();
@@ -414,10 +421,10 @@ fn resolve_registered(
                 break None;
             };
             path.push(id);
-            if let Some(color) = overrides(id) {
+            if let Some(color) = overrides(id).or_else(|| base.yard_colors.get(id).copied()) {
                 break Some(color);
             }
-            match definition.default_for(appearance, registry.high_contrast) {
+            match definition.default_for(base.theme.appearance(), high_contrast) {
                 Some(Color::Literal(color)) => break Some(color),
                 Some(Color::Token(target)) => id = target,
                 None => break None,

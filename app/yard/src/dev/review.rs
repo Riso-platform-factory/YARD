@@ -1,5 +1,11 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &["yard_app/startup", "yard_shell/shell"];
+pub(crate) const UNDER_REVIEW: &[&str] = &[
+    "yard_ui/colors",
+    "yard_ui/theme_catalog",
+    "yard_ui/theme_setting",
+    "yard_ui/theming",
+    "yard_ui/user_themes",
+];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {

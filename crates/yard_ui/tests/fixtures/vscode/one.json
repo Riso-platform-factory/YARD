@@ -1,0 +1,7 @@
+{
+  "name": "One Dark",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#9abcde"
+  }
+}

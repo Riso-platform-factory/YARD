@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Acceptance tests for `Format`'s invariant: `steps.len() == current - 1`
 //! panics in debug builds through `yard_migrate::load`.
 

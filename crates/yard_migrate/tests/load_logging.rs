@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Lifecycle trace and diagnostic log acceptance tests for `yard_migrate::load`.
 //!
 //! Alone in this binary: installs a process-wide `log` logger once and serializes

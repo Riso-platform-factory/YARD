@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Acceptance tests for `yard_migrate::load`: every `LoadStatus`, `writable`,
 //! backups, corrupt files, failure recovery, and on-disk invariants.
 

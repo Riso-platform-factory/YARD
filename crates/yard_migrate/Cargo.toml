@@ -10,13 +10,13 @@ path = "src/yard_migrate.rs"
 
 [features]
 default = ["dev"]
-dev = ["dep:log", "dep:serde_json", "dep:tracing", "dep:yard_paths", "yard_paths/dev"]
+dev = ["yard_paths/dev"]
 
 [dependencies]
-log = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
-yard_paths = { workspace = true, default-features = false, optional = true }
+log.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+yard_paths = { workspace = true, default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true

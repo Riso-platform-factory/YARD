@@ -110,6 +110,12 @@
     },
     "promoted": "2026-11-27"
   },
+  "yard_migrate/migrate": {
+    "files": {
+      "crates/yard_migrate/src/migrate.rs": "77508f4c9643f37a"
+    },
+    "promoted": "2026-11-29"
+  },
   "yard_paths/data_file": {
     "files": {
       "crates/yard_paths/src/data_file.rs": "563eadaeb8da9365"

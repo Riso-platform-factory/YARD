@@ -1,42 +1,242 @@
-# YARD
+<div align="center">
+  <img src="app/yard/icon.png" alt="YARD logo" width="112" />
+  <h1>YARD</h1>
+  <p><strong>Build GPU-rendered, native desktop applications in pure Rust.</strong></p>
+  <p>
+    YARD (<em>Yet Another Rust Desktop</em>) is a cross-platform desktop platform built on
+    <a href="https://gpui.rs/">GPUI</a> and modeled after <a href="https://zed.dev/">Zed</a>—giving
+    your application layout, windows, theming, native OS APIs, and bundling out of the box.
+  </p>
+  <p>
+    <a href="#quick-start">Quick Start</a> &bull;
+    <a href="#features">Features</a> &bull;
+    <a href="#architecture">Architecture</a> &bull;
+    <a href="#roadmap">Roadmap</a> &bull;
+    <a href="docs/src/getting-started.md">Documentation</a> &bull;
+    <a href="https://github.com/Riso-platform-factory/YARD/wiki">Wiki</a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Rust-2024-orange?logo=rust" alt="Rust 2024" />
+    <img src="https://img.shields.io/badge/UI-GPUI-5865F2" alt="GPUI" />
+    <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue" alt="Platforms: macOS, Linux, Windows" />
+    <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-green" alt="License: GPL-3.0-or-later" />
+  </p>
+</div>
 
-YARD (Yet Another Rust Desktop) — An end-to-end Rust desktop platform featuring GPU rendering, native OS APIs, plugin architecture, and seamless bundling. It is written in Rust, with [GPUI](https://gpui.rs/) for the user interface, and follows the design of [Zed](https://zed.dev/).
+---
 
-## Stages
+## Why YARD?
 
-Code is in one of two stages:
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>GPU-Rendered UI</h3>
+      No embedded browser or webview. YARD renders natively on the GPU through <a href="https://gpui.rs/">GPUI</a> with a UI kit adapted from <a href="https://zed.dev/">Zed</a>.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Pure Rust, End-to-End</h3>
+      Applications are composed of compiled-in Rust extensions sharing one process—no JS bridge, no IPC serialization layer, and no runtime plugin overhead.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Cross-Platform Native</h3>
+      Build and package native desktop binaries for <strong>macOS, Linux, and Windows</strong> from a single codebase and a single <code>product.toml</code>.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Modular Engines</h3>
+      Focused platform crates handle layout, windows, settings, theming, keymaps, persistence, HTTP, logging, and updates—keeping application features out of platform code.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Production-Gated Stages</h3>
+      Strict <code>dev</code> vs. <code>production</code> separation enforced by file fingerprints in <code>production.json</code>, with Zed's GPL dependencies isolated inside <code>yard_ui</code>.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Testable &amp; Open Source</h3>
+      Ships with a headless GPUI test kit (<code>yard_test</code>), interactive tour extensions in <code>examples/</code>, and full documentation under <code>GPL-3.0-or-later</code>.
+    </td>
+  </tr>
+</table>
 
-- **Production**: reviewed and approved by the project's owner.
-- **Dev**: everything else. New code starts here, in `src/dev/` of its crate.
+---
 
-Production code uses only production code. `production.json` holds a fingerprint of every production file, and the tests fail when production code differs from what was approved.
+## Quick Start
 
-In production:
+### Create an Application
 
-- the log engine, `yard_log`;
-- the application's directories, `yard_paths`: config, data, and logs, under `<NAME>_HOME` when it is set (for example `YARD_HOME`), otherwise in the platform's directories named by the product; the names of the files of the user's layout and settings; a check of a file's bytes against the last check; and writing a file in one step, so a crash never leaves half a file;
-- the UI boundary and theme, `yard_ui`: the only crate that uses Zed's GPL crates or code copied from them; it bundles IBM Plex Sans and Zed's One themes, gives the UI font, chosen by the section `theme` (`ui_font_family`, `ui_font_size`, clamped to 6..100), the density of Zed's components, chosen by `ui_density`, and the theme's colors by name, with One Dark as the default and the theme chosen by the settings section `theme` (a mode, system by default, dark, or light, and a dark and a light theme's name; with system, the theme follows the OS's appearance, also when it changes), at startup and again whenever the section changes, every window then drawing again, lays out elements along an axis in shares the user changes by dragging the line between them, adapted from Zed's `pane_group.rs`, wraps Zed's `Tab` and `TabBar`, and Zed's `Label` and `Headline` in YARD's own sizes and text colors, from its `ui` crate, gives the row and column helpers `h_flex` and `v_flex`, and draws icons by YARD's own names from Zed's SVG files, which it bundles and the startup gives GPUI, and wraps Zed's `Button` and `IconButton` in YARD's own styles and sizes, which tell their owner when clicked, and Zed's `Divider`;
-- the layout model, `yard_layout`, without GPUI: component, node, and slot IDs, a tree of nodes placed in the named slots of other nodes, under one root, and the default layout kept apart from the user layer, the operations applied after startup; the user layer written to and read from a versioned JSON file;
-- the shell, `yard_shell`: each extension, through the handle the startup gives it, registers component types with their slots and places nodes, of its own namespace or of the shell's own containers, `yard.row`, `yard.column`, and `yard.tabs`, and possibly in another extension's slots; while the application runs, the tree changes only through operations (add, remove, move, hide, show) that the engine checks against its rules, refusing a cycle; a hidden or moved node keeps its view; the user drags a tab onto a tab bar or onto the edge of a split's child to move it; an extension zooms one node to fill the window and zooms out, with every view keeping its state; an extension resets the layout to its default; every shown node takes the keyboard focus, a click giving it to the innermost node under it, and the shell gives the focused node and each node's focus handle; the shell's GPUI actions `yard::ToggleZoom`, `yard::Hide`, `yard::SelectNextTab`, and `yard::SelectPreviousTab` act on the focused node, and `yard::FocusLeft`, `FocusRight`, `FocusUp`, and `FocusDown` move the focus to the shown node in that direction by the nodes' places on screen, all with Zed's keys bound at startup in the key context `Shell`; an extension binds keys through its handle, handles its actions in its components or, through `on_action`, for the whole window; every change of the user layer is saved to the layout file, and at the next start it is applied again over the default layout, skipping with an INFO an operation whose node is gone; the main window's root view creates the view of every node, and each view shows the views of its slots;
-- the settings, `yard_settings`: a section is a key and a type whose `Default` gives every value; it is registered once, refused with an ERROR when its key is taken, and read by any code with the `App`; at startup, `settings.json` in the config directory is read once, and its values replace a section's defaults, while a missing or broken file or section keeps the defaults with a WARN; while the application runs, the file is checked every second, and a section whose content changed gets its new value and tells its observers, while a broken edit keeps the last good values;
-- the application's startup, which starts the log first, writes the logs into the logs directory, creates the settings store, reads the settings file and watches it, runs each extension under the name the application gives it, and opens the main window with the shell as its root view.
-
-## Running
+Scaffold a new application in `app/<name>/` alongside the sample app and run it:
 
 ```sh
-cargo run          # production code only
-cargo run dev      # production code and the one part under review
+cargo xtask new-app --name "North Star" --identifier com.acme.northstar
+cargo run
 ```
 
-## Checking
+Package it into a native installer or bundle for your current OS:
+
+```sh
+cargo xtask bundle macos    # .app, optional --zip and .dmg (+ Developer ID signing & notarization)
+cargo xtask bundle linux    # .tar.gz with .desktop entry, icons, and install.sh
+cargo xtask bundle windows  # Inno Setup installer (.exe) and portable .zip (+ Authenticode signing)
+```
+
+### Run the Sample Application
+
+```sh
+cargo run -p yard                            # production code only
+cargo run -p yard dev                        # production code + the part currently under review
+YARD_HOME=/tmp/yard-test cargo run -p yard   # isolated config, data, and logs
+```
+
+### Write an Extension
+
+Applications compose features as compiled-in extensions using `yard_shell::Extension`:
+
+```rust
+pub fn init(cx: &mut gpui::App, ext: &yard_shell::Extension) {
+    ext.register_settings::<MySettings>(cx);
+    let handle = ext.clone();
+    ext.on_action::<Ping>(cx, move |_action, window, cx| {
+        let toast = yard_ui::Toast::new(yard_ui::ToastKind::Info, "Pong");
+        handle.show_toast(toast, window, cx);
+    });
+}
+```
+
+See [Getting Started](docs/src/getting-started.md) and [Extensions](docs/src/building/extensions.md) for the full walkthrough.
+
+---
+
+## Features
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Desktop Bundler</h3>
+      <code>cargo xtask bundle</code> packages native installers and bundles for macOS (<code>.app</code>, <code>.zip</code>, <code>.dmg</code>), Linux (<code>.tar.gz</code>, <code>.desktop</code>), and Windows (Inno Setup <code>.exe</code>, <code>.zip</code>) with signing and notarization from <a href="docs/src/building/product-config.md"><code>product.toml</code></a>.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Scaffolding &amp; Upstream Updates</h3>
+      <code>cargo xtask new-app</code> generates a standalone app crate with starter tests; <code>cargo xtask update</code> merges later YARD fixes onto a review branch without touching your application code.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Compiled-In Extension System</h3>
+      Namespaced <code>yard_shell::Extension</code> handles govern components, slots, actions, settings, URL handlers, and runtime extension toggles in <code>settings.json</code>—with a bundled Command Palette.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Workspace Layout &amp; Windowing</h3>
+      Splits, tabs, drag-and-drop tab movement, zoom, named layouts, persistent user layers, multi-window sessions, drawn window controls on Linux/Windows, modals, toasts, prompts, and unsaved-work close guards.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>UI Kit &amp; Theming</h3>
+      GPUI components wrapped behind <code>yard_ui</code>'s GPL boundary, bundled IBM Plex Sans and Zed One Dark/Light themes, automatic OS appearance tracking, custom user themes, and configurable density.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Typed Settings &amp; Keymaps</h3>
+      Strongly-typed JSON sections in <code>settings.json</code> and <code>keymap.json</code> overrides with live reload, directional focus, key contexts, and atomic writes.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>State, SQLite Data Store &amp; Secrets</h3>
+      Per-node state, extension key-value stores, a per-application SQLite database (<code>yard_data</code>) with scoped migrations off the UI thread, and OS credential storage (Keychain, Secret Service, Credential Manager).
+    </td>
+    <td width="50%" valign="top">
+      <h3>Native OS Integrations</h3>
+      System tray icons and action menus, OS notifications, native open/save file dialogs, autostart at login, custom URL schemes with single-instance forwarding, and allow-listed external URL/path opening.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Shared HTTP Client &amp; Self-Updater</h3>
+      Logged HTTP client (<code>yard_http</code>) wired to OS root CAs (<code>rustls-platform-verifier</code>) and proxy settings, plus built-in update checking and installation (<a href="docs/src/building/updates.md"><code>yard_update</code></a>, currently macOS).
+    </td>
+    <td width="50%" valign="top">
+      <h3>Observability &amp; Extension Test Kit</h3>
+      Diagnostic logs (<code>&lt;Name&gt;.log</code>), structured JSONL lifecycle traces (<code>yard_log</code>), and a headless GPUI test harness (<code>yard_test</code>) with isolated directories and log capture.
+    </td>
+  </tr>
+</table>
+
+---
+
+## Architecture
+
+### Workspace Layout
+
+| Path | Role |
+|---|---|
+| `crates/` | Core platform engines (`yard_product`, `yard_build_config`, `yard_paths`, `yard_log`, `yard_settings`, `yard_layout`, `yard_state`, `yard_data`, `yard_http`, `yard_keymap`, `yard_ui`, `yard_shell`, `yard_update`, `yard_app`, `yard_test`) |
+| `extensions/` | Platform extensions shipped with YARD (`command_palette`) |
+| `app/yard/` | Sample application and composition root (`app/yard/src/dev/review.rs` stages parts under review) |
+| `examples/` | Interactive tour extensions exercising each engine through the running app |
+| `tooling/xtask/` | Workspace automation (`new-app`, `bundle`, `update`) |
+
+### Production Engines
+
+| Engine | Crates | Responsibilities |
+|---|---|---|
+| **Identity & Config** | `yard_product`, `yard_build_config` | `product.toml` parsing, validation, build script, and derived runtime names |
+| **Paths & Logging** | `yard_paths`, `yard_log` | Platform directories, `<NAME>_HOME`, atomic file writes, diagnostic logs, JSONL lifecycle traces |
+| **UI & Theming** | `yard_ui` | Sole GPL boundary to Zed's `ui`/`theme` crates; components, icons, fonts, themes, window chrome |
+| **Layout & Shell** | `yard_layout`, `yard_shell` | Component trees, splits/tabs, windows, session restore, modals/toasts, close guard, file dialogs, notifications, tray, autostart, secrets, external open, URL routing |
+| **Settings & Keymap** | `yard_settings`, `yard_keymap`, `command_palette` | Typed `settings.json` sections, `keymap.json` with live reload, directional focus, command palette |
+| **Persistence & Network** | `yard_state`, `yard_data`, `yard_http`, `yard_update` | Node/extension state, SQLite database with migrations, shared TLS/proxy HTTP client, macOS updater |
+| **Startup & Testing** | `yard_app`, `yard_test` | Application boot sequence and headless GPUI test harness |
+
+### Stages: Production and Dev
+
+YARD separates platform code into two stages:
+
+- **Production (`src/`):** reviewed and approved code. Production code depends only on production code.
+- **Dev (`src/dev/`):** code under active development or review, enabled by the default `dev` Cargo feature.
+
+[`production.json`](production.json) stores fingerprints of every file in every production part; `cargo test -p yard` fails if a production file is unlisted, modified without re-stamping, or removed. Developer applications generated by `cargo xtask new-app` under `app/<name>/` use production platform code only and are not gated by stages.
+
+---
+
+## Roadmap
+
+YARD tracks engine work in [docs/src/development/roadmap.md](docs/src/development/roadmap.md) and desktop platform capabilities in [docs/src/development/platform-roadmap.md](docs/src/development/platform-roadmap.md).
+
+| Area | Status | Highlights |
+|---|---|---|
+| **Core Engines & Desktop Essentials** | Shipped | Layout, windowing, theming, UI kit, settings, keymaps, command palette, logging, state, SQLite data store, HTTP client, OS secrets, tray, autostart, file dialogs, notifications, close guard, external open, URL schemes, `yard_test`, `new-app`, `bundle`, `update` |
+| **Accessibility (`accessibility`)** | In Progress | AccessKit roles and labels across `yard_ui` components, verified with VoiceOver |
+| **Desktop Polish & OS Integration** | Planned | File associations, app lifecycle (Dock reopen / zero-window mode), versioned data migrations, dedicated cache dir, full keyboard navigation, non-US keyboard layouts, OS High Contrast / Reduced Motion preferences |
+| **App Tooling & Enterprise** | Planned | Settings editor UI & JSON schema, `i18n` & BiDi/RTL, managed IT policy layers, opt-in telemetry consent & native crash reports |
+| **Store & Package Formats** | Planned | macOS universal binaries (`lipo`), Mac App Store sandboxed `.pkg`, Windows MSIX, Linux Flatpak / `.deb` / `.rpm`, OS privacy usage descriptions |
+| **Release Automation** | Deferred | Generated CI/release workflows (`ci`, `release-local`, `release-workflow`, `release-updates`, `channels`, `release-hosts`) |
+
+**Explicitly not planned:** an embedded webview (GPU rendering via GPUI is the point of YARD) and runtime WebAssembly plugin loading (compiled-in extensions with `extension-toggle` cover modularity).
+
+---
+
+## Checking & Verification
 
 ```sh
 cargo test --workspace
-cargo check -p yard --no-default-features   # the build without any dev code
+cargo test --workspace --no-default-features
+cargo check -p yard --no-default-features       # build without any dev code
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
+---
+
+## Documentation
+
+- [Getting Started](docs/src/getting-started.md) — create, run, and structure a YARD application
+- [Building an Application](docs/src/SUMMARY.md) — [Product Config](docs/src/building/product-config.md), [Extensions](docs/src/building/extensions.md), [UI Kit](docs/src/building/ui-kit.md), [Bundling](docs/src/building/bundling.md), and [Updates](docs/src/building/updates.md)
+- [Developing YARD](docs/src/development.md) — workspace ownership, stages, GPL boundary, and runner checks
+- [Engineering Workflow (`AGENTS.md`)](AGENTS.md) — review, staging, logging, and promotion rules
+- [YARD Wiki](https://github.com/Riso-platform-factory/YARD/wiki) — developer guides and roadmap overview
+
 ## License
 
-GPL-3.0-or-later.
+YARD is licensed under [GPL-3.0-or-later](LICENSE).

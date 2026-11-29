@@ -5,144 +5,140 @@
 - YARD is a platform, not an application. It holds strong engines on which other software is built. Applications and their features are built on it, and are not part of it.
 - It is written in Rust, with [GPUI](https://gpui.rs/) for the user interface, and follows Zed's design. Read how Zed solves a problem before designing a solution.
 
-## Workflow
+## Two Workflows: Choose Before Any Work
 
-Every change follows this workflow. No step is skipped, and no step starts before the one before it is done.
+A repository based on YARD is used in one of two ways. Identify which workflow applies to the user's request before changing any file:
 
-### Who does what
+1. **Building an Application on YARD (End Product):** Using YARD as a template to build, extend, test, or package an application in `app/<name>/` and `app/<name>/extensions/`.
+2. **Contributing to YARD (Platform Development):** Designing, building, reviewing, or promoting platform engines (`crates/`), platform extensions (`extensions/`), workspace tooling (`tooling/`), tour examples (`examples/`), platform docs (`docs/`), or the sample fixture (`app/yard/`).
 
-- **The user** decides, reviews, and approves. Only the user's word commits a change or promotes a part.
-  - **Standing approval (2026-11-27), for the platform roadmap's features, taken one at a time in the roadmap's order:** the user does not need to be asked.
-    - The lead still writes `.temp/<slug>-proposal.html` and `.temp/<slug>-acceptance.html` with their evidence.
-    - The lead approves them itself, by the rules of this file. It also commits, pushes, promotes, and stamps a production part changed as its approved contract says.
-    - It stops for the user only for what the work cannot decide: an outside account, money, a licence, or a change of direction.
-- **The lead agent** is the agent that talks with the user. It designs, writes the prompts for the coding agent and runs it, reviews, runs the application, writes the documents (`.md` files), and commits. It does not write code.
-- **The coding agent** writes all the code, which is every file that is not a `.md` file, from a prompt of the lead agent. It never commits, never pushes, and never edits a `.md` file.
+### Rules Common to Both Workflows
 
-### Workers
-
-The lead agent is Claude, and Claude is only the lead: it coordinates and is never started as a worker (no code, no review). It coordinates Codex workers through **Orca orchestration** (`orca orchestration`), not by spawning CLI processes or subagents manually (`codex exec`, `gemini.py`, or ad-hoc background shells), and never does a worker's work itself. Antigravity is the one exception: it runs headless, as its row below says. Load the bundled guide (`orca skills get orchestration`) before the first dispatch in a session.
-
-| Worker | How it runs in Orca | What it is given |
-|---|---|---|
-| **Codex** | `orca orchestration worker-start --environment local --worktree current --agent codex --spec-file <prompt>`; 3 logins inside Orca, listed with `orca account list`: bin.ngoctu@gmail.com (a46c23cd) and yenngan167@gmail.com (05872387, 226d3c4c); switched with `orca account select --agent codex --account <full id>` (applies to launches after it) | code, in its turn; mechanical work: promotions, small fixes from a review; reviews |
-| **Antigravity** | Not through Orca: Orca starts `agy` with the real HOME, where no account is signed in, and does not recognize an `agy` started through `account-pool` until a person opens its tab. Accounts are kept by `account-pool` (provider `agy`), each with its own HOME: `account-pool list` shows them (agy-yn yenngan167@gmail.com, agy-tn tu.nguyen@risotech.vn, agy-bn bin.ngoctu@gmail.com, all signed in; take them in turn). Run it headless in print mode, in the background, with permissions bypassed: `zsh -ic 'cd <repo> && agy-yn --dangerously-skip-permissions -p "$(cat <prompt>)"' > ~/riso-codex/out/<task>.txt`. The lead is woken when the command ends and reads the answer from that file. The spec says the worker runs without Orca (no `orca` calls; its final message is the handoff JSON), and that cargo needs `RUSTUP_HOME=/Users/admin/.rustup CARGO_HOME=/Users/admin/.cargo`, since its HOME is the profile's | acceptance tests; reviews; research: reading and summing up documents, code, Zed |
-
-How work is given out:
-
-1. **Codex logins go by priority, not in turn** (user, 2026-11-28):
-   1. bin.ngoctu@gmail.com (a46c23cd) first: it has twice the quota.
-   2. yenngan167@gmail.com Personal (05872387) next.
-   3. yenngan167@gmail.com Team (226d3c4c) last, only when the other two are at their limit or cannot use their model. It is a team workspace.
-
-   `orca account list --json` shows each login's `workspaceLabel`. When a login is skipped, the lead says so in its report.
-   - Reports name every account by its email and short id (for example `bin.ngoctu@gmail.com` (a46c23cd)), never by a number: check `orca account list` or `account-pool list` before a dispatch.
-2. **Tests and code of one part come from two workers.** Antigravity writes the acceptance tests from the part's contract before the code. The worker whose turn it is writes the code and makes them pass. A worker never writes both.
-3. **The reviewer did not write the code:** another Codex login than the writer's (the first of the priority order that is not the writer's), or Antigravity. A large change, such as a new design or anything that holds a secret, also gets a second review from the other of the two (Antigravity when Codex reviewed first).
-4. **Research that is long but not hard goes to Antigravity:** reading documentation, finding how Zed or a library does something, comparing options. Each answer comes with its source.
-5. **Fixes from a review go to the worker that wrote the code,** or to Codex when they are mechanical. Continue a settled worker with `orca orchestration send --to dispatch:<dispatch_id>`, or start a fresh worker when switching workers.
-6. **One worker writes a tree at a time.** Reviews and research are read-only (state the read-only rule in their spec) and may run in parallel in `--worktree current`. Use `--worktree new-child` when parallel workers need isolated edits.
-7. **Each worker gets a spec file in `~/riso-codex/prompts/`** passed via `--spec-file` (never heredocs) and answers with the handoff JSON (see "A prompt for the coding agent") when reporting `worker_done`. The lead agent's report and the review sheet name which worker wrote the tests, the code, and each review.
-8. **Never poll.** After starting worker(s), end the turn and let Orca wake the lead agent. Answer worker questions with `orca orchestration reply`, inspect worker output with `orca orchestration worker-read --dispatch <dispatch_id>` (never read or steer through raw terminal commands), and follow the receipt's `next` step on any failure.
-
-### Before any work
-
-1. Do what was asked, and only that. A request for the log engine is not a request for the paths engine it used elsewhere. When the work needs something that was not asked for, say so and wait.
-2. Do not ask again what was already decided. Look in this file, in the repository, and in what the user said before.
+1. Do what was asked, and only that. When the work needs something that was not asked for, say so and wait.
+2. Do not ask again what was already decided. Look in this file, in `docs/`, in the repository, and in what the user said before.
 3. Change no file that the task does not need, an instruction file least of all.
+4. Only the user's word commits or pushes a change (unless local operator instructions explicitly say otherwise). Each commit holds one concern.
+5. Say what is true in every report: a failure with its output, a step that was skipped, a thing that was not verified.
 
-### The steps of one piece of work
+---
 
-1. **Proposal.** Before any code, the lead agent writes `.temp/<slug>-proposal.html`: what the work adds and why, the design with its sources (Zed first), the parts, how each is checked, and what is left out. Nothing is built until the user approves it.
-2. **Foundation.** The coding agent builds the part in `src/dev/`, with its tests and its logging. Nothing is committed.
-3. **In the application.** The real application uses the part, in the place where it belongs in production, not in a harness beside the application.
+## Workflow A: Building an Application on YARD (End Product)
+
+Follow this workflow when building an end-user product from the YARD template (see `docs/src/getting-started.md` and `docs/src/building/`).
+
+### 1. Workspace Ownership
+
+- Scaffold the application once from the repository root:
+  ```sh
+  cargo xtask new-app --name "<Name>" --identifier <reverse.domain> [--scheme <scheme>] [--icon <png>] [--version <semver>]
+  ```
+- Keep all application code inside `app/<name>/` and its feature crates inside `app/<name>/extensions/<extension>/`.
+- In the root `Cargo.toml`, touch only `default-members` and `workspace.members` entries for `app/<name>/extensions/*` (plus `Cargo.lock`).
+- Never modify YARD-owned paths (`crates/`, `extensions/`, `examples/`, `tooling/`, `docs/`, `app/yard/`, `production.json`, `AGENTS.md`, `LICENSE`, `.cargo/`, `.github/`). Keeping platform paths untouched allows `cargo xtask update` to merge upstream YARD fixes cleanly onto a review branch.
+
+### 2. Architecture & Boundaries
+
+- **Production platform only:** Developer applications under `app/<name>/` depend on YARD crates with `default-features = false`. They do not define a `dev` stage feature and are not tracked in `production.json`.
+- **Extensions:** Implement product features as compiled-in Rust extensions registered in `app/<name>/src/startup.rs`, reaching the platform through `yard_shell::Extension`, `yard_ui`, `yard_settings`, `yard_state`, `yard_data`, `yard_http`, and `yard_log`.
+- **GPL boundary:** Never depend directly on Zed's GPL-3.0-or-later crates (`ui`, `theme`, `icons`, `menu`). `yard_ui` is the only crate in the workspace permitted to wrap them, enforced across every workspace member by `cargo test -p yard --test gpl_boundary`.
+
+### 3. Steps for End-Product Changes
+
+1. **Design.** Check `docs/src/building/` for existing platform capabilities before writing custom infrastructure. Surface assumptions and tradeoffs before implementing non-trivial changes.
+2. **Implement with logging.** Every application and extension crate logs from the start with `yard_log` and `tracing` (see "Logging" below).
+3. **Test.** Exercise extension behavior, state, settings, key bindings, and logs headlessly with `yard_test` (`TestApp`, `capture_trace`, `capture_logs`). Run new logging tests repeatedly (for example 20 times) to catch flakiness.
+4. **Verify.** All checks must pass before reporting completion:
+   ```sh
+   cargo test -p <app>
+   cargo test -p yard --test gpl_boundary
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo fmt --all --check
+   ```
+5. **Run & package.** Run locally with `cargo run` (or ask the user to run it when working in a headless environment). Build native installers/bundles when requested with `cargo xtask bundle <macos|linux|windows>`.
+
+---
+
+## Workflow B: Contributing to YARD (Platform Development)
+
+Every change to the YARD platform itself follows these steps in order. No step is skipped, and no step starts before the one before it is done.
+
+1. **Proposal.** Before any code, write `.temp/<slug>-proposal.html`: what the work adds and why, the design with its sources (Zed first), the parts, how each is checked, and what is left out. Nothing is built until the user approves it.
+2. **Foundation.** Build the part in `src/dev/`, with its tests and its logging. Nothing is committed.
+3. **In the application.** Wire the part into `app/yard`, in the place where it belongs in production, not in a harness beside the application.
 4. **Test extension.** A crate in `examples/` exercises the part through the running application, with a `README.md` that gives each case, its command, and what to look for.
-   - Cases are chosen by the extension's own parameters. Without a parameter it does nothing, so a plain `cargo run dev` shows what the application really does.
+   - Cases are chosen by the extension's own parameters. Without a parameter it does nothing, so a plain `cargo run -p yard dev` shows what the application really does.
    - Nothing is staged to look like something else. Every group surrounds work that runs, and every error is one that really happens.
-5. **The lead agent's review.** It does not rely on the coding agent's report. Passing tests do not show that the code does the right thing.
-   - It reads the whole diff.
-   - It runs every check itself: the tests with and without `dev`, the build without `dev`, clippy, the formatter, and new logging tests repeatedly.
-   - It runs the application itself, with every case of the test extension, and reads what the application logs and shows.
-   - It tries to break what the change must guarantee.
-   - It sends every finding to the coding agent in a new prompt, and reviews the result again.
-6. **The user's review.** The lead agent reports what changed, how to run each case, what it saw when it ran them, what differs from what was asked, what it did not verify, and what is deferred.
-   - The report is `.temp/<slug>-acceptance.html`, every claim with its evidence: screenshots, logs and lifecycle traces, saved files, and the output of each check, kept in `.temp/<slug>-acceptance/` and linked from the page.
-   - Then it waits.
-7. **Commit**, only after the user approves. A commit holds one concern; a concern the user names for a commit of its own gets one. Never push unless the user asks.
-   - **Hand tests on the other systems.** The lead runs the application on one system. Right after the commit, the lead records what it could not run in [YARD-testing](https://github.com/Riso-platform-factory/YARD-testing) (macOS when it ran elsewhere).
-     - Each other system gets one issue, from the repository's template, titled `<System>: <slug> (#<n>)`. The issue names the commit where the test extension is under review and lists every case of the extension's README with what that system should show.
-     - Each issue gets a row in that repository's README.
-     - A feature with a test extension also gets its cases in YARD-testing's `features/<slug>/`, and the workflow **YARD desktop tours** runs them on GitHub's Linux and Windows runners, then posts the results on the issues. A person confirms on a real desktop only what the runner cannot show. The repository's README says how.
-     - The report and the feature's roadmap row link the issues.
-     - A change with nothing a person must see on those systems, already covered by the runner checks, needs none; the report says so.
-     - A failure recorded there is a finding: it becomes an issue in YARD and goes to the workers like a review finding.
-     - The roadmap says a system was run only when its issue is closed. Promotion does not wait for these tests.
+5. **Review.** Passing tests alone do not show that the code does the right thing:
+   - Read the whole diff.
+   - Run every check:
+     ```sh
+     cargo test --workspace
+     cargo test --workspace --no-default-features
+     cargo check -p yard --no-default-features
+     cargo clippy --workspace --all-targets -- -D warnings
+     cargo fmt --all --check
+     ```
+   - Run new logging tests repeatedly (for example 20 times).
+   - Run the application with every case of the test extension, and inspect both what it shows and what it logs.
+   - Try to break what the change must guarantee; fix every finding and review the result again.
+6. **User acceptance.** Report what changed, how to run each case, what was seen when running them, what differs from what was asked, what was not verified, and what is deferred.
+   - Write `.temp/<slug>-acceptance.html`, every claim backed by evidence (screenshots, logs and lifecycle traces, saved files, check outputs) kept in `.temp/<slug>-acceptance/` and linked from the page.
+   - Wait for the user's approval.
+7. **Commit**, only after the user approves. Never push unless the user asks.
+   - **Hand tests on the other systems.** When the application was run on one system, record what could not be run by hand in [YARD-testing](https://github.com/Riso-platform-factory/YARD-testing):
+     - Open one issue per remaining system from the repository's template, titled `<System>: <slug> (#<n>)`, naming the commit where the test extension is under review and listing every case from the extension's `README.md` with expected behavior, plus a row in that repository's `README.md`.
+     - Add automated tour cases in `features/<slug>/` so **YARD desktop tours** runs them on Linux and Windows runners and posts results on the issues; a person confirms on a real desktop only what the runner cannot show.
+     - Link the issues from the acceptance report and the feature's roadmap row. A change already fully covered by runner checks needs no issue; say so in the report.
+     - Any failure recorded there becomes a YARD issue and a review finding. Promotion does not wait for hand tests.
 8. **Promotion**, only when the user says to promote that part, in this order:
-   - move the part out of `dev/`, and drop the `dev` line from its tests;
-   - leave nothing under review, and take the test extension out of `review.rs`;
+   - move the part out of `dev/`, and drop `#![cfg(feature = "dev")]` from its integration tests;
+   - leave nothing under review, and take the test extension out of `app/yard/src/dev/review.rs`;
    - run the tests once before stamping, to see them refuse the part, then stamp it;
    - check that the moved files are byte for byte what the user approved;
-   - run `cargo run` and `cargo run dev`;
+   - run `cargo run -p yard` and `cargo run -p yard dev`;
    - commit the promotion on its own.
 9. **What is deferred** gets a comment at its place: `// TODO(<slug>): <what is missing>. <what unblocks it>.` The slug names the work.
-10. **When a feature is done** (committed, and again when promoted), the lead syncs three places in the same session:
-    - **The docs:** the contract under `docs/src/development/`, its entry in `docs/src/SUMMARY.md`, and the row in `platform-roadmap.md`.
-    - **The wiki:** the [YARD wiki](https://github.com/Riso-platform-factory/YARD/wiki) (`YARD.wiki.git`). Update the pages an application developer reads for the feature, such as `Extension-API`, `Test`, or `Create-an-App`, and `Roadmap`.
-    - **`.temp/roadmap.html`:** the row's status, as in `platform-roadmap.md`. This file is not committed.
+10. **When a feature is done** (committed, and again when promoted), sync three places in the same session:
+    - **The docs:** the contract under `docs/src/development/`, its entry in `docs/src/SUMMARY.md`, and the row in `docs/src/development/platform-roadmap.md`.
+    - **The wiki:** the [YARD wiki](https://github.com/Riso-platform-factory/YARD/wiki) (`YARD.wiki.git`) — update developer-facing pages (`Extension-API`, `Test`, `Create-an-App`, etc.) and `Roadmap`.
+    - **`.temp/roadmap.html`:** the row's status, matching `platform-roadmap.md` (not committed).
 
-### A prompt for the coding agent
+### Stages: dev and production (Platform Crates Only)
 
-A prompt has, in this order: the goal; the context, with the files to read and the decisions already made; the steps; the constraints; the commands that must pass; and the handoff, one JSON block with `task`, `kind`, `status`, `summary`, `files_changed`, `verification`, `deviations`, and `open_questions`.
-
-- The constraints always say: do not commit, do not push, do not edit a `.md` file, add no dependency that the prompt does not name.
-- The coding agent cannot open a window. The prompt tells it not to run the application, and the lead agent runs it.
-
-### Reporting
-
-- Say what is true: a failure with its output, a step that was skipped, a thing that was not verified.
-- A rule goes into this file only when it is not here already and the code cannot say it.
-
-## Stages: dev and production
-
-- Code is in one of two stages. **Production**: the user reviewed it and approved it. **Dev**: everything else. New code is dev.
-- Only the user moves code to production, after reviewing it.
-- Production code uses only production code.
-- The user reviews every commit.
-- A part is the unit of review and of promotion: one top-level module of a crate, `src/<name>.rs` and the folder `src/<name>/` with everything in it. Its name is `<crate>/<name>`.
-- Dev parts are in `src/dev/`, declared in `src/dev.rs`. Production parts are in `src/`. New code goes into `src/dev/`.
+- Platform code (`crates/`, `extensions/`, `tooling/`, and `app/yard/`) is in one of two stages: **Production** (reviewed and approved by the user, in `src/`) and **Dev** (everything else, in `src/dev/` declared in `src/dev.rs`).
+- Only the user moves code to production, after reviewing it. Production code uses only production code.
+- A part is the unit of review and promotion: one top-level module of a crate, `src/<name>.rs` and `src/<name>/` with everything in it, named `<crate>/<name>`.
 - The root file of a crate and `src/dev.rs` hold no code of their own: only module declarations, re-exports, attributes, and `fn main` in a binary. `feature = "dev"` is written only in these files.
-- Every crate has a feature `dev`, on by default. Workspace crates depend on each other with `default-features = false`, and a crate's `dev` turns on `<dep>/dev`. So `cargo check -p yard --no-default-features` builds yard without any dev code, and must succeed.
-- `production.json` holds a fingerprint of every file of every production part. `cargo test -p yard` fails when a part outside `dev/` is not listed, a listed file differs, or a listed part is gone. When a change needs a production part to change, show the user what changes and why, and stamp the part again only when the user approves.
-- To promote a part, after the user approves it: move its module out of `dev/`, then stamp it with `YARD_PROMOTE=<crate>/<part>[,<crate>/<part>…] cargo test -p yard --test stages what_is_outside_dev_is_in_production`.
-- Test files have no stage: `tests.rs`, `*_tests.rs`, `testing.rs`, and everything in `tests/`.
+- Every platform crate has a `dev` feature, on by default. Workspace crates depend on each other with `default-features = false`, and a crate's `dev` turns on `<dep>/dev`. Thus `cargo check -p yard --no-default-features` builds `yard` without any dev code and must succeed.
+- `production.json` holds a fingerprint of every file of every production part. `cargo test -p yard` fails when a file outside `dev/` is unlisted, modified, or missing. Changing an existing production part requires showing the user what changes and why, and re-stamping only after approval.
+- Stamp a promoted or approved part with:
+  ```sh
+  YARD_PROMOTE=<crate>/<part>[,<crate>/<part>…] cargo test -p yard --test stages what_is_outside_dev_is_in_production
+  ```
+- Integration tests in `tests/` for a dev part start with `#![cfg(feature = "dev")]` and drop that attribute upon promotion, so `cargo test --workspace --no-default-features` runs production tests alone and passes.
+- Test files (`tests.rs`, `*_tests.rs`, `testing.rs`, `tests/`), `examples/`, and developer applications under `app/<name>/` (other than `app/yard/`) have no stage.
 
-## Disk
-
-- Cargo builds into `CARGO_TARGET_DIR` (`~/crew/target`), shared by every checkout.
-- After each piece of work, and before starting workers, the lead checks `du -sh "$CARGO_TARGET_DIR"` and `df -h /`.
-- When the target folder is over 30 GB, or the disk has less than 15 GB free, the lead first runs `cargo sweep --time 3`, which removes what has not been used for three days. If the limits are still passed, it runs `cargo clean` once. It does either only while no worker is building, and says so in its report.
-- A reviewer that builds a scratch copy of the repository gives it its own `CARGO_TARGET_DIR`, for example `/tmp/<review>-target`. The shared folder ignores the checkout's path, so the copy's test binaries would replace the repository's. The reviewer deletes that folder when done.
-- `~/.zprofile` keeps builds small for every checkout: `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and `CARGO_INCREMENTAL=0`.
+---
 
 ## Running
 
-- `cargo run` runs production code only.
-- `cargo run dev` runs production code and the one part under review, and nothing else. `UNDER_REVIEW` in `app/yard/src/dev/review.rs` names that part, and the same file adds only what it does. With nothing under review, it opens one empty window.
-- A test extension, in `examples/`, exercises the parts under review through the running app, with cases chosen by its own parameters. Only the list of extensions in `review.rs` names it; the app knows nothing else of it, so removing it from that list and from yard's dependencies leaves the app as it should be. A crate in `examples/` has no stage and is never in production.
-- The extensions that come with the platform, such as the command palette, are crates in `extensions/`. They have stages, parts, tests, and logging as the engines in `crates/` do, and `cargo test -p yard` checks them the same way. They reach the platform only through `yard_shell`'s extension handle and the UI kit, and never depend on a GPL crate of Zed. An application's composition root lists the ones it wants.
-- An integration test in `tests/` of a part that is not in production starts with `#![cfg(feature = "dev")]`. When the part is promoted, its tests lose that line, and `cargo test --workspace --no-default-features` runs the production parts' tests alone and must pass.
+- After `cargo xtask new-app`, `cargo run` runs the developer's application (`default-members = ["app/<name>"]`).
+- `cargo run -p yard` runs the sample application with production code only.
+- `cargo run -p yard dev` runs production code plus the single part named by `UNDER_REVIEW` in `app/yard/src/dev/review.rs`. With nothing under review, it opens one empty window.
+- A test extension in `examples/` exercises the part under review through `app/yard`, driven by its own CLI/env parameters (doing nothing without them). Only `app/yard/src/dev/review.rs` lists it; `examples/` crates have no stage and are never in production.
+- Platform extensions in `extensions/` (such as `command_palette`) have stages, parts, tests, and logging like engines in `crates/`. They reach the platform only through `yard_shell::Extension` and `yard_ui`, and never depend on Zed's GPL crates.
 
-## The product
+## The Product
 
-- An engine never hardcodes what belongs to the application built on it: its name, its version, the names of its files, the names of its environment variables. The application passes them to the engine at runtime, and an engine derives its own names from them (for example `<name>.log` and `<NAME>_LIFECYCLE`).
-- An application reads its product from a build config at build time: `app/yard/product.toml`, or the file named by `PRODUCT_CONFIG=<path>` when it is packaged. `build.rs` gives the values to the code as `PRODUCT_NAME` and `PRODUCT_VERSION`.
+- An engine never hardcodes what belongs to the application built on it: its name, its version, the names of its files, or the names of its environment variables. The application passes them to the engine at runtime, and an engine derives its own names from them (for example `<name>.log`, `<NAME>_HOME`, and `<NAME>_LIFECYCLE`).
+- An application reads its product identity at build time from `product.toml` (or the file named by `PRODUCT_CONFIG=<path>` when packaged) via `yard_build_config::build_script::run()`, exposing `PRODUCT_NAME`, `PRODUCT_VERSION`, and related constants.
 
 ## Logging
 
-Every crate logs from the start, not as a later addition. No crate and no part is exempt, and an agent never proposes an exemption. There are two logs, both in `yard_log`:
+Every crate—both platform engines and application extensions—logs from the start, not as a later addition. No crate and no part is exempt. There are two logs in `yard_log`:
 
-- **Diagnostic log (`log` macros)**: anything that helps diagnose a problem later, kept on disk in `<name>.log`. Use `log::error!` for bugs and failures, `log::warn!` for problems that were handled.
-- **Lifecycle trace (`tracing`)**: shows developers what the code is doing, to check it against the design. Never stored beyond the current run.
+- **Diagnostic log (`log` macros):** anything that helps diagnose a problem later, kept on disk in `<name>.log`. Use `log::error!` for bugs and failures, `log::warn!` for problems that were handled.
+- **Lifecycle trace (`tracing`):** shows developers what the code is doing, to check it against the design. Never stored beyond the current run.
 
 Rules:
 

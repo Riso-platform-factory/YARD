@@ -21,6 +21,10 @@
     <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue" alt="Platforms: macOS, Linux, Windows" />
     <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-green" alt="License: GPL-3.0-or-later" />
   </p>
+  <p>
+    <img src="docs/src/images/yard-tour.gif" alt="The YARD sample app on macOS: the command palette, the settings editor, a live switch to the dark theme, and a live switch to Vietnamese" width="960" />
+  </p>
+  <p><sub>The sample app (<code>cargo run -p yard</code>) on macOS: the command palette, the settings editor, the dark theme and Vietnamese, each switched live.</sub></p>
 </div>
 
 ---

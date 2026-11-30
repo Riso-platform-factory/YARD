@@ -94,88 +94,112 @@ Layout files use version `1` JSON with an `"operations"` array:
 - If a file is unreadable, malformed JSON, or has an unsupported version, YARD logs a `WARN` and falls back to the default layout.
 - On restore, each well-formed operation is validated against current shell rules; any refused operation (for example, a missing node or a newly required node) is skipped with an `INFO` reason and drops out on the next save while the remaining operations still apply. While an extension is turned off in the settings (see [Settings](./settings.md#turning-extensions-off)), skipped operations are kept in their place instead and written back, so turning the extension on again restores the layout; the `restored` line counts them as `kept`.
 
-## The Workbench
+## The Window's Regions
 
-> **Being replaced by [#54 `window-bars`](./development/window-bars.md):** YARD drops the workbench layer for the window's regions, which take typed contributions from extensions. This section describes what is in production until #54 lands.
+Every window has the same regions:
+- a title bar;
+- an Activity Bar;
+- a left side bar;
+- the body;
+- a right side bar;
+- a status bar.
 
-An application can turn on the workbench: places in every window's body that extensions put their content in, beside each other.
+The regions belong to the shell. Each one shows only when something is contributed to it. The title bar is the exception: it is always drawn, because it holds the window controls. With no contribution, a window is a title bar over the body, and the body holds the application's root (`place_root`).
+
+See [window-bars](./development/window-bars.md) for every rule. Items and popups in the bars, and pages in the body, come with its parts B and C.
+
+### Side Bar Views
+
+An extension adds a view to a side bar. The view's body is the extension's own view:
 
 ```rust
-// app/<name>/src/startup.rs
-pub fn application() -> yard_app::Application {
-    yard_app::application!().workbench()
-}
+ext.register_view(cx, View::new("explorer")
+    .at(SideBar::Right)
+    .icon(IconId::parse("explorer.files")?)
+    .title("Explorer")
+    .order(10),
+    |window, cx| cx.new(|cx| Explorer::new(window, cx)).into());
+
+ext.set_view_badge(cx, "explorer", Some(3));
 ```
 
-`app/yard` and applications made with `cargo xtask new-app` turn it on. An application that does not keeps its body as it is: the root it places.
+**What the shell draws for the views** (no extension draws these):
+- **The toggle:** a side bar with a view gets its toggle in the title bar, on that side.
+- **The left side bar's view icons** are in the Activity Bar.
+  - They stay while the side bar is closed.
+  - Clicking one opens the side bar on that view or switches to it.
+  - Clicking the shown view's icon closes the side bar.
+- **The right side bar's view icons** are in the title bar, and only while that side bar is open.
 
-### Anchors
+**How the views behave:**
+- **One view at a time:** each side bar shows one view. A view is created the first time it shows, and kept while the window lives.
+- **The first time a window opens,** each side bar starts closed, with its first view selected.
+- **Remembered per window:** the selected view, whether the side bar is open, and its width.
+- **Sizes:**
+  - the Activity Bar is `3rem` wide;
+  - a side bar starts at `16rem`, and can be `10rem` to `100rem`;
+  - dragging a sash resizes the side bar, and double-clicking it resets the width;
+  - dragging a sash below `10rem` closes the side bar.
+- **A badge** shows a number on a view's icon, up to `99+`.
 
-| Anchor | Node | Holds |
-|---|---|---|
-| Activity Bar | `yard-activity-bar` | nothing yet |
-| Primary Side Bar | `yard-primary-side-bar` (`yard.tabs`) | nodes extensions place in it |
-| Editor area | `yard-editor-area` | the application's root |
-| Panel | `yard-panel` (`yard.tabs`) | nodes extensions place in it, under the editor area |
-| Secondary Side Bar | `yard-secondary-side-bar` (`yard.tabs`) | nodes extensions place in it |
-
-- **The application's root:** with the workbench, `place_root` puts its node in the editor area.
-- **Putting content in a side bar or the panel:** `ext.place(cx, "<node>", "<component>", "yard-primary-side-bar", "children")`, as in any `yard.tabs`.
-- **An empty anchor draws nothing:** an anchor nothing has been placed in takes no space. It shows no rail, no tab bar, no text, and no sash. It appears when something is placed in it, and keeps its shown state and size while empty.
-- **Reserved:** these ids belong to the shell. An extension cannot use them, and the anchors cannot be removed, moved, or wrapped in a new split. A layout saved with one of them is refused with a `WARN`.
-
-### Showing, Hiding, and Sizes
+**Keys:**
 
 | Action | macOS | Windows and Linux |
 |---|---|---|
-| `yard::TogglePrimarySideBar` | `cmd-b` | `ctrl-b` |
-| `yard::ToggleSecondarySideBar` | `cmd-alt-b` | `ctrl-alt-b` |
-| `yard::TogglePanel` | `cmd-j` | `ctrl-j` |
-| `yard::ToggleActivityBar` | — | — |
-
-- **At first:** the Primary Side Bar and the editor area are shown; the Secondary Side Bar and the Panel are hidden.
-- **The editor area** is always shown.
-- **Sizes:** the side bars start at `16rem` wide (at least `10rem`), the Panel at `12rem` tall (at least `6rem`). Dragging a sash resizes them; double-clicking it resets that one; dragging one shut hides it, with no grab line left. Sizes are remembered in rems, so they follow the UI font size.
-- **Remembered** per window and per named layout, like any layout change.
+| `yard::ToggleLeftSideBar` | `cmd-b` | `ctrl-b` |
+| `yard::ToggleRightSideBar` | `cmd-alt-b` | `ctrl-alt-b` |
 
 ### Arranging the Bars
 
-The developer, not the user, decides which bars span the window, in the application's code:
+This is optional, and it is the developer's choice, not the user's. A developer who writes nothing gets the defaults.
 
 ```rust
-use yard_app::{Arrangement, BarSpan, Span};
+use yard_app::{Bars, Meet, Region, SideBar, ViewIcons};
 
 pub fn application() -> yard_app::Application {
-    yard_app::application!().workbench_with(
-        Arrangement::default()
-            .title_bar(BarSpan::both(Span::Inset))   // side bars run to the top
-            .status_bar(BarSpan::both(Span::Full)),  // the status bar spans the window
+    yard_app::application!().bars(
+        Bars::default()
+            .title_bar(Meet::Joined)
+            .view_icons(SideBar::Left, ViewIcons::TitleBar)
+            .without(Region::RightSideBar)
+            .open_at_first(SideBar::Left),
     )
 }
 ```
 
-- **`Span::Full`** on a side: the bar spans the window there, and the side bars stop at it. **`Span::Inset`**: the bar sits between the side bars, which run past it. `BarSpan::new(left, right)` sets each side.
-- **The default** (`.workbench()`): the title bar and the status bar span the window, and the panel sits between the side bars. No bar runs over another.
-- **An inset title bar:** a side bar running to the top has its tab bar at the top of the window, in line with the title bar. The window controls (the traffic lights on macOS) have their room in it, and its blank space drags the window.
-- **Refused at startup** with an `ERROR`, the default used instead:
-  - a panel spanning a side the status bar does not;
-  - crossed corners, which cannot be cut into bands and side bars.
-
-See [workbench-arrangement](./development/workbench-arrangement.md) for every rule.
+- **`Meet::Plain`** (the default) draws each bar as one surface across the window.
+- **`Meet::Joined`:** above or below an open side bar, the bar takes that side bar's color and width.
+  - On the left, this includes the Activity Bar.
+  - The side bar's border runs through the bar.
+- **`view_icons`** moves a side bar's view icons between the Activity Bar and the title bar.
+- **`without`** leaves a region out, whatever extensions contribute. The title bar and the body cannot be left out.
+- **`open_at_first`** opens a side bar in a new window.
 
 ### Focus
 
-- **`f6` and `shift-f6`** move the focus through the anchors with content: Activity Bar, Primary Side Bar, editor area, Panel, Secondary Side Bar, wrapping around. Nothing happens while a modal or the command palette is open.
-- **`tab` and `shift-tab`** move within an anchor and wrap around inside it.
-- **Focusing an anchor** from the command palette shows it if hidden and returns to the node that last had the focus there.
-- **Hiding the anchor that has the focus** moves the focus to the editor area.
-- **Accessibility:** each anchor with content is a named region: the side bars and the Panel are groups, and the editor area is the main region.
-
-See [Key Bindings](./key-bindings.md#the-workbench) for every action.
+- **`f6` and `shift-f6`** move the focus through the regions that show and hold something focusable, wrapping around:
+  1. the title bar;
+  2. the Activity Bar;
+  3. the left side bar;
+  4. the body;
+  5. the right side bar;
+  6. the status bar.
+- **A click on blank space** in a bar does not take the focus.
+- **Accessibility:**
+  - each region is named;
+  - a toggle says which side bar it controls and whether that side bar is open;
+  - a view icon says whether it is selected.
 
 ### Colors
 
-`yard.activity-bar-background`, `yard.activity-bar-border`, `yard.side-bar-background`, `yard.side-bar-border`, `yard.panel-background`, and `yard.panel-border` are registered colors (see [Themes](./themes.md)). VS Code themes set them from `activityBar.*`, `sideBar.*`, and `panel.*`.
+`yard.activity-bar-background`, `yard.activity-bar-border`, `yard.side-bar-background`, and `yard.side-bar-border` are registered colors (see [Themes](./themes.md)). VS Code themes set them from `activityBar.*` and `sideBar.*`.
+
+### Layouts Saved Before the Workbench Was Removed
+
+The workbench (#44, #53) had anchors: `yard-workbench`, `yard-workbench-center`, `yard-editor-area`, `yard-panel`, `yard-primary-side-bar`, `yard-secondary-side-bar`, and `yard-activity-bar`. They are gone.
+
+- **A saved layout's operations on them,** and on nodes added under them, are skipped with an `INFO`, and drop out at the next save.
+- **Their ids are reserved:** an extension cannot use them.
 
 ## Reference
 

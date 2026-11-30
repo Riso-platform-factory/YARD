@@ -6,7 +6,7 @@ An application built on YARD draws each window around a fixed shell frame: a tit
 
 Every window draws its own title bar using the active theme's title bar background. Its height is `1.75rem` with a minimum of `34px`, scaling with the UI font size (not UI density).
 
-The title bar has three slots laid out horizontally: `left`, `center`, and `right`. When nothing is shown in `left`, the title bar displays the window title (by default, the product name; applications can override it with `yard_shell::set_window_title(cx, title)`).
+The title bar has three groups laid out horizontally: `left`, `center`, and `right`. The left group ends with the left side bar's toggle. The right group starts with the right side bar's view icons and ends with its toggle (see [The Window's Regions](./layout.md#the-windows-regions)). When nothing is shown in `center`, the middle of the title bar displays the window title (by default, the product name; applications can override it with `yard_shell::set_window_title(cx, title)`).
 
 Window controls and interactions follow the operating system:
 

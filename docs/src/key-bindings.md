@@ -23,19 +23,14 @@ Every visible layout node can take keyboard focus, and actions run against the f
 | `command_palette::SelectPrevious` | `up` | `up` | `CommandPalette` | Move selection up in the command palette |
 | `command_palette::SelectNext` | `down` | `down` | `CommandPalette` | Move selection down in the command palette |
 
-### The Workbench
-
-Bound only in an application that turns on the [workbench](./layout.md#the-workbench).
+### Window Regions
 
 | Action | macOS | Linux and Windows | Context | Description |
 |---|---|---|---|---|
-| `yard::TogglePrimarySideBar` | `cmd-b` | `ctrl-b` | `Shell` | Show or hide the Primary Side Bar |
-| `yard::ToggleSecondarySideBar` | `cmd-alt-b` | `ctrl-alt-b` | `Shell` | Show or hide the Secondary Side Bar |
-| `yard::TogglePanel` | `cmd-j` | `ctrl-j` | `Shell` | Show or hide the Panel |
-| `yard::ToggleActivityBar` | *(unbound)* | *(unbound)* | `Shell` | Show or hide the Activity Bar |
-| `yard::FocusNextPart` | `f6` | `f6` | `Shell` | Move the focus to the next anchor with content |
-| `yard::FocusPreviousPart` | `shift-f6` | `shift-f6` | `Shell` | Move the focus to the previous anchor with content |
-| `yard::FocusActivityBar`, `yard::FocusPrimarySideBar`, `yard::FocusEditorArea`, `yard::FocusPanel`, `yard::FocusSecondarySideBar` | *(unbound)* | *(unbound)* | `Shell` | Show the anchor if hidden and focus the node in it that last had the focus |
+| `yard::ToggleLeftSideBar` | `cmd-b` | `ctrl-b` | *(global)* | Open or close the left side bar |
+| `yard::ToggleRightSideBar` | `cmd-alt-b` | `ctrl-alt-b` | *(global)* | Open or close the right side bar |
+| `yard::FocusNextRegion` | `f6` | `f6` | *(global)* | Move the focus to the next [region](./layout.md#focus) that holds something focusable |
+| `yard::FocusPreviousRegion` | `shift-f6` | `shift-f6` | *(global)* | Move the focus to the previous region |
 
 Directional focus chords (`cmd-k cmd-left`, etc.) wait up to one second for the second keystroke. Focus moves by `4px` probes from the midpoint of the focused node's edge, crossing container chrome such as tab bars, and stops without wrapping when no leaf node lies in that direction.
 

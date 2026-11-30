@@ -1,6 +1,6 @@
 # workbench-arrangement: the developer arranges the workbench's bars
 
-> **Replaced by [#54 `window-bars`](./window-bars.md)** (the user, 2026-11-30): YARD drops the workbench layer. The window's regions take typed contributions from extensions instead. This contract describes what is in production until #54 lands.
+> **Replaced by [#54 `window-bars`](./window-bars.md)** (the user, 2026-11-30): YARD drops the workbench layer. The window's regions take typed contributions from extensions instead. #54 part A (e503105) removed this code; the contract is kept as a record.
 
 The workbench (#44) has one shape. The title bar and the status bar span the window, the side bars sit between them, and the panel sits between the side bars. Some applications want another: a status bar across the whole window with the side bars stopping above it, or side bars running to the top beside a title bar, as many macOS applications do. This slice lets the **developer** choose, in the application's code.
 

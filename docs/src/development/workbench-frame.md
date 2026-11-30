@@ -1,6 +1,6 @@
 # workbench-frame: anchors in the window body that extensions contribute to
 
-> **Replaced by [#54 `window-bars`](./window-bars.md)** (the user, 2026-11-30): YARD drops the workbench layer. The window's regions take typed contributions from extensions instead. This contract describes what is in production until #54 lands.
+> **Replaced by [#54 `window-bars`](./window-bars.md)** (the user, 2026-11-30): YARD drops the workbench layer. The window's regions take typed contributions from extensions instead. #54 part A (e503105) removed this code; the contract is kept as a record.
 
 Today an application fills each window's body with one root node (`place_root`) and builds what it wants inside it. Extensions have no shared places to put their content beside each other. This slice adds those places, **anchors**, built on `yard_layout`: an Activity Bar, a side bar on each side, an editor area, and a panel at the bottom. Each is shown, hidden, resized, and focused the same way in every application.
 

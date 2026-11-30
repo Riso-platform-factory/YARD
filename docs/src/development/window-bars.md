@@ -23,7 +23,7 @@ This belongs to the window and the layout. The workbench (#44) is a layer above 
   ▣ ▢ view icons    ◧ ◨ side bar toggles    the narrow column on the left is the Activity Bar
 ```
 
-- **The regions belong to the shell,** as `window`, `title_bar`, `body`, and `status_bar` do today. An extension cannot place, move, or remove them, or place nodes in them with `ext.place`.
+- **The regions belong to the shell,** as `window`, `title_bar`, `body`, and `status_bar` do today. An extension cannot place, move, or remove them, or place nodes in them with `ext.place`. Until part B brings items, `ext.place` into the `title_bar` and `status_bar` slots keeps working, and a node placed there counts as a contribution.
 - **A region nothing contributes to draws nothing** and takes no space: no Activity Bar, no side bar, no status bar.
 - **The title bar is the exception:** it is always drawn, because it holds the window controls, the area that drags the window, and the window's title.
 - **`Application::workbench()` and its anchors go away.** The body holds the application's root again (`place_root`).
@@ -130,13 +130,17 @@ ext.register_view(cx, View::new("explorer")
 ext.set_view_badge(cx, "explorer", Some(3));
 ```
 
-- **A fresh window:** each side bar that has views starts closed, with its first view selected. The application can open one at first with `.open_at_first(SideBar::Left)`.
-- **Remembered per window, in the session:** for each side bar, the selected view, whether it is open, and its width in rems. A remembered view that no longer exists falls back to the first.
+- **A view's id is unique in the window.** When a second extension registers an id already taken, it is refused with an `ERROR` in its `view-register` group. The first registration stays, and the second extension's badge calls do nothing.
+- **A badge** shows its count up to 99, and `99+` above, in a pill at the icon's top-right corner that does not cover the glyph. The accessible description keeps the exact count.
+
+- **A fresh window:** each side bar that has views starts closed, with its first view selected. The application can open one at first with `Bars::default().open_at_first(SideBar::Left)`.
+- **Remembered per window, in the session:** for each side bar, the selected view, whether it is open, and its width in rems. A remembered view that no longer exists falls back to the first. The remembered id stays in the session, so the view comes back when its extension is turned on again. A saved width is read clamped to `10rem`–`100rem`; a width that is not a finite number gives `16rem`.
 - **Sizes:**
   - the Activity Bar is `3rem` wide;
   - a side bar starts at `16rem`, at least `10rem`;
-  - dragging its sash resizes it, and double-clicking resets it;
-  - dragging it shut closes it.
+  - dragging its sash resizes it, up to `100rem`, and double-clicking resets it;
+  - dragging it below `10rem` closes it, and it reopens at its width from before the drag;
+  - a drag ends at the mouse-up, at a move with no button pressed, at a new press elsewhere, when the window is deactivated, and when its side bar opens, closes, or switches view.
 - **Keys:**
 
   | Action | macOS | Windows and Linux |
@@ -150,13 +154,13 @@ A developer who writes nothing gets the default. Users cannot change any of this
 
 - **How a bar meets the side bars:**
   - **`Plain`,** the default for both bars: one surface across the window. No bar runs over another.
-  - **`Joined`:** the group above (or below) an open side bar is as wide as that side bar and takes its color, and the side bar's border runs through the bar. The side bar and its part of the bar read as one column, as in Orca. This replaces #53's `Span::Inset`.
+  - **`Joined`:** the group above (or below) an open side bar is as wide as that side bar and takes its color (on the left, the segment covers the Activity Bar and the left side bar; a closed side bar has no segment), and the side bar's border runs through the bar. The side bar and its part of the bar read as one column, as in Orca. This replaces #53's `Span::Inset`.
 
   ```rust
   yard_app::application!().bars(Bars::default().title_bar(Meet::Joined))
   ```
-- **Where a side bar's view icons show:** the Activity Bar or the title bar. The default is the Activity Bar for the left and the title bar for the right.
-- **Leaving a region out** of the application, whatever extensions contribute: `.without(Region::RightSideBar)`. Contributions to it are logged at `INFO` and not shown.
+- **Where a side bar's view icons show:** the Activity Bar or the title bar. The default is the Activity Bar for the left and the title bar for the right: `Bars::default().view_icons(SideBar::Left, ViewIcons::TitleBar)`.
+- **Leaving a region out** of the application, whatever extensions contribute: `Bars::default().without(Region::RightSideBar)`. Contributions to it are logged at `INFO` and not shown. The title bar and the body cannot be left out: asking for it logs a `WARN` at startup and changes nothing.
 
 ## Focus and accessibility
 
@@ -183,7 +187,8 @@ A developer who writes nothing gets the default. Users cannot change any of this
 
 ## Saved files
 
-- **The layout format does not change.** Operations a saved layout holds on the removed anchors (`yard-workbench`, `yard-workbench-center`, `yard-editor-area`, `yard-panel`, `yard-primary-side-bar`, `yard-secondary-side-bar`, `yard-activity-bar`) are skipped with an `INFO` when replayed, and drop out at the next save. Nothing is converted.
+- **The layout format does not change.** Operations a saved layout holds on the removed anchors (`yard-workbench`, `yard-workbench-center`, `yard-editor-area`, `yard-panel`, `yard-primary-side-bar`, `yard-secondary-side-bar`, `yard-activity-bar`) are skipped with an `INFO` when replayed, and drop out at the next save. So are the operations on nodes that were added under them, across a named layout's definition and its user layer, until a `Remove` of such a node or an `Add` of its id that applies: from then on it is a new node and is kept. An id that names a live node is never treated as removed. An `Add` placed before or after a removed node is skipped the same way. An `Add` of a removed id that is kept for later, as operations are kept while an extension is off, carries the operations after it; one that is dropped leaves the id removed. Nothing is converted.
+- **The removed anchors' ids are reserved.** Placing or adding a node with one of them is refused with an `INFO`, so no saved change can be skipped on the next start.
 - **The side bars' state and the open page** are new entries in the window's session. A session without them gives the fresh-window defaults. If the session file's version must change, #31 `data-migrations` handles it.
 
 ## Logging

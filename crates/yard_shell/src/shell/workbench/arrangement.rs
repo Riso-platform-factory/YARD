@@ -110,9 +110,10 @@ pub(in crate::shell) fn custom_arrangement(cx: &App) -> Option<Arrangement> {
 
 #[derive(Clone, Copy)]
 pub(in crate::shell) struct ArrangementBounds {
-    pub(in crate::shell) title_strips: [Pixels; 2],
+    pub(in crate::shell) title_flanks: [Pixels; 2],
     pub(in crate::shell) status_edges: [bool; 2],
     title_height: Pixels,
+    caption_footprint: [Pixels; 2],
     left_end: Pixels,
     right_end: Pixels,
     panel_left: Pixels,
@@ -120,24 +121,28 @@ pub(in crate::shell) struct ArrangementBounds {
 }
 
 impl ArrangementBounds {
-    pub(in crate::shell) fn flank_header(self, node: &NodeId) -> Pixels {
-        let width = match node.as_str() {
-            ACTIVITY | PRIMARY => self.title_strips[0],
-            SECONDARY => self.title_strips[1],
-            _ => Pixels::ZERO,
+    fn title_flank(self, node: &NodeId) -> Option<usize> {
+        let side = match node.as_str() {
+            ACTIVITY | PRIMARY => 0,
+            SECONDARY => 1,
+            _ => return None,
         };
-        if width > Pixels::ZERO {
-            self.title_height
-        } else {
-            Pixels::ZERO
-        }
+        (self.title_flanks[side] > Pixels::ZERO).then_some(side)
+    }
+
+    pub(in crate::shell) fn caption_tab_bar(self, node: &NodeId) -> Option<(Pixels, [Pixels; 2])> {
+        let side = self.title_flank(node)?;
+        let mut reserve = [Pixels::ZERO; 2];
+        reserve[side] = self.caption_footprint[side];
+        Some((self.title_height, reserve))
     }
 
     pub(in crate::shell) fn cross_insets(self, node: &NodeId) -> (Pixels, Pixels) {
         let zero = Pixels::ZERO;
+        let start = self.title_flank(node).map_or(zero, |_| -self.title_height);
         match node.as_str() {
-            ACTIVITY | PRIMARY => (-self.flank_header(node), self.left_end),
-            SECONDARY => (-self.flank_header(node), self.right_end),
+            ACTIVITY | PRIMARY => (start, self.left_end),
+            SECONDARY => (start, self.right_end),
             PANEL => (-self.panel_left, -self.panel_right),
             _ => (zero, zero),
         }
@@ -240,45 +245,50 @@ impl Element for ArrangedFrame {
             (start, end)
         };
         let footprint = yard_ui::caption_footprint(window, cx);
-        let requested_left =
-            self.arrangement.title_bar.left == Span::Inset && left > zero && left >= footprint[0];
         let right_width = width - center_end;
-        let requested_right = self.arrangement.title_bar.right == Span::Inset
-            && right_width > zero
-            && right_width >= footprint[1];
-        // Try retaining both strips first. Each caption must fit either wholly
-        // in its strip or wholly in the remaining title band.
-        let title_strips = [
+        let fits = |flank: Pixels, caption: Pixels| {
+            // Leave a font-sized tab viewport inside the one-pixel sidebar border.
+            flank > zero && (caption == zero || flank - gpui::px(1.) - caption >= window.rem_size())
+        };
+        let requested_left =
+            self.arrangement.title_bar.left == Span::Inset && fits(left, footprint[0]);
+        let requested_right =
+            self.arrangement.title_bar.right == Span::Inset && fits(right_width, footprint[1]);
+        // Retain both inset flanks when the caption controls fit in their
+        // tab bars or in the remaining title band.
+        let title_flanks = [
             [requested_left, requested_right],
             [requested_left, false],
             [false, requested_right],
         ]
         .into_iter()
-        .find_map(|[left_strip, right_strip]| {
-            let strips = [
-                if left_strip { left } else { zero },
-                if right_strip { right_width } else { zero },
+        .find_map(|[left_inset, right_inset]| {
+            let flanks = [
+                if left_inset { left } else { zero },
+                if right_inset { right_width } else { zero },
             ];
-            let title_width = width - strips[0] - strips[1];
-            let reserved = if left_strip { zero } else { footprint[0] }
-                + if right_strip { zero } else { footprint[1] };
-            (title_width > zero && title_width >= reserved).then_some(strips)
+            let title_width = width - flanks[0] - flanks[1];
+            let reserved = if left_inset { zero } else { footprint[0] }
+                + if right_inset { zero } else { footprint[1] };
+            (title_width > zero && title_width >= reserved).then_some(flanks)
         })
         .unwrap_or([zero; 2]);
-        let [title_left, title_right_strip] = title_strips;
+        let [title_left, right_flank] = title_flanks;
         let (status_left, status_right) = cuts(self.arrangement.status_bar);
-        let title_width = width - title_left - title_right_strip;
+        let title_width = width - title_left - right_flank;
         let status_width = status_right - status_left;
-        state.borrow().inset_title.set(title_strips != [zero; 2]);
-        let status_edges = if title_strips == [zero; 2] {
+        let inset_title = title_flanks != [zero; 2];
+        state.borrow().inset_title.set(inset_title);
+        let status_edges = if !inset_title {
             [true; 2]
         } else {
             [status_left == zero, status_right == width]
         };
         let mut arrangement_bounds = ArrangementBounds {
-            title_strips,
+            title_flanks,
             status_edges,
             title_height: zero,
+            caption_footprint: footprint,
             left_end: zero,
             right_end: zero,
             panel_left: zero,

@@ -45,3 +45,7 @@ yard_test = { workspace = true, default-features = false }
 
 [build-dependencies]
 yard_build_config = { workspace = true, default-features = false }
+
+[[test]]
+name = "workbench_mac_caption_clearance"
+harness = false

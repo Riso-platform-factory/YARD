@@ -10,9 +10,9 @@
 
 use crate::{IconId, IconName, h_flex, icon::resolved_svg, icon_registry::replacement};
 use gpui::{
-    AccessibleAction, App, ClickEvent, Decorations, ElementId, Hsla, InteractiveElement,
+    AccessibleAction, App, ClickEvent, Decorations, Div, ElementId, Hsla, InteractiveElement,
     IntoElement, MAX_BUTTONS_PER_SIDE, MouseButton, ParentElement, Pixels, Point, Rems, RenderOnce,
-    ResizeEdge, Rgba, Role, StatefulInteractiveElement, Styled, Window, WindowButton,
+    ResizeEdge, Rgba, Role, Stateful, StatefulInteractiveElement, Styled, Window, WindowButton,
     WindowButtonLayout, WindowControlArea, WindowControls, div, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
@@ -344,6 +344,7 @@ impl Kind {
 pub struct WindowButtons {
     id: ElementId,
     fixed_width: bool,
+    caption_overlay: bool,
     buttons: ButtonSide,
     maximized: Option<bool>,
     supported: Option<WindowControls>,
@@ -356,10 +357,16 @@ impl WindowButtons {
         self
     }
 
+    pub(crate) fn caption_overlay(mut self) -> Self {
+        self.caption_overlay = true;
+        self
+    }
+
     pub fn new(id: impl Into<ElementId>, buttons: ButtonSide) -> Self {
         Self {
             id: id.into(),
             fixed_width: false,
+            caption_overlay: false,
             buttons,
             maximized: None,
             supported: None,
@@ -384,6 +391,22 @@ impl WindowButtons {
         self.hovered = Some(button);
         self
     }
+}
+
+/// Gives a client-decorated Linux caption target the system menu on right press.
+pub(crate) fn window_menu_area(area: Stateful<Div>, window: &Window) -> Stateful<Div> {
+    area.when(
+        Platform::CURRENT == Platform::Linux
+            && !window.is_fullscreen()
+            && !window.is_simple_fullscreen()
+            && matches!(window.window_decorations(), Decorations::Client { .. })
+            && window.window_controls().window_menu,
+        |area| {
+            area.on_mouse_down(MouseButton::Right, |event, window, _| {
+                WindowControlAction::Menu(event.position).perform(window);
+            })
+        },
+    )
 }
 
 impl RenderOnce for WindowButtons {
@@ -440,6 +463,16 @@ impl RenderOnce for WindowButtons {
                             .hover(|this| this.bg(background_hover))
                             .active(|this| this.bg(background_hover))
                     })
+                    .when(self.caption_overlay, |button| {
+                        window_menu_area(
+                            button
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                }),
+                            window,
+                        )
+                    })
                     .child(svg)
                     .on_mouse_move(|_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
@@ -462,7 +495,9 @@ impl RenderOnce for WindowButtons {
             .when(!elements.is_empty(), |this| {
                 this.gap(LINUX_BUTTON_SPACING)
                     .px(LINUX_BUTTON_SPACING)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(!self.caption_overlay, |cluster| {
+                        cluster.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    })
                     .children(elements)
             })
     }

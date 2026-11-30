@@ -4,12 +4,15 @@
 
 use crate::{
     ButtonSize, Icon, IconButton, IconButtonShape, IconId, IconName, IconSize, TextColor,
+    title_bar::window_drag_area,
     toolbar::{Activate, RovingGroup, RovingKind, roving_member},
 };
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, Div, ElementId, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, RenderOnce, Role, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, AnyView, App, AppContext, Bounds, ContentMask, Context, Div, Element, ElementId,
+    FocusHandle, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
+    LayoutId, MouseButton, ParentElement, Pixels, Render, RenderOnce, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use std::rc::Rc;
 use ui::{LabelCommon, Toggleable};
@@ -27,7 +30,7 @@ fn tab_close_label(label: &str, cx: &App) -> SharedString {
 type OnClick = Activate;
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 type TabModifier = Box<dyn FnOnce(ui::Tab) -> ui::Tab>;
-type BarModifier = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
+type BarModifier = Box<dyn Fn(Stateful<Div>) -> Stateful<Div>>;
 
 struct DragPreview(AnyView);
 
@@ -200,6 +203,8 @@ struct BarTab {
     position: ui::TabPosition,
     index: usize,
     tab_stop: bool,
+    height: Option<Pixels>,
+    top_left: Pixels,
     mouse_focus: Option<FocusHandle>,
 }
 
@@ -226,8 +231,143 @@ impl RenderOnce for BarTab {
                     window.prevent_default();
                 }
             })
-            .render(window, cx);
-        crate::button::with_focus_ring(tab, &focus, window, cx)
+            .render(window, cx)
+            .when_some(self.height, |tab, height| {
+                tab.h(height)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .rounded_tl(self.top_left)
+            });
+        div().relative().flex_none().child(tab).when(
+            focus.is_focused(window) && window.last_input_was_keyboard(),
+            |tab| {
+                tab.child(
+                    crate::button::focus_ring(cx).when(self.top_left > Pixels::ZERO, |ring| {
+                        ring.rounded_tl(self.top_left)
+                    }),
+                )
+            },
+        )
+    }
+}
+
+#[derive(IntoElement)]
+struct DragArea {
+    target: Stateful<Div>,
+    id: ElementId,
+}
+
+impl RenderOnce for DragArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        window_drag_area(self.target, self.id, true, window, cx)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    }
+}
+
+struct CaptionRow {
+    height: Pixels,
+    reserve: [Pixels; 2],
+    background: Hsla,
+    corners: [Pixels; 2],
+}
+
+/// Clips both paint and input where scrolled content crosses a rounded corner.
+struct CornerClip {
+    child: AnyElement,
+    scroll: ScrollHandle,
+    radii: [Pixels; 2],
+    region: CornerRegion,
+}
+
+enum CornerRegion {
+    Tabs,
+    LeadingClearance,
+    TrailingClearance,
+}
+
+impl IntoElement for CornerClip {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for CornerClip {
+    type RequestLayoutState = ();
+    type PrepaintState = ContentMask<Pixels>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        // The viewport clamps the offset before prepainting its children.
+        let offset = self.scroll.offset().x;
+        let max_offset = self.scroll.max_offset().x;
+        // At the ends of the scroll range, the first tab and the blank tail
+        // can paint their own curves. In between, clip the affected edge.
+        let mut bounds = self.scroll.bounds();
+        let left = if offset < Pixels::ZERO {
+            self.radii[0]
+        } else {
+            Pixels::ZERO
+        };
+        let right = if offset > -max_offset {
+            self.radii[1]
+        } else {
+            Pixels::ZERO
+        };
+        match self.region {
+            CornerRegion::Tabs => {
+                bounds.origin.x += left;
+                bounds.size.width = (bounds.size.width - left - right).max(Pixels::ZERO);
+            }
+            CornerRegion::LeadingClearance => bounds.size.width = left,
+            CornerRegion::TrailingClearance => {
+                bounds.origin.x = bounds.right() - right;
+                bounds.size.width = right;
+            }
+        }
+        let mask = ContentMask { bounds };
+        window.with_content_mask(Some(mask), |window| self.child.prepaint(window, cx));
+        mask
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        mask: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_content_mask(Some(*mask), |window| self.child.paint(window, cx));
     }
 }
 
@@ -238,6 +378,7 @@ pub struct TabBar {
     tabs: Vec<Tab>,
     drop_handlers: Vec<BarModifier>,
     scroll_handle: Option<ScrollHandle>,
+    caption: Option<CaptionRow>,
     end_children: Vec<AnyElement>,
     mouse_focus: Option<FocusHandle>,
 }
@@ -249,6 +390,7 @@ impl TabBar {
             tabs: Vec::new(),
             drop_handlers: Vec::new(),
             scroll_handle: None,
+            caption: None,
             end_children: Vec::new(),
             mouse_focus: None,
         }
@@ -267,6 +409,30 @@ impl TabBar {
         self
     }
 
+    /// Reserves space at the start and end and makes the blank area a window drag target.
+    pub fn window_drag_area(
+        mut self,
+        height: Pixels,
+        reserve: [Pixels; 2],
+        background: Hsla,
+    ) -> Self {
+        self.caption = Some(CaptionRow {
+            height,
+            reserve,
+            background,
+            corners: [Pixels::ZERO; 2],
+        });
+        self
+    }
+
+    /// Rounds the caption row where it meets a window corner.
+    pub fn round_top_corner(mut self, left: bool, radius: Pixels) -> Self {
+        if let Some(caption) = &mut self.caption {
+            caption.corners[usize::from(!left)] = radius;
+        }
+        self
+    }
+
     pub fn tabs(mut self, tabs: Vec<Tab>) -> Self {
         self.tabs = tabs;
         self
@@ -282,9 +448,11 @@ impl TabBar {
         mut self,
         handler: impl Fn(&T, &mut Window, &mut App) + 'static,
     ) -> Self {
+        let handler = Rc::new(handler);
         self.drop_handlers.push(Box::new(move |bar| {
+            let handler = handler.clone();
             bar.drag_over::<T>(|style, _, _, cx| style.bg(crate::palette(cx).drop_target))
-                .on_drop(handler)
+                .on_drop(move |value, window, cx| handler(value, window, cx))
         }));
         self
     }
@@ -293,43 +461,171 @@ impl TabBar {
         let selected_index = self.tabs.iter().position(|tab| tab.selected).unwrap_or(0);
         let count = self.tabs.len();
         let bar_id = self.id.clone();
-        let bar = ui::TabBar::new("tabs").children(self.tabs.into_iter().enumerate().map(
-            |(index, tab)| {
-                let position = if index == 0 {
-                    ui::TabPosition::First
-                } else if index == count - 1 {
-                    ui::TabPosition::Last
+        let height = self.caption.as_ref().map(|caption| caption.height);
+        let corners = self
+            .caption
+            .as_ref()
+            .map_or([Pixels::ZERO; 2], |caption| caption.corners);
+        let tab_corners = self.caption.as_ref().map_or([Pixels::ZERO; 2], |caption| {
+            std::array::from_fn(|side| {
+                if caption.reserve[side] == Pixels::ZERO
+                    && (side == 0 || self.end_children.is_empty())
+                {
+                    corners[side]
                 } else {
-                    ui::TabPosition::Middle(index.cmp(&selected_index))
-                };
-                BarTab {
-                    tab,
-                    position,
-                    index,
-                    tab_stop: index == selected_index,
-                    mouse_focus: self.mouse_focus.clone(),
+                    Pixels::ZERO
                 }
-            },
-        ));
-        let bar = match &self.scroll_handle {
-            Some(handle) => bar.track_scroll(handle),
-            None => bar,
-        };
-        let bar = bar.end_children(self.end_children);
-        let bar = if self.drop_handlers.is_empty() {
-            bar
-        } else {
-            let mut target = div()
-                .id("tab_bar_drop_target")
-                .debug_selector(move || format!("TABBAR-{bar_id}"))
-                .min_w_6()
-                .h(ui::Tab::container_height(cx))
-                .flex_grow(1.)
-                .child("");
-            for modify in self.drop_handlers {
-                target = modify(target);
+            })
+        });
+        let tabs = self.tabs.into_iter().enumerate().map(|(index, tab)| {
+            let position = if index == 0 {
+                ui::TabPosition::First
+            } else if index == count - 1 {
+                ui::TabPosition::Last
+            } else {
+                ui::TabPosition::Middle(index.cmp(&selected_index))
+            };
+            BarTab {
+                tab,
+                position,
+                index,
+                tab_stop: index == selected_index,
+                height,
+                top_left: if index == 0 {
+                    tab_corners[0]
+                } else {
+                    Pixels::ZERO
+                },
+                mouse_focus: self.mouse_focus.clone(),
             }
-            bar.child(target)
+        });
+        let drop_target = |element| {
+            self.drop_handlers
+                .iter()
+                .fold(element, |target, modify| modify(target))
+        };
+        let blank = if self.drop_handlers.is_empty() && self.caption.is_none() {
+            None
+        } else {
+            Some(drop_target(
+                div()
+                    .id("tab_bar_drop_target")
+                    .debug_selector({
+                        let bar_id = bar_id.clone();
+                        move || format!("TABBAR-{bar_id}")
+                    })
+                    .min_w_6()
+                    .h(height.unwrap_or_else(|| tab_bar_height(cx)))
+                    .flex_grow(1.)
+                    .rounded_tr(tab_corners[1])
+                    .child(""),
+            ))
+        };
+        let bar = if let Some(caption) = self.caption {
+            let [start, end] = caption.reserve;
+            let scroll = if tab_corners == [Pixels::ZERO; 2] {
+                self.scroll_handle
+            } else {
+                Some(self.scroll_handle.unwrap_or_default())
+            };
+            let clip = |child: AnyElement, region| match &scroll {
+                Some(scroll) if tab_corners != [Pixels::ZERO; 2] => CornerClip {
+                    child,
+                    region,
+                    scroll: scroll.clone(),
+                    radii: tab_corners,
+                }
+                .into_any_element(),
+                _ => child,
+            };
+            let viewport = div()
+                .id("tabs")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .overflow_x_scroll()
+                .when_some(scroll.as_ref(), |row, handle| row.track_scroll(handle))
+                .children(tabs.map(|tab| clip(tab.into_any_element(), CornerRegion::Tabs)))
+                .children(blank.map(|target| {
+                    clip(
+                        DragArea { target, id: bar_id }.into_any_element(),
+                        CornerRegion::Tabs,
+                    )
+                }));
+            let clearance = |id: &'static str, width, leading| DragArea {
+                id: id.into(),
+                target: drop_target(div().id(id).absolute().top_0().h_full().w(width).map(
+                    |area| {
+                        if leading {
+                            area.left_0().rounded_tl(corners[0])
+                        } else {
+                            area.right_0().rounded_tr(corners[1])
+                        }
+                    },
+                )),
+            };
+            // Keep the scroll viewport between the fixed caption reserves.
+            // The background spans the row, including the caption buttons.
+            div()
+                .relative()
+                .flex()
+                .w_full()
+                .h(caption.height)
+                .pl(start)
+                .pr(end)
+                .bg(caption.background)
+                .rounded_tl(corners[0])
+                .rounded_tr(corners[1])
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.))
+                        .bg(crate::palette(cx).border),
+                )
+                .when(start > Pixels::ZERO, |row| {
+                    row.child(clearance("leading-caption-clearance", start, true))
+                })
+                .child(viewport)
+                .when(tab_corners[0] > Pixels::ZERO, |row| {
+                    row.child(clip(
+                        clearance("leading-corner-clearance", tab_corners[0], true)
+                            .into_any_element(),
+                        CornerRegion::LeadingClearance,
+                    ))
+                })
+                .when(tab_corners[1] > Pixels::ZERO, |row| {
+                    row.child(clip(
+                        clearance("trailing-corner-clearance", tab_corners[1], false)
+                            .into_any_element(),
+                        CornerRegion::TrailingClearance,
+                    ))
+                })
+                .when(end > Pixels::ZERO, |row| {
+                    row.child(clearance("trailing-caption-clearance", end, false))
+                })
+                .when(!self.end_children.is_empty(), |row| {
+                    row.child(
+                        crate::h_flex()
+                            .flex_none()
+                            .px_1p5()
+                            .gap_1()
+                            .children(self.end_children),
+                    )
+                })
+                .into_any_element()
+        } else {
+            let bar = ui::TabBar::new("tabs")
+                .children(tabs)
+                .children(blank)
+                .end_children(self.end_children);
+            let bar = match &self.scroll_handle {
+                Some(handle) => bar.track_scroll(handle),
+                None => bar,
+            };
+            bar.into_any_element()
         };
         let bar = div()
             .id(self.id)

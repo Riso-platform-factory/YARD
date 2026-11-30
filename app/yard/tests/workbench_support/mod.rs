@@ -16,6 +16,16 @@ pub const EDITOR: &str = "yard-editor-area";
 pub const PANEL: &str = "yard-panel";
 pub const SECONDARY: &str = "yard-secondary-side-bar";
 
+#[cfg(target_os = "macos")]
+pub fn mac_caption_clearance_cursor(
+    title: Bounds<Pixels>,
+    flank: Bounds<Pixels>,
+    reserve: Pixels,
+) -> Point<Pixels> {
+    // Stay near the inner end of the reserve and below the native traffic lights.
+    point(flank.left() + reserve - px(4.), title.bottom() - px(4.))
+}
+
 type ToggleCase = (
     &'static str,
     &'static str,
@@ -265,6 +275,10 @@ impl Render for BarItem {
 
 pub fn with_bars(cx: &mut App, ext: &Extension) {
     populated(cx, ext);
+    title_and_status_items(cx, ext);
+}
+
+pub fn title_and_status_items(cx: &mut App, ext: &Extension) {
     ext.register(cx, "probe.bar-item", &[], |_, _, _, cx| {
         cx.new(|_| BarItem).into()
     });

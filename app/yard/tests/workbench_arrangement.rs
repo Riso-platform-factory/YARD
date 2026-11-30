@@ -14,6 +14,21 @@ use yard_app::{
 use yard_shell::{Extension, inspect, is_hidden, node_bounds, node_focus_handle};
 use yard_test::{TestApp, press_key};
 
+fn with_two_tabs_per_flank(cx: &mut App, ext: &Extension) {
+    root(cx, ext);
+    title_and_status_items(cx, ext);
+    // Keep both tabs visible even when a flank reserves caption controls.
+    for (id, parent) in [
+        ("a", PRIMARY),
+        ("b", PRIMARY),
+        ("c", SECONDARY),
+        ("d", SECONDARY),
+        ("output", PANEL),
+    ] {
+        ext.place(cx, id, "probe.card", parent, "children");
+    }
+}
+
 fn boot(cx: &mut TestAppContext, arrangement: Arrangement) -> TestApp {
     let app = TestApp::builder()
         .application(yard::startup::application().workbench_with(arrangement))
@@ -32,81 +47,168 @@ fn show_all(app: &TestApp, cx: &mut TestAppContext) -> VisualTestContext {
 
 #[gpui::test]
 fn each_title_span_meets_the_flanks_and_their_tab_bars(cx: &mut TestAppContext) {
-    for (left, right) in [(Full, Full), (Inset, Full), (Full, Inset), (Inset, Inset)] {
-        let mut context = cx.new_app();
-        let app = boot(
-            &mut context,
-            Arrangement::default().title_bar(BarSpan::new(left, right)),
+    check_title_span(cx, Inset, Inset);
+}
+
+#[gpui::test]
+fn a_one_sided_inset_keeps_the_full_sides_tab_bar_below_the_title(cx: &mut TestAppContext) {
+    for (left, right) in [(Inset, Full), (Full, Inset)] {
+        check_title_span(&mut cx.new_app(), left, right);
+    }
+}
+
+fn check_title_span(context: &mut TestAppContext, left: yard_app::Span, right: yard_app::Span) {
+    // Position: each inset tab bar fills its flank beside the title.
+    // The default and the Full side of a mixed arrangement keep their original bounds.
+    let app = builder(with_two_tabs_per_flank)
+        .application(
+            yard::startup::application()
+                .workbench_with(Arrangement::default().title_bar(BarSpan::new(left, right))),
+        )
+        .boot(context);
+    resize(app.window().into(), context, 1200., 900.);
+    let mut visual = show_all(&app, context);
+    let font = context.read(yard_ui::ui_font_size);
+    let (x0, y0, x1, y1) = (px(0.), px(0.), px(1200.), px(900.));
+    let title_bottom = px(if cfg!(windows) { 32. } else { 34. });
+    let status_top = y1 - px(28.);
+    let panel_top = status_top - font * 12.;
+    let primary_end = font * 16.;
+    let secondary_start = x1 - font * 16.;
+    let (title_left, primary_top) = match left {
+        Full => (x0, title_bottom),
+        Inset => (primary_end, y0),
+    };
+    let (title_right, secondary_top) = match right {
+        Full => (x1, title_bottom),
+        Inset => (secondary_start, y0),
+    };
+    for (id, expected) in [
+        (TITLE, frame_rect(title_left, y0, title_right, title_bottom)),
+        (
+            PRIMARY,
+            frame_rect(x0, primary_top, primary_end, status_top),
+        ),
+        (
+            SECONDARY,
+            frame_rect(secondary_start, secondary_top, x1, status_top),
+        ),
+        (
+            CENTER,
+            frame_rect(primary_end, title_bottom, secondary_start, status_top),
+        ),
+        (
+            EDITOR,
+            frame_rect(primary_end, title_bottom, secondary_start, panel_top),
+        ),
+        (
+            PANEL,
+            frame_rect(primary_end, panel_top, secondary_start, status_top),
+        ),
+        (STATUS, frame_rect(x0, status_top, x1, y1)),
+    ] {
+        assert_eq!(
+            bounds(&mut visual, id),
+            expected,
+            "{id} with {left:?}/{right:?}"
         );
-        let mut visual = show_all(&app, &mut context);
-        let font = context.read(yard_ui::ui_font_size);
-        let (x0, y0, x1, y1) = (px(0.), px(0.), px(1200.), px(900.));
-        let title_bottom = px(if cfg!(windows) { 32. } else { 34. });
-        let status_top = y1 - px(28.);
-        let panel_top = status_top - font * 12.;
-        let primary_end = font * 16.;
-        let secondary_start = x1 - font * 16.;
-        let (title_left, primary_top) = match left {
-            Full => (x0, title_bottom),
-            Inset => (primary_end, y0),
-        };
-        let (title_right, secondary_top) = match right {
-            Full => (x1, title_bottom),
-            Inset => (secondary_start, y0),
-        };
-        for (id, expected) in [
-            (TITLE, frame_rect(title_left, y0, title_right, title_bottom)),
-            (
-                PRIMARY,
-                frame_rect(x0, primary_top, primary_end, status_top),
-            ),
-            (
-                SECONDARY,
-                frame_rect(secondary_start, secondary_top, x1, status_top),
-            ),
-            (
-                CENTER,
-                frame_rect(primary_end, title_bottom, secondary_start, status_top),
-            ),
-            (
-                EDITOR,
-                frame_rect(primary_end, title_bottom, secondary_start, panel_top),
-            ),
-            (
-                PANEL,
-                frame_rect(primary_end, panel_top, secondary_start, status_top),
-            ),
-            (STATUS, frame_rect(x0, status_top, x1, y1)),
-        ] {
-            assert_eq!(
-                bounds(&mut visual, id),
-                expected,
-                "{id} with {left:?}/{right:?}"
+    }
+    let title = bounds(&mut visual, TITLE);
+    let natural_height = context.read(yard_ui::tab_bar_height);
+    let mut flanks = [
+        (
+            left,
+            PRIMARY,
+            "TABBAR-yard-primary-side-bar",
+            "TAB-a",
+            "TAB-b",
+            "a",
+        ),
+        (
+            right,
+            SECONDARY,
+            "TABBAR-yard-secondary-side-bar",
+            "TAB-c",
+            "TAB-d",
+            "c",
+        ),
+    ];
+    flanks.sort_by_key(|(span, ..)| *span == Inset);
+    for (span, flank, blank, first, second, content) in flanks {
+        let primary = flank == PRIMARY;
+        let flank = bounds(&mut visual, flank);
+        let inner_left = flank.left() + if primary { px(0.) } else { px(1.) };
+        let inner_right = flank.right() - if primary { px(1.) } else { px(0.) };
+        let blank = visual.debug_bounds(blank).expect(blank);
+        let first = visual.debug_bounds(first).expect(first);
+        let second = visual.debug_bounds(second).expect(second);
+        let content = bounds(&mut visual, content);
+        let near = |actual: Pixels, expected: Pixels, edge: &str| {
+            assert!(
+                (actual - expected).abs() <= px(0.5),
+                "{edge} with {left:?}/{right:?} on {span:?} flank: {actual:?}, expected {expected:?}"
             );
-        }
-        for (flank, selector) in [
-            (PRIMARY, "TABBAR-yard-primary-side-bar"),
-            (SECONDARY, "TABBAR-yard-secondary-side-bar"),
-        ] {
-            let flank = bounds(&mut visual, flank);
-            let tabs = visual.debug_bounds(selector).expect(selector);
-            assert_eq!(
-                tabs.top(),
-                title_bottom,
-                "{selector} with {left:?}/{right:?}"
+        };
+        near(
+            content.top(),
+            blank.bottom(),
+            "content starts after the bar",
+        );
+        if span == Inset {
+            near(blank.top(), y0, "tab bar starts at the window top");
+            near(
+                blank.bottom(),
+                title.bottom(),
+                "tab bar bottom aligns with title",
             );
-            if flank.top() == y0 {
-                assert_eq!(
-                    tabs.top() - flank.top(),
-                    bounds(&mut visual, TITLE).size.height
-                );
-            }
+            assert!(blank.size.height + px(0.5) >= title.size.height);
+            let [left_controls, right_controls] =
+                visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
+            near(
+                first.left(),
+                inner_left + if primary { left_controls } else { px(0.) },
+                "bar starts at flank edge with caption clearance",
+            );
+            near(
+                blank.right(),
+                inner_right - if primary { px(0.) } else { right_controls },
+                "bar ends at flank edge with caption clearance",
+            );
+            near(first.right(), second.left(), "tabs meet");
+            near(
+                second.right(),
+                blank.left(),
+                "blank space follows the last tab",
+            );
+            assert!(flank.contains(&first.center()) && flank.contains(&second.center()));
+        } else {
+            near(
+                blank.top(),
+                title.bottom(),
+                "Full tab bar starts below the title",
+            );
+            near(
+                blank.size.height,
+                natural_height,
+                "Full tab bar keeps its height",
+            );
+            near(
+                first.left(),
+                inner_left,
+                "Full tab bar starts at the flank edge",
+            );
+            near(
+                blank.right(),
+                inner_right,
+                "Full tab bar ends at the flank edge",
+            );
         }
     }
 }
 
 #[gpui::test]
 fn an_inset_title_reaches_each_hidden_or_empty_flank_edge(cx: &mut TestAppContext) {
+    // Hidden or empty flanks: the inset title reclaims their space.
     for (flank, toggle, contribution) in [
         (PRIMARY, "yard::TogglePrimarySideBar", "files"),
         (SECONDARY, "yard::ToggleSecondarySideBar", "outline"),
@@ -157,7 +259,7 @@ fn an_inset_title_reaches_each_hidden_or_empty_flank_edge(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn clicking_the_top_strip_does_not_click_the_flank_content(cx: &mut TestAppContext) {
+fn clicking_the_blank_tab_bar_does_not_click_the_flank_content(cx: &mut TestAppContext) {
     let app = TestApp::builder()
         .application(
             yard::startup::application()
@@ -169,22 +271,25 @@ fn clicking_the_top_strip_does_not_click_the_flank_content(cx: &mut TestAppConte
     let mut visual = app.visual(cx);
     dispatch(&mut visual, "yard::ToggleSecondarySideBar");
     app.draw(cx);
-    let flank = bounds(&mut visual, SECONDARY);
+    // Blank space is title area and does not deliver clicks to the view below.
     let title = bounds(&mut visual, TITLE);
     let content = bounds(&mut visual, "flank-content");
-    let strip = point(flank.center().x, title.center().y);
-    assert!(flank.contains(&strip) && !title.contains(&strip));
+    let blank = visual
+        .debug_bounds("TABBAR-yard-secondary-side-bar")
+        .unwrap();
+    let cursor = point(blank.left() + px(4.), title.center().y);
+    assert!(blank.contains(&cursor), "blank tab bar beside the title");
     let clicks = |visual: &mut VisualTestContext| {
         visual.update(|_, cx| cx.global::<StatusOverflowProbe>().flank_clicks.get())
     };
-    visual.simulate_click(strip, Default::default());
+    visual.simulate_click(cursor, Default::default());
     assert_eq!(clicks(&mut visual), 0);
     visual.simulate_click(content.center(), Default::default());
     assert_eq!(clicks(&mut visual), 1);
 }
 
 #[gpui::test]
-fn the_first_tab_row_and_sash_below_the_title_strip_receive_pointer_input(cx: &mut TestAppContext) {
+fn the_inset_tab_row_and_the_sash_below_it_receive_pointer_input(cx: &mut TestAppContext) {
     let app = TestApp::builder()
         .application(
             yard::startup::application()
@@ -192,24 +297,26 @@ fn the_first_tab_row_and_sash_below_the_title_strip_receive_pointer_input(cx: &m
         )
         .extension("probe", |cx, ext| {
             with_bars(cx, ext);
-            ext.place(cx, "changes", "probe.card", PRIMARY, "children");
+            ext.place(cx, "x", "probe.card", PRIMARY, "children");
         })
         .boot(cx);
     resize(app.window().into(), cx, 1200., 900.);
     let mut visual = app.visual(cx);
-    let cut = bounds(&mut visual, TITLE).bottom();
+    // A tab beside the title is still selectable, and the sash below still resizes.
+    let title = bounds(&mut visual, TITLE);
     let primary = bounds(&mut visual, PRIMARY);
-    let tab = visual
-        .debug_bounds("TAB-changes")
-        .expect("second primary tab");
-    let near_top = point(tab.center().x, cut + px(1.));
-    assert!(tab.contains(&near_top), "tab {tab:?} below the cut {cut:?}");
+    let tab = visual.debug_bounds("TAB-x").expect("second primary tab");
+    let near_top = point(tab.center().x, title.center().y);
+    assert!(
+        tab.contains(&near_top),
+        "tab {tab:?} beside title {title:?}"
+    );
     assert_ne!(
         visual
             .update(|_, cx| yard_shell::selected_tab(cx, PRIMARY))
             .unwrap()
             .as_str(),
-        "changes"
+        "x"
     );
     visual.simulate_click(near_top, Default::default());
     app.draw(cx);
@@ -218,10 +325,10 @@ fn the_first_tab_row_and_sash_below_the_title_strip_receive_pointer_input(cx: &m
             .update(|_, cx| yard_shell::selected_tab(cx, PRIMARY))
             .unwrap()
             .as_str(),
-        "changes"
+        "x"
     );
 
-    let from = point(primary.right(), cut + px(1.));
+    let from = point(primary.right(), title.bottom() + px(1.));
     drag(&mut visual, from, point(from.x + px(40.), from.y));
     app.draw(cx);
     assert_eq!(
@@ -231,7 +338,35 @@ fn the_first_tab_row_and_sash_below_the_title_strip_receive_pointer_input(cx: &m
 }
 
 #[gpui::test]
+fn a_narrow_window_puts_an_inset_tab_bar_back_below_the_full_title(cx: &mut TestAppContext) {
+    // Narrow fallback: the inset side becomes Full while the window is too narrow.
+    let app = builder(with_bars)
+        .application(
+            yard::startup::application()
+                .workbench_with(Arrangement::default().title_bar(BarSpan::new(Inset, Full))),
+        )
+        .settings(serde_json::json!({"theme": {"ui_font_size": 60}}))
+        .boot(cx);
+    let mut visual = app.visual(cx);
+    resize(app.window().into(), cx, 1800., 900.);
+    assert!(bounds(&mut visual, TITLE).left() > px(0.));
+
+    resize(app.window().into(), cx, 500., 900.);
+    let title = bounds(&mut visual, TITLE);
+    let flank = bounds(&mut visual, PRIMARY);
+    let tabs = visual.debug_bounds("TABBAR-yard-primary-side-bar").unwrap();
+    assert_eq!((title.left(), title.right()), (px(0.), px(500.)));
+    assert_eq!(flank.top(), title.bottom());
+    assert_eq!(tabs.top(), title.bottom());
+
+    resize(app.window().into(), cx, 1800., 900.);
+    assert!(bounds(&mut visual, TITLE).left() > px(0.));
+}
+
+#[gpui::test]
 fn explicit_default_keeps_the_original_anchor_bounds(cx: &mut TestAppContext) {
+    // Default arrangement: both the title and the tab bars keep their original bounds.
+    check_title_span(&mut cx.new_app(), Full, Full);
     let application = yard::startup::application().workbench_with(Arrangement::default());
     let _: &Option<Arrangement> = &application.workbench;
     assert!(application.workbench.is_some());

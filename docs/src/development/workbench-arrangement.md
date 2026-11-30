@@ -61,22 +61,26 @@ They hold contributions in their slots, on the left, in the center, and on the r
 
 ### A flank beside an inset title bar
 
-When a flank runs to the top, its top strip, as tall as the title bar, belongs to the title area:
-- it drags the window, and a double-click maximizes or restores it as the title bar does;
-- on macOS it holds the traffic lights when it is the left flank;
-- on Windows, and on Linux where the window controls are drawn, it holds the window controls on their side;
-- the flank's own content, such as its tab bar, starts below the strip;
-- the strip shows the background of the bar below it (the Activity Bar, a side bar), not the title bar's, and the flank's border runs to the top of the window, so the flank can be seen running past the title bar. Until the Activity Bar can hold contributions (`sidebar-views`, #45), the left strip uses the side bar's background across the whole flank.
+When a flank runs to the top, its content runs to the top too: the space beside the title bar is the flank's, not an empty band.
+- **The tab bar of each anchor in the flank** (the Activity Bar, a side bar) sits at the top of the window, in line with the title bar. It is drawn at least as tall as the title bar, so its bottom edge lines up with the title bar's. Below it the anchor's content starts, as in the default arrangement.
+- **Room for the window controls** is reserved inside that tab bar, at its outer end, only where the system puts controls on that side:
+  - on macOS, the traffic lights at the start of the left flank's tab bar; the first tab starts after them;
+  - on Windows, the window controls at the end of the right flank's tab bar;
+  - on Linux where the window controls are drawn, at the end of the tab bar on the side where the desktop puts them.
+
+  A flank on a side without controls reserves nothing: its first tab starts at the edge.
+- **Blank space in that tab bar is title area:** a press and drag there moves the window, and a double-click maximizes or restores it, as in the title bar. A tab is still a tab: clicking selects it, dragging it moves it, and dropping a dragged tab on the blank space appends it, as in [Layout](../layout.md).
+- **Colors:** the tab bar keeps the flank's colors, and the flank's border runs from the top of the window, so the flank can be seen running past the title bar. Until the Activity Bar can hold contributions (`sidebar-views`, #45), the Activity Bar takes no space and the side bar's tab bar is the left flank's top row.
 
 When that flank is hidden or empty, it takes no space, and the title bar reaches the edge of the window again with its controls. The window controls are never lost and never covered.
 
-- **A window too narrow for an inset title bar:** the room the window controls need is reserved first. When the flanks' minimums leave no room for the controls in a strip or in the title bar, the window lays the title bar out `Full` on that side until it is wide enough again. Nothing is saved by this.
-- **Who drags the window:** what moves the window stays as it was before this slice, except where an inset title bar needs the strips.
-  - **macOS:** AppKit drags the window, unless the application's arrangement has an inset title bar. Then YARD drags it from the title bar and the strips, also while a narrow window lays the title bar out `Full`, because GPUI sets this when it creates the window.
-  - **Linux:** YARD's own move handlers, as before, now also in the strips.
-  - **Windows:** the system's caption hit testing, as before, now also in the strips.
-- **Only the strips change:** the full-width title bar, the client decorations on Linux, and how presses reach them stay as they were, unless the title bar is inset.
-- **Accessibility:** the controls in the strips belong to the "Title Bar" group.
+- **A window too narrow for an inset title bar:** the room the window controls need is reserved first. When the flanks' minimums leave no room for the controls in a flank's tab bar or in the title bar, the window lays the title bar out `Full` on that side until it is wide enough again. Nothing is saved by this.
+- **Who drags the window:** what moves the window stays as it was before this slice, except where an inset title bar needs the blank space of a flank's tab bar.
+  - **macOS:** AppKit drags the window, unless the application's arrangement has an inset title bar. Then YARD drags it from the title bar and that blank space, also while a narrow window lays the title bar out `Full`, because GPUI sets this when it creates the window.
+  - **Linux:** YARD's own move handlers, as before, now also in that blank space.
+  - **Windows:** the system's caption hit testing, as before, now also in that blank space and on the controls in the tab bar.
+- **Only the flanks' tab bars change:** the full-width title bar, the client decorations on Linux, and how presses reach them stay as they were, unless the title bar is inset.
+- **Accessibility:** the window controls in a flank's tab bar belong to the "Title Bar" group; the tabs belong to their anchor, as before.
 - **Focus:** with the workbench, clicking blank space in the title bar or the status bar does not take the focus, and `f6` lands on a control that a contribution placed there. Without the workbench, such a click behaves as before this slice.
 - **A window narrower than its controls:** at a very large UI font, the window controls can be wider than the window itself, and they are clipped as a full-width title bar clipped them before this slice. This slice does not change that.
 
@@ -108,7 +112,7 @@ Written first, by a worker who does not write the code.
 - **Sizes:** a sash drag, reset, snap-hide, and the narrow-window rule under a non-default arrangement.
 - **Zoom** under a non-default arrangement keeps both bars.
 - **Focus and accessibility:** the `f6` order with the title bar and status bar; their region names.
-- **Native chrome** (part B), on macOS by hand: the traffic lights in a flank's top strip, dragging and double-clicking it, the flank hidden and the controls back in the title bar.
+- **Native chrome** (part B), on macOS by hand: the traffic lights at the start of the left flank's tab bar, dragging and double-clicking its blank space, the flank hidden and the controls back in the title bar.
 - **Logging** in a file of its own, run 20 times.
 
 ### The test extension, `examples/arrangement_tour`
@@ -123,7 +127,7 @@ Without `ARRANGEMENT_TOUR` it does nothing. With a value, it places content in e
 
 The slice is built in two parts:
 - **Part A:** the API, validation, laying out the body, the panel, and the status bar, saved layouts, zoom, and logging. The title bar stays `Full` on both sides; asking for `Inset` logs an `ERROR` until part B, and the default is used.
-- **Part B:** an inset title bar with native chrome in a flank's top strip (traffic lights, window controls, dragging, Linux decorations), the `f6` order with both bars, and accessibility.
+- **Part B:** an inset title bar with native chrome in a flank's tab bar (traffic lights, window controls, dragging, Linux decorations), the `f6` order with both bars, and accessibility.
 
 ## Documentation
 

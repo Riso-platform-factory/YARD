@@ -148,13 +148,14 @@ fn inset_title_and_status_bars_have_translated_accessibility_names() {
     }
 }
 
-// Capture en-inset-strip-controls.json on Windows or client-decorated Linux
-// with all three caption buttons drawn in a populated flank's top strip.
+// Accessibility: the controls belong to the Title Bar group and the tabs
+// stay in their sidebar group. Capture en-inset-tab-bar-controls.json on Windows
+// or client-decorated Linux with three drawn controls and two tabs in their flank.
 #[test]
-#[ignore = "requires a native AccessKit dump with drawn caption buttons in an inset strip"]
-fn strip_caption_buttons_are_descendants_of_the_title_bar_group() {
+#[ignore = "requires a native AccessKit dump with drawn controls in an inset tab bar"]
+fn inset_tab_bar_controls_belong_to_the_title_group_and_tabs_to_their_flank() {
     let directory = std::env::var_os("WORKBENCH_A11Y_DUMPS").expect("set WORKBENCH_A11Y_DUMPS");
-    let snapshot = nodes(Path::new(&directory), "en-inset-strip-controls.json");
+    let snapshot = nodes(Path::new(&directory), "en-inset-tab-bar-controls.json");
     let title = named(&snapshot, "Title Bar");
     assert_eq!(title.len(), 1);
     assert_eq!(title[0]["aria"]["role"], "Group");
@@ -171,6 +172,24 @@ fn strip_caption_buttons_are_descendants_of_the_title_bar_group() {
             "{label} belongs to the Title Bar group"
         );
     }
+    assert!(children.iter().all(|node| node["aria"]["role"] != "Tab"));
+
+    assert!(
+        ["Primary Side Bar", "Secondary Side Bar"]
+            .iter()
+            .any(|label| {
+                named(&snapshot, label).into_iter().any(|flank| {
+                    let mut descendants = Vec::new();
+                    collect_children(&snapshot, flank, &mut descendants);
+                    descendants
+                        .iter()
+                        .filter(|node| node["aria"]["role"] == "Tab")
+                        .count()
+                        >= 2
+                })
+            }),
+        "the flank's two tabs belong to its sidebar group"
+    );
 }
 
 // Capture en-status-center.json with a focusable button labeled "Status center"

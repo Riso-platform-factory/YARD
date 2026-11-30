@@ -554,46 +554,16 @@ fn surface_border(color: &str, cx: &App) -> gpui::Hsla {
     yard_ui::color(color, cx).unwrap_or_else(|| yard_ui::palette(cx).border)
 }
 
-fn side_bar_surface(cx: &App) -> (gpui::Hsla, gpui::Hsla) {
-    (
-        surface_background("yard.side-bar-background", "panel_background", cx),
-        surface_border("yard.side-bar-border", cx),
-    )
-}
-
-pub(super) fn title_strip(width: Pixels, left: bool, cx: &App) -> Div {
-    // TODO(sidebar-views): the left strip uses the side bar's background across the Activity Bar too.
-    // Paint the Activity Bar's own background above it once #45 lets the Activity Bar hold contributions.
-    let (background, border) = side_bar_surface(cx);
-    let id = if left {
-        "left-title-strip"
-    } else {
-        "right-title-strip"
-    };
-    div()
-        .absolute()
-        .top_0()
-        .w(width)
-        .h_full()
-        .map(|strip| {
-            if left {
-                strip.left(-width)
-            } else {
-                strip.right(-width)
-            }
-        })
-        .child(
-            yard_ui::TitleBar::new(id)
-                .flank_strip(left)
-                .flank_surface(background, border),
-        )
+pub(super) fn side_bar_background(cx: &App) -> gpui::Hsla {
+    surface_background("yard.side-bar-background", "panel_background", cx)
 }
 
 pub(super) fn surface(node: &NodeId, element: Div, cx: &App) -> Div {
     match node.as_str() {
         PRIMARY | SECONDARY => {
-            let (background, border) = side_bar_surface(cx);
-            let element = element.bg(background).border_color(border);
+            let element = element
+                .bg(side_bar_background(cx))
+                .border_color(surface_border("yard.side-bar-border", cx));
             if node.as_str() == PRIMARY {
                 element.border_r_1()
             } else {

@@ -625,14 +625,14 @@ impl Render for TitleBarFrame {
             .unwrap_or_default();
         let state = window_state(cx);
         let state = state.borrow();
-        let [left_strip, right_strip] = state
+        let title_flanks = state
             .arrangement_bounds
             .get()
-            .map_or([Pixels::ZERO; 2], |bounds| bounds.title_strips);
+            .map_or([Pixels::ZERO; 2], |bounds| bounds.title_flanks);
         let inset_arrangement = state.workbench.is_some_and(Arrangement::has_inset_title);
         drop(state);
         let mut bar = yard_ui::TitleBar::new(SharedString::from(self.node.to_string()))
-            .title_strips([left_strip, right_strip]);
+            .caption_flanks(title_flanks);
         if inset_arrangement {
             bar = bar.inset_arrangement();
         }
@@ -665,12 +665,6 @@ impl Render for TitleBarFrame {
             .role(Role::Group)
             .aria_label(yard_i18n::t(cx, "yard_shell.workbench.title_bar"))
             .child(bar)
-            .when(left_strip > Pixels::ZERO, |area| {
-                area.child(workbench::title_strip(left_strip, true, cx))
-            })
-            .when(right_strip > Pixels::ZERO, |area| {
-                area.child(workbench::title_strip(right_strip, false, cx))
-            })
     }
 }
 
@@ -1087,13 +1081,7 @@ impl Render for NodeView {
                 },
             ));
         }
-        let header = window_state(cx)
-            .borrow()
-            .arrangement_bounds
-            .get()
-            .map_or(Pixels::ZERO, |bounds| bounds.flank_header(&self.node));
         let container = container
-            .pt(header)
             .child(self.view.clone())
             .child(
                 canvas(
@@ -3100,9 +3088,22 @@ impl Render for Tabs {
             .focus_handles
             .get(&self.node)
             .map(|focus| focus.handle.clone());
+        let caption = window_state(cx)
+            .borrow()
+            .arrangement_bounds
+            .get()
+            .and_then(|bounds| bounds.caption_tab_bar(&parent));
+        let left_corner = parent.as_str() != workbench::SECONDARY;
+        let corner = caption.map_or(Pixels::ZERO, |_| {
+            yard_ui::client_top_corner(window, left_corner)
+        });
         let bar = yard_ui::TabBar::new(SharedString::from(self.node.to_string()))
             .tabs(tabs)
             .track_scroll(&self.scroll)
+            .when_some(caption, |bar, (height, reserve)| {
+                bar.window_drag_area(height, reserve, workbench::side_bar_background(cx))
+                    .round_top_corner(left_corner, corner)
+            })
             .when_some(mouse_focus, |bar, focus| bar.focus_on_mouse_down(focus))
             .on_drop::<DraggedNode>(move |dragged, window, cx| {
                 let _window_scope = window_scope(window, cx);
@@ -3129,7 +3130,13 @@ impl Render for Tabs {
         };
         let content = div().flex().flex_col().size_full();
         let content = if part {
-            workbench::surface(&parent, content, cx)
+            workbench::surface(&parent, content, cx).map(|surface| {
+                if left_corner {
+                    surface.rounded_tl(corner)
+                } else {
+                    surface.rounded_tr(corner)
+                }
+            })
         } else {
             content
         };

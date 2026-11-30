@@ -34,6 +34,18 @@ pub fn window_background(cx: &App) -> WindowBackgroundAppearance {
     }
 }
 
+/// The inner radius of an exposed top corner in a client-decorated window.
+pub fn client_top_corner(window: &Window, left: bool) -> Pixels {
+    match window.window_decorations() {
+        Decorations::Client { tiling }
+            if !(tiling.top || if left { tiling.left } else { tiling.right }) =>
+        {
+            CLIENT_SIDE_DECORATION_ROUNDING - CLIENT_SIDE_DECORATION_BORDER
+        }
+        _ => Pixels::ZERO,
+    }
+}
+
 /// Wraps a window's root. With client decorations it draws the window's
 /// frame, as Zed does: a shadow and rounded corners on the edges that are not
 /// tiled, a border, and resizing from the edges and corners, with their
@@ -46,7 +58,7 @@ pub fn client_decorations(
     client_decorations_with_inset_title(element, window, cx, || false)
 }
 
-/// Uses capture-phase resize handling while the title area has caption strips.
+/// Uses capture-phase resize handling when flank tab bars sit beside the title.
 pub fn client_decorations_with_inset_title(
     element: impl IntoElement,
     window: &mut Window,

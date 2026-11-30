@@ -2,15 +2,18 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::window_controls::{ButtonSide, WINDOWS_BUTTONS_WIDTH, linux_button_width};
+use crate::window_controls::{
+    ButtonSide, WINDOWS_BUTTONS_WIDTH, linux_button_width, window_menu_area,
+};
 use crate::{
     DrawnSides, Platform, WindowButtons, WindowControlAction, WindowsWindowButtons, drawn_sides,
     draws_windows_buttons, h_flex,
 };
 use gpui::{
-    AnyElement, App, Decorations, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    TitlebarOptions, Window, WindowControlArea, div, point, prelude::FluentBuilder, px,
+    AnyElement, App, Decorations, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowControlArea, canvas, div,
+    point, prelude::FluentBuilder, px,
 };
 use std::sync::Arc;
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_BORDER, CLIENT_SIDE_DECORATION_ROUNDING};
@@ -42,7 +45,7 @@ pub fn caption_footprint(window: &Window, cx: &App) -> [Pixels; 2] {
         let width = side.map_or(Pixels::ZERO, |buttons| {
             linux_button_width(&buttons, window.window_controls(), window.rem_size())
         });
-        if matches!(decorations, Decorations::Client { .. }) {
+        if width > Pixels::ZERO && matches!(decorations, Decorations::Client { .. }) {
             width + CLIENT_SIDE_DECORATION_BORDER
         } else {
             width
@@ -55,9 +58,7 @@ pub fn caption_footprint(window: &Window, cx: &App) -> [Pixels; 2] {
 pub struct TitleBar {
     id: ElementId,
     protect_caption: bool,
-    title_strips: [Pixels; 2],
-    strip_on_left: Option<bool>,
-    strip_surface: Option<(Hsla, Hsla)>,
+    caption_flanks: [Pixels; 2],
     left: Vec<AnyElement>,
     center: Vec<AnyElement>,
     right: Vec<AnyElement>,
@@ -72,9 +73,7 @@ impl TitleBar {
         Self {
             id: id.into(),
             protect_caption: false,
-            title_strips: [Pixels::ZERO; 2],
-            strip_on_left: None,
-            strip_surface: None,
+            caption_flanks: [Pixels::ZERO; 2],
             left: Vec::new(),
             center: Vec::new(),
             right: Vec::new(),
@@ -118,22 +117,9 @@ impl TitleBar {
         self
     }
 
-    /// Widths of the title-area strips that continue the bar at the window edges.
-    pub fn title_strips(mut self, widths: [Pixels; 2]) -> Self {
-        self.title_strips = widths;
-        self
-    }
-
-    /// Draws the title area above a flank, with any controls at its window edge.
-    pub fn flank_strip(mut self, left: bool) -> Self {
-        self.strip_on_left = Some(left);
-        self.protect_caption = true;
-        self
-    }
-
-    /// Continues the flank's background and inner border through its title strip.
-    pub fn flank_surface(mut self, background: Hsla, border: Hsla) -> Self {
-        self.strip_surface = Some((background, border));
+    /// Widths of the flanks whose tab bars share the title row.
+    pub fn caption_flanks(mut self, widths: [Pixels; 2]) -> Self {
+        self.caption_flanks = widths;
         self
     }
 }
@@ -142,132 +128,63 @@ impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // GPUI uses a fixed caption height on Windows. Keep it as the minimum
         // while giving the bar contents room to grow with the UI font.
-        let height = ui::utils::platform_title_bar_height(window).max(1.75 * window.rem_size());
+        let mut height = ui::utils::platform_title_bar_height(window).max(1.75 * window.rem_size());
+        let [left_flank, right_flank] = self.caption_flanks;
+        let [left_edge, right_edge] = self.caption_flanks.map(|width| width == Pixels::ZERO);
+        let inset = !left_edge || !right_edge;
         let fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
         let mac_traffic_lights = cfg!(target_os = "macos") && !fullscreen;
-        let linux = Platform::CURRENT == Platform::Linux;
-        let strip = self.strip_on_left.is_some();
         let protect = self.protect_caption;
-        let handles_move = linux || (cfg!(target_os = "macos") && protect && !fullscreen);
-        let [left_strip, right_strip] = self.title_strips;
-        let [left_edge, right_edge] = self.strip_on_left.map_or(
-            [left_strip == Pixels::ZERO, right_strip == Pixels::ZERO],
-            |left| [left, !left],
-        );
         let decorations = window.window_decorations();
         let supported = window.window_controls();
-        let surface = self.strip_on_left.zip(self.strip_surface);
-        let color = surface.map_or_else(
-            || cx.theme().colors().title_bar_background,
-            |(_, (background, _))| background,
-        );
+        let color = cx.theme().colors().title_bar_background;
+        let client_border = match decorations {
+            Decorations::Client { .. } => CLIENT_SIDE_DECORATION_BORDER,
+            Decorations::Server => Pixels::ZERO,
+        };
+        if inset {
+            height = height.max(crate::tab_bar_height(cx) + client_border * 2.);
+        }
         let (platform, button_decorations, layout) = self.host(decorations, cx);
         let DrawnSides { left, right } = if fullscreen {
             DrawnSides::default()
         } else {
             drawn_sides(platform, button_decorations, layout)
         };
-        let left = left.filter(|_| left_edge);
-        let right = right.filter(|_| right_edge);
+        let windows = draws_windows_buttons(platform, fullscreen);
+        let left_controls =
+            |buttons| WindowButtons::new("left-window-controls", buttons).fixed_width(protect);
+        let right_controls =
+            |buttons| WindowButtons::new("right-window-controls", buttons).fixed_width(protect);
+        let windows_controls =
+            || WindowsWindowButtons::new("windows-window-controls").fixed_width(protect);
+        let left_in_title = left.filter(|_| left_edge);
+        let right_in_title = right.filter(|_| right_edge);
         // On Windows the system moves, maximizes, and opens the menu from the
         // bar itself, through its control area.
-        let windows_buttons = right_edge && draws_windows_buttons(platform, fullscreen);
-        let traffic_light_clearance = if mac_traffic_lights && self.strip_on_left.is_none() {
-            (px(ui::utils::TRAFFIC_LIGHT_PADDING) - left_strip).max(Pixels::ZERO)
+        let windows_buttons = right_edge && windows;
+        let traffic_light_clearance = if mac_traffic_lights {
+            (px(ui::utils::TRAFFIC_LIGHT_PADDING) - left_flank).max(Pixels::ZERO)
         } else {
             Pixels::ZERO
         };
         let button_width =
             |buttons: ButtonSide| linux_button_width(&buttons, supported, window.rem_size());
-        let left_min = if self.strip_on_left.is_some() {
-            Pixels::ZERO
-        } else {
-            left.map_or(traffic_light_clearance, button_width)
-        };
-        let right_min = if self.strip_on_left.is_some() {
-            Pixels::ZERO
-        } else if windows_buttons {
+        let left_min = left_in_title.map_or(traffic_light_clearance, button_width);
+        let right_min = if windows_buttons {
             WINDOWS_BUTTONS_WIDTH
         } else {
-            right.map_or(Pixels::ZERO, button_width)
+            right_in_title.map_or(Pixels::ZERO, button_width)
         };
-        // The platform moves the window once the pointer moves
-        // with the button down, so that a click and a double-click still
-        // reach the bar.
-        let should_move = handles_move.then(|| {
-            window.use_keyed_state(
-                ElementId::NamedChild(Arc::new(self.id.clone()), "should-move".into()),
-                cx,
-                |_, _| false,
-            )
-        });
-
-        h_flex()
-            .id(self.id)
+        let bar = h_flex()
+            .id(self.id.clone())
             .tab_group()
-            .when(protect && !strip, |bar| bar.overflow_x_hidden())
-            .when(strip, |bar| {
-                bar.occlude()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            })
-            .window_control_area(WindowControlArea::Drag)
+            .when(protect, |bar| bar.overflow_x_hidden())
             .w_full()
             .flex_none()
-            .map(|bar| if strip { bar.h_full() } else { bar.h(height) })
-            .bg(color)
-            .when(cfg!(target_os = "macos"), |bar| {
-                bar.on_click(|event, window, _| {
-                    if event.click_count() == 2 {
-                        window.titlebar_double_click();
-                    }
-                })
-            })
-            .when_some(should_move, |bar, should_move| {
-                let up = should_move.clone();
-                let down = should_move.clone();
-                let out = should_move.clone();
-                bar.on_mouse_down_out(move |_, _, cx| out.update(cx, |state, _| *state = false))
-                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                        up.update(cx, |state, _| *state = false)
-                    })
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        tracing::trace!("title bar pressed, a move starts on the next mouse move");
-                        down.update(cx, |state, _| *state = true)
-                    })
-                    .on_mouse_move(move |event, window, cx| {
-                        if *should_move.read(cx) {
-                            should_move.update(cx, |state, _| *state = false);
-                            if !protect || event.dragging() {
-                                WindowControlAction::Move.perform(window);
-                            }
-                        }
-                    })
-            })
-            .when(
-                linux && supported.maximize && window.is_resizable(),
-                |bar| {
-                    bar.on_click(|event, window, _| {
-                        if event.click_count() == 2 {
-                            if window.is_maximized() {
-                                WindowControlAction::Restore.perform(window);
-                            } else {
-                                WindowControlAction::Maximize.perform(window);
-                            }
-                        }
-                    })
-                },
-            )
-            .when(
-                linux
-                    && !fullscreen
-                    && matches!(decorations, Decorations::Client { .. })
-                    && supported.window_menu,
-                |bar| {
-                    bar.on_mouse_down(MouseButton::Right, |event, window, _| {
-                        WindowControlAction::Menu(event.position).perform(window);
-                    })
-                },
-            )
+            .h(height)
+            .bg(color);
+        let bar = window_drag_area(bar, self.id, protect, window, cx)
             .map(|bar| match decorations {
                 Decorations::Server => bar,
                 Decorations::Client { tiling } => bar
@@ -279,33 +196,15 @@ impl RenderOnce for TitleBar {
                     })
                     // The bar covers the frame's border, so that the rounded
                     // corners leave no gap.
-                    .when(!strip, |bar| {
-                        bar.mt(-CLIENT_SIDE_DECORATION_BORDER)
-                            .mb(-CLIENT_SIDE_DECORATION_BORDER)
-                    })
+                    .mt(-CLIENT_SIDE_DECORATION_BORDER)
+                    .mb(-CLIENT_SIDE_DECORATION_BORDER)
                     .border_t(CLIENT_SIDE_DECORATION_BORDER)
                     .border_b(CLIENT_SIDE_DECORATION_BORDER)
                     .when(left_edge, |bar| bar.border_l(CLIENT_SIDE_DECORATION_BORDER))
                     .when(right_edge, |bar| {
                         bar.border_r(CLIENT_SIDE_DECORATION_BORDER)
                     })
-                    .when(surface.is_none(), |bar| bar.border_color(color)),
-            })
-            .when_some(surface, |bar, (left, (_, border))| {
-                let inset = match decorations {
-                    Decorations::Server => Pixels::ZERO,
-                    Decorations::Client { .. } => CLIENT_SIDE_DECORATION_BORDER,
-                };
-                // Paint after the background and before the caption buttons.
-                bar.child(
-                    div()
-                        .absolute()
-                        .top(-inset)
-                        .bottom(-inset)
-                        .w(px(1.))
-                        .map(|edge| if left { edge.right_0() } else { edge.left_0() })
-                        .bg(border),
-                )
+                    .border_color(color),
             })
             // Reserve the caption buttons before sharing the remaining width
             // between the slots. Long contributions can shrink and clip.
@@ -314,12 +213,7 @@ impl RenderOnce for TitleBar {
                     .h_full()
                     .flex_1()
                     .when(protect, |side| side.min_w(left_min))
-                    .when_some(left, |side, buttons| {
-                        side.child(
-                            WindowButtons::new("left-window-controls", buttons)
-                                .fixed_width(protect),
-                        )
-                    })
+                    .children(left_in_title.map(left_controls))
                     .child(
                         h_flex()
                             .h_full()
@@ -328,7 +222,7 @@ impl RenderOnce for TitleBar {
                                 bar.pl(traffic_light_clearance)
                             })
                             .when(
-                                traffic_light_clearance == Pixels::ZERO && left.is_none(),
+                                traffic_light_clearance == Pixels::ZERO && left_in_title.is_none(),
                                 |bar| bar.pl_2(),
                             )
                             .when(!self.left.is_empty(), |bar| {
@@ -366,7 +260,9 @@ impl RenderOnce for TitleBar {
                         h_flex()
                             .h_full()
                             .when(protect, |slot| slot.min_w_0().overflow_x_hidden())
-                            .when(right.is_none() && !windows_buttons, |bar| bar.pr_2())
+                            .when(right_in_title.is_none() && !windows_buttons, |bar| {
+                                bar.pr_2()
+                            })
                             .when(!self.right.is_empty(), |bar| {
                                 bar.child(
                                     h_flex()
@@ -379,20 +275,140 @@ impl RenderOnce for TitleBar {
                                 )
                             }),
                     )
-                    .when_some(right, |side, buttons| {
-                        side.child(
-                            WindowButtons::new("right-window-controls", buttons)
-                                .fixed_width(protect),
-                        )
-                    })
-                    .when(windows_buttons, |side| {
-                        side.child(
-                            WindowsWindowButtons::new("windows-window-controls")
-                                .fixed_width(protect),
-                        )
-                    }),
-            )
+                    .children(right_in_title.map(right_controls))
+                    .children(windows_buttons.then(windows_controls)),
+            );
+        if !inset {
+            return bar.into_any_element();
+        }
+        // The caption buttons paint over the tab bars reserved for them.
+        // Keep them in the title subtree so they share its accessibility group.
+        let caption = || h_flex().absolute().top_0().h_full();
+        div()
+            .relative()
+            .w_full()
+            .child(bar)
+            .when(!left_edge, |row| {
+                row.children(left.map(left_controls).map(|buttons| {
+                    caption()
+                        .left(client_border - left_flank)
+                        .child(buttons.caption_overlay())
+                }))
+            })
+            .when(!right_edge, |row| {
+                row.children(right.map(right_controls).map(|buttons| {
+                    caption()
+                        .right(client_border - right_flank)
+                        .child(buttons.caption_overlay())
+                }))
+                .children(
+                    windows
+                        .then(windows_controls)
+                        .map(|buttons| caption().right(-right_flank).child(buttons)),
+                )
+            })
+            .into_any_element()
     }
+}
+
+/// Applies the platform caption behavior to a window drag hit area.
+pub(crate) fn window_drag_area(
+    area: Stateful<Div>,
+    id: ElementId,
+    protect: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
+    let linux = Platform::CURRENT == Platform::Linux;
+    let handles_move = linux || (cfg!(target_os = "macos") && protect && !fullscreen);
+    let supported = window.window_controls();
+    // The platform moves the window once the pointer moves
+    // with the button down, so that a click and a double-click still
+    // reach the bar.
+    let should_move = handles_move.then(|| {
+        window.use_keyed_state(
+            ElementId::NamedChild(Arc::new(id), "should-move".into()),
+            cx,
+            |_, _| false,
+        )
+    });
+
+    area.window_control_area(WindowControlArea::Drag)
+        .when(cfg!(target_os = "macos"), |bar| {
+            bar.on_click(|event, window, _| {
+                if event.click_count() == 2 {
+                    window.titlebar_double_click();
+                }
+            })
+        })
+        .when_some(should_move, |bar, should_move| {
+            let down = should_move.clone();
+            let out = should_move.clone();
+            let bar = bar
+                .on_mouse_down_out(move |_, _, cx| out.update(cx, |state, _| *state = false))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    tracing::trace!("title bar pressed, a move starts on the next mouse move");
+                    down.update(cx, |state, _| *state = true)
+                });
+            let up = should_move.clone();
+            if protect {
+                // Capture the next mouse event even if it is over a different element.
+                bar.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| {
+                            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                                if phase.capture()
+                                    && event.button == MouseButton::Left
+                                    && *up.read(cx)
+                                {
+                                    up.update(cx, |state, _| *state = false);
+                                }
+                            });
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase.capture() && *should_move.read(cx) {
+                                        should_move.update(cx, |state, _| *state = false);
+                                        if event.dragging() {
+                                            WindowControlAction::Move.perform(window);
+                                            cx.stop_propagation();
+                                        }
+                                    }
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            } else {
+                bar.on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    up.update(cx, |state, _| *state = false)
+                })
+                .on_mouse_move(move |_, window, cx| {
+                    if *should_move.read(cx) {
+                        should_move.update(cx, |state, _| *state = false);
+                        WindowControlAction::Move.perform(window);
+                    }
+                })
+            }
+        })
+        .when(
+            linux && supported.maximize && window.is_resizable(),
+            |bar| {
+                bar.on_click(|event, window, _| {
+                    if event.click_count() == 2 {
+                        if window.is_maximized() {
+                            WindowControlAction::Restore.perform(window);
+                        } else {
+                            WindowControlAction::Maximize.perform(window);
+                        }
+                    }
+                })
+            },
+        )
+        .map(|bar| window_menu_area(bar, window))
 }
 
 #[cfg(test)]

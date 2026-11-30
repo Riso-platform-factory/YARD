@@ -61,13 +61,14 @@ Status is one of: planned, deferred (its turn is skipped until the user takes it
 | 45 | `sidebar-views` | Extensions register view containers in the Activity Bar (`Extension::register_view_container`, with icon, title, and badge) and views inside them (`Extension::register_view`), shown as tabs in the side bar or panel, created when first shown, movable by drag between side bars and panel, with "focus view" and "toggle" commands in the palette | VS Code `viewsContainers`, `views`, `viewsWelcome`, `onView:`; Zed `Dock`/`Panel` | M | workbench-frame, keyboard-navigation | planned |
 | 46 | `editor-tabs` | The editor area's tab model: tabs opened by an input id (`yard://settings`), one tab per input (opening it again focuses it), preview tabs, a dirty mark that the close guard asks about per tab, and tabs restored after a restart | VS Code editor groups, `EditorInput`, preview tabs; Zed `Pane`/`Item`/`SerializableItem` | M | workbench-frame, data-migrations, close-guard | planned |
 | 47 | `settings-tab` | The settings editor opens as the tab `yard://settings` instead of a modal, with search across sections (`@modified`), a table of contents, and "Open Settings (JSON)" through `open_path`; an app without an editor area keeps the modal | VS Code `SettingsEditor2`, "Open Settings (JSON)" | S | editor-tabs | planned |
-| 48 | `status-bar-items` | Extensions add status bar items (`Extension::register_status_item`): left or right, by priority, with icon, text, tooltip, action, and severity color; the user hides one from a right-click menu, and the bar is a toolbar for the keyboard | VS Code `createStatusBarItem`; Zed `StatusItemView` | S | theme-color-registry, keyboard-navigation | planned |
-| 49 | `title-bar-workbench` | A drawn menu bar in the title bar on Windows and Linux, with menus contributed by extensions, a Command Center that opens the palette, layout toggles, and a muted title bar for an inactive window | VS Code custom title bar, Command Center, `contributes.menus`; Zed `PlatformTitleBar` | M | workbench-frame, keyboard-navigation, app-lifecycle | planned |
+| 48 | `status-bar-items` | Extensions add status bar items (`Extension::register_status_item`): left or right, by priority, with icon, text, tooltip, action, and severity color; the user hides one from a right-click menu, and the bar is a toolbar for the keyboard | VS Code `createStatusBarItem`; Zed `StatusItemView` | S | theme-color-registry, keyboard-navigation, workbench-arrangement | planned |
+| 49 | `title-bar-workbench` | A drawn menu bar in the title bar on Windows and Linux, with menus contributed by extensions, a Command Center that opens the palette, layout toggles, and a muted title bar for an inactive window | VS Code custom title bar, Command Center, `contributes.menus`; Zed `PlatformTitleBar` | M | workbench-frame, keyboard-navigation, app-lifecycle, workbench-arrangement | planned |
 | 50 | `quick-pick` | A reusable Quick Pick and Input Box overlay for extensions (`Extension::show_quick_pick`, `show_input_box`), taken from the command palette's picker; pickers and notifications stay overlays | VS Code `showQuickPick`/`showInputBox`; Zed `Picker` | S | keyboard-navigation | planned |
 | 51 | `keymap-editor-tab` | A Keyboard Shortcuts editor as the tab `yard://keybindings`, with search, conflicts shown, and `keymap.json` edited live | VS Code Keyboard Shortcuts editor | M | editor-tabs, keyboard-layouts | planned |
 | 52 | `windows-forced-colors` | In a Windows high-contrast theme, YARD draws with the user's own system colors (`GetSysColor`, `UISettings.UIElementColor`) instead of its bundled high-contrast palette, as WinUI does | WinUI High Contrast, Electron `inForcedColorsMode` | M | a11y-preferences | planned |
+| 53 | `workbench-arrangement` | The developer arranges the workbench's bars in the application's code (`Application::workbench` with an arrangement), never the user: for each horizontal bar (title bar, status bar, panel), whether it spans the whole width or sits between the vertical bars (Activity Bar and side bars), on each side, so the vertical bars run past it or stop at it. For example, a status bar across the whole window with the side bars stopping above it, and side bars running to the top beside a title bar. The title bar and the status bar become anchors of the workbench, and an empty anchor still draws nothing | VS Code panel alignment and `workbench.sideBar.location`; macOS full-height sidebars; Orca's layout | M | workbench-frame | planned |
 
-## Workbench like VS Code (rows 41–51)
+## Workbench like VS Code (rows 41–51, 53)
 
 Added on 2026-11-29 at the user's request: YARD's workbench follows VS Code's. That means a theme engine like VS Code's, an Activity Bar whose side bar holds tabs registered by extensions, and almost everything as a tab, the settings editor first. `yard_layout` already has splits, tabs, drag and drop, and persistence, so these rows build on it rather than replace it.
 
@@ -77,13 +78,15 @@ The analysis, with its sources, is in the research `~/riso-codex/out/workbench-r
 - **Tabs first.** A side bar container shows its views as tabs, as the user asked. VS Code's collapsible sections may come later.
 - **Settings.** The settings editor becomes a tab where there is an editor area and stays a modal elsewhere. "Open Settings (JSON)" uses `open_path` because YARD has no text editor tab.
 - **Themes.** One Dark and One Light stay the default themes. VS Code's are added.
+- **The mechanism, not the look** (the user, 2026-11-30). YARD takes VS Code's way for extensions to contribute into anchors, not its appearance: an anchor nothing contributes to draws nothing.
+- **The developer arranges the bars** (the user, 2026-11-30, row #53): which bars span the window and which sit between others is set in the application's code, not by its users.
 - **What comes first.** `data-migrations` (#31) comes before any change to the format of saved layout, session, or settings files. `keyboard-navigation` (#33) comes before the bars and pickers, and `a11y-preferences` (#34) uses the high-contrast appearances of #41.
 
 The user chose on 2026-11-29 to do the workbench first. After #29 `file-associations` the order is:
 
 1. #31 `data-migrations`, #33 `keyboard-navigation`, #30 `app-lifecycle`;
 2. #41 `theme-color-registry`, #42 `vscode-themes`, #34 `a11y-preferences`, #43 `icon-registry`;
-3. #44 `workbench-frame`, #45 `sidebar-views`, #46 `editor-tabs`, #47 `settings-tab`;
+3. #44 `workbench-frame`, #53 `workbench-arrangement`, #45 `sidebar-views`, #46 `editor-tabs`, #47 `settings-tab`;
 4. #48 `status-bar-items`, #49 `title-bar-workbench`, #50 `quick-pick`;
 5. #32 `cache-dir`, #35 `keyboard-layouts`, #51 `keymap-editor-tab`, then #36–#40 as before.
 

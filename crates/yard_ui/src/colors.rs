@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{
     cell::Cell,
     collections::{BTreeMap, HashMap, HashSet, btree_map::Entry},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use theme::{Appearance, GlobalTheme};
@@ -122,7 +122,7 @@ struct Snapshot {
     colors: HashMap<String, Hsla>,
 }
 
-fn valid_slug(name: &str) -> bool {
+pub(crate) fn valid_slug(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
         && bytes.all(|byte| {
@@ -131,7 +131,59 @@ fn valid_slug(name: &str) -> bool {
 }
 
 /// An opaque key authorizing registration in one app's color namespace.
-pub struct ColorOwner(Arc<str>);
+pub struct ColorOwner(Arc<str>, Mutex<IconInit>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IconInit {
+    Pending,
+    Running,
+    Suspended,
+    Finished,
+}
+
+impl ColorOwner {
+    fn owns(&self, cx: &App, namespace: &str) -> bool {
+        cx.try_global::<Registry>()
+            .and_then(|registry| registry.owners.get(namespace))
+            .is_some_and(|key| Arc::ptr_eq(key, &self.0))
+    }
+
+    /// Runs the extension's startup callback with icon registration open for its owner.
+    #[doc(hidden)]
+    pub fn with_icon_init(&self, cx: &mut App, init: impl FnOnce(&mut App)) {
+        let restore = if self.owns(cx, &self.0) {
+            let mut state = self.1.lock().unwrap();
+            match *state {
+                IconInit::Pending => {
+                    *state = IconInit::Running;
+                    Some(IconInit::Finished)
+                }
+                IconInit::Running => {
+                    *state = IconInit::Suspended;
+                    Some(IconInit::Running)
+                }
+                IconInit::Suspended | IconInit::Finished => None,
+            }
+        } else {
+            None
+        };
+        struct Restore<'a>(&'a Mutex<IconInit>, IconInit);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = self.1;
+            }
+        }
+        let _restore = restore.map(|state| Restore(&self.1, state));
+        if restore != Some(IconInit::Finished) {
+            log::warn!("icon registration cannot reopen for extension {:?}", self.0);
+        }
+        init(cx);
+    }
+
+    pub(crate) fn can_register_icons(&self, cx: &App, namespace: &str) -> bool {
+        *self.1.lock().unwrap() == IconInit::Running && self.owns(cx, namespace)
+    }
+}
 
 /// Whether the shell can claim a namespace or the name is already reserved.
 #[doc(hidden)]
@@ -175,7 +227,7 @@ pub fn claim_color_namespace(cx: &mut App, namespace: &str) -> Option<ColorOwner
     }
     let namespace = Arc::<str>::from(namespace);
     owners.insert(namespace.clone());
-    Some(ColorOwner(namespace))
+    Some(ColorOwner(namespace, Mutex::new(IconInit::Pending)))
 }
 
 /// Registers colors in the namespace authorized by the owner key.

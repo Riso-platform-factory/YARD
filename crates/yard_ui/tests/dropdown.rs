@@ -576,16 +576,18 @@ fn draw_open_dropdown_with_assets(selected: Option<usize>) -> (Vec<String>, Vec<
 }
 
 #[gpui::test]
-fn open_menu_loads_bundled_trigger_and_checked_icons_without_warning(_cx: &mut TestAppContext) {
+fn open_menu_uses_embedded_chevron_and_loads_the_checked_icon_without_warning(
+    _cx: &mut TestAppContext,
+) {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init_logger();
 
     let (unchecked_loaded, unchecked_diagnostics) = draw_open_dropdown_with_assets(None);
     assert!(
-        unchecked_loaded
+        !unchecked_loaded
             .iter()
             .any(|path| path == "icons/chevron_down.svg"),
-        "rendering the dropdown trigger must load the bundled chevron icon, got: {unchecked_loaded:?}"
+        "the trigger chevron uses embedded SVG bytes, got asset requests: {unchecked_loaded:?}"
     );
     assert!(
         !unchecked_loaded
@@ -600,10 +602,10 @@ fn open_menu_loads_bundled_trigger_and_checked_icons_without_warning(_cx: &mut T
 
     let (checked_loaded, checked_diagnostics) = draw_open_dropdown_with_assets(Some(0));
     assert!(
-        checked_loaded
+        !checked_loaded
             .iter()
             .any(|path| path == "icons/chevron_down.svg"),
-        "rendering the dropdown trigger must load the bundled chevron icon, got: {checked_loaded:?}"
+        "the trigger chevron uses embedded SVG bytes, got asset requests: {checked_loaded:?}"
     );
     assert!(
         checked_loaded.iter().any(|path| path == "icons/check.svg"),

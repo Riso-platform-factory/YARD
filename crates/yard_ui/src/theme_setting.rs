@@ -3,7 +3,7 @@ use std::sync::Arc;
 use theme::{ActiveTheme, Appearance, SystemAppearance};
 
 use crate::{
-    a11y_preferences, colors,
+    a11y_preferences, colors, icon_registry,
     theme_catalog::{Catalog, ThemeEntry},
 };
 
@@ -80,6 +80,8 @@ pub(crate) struct ThemeSettings {
     pub(crate) dark: String,
     /// The theme used in light mode.
     pub(crate) light: String,
+    /// The shapes used for icons throughout the interface.
+    product_icon_theme: String,
     /// The font family used for the interface.
     ui_font_family: Option<String>,
     /// The font size used for the interface.
@@ -96,6 +98,7 @@ impl Default for ThemeSettings {
             mode: Mode::System,
             dark: "One Dark".into(),
             light: "One Light".into(),
+            product_icon_theme: icon_registry::DEFAULT_PRODUCT_ICON_THEME.into(),
             ui_font_family: None,
             ui_font_size: None,
             ui_density: None,
@@ -121,10 +124,16 @@ pub fn register_theme_setting(cx: &mut App) {
 }
 
 /// Finalizes the theme catalog and applies settings after extension initialization.
+/// Only `yard_app` calls this, after every extension's `init` has run.
 #[doc(hidden)]
 pub fn finish_theme_startup(cx: &mut App) {
+    if cx.global::<Catalog>().extension_registration_closed {
+        log::warn!("theme startup has already finished");
+        return;
+    }
     cx.global_mut::<Catalog>().extension_registration_closed = true;
     crate::theming::themes::load_bundled_vscode(cx);
+    icon_registry::finish_product_icon_registration(cx);
     crate::theme_description::describe_theme_settings(cx);
     a11y_preferences::start(cx);
     activate(cx, true);
@@ -136,12 +145,21 @@ fn activate(cx: &mut App, fallback_by_appearance: bool) {
     }
     apply_ui_font(cx, false);
     apply_density(cx, false);
+    apply_product_icons(cx);
     yard_settings::observe::<ThemeSettings>(cx, move |cx| {
         apply(cx, true, fallback_by_appearance);
         apply_ui_font(cx, true);
         apply_density(cx, true);
+        apply_product_icons(cx);
     })
     .detach();
+}
+
+fn apply_product_icons(cx: &mut App) {
+    let name = yard_settings::get::<ThemeSettings>(cx)
+        .product_icon_theme
+        .clone();
+    icon_registry::apply_product_icon_theme(cx, &name);
 }
 
 /// Follows `window`'s appearance, recording it and switching the theme when `mode` is `system`.

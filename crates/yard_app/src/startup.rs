@@ -408,7 +408,7 @@ fn init_app(
             if !enabled {
                 tracing::info!("turned off");
             } else if let Some(extension) = handle {
-                init(cx, &extension);
+                extension.run_init(cx, init);
             }
         }
         yard_settings::observe::<ExtensionSettings>(cx, move |cx| {

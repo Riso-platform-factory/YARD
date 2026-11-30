@@ -2,8 +2,11 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::TextColor;
-use gpui::{App, AssetSource, IntoElement, Rems, RenderOnce, SharedString, Window, rems};
+use crate::{IconId, TextColor};
+use gpui::{
+    App, AssetSource, Hsla, IntoElement, Pixels, Rems, RenderOnce, SharedString, Styled, Svg,
+    Window, rems, svg,
+};
 use std::borrow::Cow;
 
 /// The bundled icons.
@@ -56,21 +59,25 @@ impl IconName {
         }
     }
 
-    pub(crate) fn zed(self) -> ui::IconName {
+    pub(crate) fn id(self) -> &'static str {
         match self {
-            Self::Check => ui::IconName::Check,
-            Self::ChevronDown => ui::IconName::ChevronDown,
-            Self::ChevronRight => ui::IconName::ChevronRight,
-            Self::Close => ui::IconName::Close,
-            Self::GenericClose => ui::IconName::GenericClose,
-            Self::GenericMaximize => ui::IconName::GenericMaximize,
-            Self::GenericMinimize => ui::IconName::GenericMinimize,
-            Self::GenericRestore => ui::IconName::GenericRestore,
-            Self::Info => ui::IconName::Info,
-            Self::Plus => ui::IconName::Plus,
-            Self::Warning => ui::IconName::Warning,
-            Self::XCircle => ui::IconName::XCircle,
+            Self::Check => "yard.check",
+            Self::ChevronDown => "yard.chevron_down",
+            Self::ChevronRight => "yard.chevron_right",
+            Self::Close => "yard.close",
+            Self::GenericClose => "yard.generic_close",
+            Self::GenericMaximize => "yard.generic_maximize",
+            Self::GenericMinimize => "yard.generic_minimize",
+            Self::GenericRestore => "yard.generic_restore",
+            Self::Info => "yard.info",
+            Self::Plus => "yard.plus",
+            Self::Warning => "yard.warning",
+            Self::XCircle => "yard.x_circle",
         }
+    }
+
+    pub(crate) fn bytes(self) -> &'static [u8] {
+        bundled(self.path()).expect("every IconName has a bundled SVG")
     }
 }
 
@@ -96,7 +103,7 @@ impl IconSize {
         }
     }
 
-    fn zed(self) -> ui::IconSize {
+    pub(crate) fn zed(self) -> ui::IconSize {
         match self {
             Self::Indicator => ui::IconSize::Indicator,
             Self::XSmall => ui::IconSize::XSmall,
@@ -107,33 +114,18 @@ impl IconSize {
     }
 }
 
-fn zed_color(color: TextColor) -> ui::Color {
-    match color {
-        TextColor::Default => ui::Color::Default,
-        TextColor::Muted => ui::Color::Muted,
-        TextColor::Accent => ui::Color::Accent,
-        TextColor::Disabled => ui::Color::Disabled,
-        TextColor::Placeholder => ui::Color::Placeholder,
-        TextColor::Error => ui::Color::Error,
-        TextColor::Warning => ui::Color::Warning,
-        TextColor::Success => ui::Color::Success,
-    }
-}
-
-/// An icon by name, in Zed's sizes and colors.
+/// A theme-tinted icon.
 #[derive(IntoElement)]
 pub struct Icon {
-    inner: ui::Icon,
-    name: IconName,
+    id: IconId,
     size: IconSize,
     color: TextColor,
 }
 
 impl Icon {
-    pub fn new(name: IconName) -> Self {
+    pub fn new(id: impl Into<IconId>) -> Self {
         Self {
-            inner: ui::Icon::new(name.zed()),
-            name,
+            id: id.into(),
             size: IconSize::default(),
             color: TextColor::default(),
         }
@@ -141,28 +133,57 @@ impl Icon {
 
     pub fn size(mut self, size: IconSize) -> Self {
         self.size = size;
-        self.inner = self.inner.size(size.zed());
         self
     }
 
     pub fn color(mut self, color: TextColor) -> Self {
         self.color = color;
-        self.inner = self.inner.color(zed_color(color));
         self
     }
 }
 
 impl RenderOnce for Icon {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        tracing::trace!(
-            name = ?self.name,
-            size = ?self.size,
-            color = ?self.color,
-            "rendering icon",
-        );
-        self.inner
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = self.size.rems().to_pixels(window.rem_size());
+        let color = self.color.hsla(cx);
+        let bytes = self.id.bytes(cx);
+        resolved_svg(
+            self.id,
+            bytes,
+            size,
+            color,
+            Some((self.size, self.color)),
+            std::convert::identity,
+        )
     }
 }
+
+pub(crate) fn resolved_svg<E>(
+    id: IconId,
+    bytes: &'static [u8],
+    size: Pixels,
+    color: Hsla,
+    appearance: Option<(IconSize, TextColor)>,
+    style: impl FnOnce(Svg) -> E,
+) -> impl IntoElement
+where
+    E: gpui::Element<PrepaintState = Option<gpui::Hitbox>> + gpui::InteractiveElement,
+{
+    paint::IconSvg {
+        svg: style(svg().data(bytes).size(size).flex_none().text_color(color)),
+        id,
+        appearance,
+        #[cfg(feature = "test-support")]
+        bytes,
+    }
+}
+
+mod paint;
+
+#[cfg(feature = "test-support")]
+mod draw_record;
+#[cfg(feature = "test-support")]
+pub use draw_record::{IconDraw, clear_icon_draws_for_test, icon_draws_for_test};
 
 /// The bundled icon files, given to GPUI by the startup.
 pub struct Assets;
@@ -273,12 +294,15 @@ const FILES: &[(&str, &[u8])] = &[
     ),
 ];
 
+fn bundled(path: &str) -> Option<&'static [u8]> {
+    FILES
+        .iter()
+        .find_map(|&(bundled, bytes)| (bundled == path).then_some(bytes))
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        match FILES
-            .iter()
-            .find_map(|&(bundled, bytes)| (bundled == path).then_some(bytes))
-        {
+        match bundled(path) {
             Some(bytes) => {
                 tracing::trace!(path, "asset loaded");
                 Ok(Some(Cow::Borrowed(bytes)))

@@ -25,6 +25,7 @@ YARD's theme engine controls colors, the UI font, and spacing density across eve
 | `ui_font_family` | Installed or bundled font family name | `"IBM Plex Sans"` |
 | `ui_font_size` | Number in pixels, clamped to `6.0..=100.0` | `16` |
 | `ui_density` | `"compact"`, `"default"`, `"comfortable"` | `"default"` |
+| `product_icon_theme` | `"Default"`, or the name of a product icon theme an extension registered (see [Buttons, Icons, and Dividers](./building/ui-kit/buttons-and-icons.md#product-icon-themes)) | `"Default"` |
 
 ## System Appearance and Choosing a Theme
 

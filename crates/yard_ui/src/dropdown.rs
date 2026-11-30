@@ -1,5 +1,6 @@
 //! Uses Zed's context menu and button at revision ddb90e5 (GPL-3.0-or-later).
 
+use crate::{Icon, IconName, IconSize, TextColor, button::button_content};
 use gpui::{
     Anchor, App, Bounds, DismissEvent, ElementId, Entity, FocusHandle, Focusable, Global,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, RenderOnce,
@@ -118,6 +119,7 @@ impl Dropdown {
             let mut menu = menu.fixed_width(width.into());
             for (index, option) in self.options.iter().enumerate() {
                 let on_select = on_select.clone();
+                // TODO(icon-registry): the open list's checkmark keeps Zed's default shape, outside product icon themes. Drawing the list in yard_ui unblocks it.
                 menu = menu.toggleable_entry(
                     option.clone(),
                     self.selected == Some(index),
@@ -210,39 +212,52 @@ impl RenderOnce for Dropdown {
             let focus = focus.clone();
             move |window: &mut Window, cx: &mut App| self.open_menu(&popup, &focus, window, cx)
         });
-        let trigger = ui::Button::new(
-            id.clone(),
+        let (label_color, icon_color) = if enabled {
+            (ui::Color::Default, TextColor::Default)
+        } else {
+            (ui::Color::Disabled, TextColor::Disabled)
+        };
+        let content = button_content(
             selected
                 .clone()
                 .unwrap_or_else(|| yard_i18n::t(cx, "yard_ui.select")),
-        )
-        .aria_role(Role::ComboBox)
-        .aria_label(label)
-        .aria_value(selected.unwrap_or_default())
-        .aria_expanded(expanded)
-        .end_icon(ui::Icon::new(crate::IconName::ChevronDown.zed()).size(ui::IconSize::XSmall))
-        .track_focus(&focus)
-        .disabled(!enabled)
-        .on_click({
-            let open = open.clone();
-            move |_, window, cx| {
-                if !expanded {
-                    open(window, cx);
+            label_color,
+            None,
+            Some(
+                Icon::new(IconName::ChevronDown)
+                    .size(IconSize::XSmall)
+                    .color(icon_color),
+            ),
+            cx,
+        );
+        let trigger = ui::ButtonLike::new(id.clone())
+            .aria_role(Role::ComboBox)
+            .aria_label(label)
+            .aria_value(selected.unwrap_or_default())
+            .aria_expanded(expanded)
+            .child(content)
+            .track_focus(&focus)
+            .disabled(!enabled)
+            .on_click({
+                let open = open.clone();
+                move |_, window, cx| {
+                    if !expanded {
+                        open(window, cx);
+                    }
                 }
-            }
-        })
-        .on_a11y_action(gpui::accesskit::Action::Expand, move |_, window, cx| {
-            open(window, cx)
-        })
-        .on_a11y_action(gpui::accesskit::Action::Collapse, {
-            let popup = popup.clone();
-            let focus = focus.clone();
-            move |_, window, cx| {
-                if popup.borrow_mut().dismiss(window) {
-                    focus.focus(window, cx);
+            })
+            .on_a11y_action(gpui::accesskit::Action::Expand, move |_, window, cx| {
+                open(window, cx)
+            })
+            .on_a11y_action(gpui::accesskit::Action::Collapse, {
+                let popup = popup.clone();
+                let focus = focus.clone();
+                move |_, window, cx| {
+                    if popup.borrow_mut().dismiss(window) {
+                        focus.focus(window, cx);
+                    }
                 }
-            }
-        });
+            });
         // Match the popover's anchor gap and window margin.
         let gap = window.rem_size() * 0.625;
         let drawn_menu = bounds.and(menu.as_ref()).map(Entity::entity_id);

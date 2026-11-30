@@ -3,6 +3,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+use crate::{Icon, IconButton, IconButtonShape, IconName, IconSize, TextColor};
 use gpui::{
     App, Context, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live, div, px,
@@ -41,11 +42,11 @@ impl ToastKind {
             Self::Error => "error",
         }
     }
-    fn icon(self) -> (IconName, Color) {
+    fn icon(self) -> (IconName, TextColor) {
         match self {
-            Self::Info => (IconName::Info, Color::Muted),
-            Self::Warning => (IconName::Warning, Color::Warning),
-            Self::Error => (IconName::XCircle, Color::Error),
+            Self::Info => (IconName::Info, TextColor::Muted),
+            Self::Warning => (IconName::Warning, TextColor::Warning),
+            Self::Error => (IconName::XCircle, TextColor::Error),
         }
     }
 }
@@ -287,16 +288,20 @@ impl Render for ToastLayer {
                 ),
             );
         }
+        let layer = cx.weak_entity();
         row = row.child(
             div().debug_selector(|| "TOAST-DISMISS".into()).child(
                 IconButton::new("toast-dismiss", IconName::Close)
                     .aria_label(yard_i18n::t(cx, "yard_ui.dismiss"))
-                    .shape(ui::IconButtonShape::Square)
+                    .with_parent_focus()
+                    .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.hide_toast(ToastHideReason::DismissButton, cx)
-                    })),
+                    .icon_color(TextColor::Muted)
+                    .on_click(move |_, cx| {
+                        let _ = layer.update(cx, |this, cx| {
+                            this.hide_toast(ToastHideReason::DismissButton, cx);
+                        });
+                    }),
             ),
         );
         let container_id = ElementId::from(("toast-layer-container", id));

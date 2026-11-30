@@ -2,14 +2,17 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::toolbar::{Activate, RovingGroup, RovingKind, roving_member};
+use crate::{
+    ButtonSize, Icon, IconButton, IconButtonShape, IconId, IconName, IconSize, TextColor,
+    toolbar::{Activate, RovingGroup, RovingKind, roving_member},
+};
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, Div, ElementId, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, RenderOnce, Role, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
 use std::rc::Rc;
-use ui::{ButtonCommon, Clickable, LabelCommon, Toggleable, VisibleOnHover};
+use ui::{LabelCommon, Toggleable};
 
 /// The height a tab bar gives itself, as Zed's `TabBar` does.
 pub fn tab_bar_height(cx: &App) -> Pixels {
@@ -40,7 +43,7 @@ pub struct Tab {
     id: ElementId,
     label: SharedString,
     selected: bool,
-    icon: Option<crate::IconName>,
+    icon: Option<IconId>,
     on_click: Option<OnClick>,
     on_close: Option<OnClose>,
     modifiers: Vec<TabModifier>,
@@ -59,8 +62,8 @@ impl Tab {
         }
     }
 
-    pub fn icon(mut self, icon: crate::IconName) -> Self {
-        self.icon = Some(icon);
+    pub fn icon(mut self, icon: impl Into<IconId>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
 
@@ -118,9 +121,9 @@ impl Tab {
                 div()
                     .debug_selector(move || format!("ICON-{icon_id}"))
                     .child(
-                        ui::Icon::new(icon.zed())
-                            .size(ui::IconSize::Small)
-                            .color(ui::Color::Muted),
+                        Icon::new(icon)
+                            .size(IconSize::Small)
+                            .color(TextColor::Muted),
                     )
             }))
             .child(
@@ -147,14 +150,15 @@ impl Tab {
         };
         if let Some(on_close) = self.on_close {
             let close = on_close.clone();
-            let button = ui::IconButton::new("close tab", ui::IconName::Close)
+            let button = IconButton::new("close tab", IconName::Close)
+                .with_parent_focus()
                 .aria_label(tab_close_label(&self.label, cx))
-                .shape(ui::IconButtonShape::Square)
-                .icon_color(ui::Color::Muted)
-                .size(ui::ButtonSize::None)
-                .icon_size(ui::IconSize::Small)
+                .shape(IconButtonShape::Square)
+                .icon_color(TextColor::Muted)
+                .size(ButtonSize::None)
+                .icon_size(IconSize::Small)
                 .tooltip(crate::Tooltip::text(yard_i18n::t(cx, "yard_ui.close_tab")))
-                .on_click(move |_, window, cx| {
+                .on_click(move |window, cx| {
                     cx.stop_propagation();
                     close(window, cx);
                 });
@@ -162,7 +166,7 @@ impl Tab {
             let button = if accessibility_active {
                 button
             } else {
-                button.visible_on_hover("")
+                button.visible_on_hover()
             };
             tab = tab
                 .end_slot(

@@ -5815,6 +5815,36 @@ impl Extension {
         }
     }
 
+    /// Runs the startup callback with this extension's icon namespace open.
+    #[doc(hidden)]
+    pub fn run_init(&self, cx: &mut App, init: impl FnOnce(&mut App, &Extension)) {
+        if let Some(owner) = &self.color_owner {
+            owner.with_icon_init(cx, |cx| init(cx, self));
+        } else {
+            init(cx, self);
+        }
+    }
+
+    /// Registers an embedded icon in this extension's namespace during initialization.
+    pub fn register_icon(
+        &self,
+        cx: &mut App,
+        name: &str,
+        svg: &'static [u8],
+    ) -> Result<yard_ui::IconId, yard_ui::IconError> {
+        yard_ui::register_owned_icon(cx, &self.name, self.color_owner.as_deref(), name, svg)
+    }
+
+    /// Registers a product icon theme during initialization.
+    pub fn register_product_icon_theme(&self, cx: &mut App, theme: yard_ui::ProductIconTheme) {
+        yard_ui::register_owned_product_icon_theme(
+            cx,
+            &self.name,
+            self.color_owner.as_deref(),
+            theme,
+        );
+    }
+
     /// Keeps the app alive without windows until this extension clears its request.
     pub fn set_keep_alive(&self, keep_alive: bool, cx: &mut App) {
         let extension = self.name.as_str();

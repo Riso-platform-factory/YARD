@@ -8,6 +8,7 @@ mod colors;
 mod divider;
 mod dropdown;
 mod icon;
+mod icon_registry;
 mod key_hint;
 mod list;
 mod modal;
@@ -48,6 +49,10 @@ pub use colors::{
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;
+pub use icon_registry::{
+    IconError, IconId, ProductIconTheme, icon_id, register_owned_icon,
+    register_owned_product_icon_theme,
+};
 pub use key_hint::*;
 pub use list::*;
 pub use modal::*;

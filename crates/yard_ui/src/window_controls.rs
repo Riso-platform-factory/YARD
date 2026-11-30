@@ -8,12 +8,12 @@
 //! `parse_button_layout` adapts GPUI's `WindowButtonLayout::parse`, from the
 //! same revision, licensed Apache-2.0. Copyright Zed Industries, Inc.
 
-use crate::{IconName, h_flex};
+use crate::{IconId, IconName, h_flex, icon::resolved_svg, icon_registry::replacement};
 use gpui::{
     AccessibleAction, App, ClickEvent, Decorations, ElementId, Hsla, InteractiveElement,
     IntoElement, MAX_BUTTONS_PER_SIDE, MouseButton, ParentElement, Pixels, Point, RenderOnce,
     ResizeEdge, Rgba, Role, StatefulInteractiveElement, Styled, Window, WindowButton,
-    WindowButtonLayout, WindowControlArea, WindowControls, div, prelude::FluentBuilder, px, svg,
+    WindowButtonLayout, WindowControlArea, WindowControls, div, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
 
@@ -390,18 +390,18 @@ impl RenderOnce for WindowButtons {
                     Kind::Close => true,
                 };
                 let hovered = enabled && self.hovered == Some(button);
-                let svg = svg()
-                    .size_4()
-                    .flex_none()
-                    .path(kind.icon().path())
-                    .text_color(match (enabled, hovered) {
-                        (false, _) => icon_disabled,
-                        (true, true) => icon_hover,
-                        (true, false) => icon,
-                    })
-                    .when(enabled, |svg| {
+                let color = match (enabled, hovered) {
+                    (false, _) => icon_disabled,
+                    (true, true) => icon_hover,
+                    (true, false) => icon,
+                };
+                let id = IconId::from(kind.icon());
+                let bytes = id.bytes(cx);
+                let svg = resolved_svg(id, bytes, window.rem_size(), color, None, |svg| {
+                    svg.when(enabled, |svg| {
                         svg.group_hover("window-button", |svg| svg.text_color(icon_hover))
-                    });
+                    })
+                });
                 h_flex()
                     .id((button.id(), slot))
                     .role(Role::Button)
@@ -574,6 +574,12 @@ impl RenderOnce for WindowsWindowButtons {
         let preview = self.preview;
         tracing::trace!(maximized, preview, "rendering windows caption buttons");
         let colors = cx.theme().colors();
+        let (button_hover, button_active, text, text_disabled) = (
+            colors.ghost_element_hover,
+            colors.ghost_element_active,
+            colors.text,
+            colors.text_disabled,
+        );
         let close_red: Hsla = Rgba {
             r: 232.0 / 255.0,
             g: 17.0 / 255.0,
@@ -597,12 +603,7 @@ impl RenderOnce for WindowsWindowButtons {
                         close_red.opacity(0.8),
                         gpui::white().opacity(0.8),
                     ),
-                    _ => (
-                        colors.ghost_element_hover,
-                        colors.text,
-                        colors.ghost_element_active,
-                        colors.text,
-                    ),
+                    _ => (button_hover, text, button_active, text),
                 };
                 let button = match kind {
                     Kind::Minimize => WindowButton::Minimize,
@@ -610,8 +611,24 @@ impl RenderOnce for WindowsWindowButtons {
                     Kind::Close => WindowButton::Close,
                 };
                 let hovered = enabled && self.hovered == Some(button);
+                let id = IconId::from(kind.icon());
+                let shape = replacement(cx, &id).map(|bytes| {
+                    let color = match (enabled, hovered) {
+                        (false, _) => text_disabled,
+                        (true, true) => hover_fg,
+                        (true, false) => window.text_style().color,
+                    };
+                    resolved_svg(id, bytes, px(10.), color, None, |svg| {
+                        svg.id("caption-icon").when(enabled, |svg| {
+                            svg.group_hover("caption-button", |style| style.text_color(hover_fg))
+                                .group_active("caption-button", |style| style.text_color(active_fg))
+                        })
+                    })
+                });
+                let custom_shape = shape.is_some();
                 h_flex()
                     .id((kind.windows_id(), slot))
+                    .when(custom_shape, |style| style.group("caption-button"))
                     .role(Role::Button)
                     .aria_label(window_button_a11y_label(button, maximized, cx))
                     .justify_center()
@@ -620,7 +637,7 @@ impl RenderOnce for WindowsWindowButtons {
                     .w(px(36.))
                     .h_full()
                     .text_size(px(10.0))
-                    .when(!enabled, |style| style.text_color(colors.text_disabled))
+                    .when(!enabled, |style| style.text_color(text_disabled))
                     .when(hovered, |style| style.bg(hover_bg).text_color(hover_fg))
                     .when(enabled, |style| {
                         style
@@ -645,7 +662,8 @@ impl RenderOnce for WindowsWindowButtons {
                     .when_some(caption_control_area(kind, preview), |style, area| {
                         style.window_control_area(area)
                     })
-                    .child(kind.glyph())
+                    .children(shape)
+                    .when(!custom_shape, |style| style.child(kind.glyph()))
             });
 
         div()

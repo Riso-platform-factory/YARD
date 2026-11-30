@@ -8,10 +8,14 @@ pub fn describe_theme_settings(cx: &mut App) {
     crate::colors::finish_registration(cx);
     let colors = crate::colors::customizations_schema(cx);
     let (dark, light) = names(cx);
+    let icons = crate::icon_registry::product_icon_theme_names(cx);
     yard_settings::describe_with_schema::<ThemeSettings>(cx, |schema| {
         if let Some(Value::Object(properties)) = schema.get_mut("properties") {
             properties.insert("color_customizations".into(), colors);
             suggest_names(properties, dark, light);
+            if let Some(Value::Object(schema)) = properties.get_mut("product_icon_theme") {
+                schema.insert("enum".into(), json!(icons));
+            }
         }
     });
 }

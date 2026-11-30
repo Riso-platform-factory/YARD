@@ -127,7 +127,7 @@ fn an_icon_draw_logs_one_trace_line_and_a_missing_asset_warns() {
     for event in events.iter() {
         assert!(event.starts_with("TRACE"), "a line above trace: {event}");
         assert!(
-            event.contains("Close"),
+            event.contains("yard.close"),
             "the icon's name must be on its line: {event}"
         );
         assert!(

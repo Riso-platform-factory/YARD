@@ -2,13 +2,16 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::{IconName, IconSize, TextColor};
+use crate::{Icon, IconId, IconName, IconSize, TextColor, icon::resolved_svg};
 use gpui::{
-    AnyView, App, Div, ElementId, FocusHandle, IntoElement, ParentElement, Rems, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
+    AnyView, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Rems, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 use std::sync::Arc;
-use ui::{ButtonCommon, Clickable, Disableable, SelectableButton, Toggleable};
+use ui::{
+    ButtonCommon, Clickable, Disableable, FixedWidth, LabelCommon, SelectableButton, Toggleable,
+    VisibleOnHover,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonStyle {
@@ -91,15 +94,6 @@ pub enum IconButtonShape {
     Wide,
 }
 
-impl IconButtonShape {
-    fn zed(self) -> ui::IconButtonShape {
-        match self {
-            Self::Square => ui::IconButtonShape::Square,
-            Self::Wide => ui::IconButtonShape::Wide,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElevationIndex {
     Background,
@@ -116,46 +110,6 @@ impl ElevationIndex {
             Self::ElevatedSurface => ui::ElevationIndex::ElevatedSurface,
             Self::ModalSurface => ui::ElevationIndex::ModalSurface,
         }
-    }
-}
-
-fn zed_icon_name(value: IconName) -> ui::IconName {
-    match value {
-        IconName::Check => ui::IconName::Check,
-        IconName::ChevronDown => ui::IconName::ChevronDown,
-        IconName::ChevronRight => ui::IconName::ChevronRight,
-        IconName::Close => ui::IconName::Close,
-        IconName::GenericClose => ui::IconName::GenericClose,
-        IconName::GenericMaximize => ui::IconName::GenericMaximize,
-        IconName::GenericMinimize => ui::IconName::GenericMinimize,
-        IconName::GenericRestore => ui::IconName::GenericRestore,
-        IconName::Info => ui::IconName::Info,
-        IconName::Plus => ui::IconName::Plus,
-        IconName::Warning => ui::IconName::Warning,
-        IconName::XCircle => ui::IconName::XCircle,
-    }
-}
-
-fn zed_icon_size(value: IconSize) -> ui::IconSize {
-    match value {
-        IconSize::Indicator => ui::IconSize::Indicator,
-        IconSize::XSmall => ui::IconSize::XSmall,
-        IconSize::Small => ui::IconSize::Small,
-        IconSize::Medium => ui::IconSize::Medium,
-        IconSize::XLarge => ui::IconSize::XLarge,
-    }
-}
-
-fn zed_color(value: TextColor) -> ui::Color {
-    match value {
-        TextColor::Default => ui::Color::Default,
-        TextColor::Muted => ui::Color::Muted,
-        TextColor::Accent => ui::Color::Accent,
-        TextColor::Disabled => ui::Color::Disabled,
-        TextColor::Placeholder => ui::Color::Placeholder,
-        TextColor::Error => ui::Color::Error,
-        TextColor::Warning => ui::Color::Warning,
-        TextColor::Success => ui::Color::Success,
     }
 }
 
@@ -194,7 +148,10 @@ pub(crate) fn with_focus_ring(
 /// A labelled button in Zed's styles and sizes.
 #[derive(IntoElement)]
 pub struct Button {
-    inner: ui::Button,
+    inner: ui::ButtonLike,
+    label: SharedString,
+    start_icon: Option<IconId>,
+    end_icon: Option<IconId>,
     id: ElementId,
     style: ButtonStyle,
     size: ButtonSize,
@@ -207,8 +164,12 @@ pub struct Button {
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         let id = id.into();
+        let label = label.into();
         Self {
-            inner: ui::Button::new(id.clone(), label),
+            inner: ui::ButtonLike::new(id.clone()).aria_label(label.clone()),
+            label,
+            start_icon: None,
+            end_icon: None,
             id,
             style: ButtonStyle::default(),
             size: ButtonSize::default(),
@@ -270,13 +231,13 @@ impl Button {
         self
     }
 
-    pub fn start_icon(mut self, icon: IconName) -> Self {
-        self.inner = self.inner.start_icon(ui::Icon::new(zed_icon_name(icon)));
+    pub fn start_icon(mut self, icon: impl Into<IconId>) -> Self {
+        self.start_icon = Some(icon.into());
         self
     }
 
-    pub fn end_icon(mut self, icon: IconName) -> Self {
-        self.inner = self.inner.end_icon(ui::Icon::new(zed_icon_name(icon)));
+    pub fn end_icon(mut self, icon: impl Into<IconId>) -> Self {
+        self.end_icon = Some(icon.into());
         self
     }
 
@@ -313,8 +274,25 @@ impl RenderOnce for Button {
             window,
             cx,
         );
+        let label_color = match (self.disabled, self.toggled) {
+            (true, _) => ui::Color::Disabled,
+            (false, true) => ui::Color::Selected,
+            (false, false) => ui::Color::Default,
+        };
+        let icon_color = if self.disabled {
+            TextColor::Disabled
+        } else {
+            TextColor::Default
+        };
+        let content = button_content(
+            self.label,
+            label_color,
+            self.start_icon.map(|id| Icon::new(id).color(icon_color)),
+            self.end_icon.map(|id| Icon::new(id).color(icon_color)),
+            cx,
+        );
         toolbar.wrap(with_focus_ring(
-            self.inner.track_focus(&focus),
+            self.inner.track_focus(&focus).child(content),
             &focus,
             window,
             cx,
@@ -322,11 +300,34 @@ impl RenderOnce for Button {
     }
 }
 
+pub(crate) fn button_content(
+    label: SharedString,
+    color: ui::Color,
+    start: Option<Icon>,
+    end: Option<Icon>,
+    cx: &App,
+) -> Div {
+    ui::h_flex()
+        .gap(ui::DynamicSpacing::Base04.rems(cx))
+        .children(start)
+        .child(
+            ui::h_flex()
+                .justify_between()
+                .child(ui::Label::new(label).color(color)),
+        )
+        .children(end)
+}
+
 /// A compact icon button in Zed's styles and sizes.
 #[derive(IntoElement)]
 pub struct IconButton {
-    inner: ui::IconButton,
-    aria_description: Option<SharedString>,
+    inner: ui::ButtonLike,
+    icon: IconId,
+    icon_size: IconSize,
+    icon_color: TextColor,
+    shape: IconButtonShape,
+    selected_style: Option<ButtonStyle>,
+    parent_focus: bool,
     id: ElementId,
     style: ButtonStyle,
     size: ButtonSize,
@@ -337,11 +338,16 @@ pub struct IconButton {
 }
 
 impl IconButton {
-    pub fn new(id: impl Into<ElementId>, icon: IconName) -> Self {
+    pub fn new(id: impl Into<ElementId>, icon: impl Into<IconId>) -> Self {
         let id = id.into();
         Self {
-            inner: ui::IconButton::new(id.clone(), zed_icon_name(icon)),
-            aria_description: None,
+            inner: ui::ButtonLike::new(id.clone()),
+            icon: icon.into(),
+            icon_size: IconSize::default(),
+            icon_color: TextColor::default(),
+            shape: IconButtonShape::default(),
+            selected_style: None,
+            parent_focus: false,
             id,
             style: ButtonStyle::default(),
             size: ButtonSize::default(),
@@ -383,6 +389,7 @@ impl IconButton {
     }
 
     pub fn selected_style(mut self, value: ButtonStyle) -> Self {
+        self.selected_style = Some(value);
         self.inner = self.inner.selected_style(value.zed());
         self
     }
@@ -393,7 +400,7 @@ impl IconButton {
     }
 
     pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
-        self.aria_description = Some(description.into());
+        self.inner = self.inner.aria_description(description);
         self
     }
 
@@ -403,17 +410,17 @@ impl IconButton {
     }
 
     pub fn icon_size(mut self, value: IconSize) -> Self {
-        self.inner = self.inner.icon_size(zed_icon_size(value));
+        self.icon_size = value;
         self
     }
 
     pub fn icon_color(mut self, value: TextColor) -> Self {
-        self.inner = self.inner.icon_color(zed_color(value));
+        self.icon_color = value;
         self
     }
 
     pub fn shape(mut self, value: IconButtonShape) -> Self {
-        self.inner = self.inner.shape(value.zed());
+        self.shape = value;
         self
     }
 
@@ -431,6 +438,16 @@ impl IconButton {
         });
         self
     }
+
+    pub(crate) fn with_parent_focus(mut self) -> Self {
+        self.parent_focus = true;
+        self
+    }
+
+    pub(crate) fn visible_on_hover(mut self) -> Self {
+        self.inner = self.inner.visible_on_hover("");
+        self
+    }
 }
 
 impl RenderOnce for IconButton {
@@ -444,18 +461,49 @@ impl RenderOnce for IconButton {
             toggled = self.toggled,
             "rendering icon button",
         );
+        let color = match (self.disabled, self.toggled) {
+            (true, _) => TextColor::Disabled.hsla(cx),
+            (false, true) => self
+                .selected_style
+                .map(|style| ui::Color::from(style.zed()))
+                .unwrap_or(ui::Color::Selected)
+                .color(cx),
+            (false, false) => self.icon_color.hsla(cx),
+        };
+        let size = self.icon_size.rems().to_pixels(window.rem_size());
+        let bytes = self.icon.bytes(cx);
+        let button = self
+            .inner
+            .when(self.shape == IconButtonShape::Square, |button| {
+                let square = self.icon_size.zed().square(window, cx);
+                button.width(square).height(square.into())
+            })
+            .child(resolved_svg(
+                self.icon.clone(),
+                bytes,
+                size,
+                color,
+                None,
+                std::convert::identity,
+            ));
+        if self.parent_focus {
+            return button.into_any_element();
+        }
         let (focus, toolbar) = crate::toolbar::toolbar_control(
             control_focus(&self.id, window, cx),
             self.clickable && !self.disabled,
             window,
             cx,
         );
-        let button = self.inner.track_focus(&focus).render(window, cx);
-        let button = match self.aria_description {
-            Some(description) => button.aria_description(description),
-            None => button,
-        };
-        toolbar.wrap(with_focus_ring(button, &focus, window, cx))
+        let button = with_focus_ring(button.track_focus(&focus), &focus, window, cx)
+            .debug_selector(|| {
+                let id = self.icon.as_str();
+                match IconName::ALL.iter().find(|name| name.id() == id) {
+                    Some(name) => format!("ICON-{name:?}"),
+                    None => format!("ICON-{id}"),
+                }
+            });
+        toolbar.wrap(button).into_any_element()
     }
 }
 

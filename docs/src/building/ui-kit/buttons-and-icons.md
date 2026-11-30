@@ -12,18 +12,64 @@ Both share the same style, size, surface layer, state, and interaction builders:
 - **States:** `.disabled(bool)`, `.toggle_state(bool)`, and `.selected_style(ButtonStyle)`.
 - **Interaction:** `.on_click(|window, cx| ...)` and `.tooltip(...)` (tooltips also display when a button is disabled).
 
-`Button` adds `.start_icon(IconName)` and `.end_icon(IconName)`. `IconButton` adds `.icon_size(IconSize)`, `.icon_color(TextColor)`, and `.shape(IconButtonShape)` (`Wide` by default, or `Square`).
+`Button` adds `.start_icon(icon)` and `.end_icon(icon)`, each taking a built-in `IconName` or a registered `IconId`. `IconButton` adds `.icon_size(IconSize)`, `.icon_color(TextColor)`, and `.shape(IconButtonShape)` (`Wide` by default, or `Square`).
 
 Clicking a `Button` or `IconButton` wraps its callback in `tracing::debug_span!("button-click", id = %id)`.
 
 ## Icons
 
-`Icon::new(name)` renders one of 12 bundled SVG icons using `.size(IconSize)` (default `IconSize::Medium`, `1rem`) and `.color(TextColor)` (default `TextColor::Default`).
+`Icon::new(icon)` draws an icon using `.size(IconSize)` (default `IconSize::Medium`, `1rem`) and `.color(TextColor)` (default `TextColor::Default`). The icon is one of the 12 built-in ones (`IconName`) or one an extension registered (`IconId`); every place that takes an icon takes either.
+
+- **Ids:** every icon has an `IconId`. Built-in icons are `yard.<name>` in snake case (`yard.close`, `yard.chevron_down`); registered ones are `<extension>.<name>`. `yard_ui::icon_id(cx, "<id>")` finds an icon by its id, and `IconId::as_str` gives it back.
+- **One color:** an icon is drawn in one color, its `TextColor` resolved from the theme. The colors inside the SVG are ignored; only its shape counts.
 
 - **`IconName` variants:** `Check`, `ChevronDown`, `ChevronRight`, `Close`, `GenericClose`, `GenericMaximize`, `GenericMinimize`, `GenericRestore`, `Info`, `Plus`, `Warning`, `XCircle`.
 - **Enumeration and paths:** `IconName::ALL` lists all 12 variants; `IconName::path(self) -> &'static str` returns the bundled asset path (for example `"icons/check.svg"`).
 - **`IconSize` values:** `Indicator` (`0.625rem`), `XSmall` (`0.75rem`), `Small` (`0.875rem`), `Medium` (`1rem`, default), `XLarge` (`3rem`).
 - **Assets:** Pass `yard_ui::Assets` to GPUI's `Application::with_assets` at startup so bundled icons resolve.
+
+## Your Own Icons
+
+An extension registers its icons in `init`, from SVG files compiled into it:
+
+```rust
+pub fn init(cx: &mut App, ext: &Extension) {
+    let Ok(files) = ext.register_icon(cx, "files", include_bytes!("../icons/files.svg")) else {
+        return;
+    };
+    // keep `files` and draw it later
+    // Icon::new(files.clone()).color(TextColor::Muted)
+    // IconButton::new("open-files", files)
+}
+```
+
+- **When:** only during `init`. A later call is refused.
+- **Its id** is `<extension>.<name>`, where `<name>` follows `[a-z][a-z0-9_-]*`. An extension registers only in its own namespace.
+- **Refused, with a `WARN` and an `Err(IconError)`:** a bad name; an empty file or one over 16 KiB; a file that does not parse; a file with an `<image>` or `<feImage>` element, or an `href` that points outside the file (only `#…` references are allowed); an id already registered (the first one stays).
+- **Drawing the SVG:** self-contained vector shapes in one color, on a 16 × 16 `viewBox`, with no scripts, images, or text.
+- **Licences:** draw your own icons or use ones whose licence you can meet. Zed's icons are GPL-3.0-or-later and may not be copied outside `yard_ui`.
+
+## Product Icon Themes
+
+A product icon theme replaces icons by id, built-in or registered. An icon a theme does not replace keeps its default shape.
+
+```rust
+ext.register_product_icon_theme(cx, ProductIconTheme::new("Outline")
+    .icon("yard.close", include_bytes!("../icons/outline/close.svg"))
+    .icon("my_extension.files", include_bytes!("../icons/outline/files.svg")));
+```
+
+The user picks one in `settings.json`, or in the settings editor's Theme section:
+
+```json
+{ "theme": { "product_icon_theme": "Outline" } }
+```
+
+- **`"Default"`** (the default) replaces nothing, and no theme can take that name. A second theme with a name already used is refused.
+- **Each icon** is checked like a registered one. An invalid icon, or an id no icon has once every extension has initialized, is dropped with a `WARN`, and that id keeps its default.
+- **An unknown name** shows the default icons, with a `WARN`.
+- **A change applies at once** in every window; icons keep their size and color.
+- **Where it applies:** every icon `yard_ui` draws, including the tab close button, the dropdown's chevron, the modal's and the toast's buttons, and the window buttons YARD draws itself. The checkmark in a dropdown's open list and the system's own window buttons keep their shapes.
 
 ## Dividers
 
@@ -51,3 +97,9 @@ Clicking a `Button` or `IconButton` wraps its callback in `tracing::debug_span!(
 | Group | Level | Fields | Emitted when |
 |---|---|---|---|
 | `button-click` | `DEBUG` | `id` | A `Button` or `IconButton` click handler runs |
+| `icon-register` | `INFO` | `extension`, `name` | An extension registers an icon |
+| `product-icon-theme-register` | `INFO` | `extension`, `theme`, `count` | An extension registers a product icon theme |
+| `product-icon-themes-finish` | `INFO` | — | Every theme's ids are checked, after every extension's `init` |
+| `product-icon-theme-apply` | `INFO` | `theme` | The `theme.product_icon_theme` setting changes |
+
+Each icon drawn logs one `TRACE` line with its id, size, and color.

@@ -2862,6 +2862,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "icons_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8235,6 +8245,7 @@ version = "0.1.0"
 dependencies = [
  "command_palette",
  "gpui",
+ "icons_tour",
  "log",
  "serde_json",
  "settings_editor",
@@ -8487,6 +8498,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "roxmltree 0.21.2",
  "schemars",
  "serde",
  "serde_json",

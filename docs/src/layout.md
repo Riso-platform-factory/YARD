@@ -136,6 +136,31 @@ pub fn application() -> yard_app::Application {
 - **Sizes:** the side bars start at `16rem` wide (at least `10rem`), the Panel at `12rem` tall (at least `6rem`). Dragging a sash resizes them; double-clicking it resets that one; dragging one shut hides it, with no grab line left. Sizes are remembered in rems, so they follow the UI font size.
 - **Remembered** per window and per named layout, like any layout change.
 
+### Arranging the Bars
+
+The developer, not the user, decides which bars span the window, in the application's code:
+
+```rust
+use yard_app::{Arrangement, BarSpan, Span};
+
+pub fn application() -> yard_app::Application {
+    yard_app::application!().workbench_with(
+        Arrangement::default()
+            .title_bar(BarSpan::both(Span::Inset))   // side bars run to the top
+            .status_bar(BarSpan::both(Span::Full)),  // the status bar spans the window
+    )
+}
+```
+
+- **`Span::Full`** on a side: the bar spans the window there, and the side bars stop at it. **`Span::Inset`**: the bar sits between the side bars, which run past it. `BarSpan::new(left, right)` sets each side.
+- **The default** (`.workbench()`): the title bar and the status bar span the window, and the panel sits between the side bars. No bar runs over another.
+- **An inset title bar:** a side bar running to the top keeps a strip as tall as the title bar. The strip drags the window and holds the window controls (the traffic lights on macOS).
+- **Refused at startup** with an `ERROR`, the default used instead:
+  - a panel spanning a side the status bar does not;
+  - crossed corners, which cannot be cut into bands and side bars.
+
+See [workbench-arrangement](./development/workbench-arrangement.md) for every rule.
+
 ### Focus
 
 - **`f6` and `shift-f6`** move the focus through the anchors with content: Activity Bar, Primary Side Bar, editor area, Panel, Secondary Side Bar, wrapping around. Nothing happens while a modal or the command palette is open.

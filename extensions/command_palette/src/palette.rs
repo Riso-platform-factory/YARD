@@ -103,6 +103,13 @@ fn command_label(name: &str, cx: &App) -> SharedString {
     match name {
         "command_palette::SelectNext" => t(cx, "command_palette.select_next"),
         "command_palette::SelectPrevious" => t(cx, "command_palette.select_previous"),
+        "yard::FocusActivityBar" => t(cx, "yard_shell.workbench.focus_activity_bar"),
+        "yard::FocusPrimarySideBar" => t(cx, "yard_shell.workbench.focus_primary_side_bar"),
+        "yard::FocusEditorArea" => t(cx, "yard_shell.workbench.focus_editor_area"),
+        "yard::FocusPanel" => t(cx, "yard_shell.workbench.focus_panel"),
+        "yard::FocusSecondarySideBar" => t(cx, "yard_shell.workbench.focus_secondary_side_bar"),
+        "yard::FocusNextPart" => t(cx, "yard_shell.workbench.focus_next_part"),
+        "yard::FocusPreviousPart" => t(cx, "yard_shell.workbench.focus_previous_part"),
         "yard::ToggleActivityBar" => t(cx, "yard_shell.workbench.toggle_activity_bar"),
         "yard::TogglePrimarySideBar" => t(cx, "yard_shell.workbench.toggle_primary_side_bar"),
         "yard::ToggleSecondarySideBar" => t(cx, "yard_shell.workbench.toggle_secondary_side_bar"),

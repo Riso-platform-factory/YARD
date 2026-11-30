@@ -4,7 +4,9 @@ use super::session::SessionWindow;
 
 mod workbench;
 pub use workbench::{
-    ToggleActivityBar, TogglePanel, TogglePrimarySideBar, ToggleSecondarySideBar, enable_workbench,
+    FocusActivityBar, FocusEditorArea, FocusNextPart, FocusPanel, FocusPreviousPart,
+    FocusPrimarySideBar, FocusSecondarySideBar, ToggleActivityBar, TogglePanel,
+    TogglePrimarySideBar, ToggleSecondarySideBar, enable_workbench,
 };
 gpui::actions!(
     yard,
@@ -1066,10 +1068,32 @@ impl Render for NodeView {
                 self.zone
                     .map(|zone| zone_overlay(zone, yard_ui::palette(cx).drop_target)),
             );
+        if let Some(focus) = &self.focus
+            && let Some((role, label)) = workbench::region(&self.node)
+            && window_state(cx).borrow().workbench
+        {
+            return container
+                .when(
+                    !workbench::anchor_is_empty(
+                        &window_state(cx).borrow(),
+                        &self.node,
+                        Emptiness::Remembered,
+                        cx,
+                    ),
+                    |container| {
+                        container
+                            .role(role)
+                            .aria_label(yard_i18n::t(cx, label))
+                            .track_focus(&focus.handle)
+                    },
+                )
+                .into_any_element();
+        }
         NodeElement {
             container: Some(container),
             focus: self.focus.clone(),
         }
+        .into_any_element()
     }
 }
 
@@ -1357,6 +1381,8 @@ struct WindowState {
     tabs: Vec<WeakEntity<Tabs>>,
     extension_root: Option<NodeId>,
     workbench: bool,
+    workbench_focus: BTreeMap<NodeId, NodeId>,
+    workbench_preview_focus: Option<(FocusHandle, NodeId)>,
     zoomed: Option<NodeId>,
     shown_layout: SharedString,
     unavailable_layout: Option<String>,
@@ -1655,6 +1681,19 @@ impl Default for Registry {
 impl Global for Registry {}
 
 impl WindowState {
+    fn remove_node_focus(&mut self, node: &NodeId) {
+        self.focus_handles.remove(node);
+        self.workbench_focus
+            .retain(|_, remembered| remembered != node);
+        if self
+            .workbench_preview_focus
+            .as_ref()
+            .is_some_and(|(_, focused)| focused == node)
+        {
+            self.workbench_preview_focus = None;
+        }
+    }
+
     fn saved_user_layer(&self) -> Vec<Operation> {
         let layers = self.tree.borrow();
         let applied = layers.user_layer();
@@ -1698,6 +1737,8 @@ impl WindowState {
             tabs: Vec::new(),
             extension_root: None,
             workbench: false,
+            workbench_focus: BTreeMap::new(),
+            workbench_preview_focus: None,
             zoomed: None,
             shown_layout: "yard.default".into(),
             unavailable_layout: None,
@@ -2180,7 +2221,7 @@ fn split_on_drop(
             drop(layers);
             layout_state.splitting = false;
             for id in [&tabs, &split] {
-                layout_state.focus_handles.remove(id);
+                layout_state.remove_node_focus(id);
                 layout_state.bounds.remove(id);
                 layout_state.tellers.remove(id);
                 layout_state.contexts.remove(id);
@@ -2743,14 +2784,7 @@ impl Render for Split {
                 let _window_scope = window_scope(window, cx);
                 if is_workbench {
                     if is_current(cx) {
-                        workbench::record_resize(
-                            &split,
-                            &shown,
-                            &preferred,
-                            resized,
-                            window.rem_size(),
-                            cx,
-                        );
+                        workbench::record_resize(&split, &shown, &preferred, resized, window, cx);
                     }
                 } else {
                     record_resize(&split, &shown, &preferred, resized, cx);
@@ -3714,11 +3748,15 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
             zoomed(cx) != previous
         }
         LayoutAction::Hide => {
-            shell.set_hidden(cx, node.as_str(), true);
+            set_hidden("yard", Some(window), cx, node.as_str(), true);
             if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
                 false
             } else if is_hidden(cx, node.as_str()) {
-                if let Some(handle) = window_state(cx).borrow().root_focus_handle.clone() {
+                let state = window_state(cx);
+                let state = state.borrow();
+                if !(state.workbench && workbench::toggleable(node))
+                    && let Some(handle) = state.root_focus_handle.clone()
+                {
                     handle.focus(window, cx);
                 }
                 true
@@ -3771,6 +3809,7 @@ fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, 
         LayoutAction::FocusDown => Point::new(center.x, bounds.bottom() + distance),
         _ => unreachable!(),
     };
+    let part = workbench::part_of(&layout_state, node);
     let mut shown = BTreeSet::new();
     find_in_drawn::<()>(registry, &layout_state, cx, |node| {
         shown.insert(node.clone());
@@ -3795,6 +3834,7 @@ fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, 
                         | "yard.title_bar"
                         | "yard.status_bar"
                         | "yard.body"
+                        | "yard.editor_area"
                 )
             });
             let has_shown_child = tree
@@ -3805,8 +3845,8 @@ fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, 
             }
             let bounds = layout_state.bounds.get(candidate);
             tracing::trace!(candidate = %candidate, bounds = ?bounds, "considered");
-            bounds
-                .is_some_and(|bounds| bounds.contains(&point))
+            (bounds.is_some_and(|bounds| bounds.contains(&point))
+                && (part.is_none() || workbench::part_of(&layout_state, candidate) == part))
                 .then(|| candidate.clone())
         });
         if target.is_some() || !inside_shown {
@@ -3970,9 +4010,15 @@ pub fn node_bounds(cx: &App, node: &str) -> Option<Bounds<Pixels>> {
 }
 
 /// Takes a shown node's focus handle from its shell wrapper. Track it on a
-/// component element with an ID and an accessibility role.
+/// component element with an ID and an accessibility role. The shell keeps
+/// ownership of workbench anchor handles for their named regions.
 pub fn focus_handle(cx: &App, node: &str) -> Option<FocusHandle> {
     let focus = shown_node_focus(cx, node)?;
+    if window_state(cx).borrow().workbench
+        && runtime_id(cx, node).is_some_and(|node| workbench::is_anchor(&node))
+    {
+        return None;
+    }
     focus.taken.set(true);
     Some(focus.handle.clone())
 }
@@ -3994,6 +4040,9 @@ fn shown_node_focus(cx: &App, node: &str) -> Option<Rc<NodeFocus>> {
     }
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
+    if workbench::anchor_is_empty(&layout_state, &target, Emptiness::Remembered, cx) {
+        return None;
+    }
     let registry = cx.try_global::<Registry>()?;
     find_in_drawn(registry, &layout_state, cx, |current| {
         (current == &target)
@@ -4262,9 +4311,22 @@ fn reconcile_containers(cx: &mut App) {
     }
 }
 
-fn run_op(
+fn set_hidden(
     extension: &str,
     window: Option<&mut Window>,
+    cx: &mut App,
+    node: &str,
+    hidden: bool,
+) {
+    let op = if hidden { "hide" } else { "show" };
+    run_op(extension, window, cx, op, node, |_, node| {
+        Ok(Operation::SetHidden { node, hidden })
+    });
+}
+
+fn run_op(
+    extension: &str,
+    mut window: Option<&mut Window>,
     cx: &mut App,
     op: &'static str,
     node: &str,
@@ -4303,6 +4365,16 @@ fn run_op(
     if !check_shell_rules(extension, cx, &operation) {
         return;
     }
+    let hiding_part = matches!(operation, Operation::SetHidden { hidden: true, .. })
+        && window_state(cx).borrow().workbench
+        && workbench::toggleable(&target_node);
+    let focused = if hiding_part {
+        window
+            .as_deref()
+            .and_then(|window| workbench::focused_node_for_hide(window, cx))
+    } else {
+        None
+    };
     let added = match &operation {
         Operation::Add { node, .. } => Some(node.clone()),
         _ => None,
@@ -4315,9 +4387,10 @@ fn run_op(
     let Ok(applied) = applied else {
         return;
     };
+    let visibility_changed = matches!(applied, Applied::SetHidden(true));
     match applied {
         Applied::Added => {
-            if let (Some(node), Some(window)) = (added, window) {
+            if let (Some(node), Some(window)) = (added, window.as_deref_mut()) {
                 let location = {
                     let state_handle = window_state(cx);
                     let layout_state = state_handle.borrow();
@@ -4353,7 +4426,7 @@ fn run_op(
                     let state_handle = window_state(cx);
                     let mut layout_state = state_handle.borrow_mut();
                     layout_state.pending_states.remove(id.as_str());
-                    layout_state.focus_handles.remove(&id);
+                    layout_state.remove_node_focus(&id);
                     layout_state.bounds.remove(&id);
                     layout_state.tellers.remove(&id);
                     layout_state.contexts.remove(&id);
@@ -4418,6 +4491,26 @@ fn run_op(
         }) {
             let node = layout_state.zoomed.take().unwrap();
             tracing::debug!(node = %node, "zoom cleared");
+        }
+    }
+    if hiding_part && visibility_changed {
+        if let Some(window) = window {
+            workbench::restore_focus_after_hide(&target_node, focused, window, cx);
+        } else if let Some(window) = window_state(cx)
+            .borrow()
+            .item_window
+            .as_ref()
+            .map(|(window, _)| *window)
+        {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _window_scope = window_scope(window, cx);
+                    if is_hidden(cx, target_node.as_str()) {
+                        let focused = workbench::focused_node_for_hide(window, cx);
+                        workbench::restore_focus_after_hide(&target_node, focused, window, cx);
+                    }
+                });
+            });
         }
     }
     reconcile_containers(cx);
@@ -4550,7 +4643,7 @@ fn drop_copy(cx: &mut App, id: &NodeId) {
     let mut layout_state = state_handle.borrow_mut();
     layout_state.copies.remove(id);
     layout_state.failed_views.remove(id);
-    layout_state.focus_handles.remove(id);
+    layout_state.remove_node_focus(id);
     layout_state.bounds.remove(id);
     layout_state.tellers.remove(id);
     layout_state.contexts.remove(id);
@@ -6274,7 +6367,13 @@ impl Extension {
             tracing::info!(name, "no named layout");
             return;
         }
-        let focused = focused_node(window, cx);
+        let focused = workbench::focused_node_for_hide(window, cx);
+        let focused_part = focused.as_ref().and_then(|node| {
+            let state = window_state(cx);
+            let mut state = state.borrow_mut();
+            workbench::remember_focus(&mut state, node);
+            workbench::part_of(&state, node)
+        });
         let (before, before_props, before_components) = {
             let state_handle = window_state(cx);
             let mut layout_state = state_handle.borrow_mut();
@@ -6425,7 +6524,11 @@ impl Extension {
             )
             .is_some()
         });
-        if !focus_kept && let Some(handle) = window_state(cx).borrow().root_focus_handle.clone() {
+        if let Some(part) = focused_part.filter(|part| is_hidden(cx, part.as_str())) {
+            workbench::focus_after_hide(&part, window, cx);
+        } else if !focus_kept
+            && let Some(handle) = window_state(cx).borrow().root_focus_handle.clone()
+        {
             handle.focus(window, cx);
         }
         let after = window_state(cx)
@@ -6632,10 +6735,7 @@ impl Extension {
 
     /// Hides or shows any non-root node while retaining its view.
     pub fn set_hidden(&self, cx: &mut App, node: &str, hidden: bool) {
-        let op = if hidden { "hide" } else { "show" };
-        run_op(&self.name, None, cx, op, node, |_, node| {
-            Ok(Operation::SetHidden { node, hidden })
-        });
+        set_hidden(&self.name, None, cx, node, hidden);
     }
 
     /// Zooms any shown non-root node without changing the layout tree.
@@ -6760,7 +6860,7 @@ impl Extension {
                 .collect();
             let mut dropped = Vec::new();
             for id in removed {
-                layout_state.focus_handles.remove(&id);
+                layout_state.remove_node_focus(&id);
                 layout_state.bounds.remove(&id);
                 layout_state.tellers.remove(&id);
                 layout_state.contexts.remove(&id);
@@ -7958,21 +8058,63 @@ impl Shell {
         {
             return;
         }
-        let direction = if forward {
-            window.focus_next(cx);
-            "next"
+        let part = if self.state.borrow().workbench {
+            focused_node(window, cx)
+                .and_then(|node| workbench::part_of(&self.state.borrow(), &node))
         } else {
-            window.focus_prev(cx);
-            "previous"
+            None
         };
+        let (direction, step): (_, fn(&mut Window, &mut App)) = if forward {
+            ("next", Window::focus_next)
+        } else {
+            ("previous", Window::focus_prev)
+        };
+        if let (Some(part), Some(previous)) = (part, window.focused(cx)) {
+            // Follow GPUI's rendered order, including cached views, until
+            // we reach this part again or have no further stops to try.
+            let mut outside = Vec::new();
+            loop {
+                step(window, cx);
+                if focused_node(window, cx)
+                    .and_then(|node| workbench::part_of(&self.state.borrow(), &node))
+                    .as_ref()
+                    == Some(&part)
+                {
+                    break;
+                }
+                let Some(current) = window.focused(cx).filter(|focus| !outside.contains(focus))
+                else {
+                    previous.focus(window, cx);
+                    break;
+                };
+                outside.push(current);
+            }
+        } else {
+            step(window, cx);
+        }
         tracing::trace!(direction, "focus moved");
     }
 
     fn sync_focus(&mut self, window: &Window, cx: &App) {
         let _window_scope = window_context(window, cx);
         let current = focused_node(window, cx);
+        {
+            let mut state = self.state.borrow_mut();
+            if state
+                .workbench_preview_focus
+                .as_ref()
+                .is_some_and(|(handle, _)| current.is_none() && handle.is_focused(window))
+            {
+                // A live sash preview temporarily unmounts the part and its focus path.
+                return;
+            }
+            state.workbench_preview_focus = None;
+        }
         if self.last_focused == current {
             return;
+        }
+        if let Some(node) = &current {
+            workbench::remember_focus(&mut self.state.borrow_mut(), node);
         }
         self.last_focused = current.clone();
         let node = current.as_ref().map_or("none", NodeId::as_str);
@@ -8186,6 +8328,14 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
             _focus_lost: cx.on_focus_lost(window, |shell: &mut Shell, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 let focus = shell.modal_layer.read(cx).focus_target_on_loss(window, cx);
+                if focus.is_none()
+                    && let Some(node) = &shell.last_focused
+                    && let Some(handle) = window.focused(cx)
+                    && workbench::is_snap_preview(&shell.state.borrow(), node, cx)
+                {
+                    shell.state.borrow_mut().workbench_preview_focus = Some((handle, node.clone()));
+                    return;
+                }
                 focus.as_ref().unwrap_or(&shell.handle).focus(window, cx);
                 shell.sync_focus(window, cx);
                 window.on_next_frame(|window, _| window.refresh());

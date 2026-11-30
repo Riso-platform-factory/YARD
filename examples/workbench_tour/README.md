@@ -70,3 +70,24 @@ Start with `YARD_HOME=/tmp/yard-workbench-old` and the same variables. Look for:
 - a `WARN` for the move into the body, for the add that takes the frame's id `yard-panel`, and for the show that follows it;
 - the Panel still hidden;
 - the file unchanged until you change the layout.
+
+### 7. Focus between parts
+
+With the Panel and both side bars shown:
+- press `f6` repeatedly: the focus moves Primary Side Bar → editor area → Panel → Secondary Side Bar and back to the start; `shift-f6` goes the other way; hidden and empty parts are skipped;
+- press `tab` and `shift-tab` inside a part: the focus wraps within it;
+- from the command palette, run "Focus Panel" while the Panel is hidden: it is shown and focused, on the tab that last had the focus;
+- with the focus in a side bar, press its toggle key: the focus moves to the editor area;
+- with the command palette or a modal open, `f6` does nothing.
+
+`workbench-focus{part}` in the trace shows each move.
+
+### 8. The accessibility tree
+
+Start with `WORKBENCH_A11Y_DUMPS=<an existing directory>` added to the command. The tour writes only `workbench-tree.json` there, atomically, and refuses a symlink in its place; it trusts the rest of the path, which is yours. Turn on VoiceOver or open Accessibility Inspector, so the app builds its accessibility tree. Press `cmd-shift-f12` (`ctrl-shift-f12` on Windows and Linux) to write `workbench-tree.json` into that directory. Rename it after each capture:
+- `en-shown.json`: `"language": {"locale": "en"}`, every part shown with its content;
+- `vi-shown.json`: the same, with `"locale": "vi"`;
+- `en-hidden.json`: back to `en`, the side bars and the Panel hidden;
+- `en-empty.json`: everything shown again, then every tab closed.
+
+Then run `WORKBENCH_A11Y_DUMPS=<that directory> cargo test -p yard --test workbench_accessibility -- --ignored`. Look for "Primary Side Bar", "Secondary Side Bar", and "Panel" as groups and "Editor" as the main region, their Vietnamese names in `vi-shown.json`, and only "Editor" in the hidden and empty captures.

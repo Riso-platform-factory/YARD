@@ -6,7 +6,14 @@ gpui::actions!(
         ToggleActivityBar,
         TogglePrimarySideBar,
         ToggleSecondarySideBar,
-        TogglePanel
+        TogglePanel,
+        FocusActivityBar,
+        FocusPrimarySideBar,
+        FocusEditorArea,
+        FocusPanel,
+        FocusSecondarySideBar,
+        FocusNextPart,
+        FocusPreviousPart
     ]
 );
 
@@ -17,6 +24,257 @@ pub(super) const CENTER: &str = "yard-workbench-center";
 pub(super) const EDITOR: &str = "yard-editor-area";
 pub(super) const PANEL: &str = "yard-panel";
 pub(super) const SECONDARY: &str = "yard-secondary-side-bar";
+
+const FOCUS_ORDER: [&str; 5] = [ACTIVITY, PRIMARY, EDITOR, PANEL, SECONDARY];
+
+pub(super) fn region(node: &NodeId) -> Option<(Role, &'static str)> {
+    Some(match node.as_str() {
+        ACTIVITY => (Role::Toolbar, "yard_shell.workbench.activity_bar"),
+        PRIMARY => (Role::Group, "yard_shell.workbench.primary_side_bar"),
+        EDITOR => (Role::Main, "yard_shell.workbench.editor"),
+        PANEL => (Role::Group, "yard_shell.workbench.panel"),
+        SECONDARY => (Role::Group, "yard_shell.workbench.secondary_side_bar"),
+        _ => return None,
+    })
+}
+
+/// Finds the workbench part that owns a node, including a zoomed descendant.
+pub(super) fn part_of(state: &WindowState, node: &NodeId) -> Option<NodeId> {
+    if !state.workbench {
+        return None;
+    }
+    let layers = state.tree.borrow();
+    let tree = layers.current();
+    let mut current = node.clone();
+    while !is_anchor(&current) {
+        current = current_location(tree, &current)?.0;
+    }
+    Some(current)
+}
+
+pub(super) fn remember_focus(state: &mut WindowState, node: &NodeId) {
+    if let Some(part) = part_of(state, node)
+        && &part != node
+    {
+        state.workbench_focus.insert(part, node.clone());
+    }
+}
+
+fn focus_part(part: &str, window: &mut Window, cx: &mut App) {
+    if has_modal(window, cx) {
+        return;
+    }
+    let _group = tracing::info_span!("workbench-focus", part).entered();
+    let state_handle = window_state(cx);
+    let part_id = NodeId::parse(part).unwrap();
+    if anchor_is_empty(&state_handle.borrow(), &part_id, Emptiness::Ask, cx) {
+        tracing::info!(reason = "the anchor is empty", "focus refused");
+        return;
+    }
+    if let Some(node) = focused_node(window, cx) {
+        remember_focus(&mut state_handle.borrow_mut(), &node);
+    }
+
+    let shell = Extension::shell();
+    if is_hidden(cx, part) {
+        shell.set_hidden(cx, part, false);
+        if is_hidden(cx, part) {
+            return;
+        }
+        tracing::debug!("part shown for focus");
+    }
+    let previous = {
+        let state = state_handle.borrow();
+        state
+            .workbench_focus
+            .get(&part_id)
+            .filter(|node| part_of(&state, node).as_ref() == Some(&part_id))
+            .cloned()
+    };
+    let previous_focus = |cx: &App| {
+        let node = previous.as_ref()?;
+        node_focus_handle(cx, node.as_str()).map(|handle| (node.clone(), handle))
+    };
+    let mut target = previous_focus(cx);
+    if target.is_none() {
+        if zoomed(cx).is_some_and(|node| node != part) {
+            shell.zoom_out(cx);
+        }
+        target = previous
+            .and_then(|node| {
+                reveal_remembered_node(&node, &part_id, cx).map(|handle| (node, handle))
+            })
+            .or_else(|| {
+                state_handle
+                    .borrow()
+                    .focus_handles
+                    .get(&part_id)
+                    .map(|focus| (part_id, focus.handle.clone()))
+            });
+    }
+    if let Some((node, handle)) = target {
+        handle.focus(window, cx);
+        tracing::debug!(%node, "part focused");
+    }
+}
+
+/// Restores the tab selections along a visible descendant's path to its part.
+fn reveal_remembered_node(node: &NodeId, part: &NodeId, cx: &mut App) -> Option<FocusHandle> {
+    let (handle, tab_path) = {
+        let state_handle = window_state(cx);
+        let state = state_handle.borrow();
+        let registry = cx.global::<Registry>();
+        let layers = state.tree.borrow();
+        let tree = layers.current();
+        let views = state.views.borrow();
+        let items = state.item_children.borrow();
+        let handle = state.focus_handles.get(node)?.handle.clone();
+        let mut child = node.clone();
+        let mut tab_path = Vec::new();
+        while &child != part {
+            if hidden(tree, &child)
+                || !views.contains_key(&child)
+                || node_emptiness(registry, &state, tree, &views, &child, Emptiness::Ask, cx).0
+            {
+                return None;
+            }
+            let (parent, slot, _, _) = current_location(tree, &child)?;
+            if !slot_nodes(tree, &items, &parent, slot.as_str()).contains(&child) {
+                return None;
+            }
+            if component_of(tree, &parent).is_some_and(|kind| kind.as_str() == "yard.tabs") {
+                let tabs = state
+                    .tabs
+                    .iter()
+                    .filter_map(WeakEntity::upgrade)
+                    .find(|tabs| tabs.read(cx).node == parent)?;
+                tab_path.push((tabs, child));
+            }
+            child = parent;
+        }
+        (handle, tab_path)
+    };
+    for (tabs, child) in tab_path.into_iter().rev() {
+        tabs.update(cx, |tabs, cx| {
+            tabs.reselect = false;
+            tabs.select(child, cx);
+        });
+    }
+    Some(handle)
+}
+
+fn cycle_parts(forward: bool, window: &mut Window, cx: &mut App) {
+    if has_modal(window, cx) {
+        return;
+    }
+    let state_handle = window_state(cx);
+    let current = focused_node(window, cx);
+    let state = state_handle.borrow();
+    let index = current
+        .and_then(|node| part_of(&state, &node))
+        .and_then(|part| FOCUS_ORDER.iter().position(|name| *name == part.as_str()));
+    let len = FOCUS_ORDER.len();
+    let start = index.unwrap_or(if forward { len - 1 } else { 0 });
+    let count = if index.is_some() { len - 1 } else { len };
+    let target = (1..=count)
+        .map(|step| {
+            let index = if forward {
+                start + step
+            } else {
+                start + len - step
+            };
+            FOCUS_ORDER[index % len]
+        })
+        .find(|part| {
+            !is_hidden(cx, part)
+                && !anchor_is_empty(&state, &NodeId::parse(part).unwrap(), Emptiness::Ask, cx)
+        });
+    drop(state);
+    if let Some(part) = target {
+        focus_part(part, window, cx);
+    }
+}
+
+pub(super) fn is_snap_preview(state: &WindowState, node: &NodeId, cx: &App) -> bool {
+    let Some(part) = part_of(state, node) else {
+        return false;
+    };
+    state
+        .splits
+        .iter()
+        .filter_map(WeakEntity::upgrade)
+        .any(|split| {
+            let split = split.read(cx);
+            split.workbench_visibility.is_some()
+                && split
+                    .shown_nodes
+                    .iter()
+                    .zip(split.shown_shares.borrow().iter())
+                    .any(|(node, child)| node == &part && child.collapsed)
+        })
+}
+
+pub(super) fn focused_node_for_hide(window: &Window, cx: &App) -> Option<NodeId> {
+    focused_node(window, cx).or_else(|| {
+        let state = window_state(cx);
+        let state = state.borrow();
+        let (handle, node) = state.workbench_preview_focus.as_ref()?;
+        handle.is_focused(window).then(|| node.clone())
+    })
+}
+
+/// Called after the visibility change, while the old focus path is still mounted.
+pub(super) fn restore_focus_after_hide(
+    part: &NodeId,
+    focused: Option<NodeId>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state_handle = window_state(cx);
+    let mut state = state_handle.borrow_mut();
+    if let Some(node) = focused.filter(|node| part_of(&state, node).as_ref() == Some(part)) {
+        remember_focus(&mut state, &node);
+    } else if !std::iter::once(part)
+        .chain(
+            state
+                .workbench_focus
+                .get(part)
+                .filter(|node| part_of(&state, node).as_ref() == Some(part)),
+        )
+        .any(|node| {
+            state
+                .focus_handles
+                .get(node)
+                .is_some_and(|focus| focus.handle.contains_focused(window, cx))
+        })
+    {
+        return;
+    }
+    drop(state);
+    focus_after_hide(part, window, cx);
+}
+
+pub(super) fn focus_after_hide(part: &NodeId, window: &mut Window, cx: &mut App) {
+    let state_handle = window_state(cx);
+    let state = state_handle.borrow();
+    let _group = tracing::info_span!("workbench-focus", part = part.as_str()).entered();
+    let editor = NodeId::parse(EDITOR).unwrap();
+    let editor_focus = || {
+        state
+            .focus_handles
+            .get(&editor)
+            .map(|focus| focus.handle.clone())
+    };
+    let target = (!anchor_is_empty(&state, &editor, Emptiness::Remembered, cx))
+        .then(editor_focus)
+        .flatten()
+        .or_else(|| state.root_focus_handle.clone());
+    drop(state);
+    if let Some(handle) = target {
+        handle.focus(window, cx);
+        tracing::debug!("focus fell back from the hidden part");
+    }
+}
 
 const NODES: &[(&str, &str, &str, bool)] = &[
     (FRAME, "yard.row", "body", true),
@@ -261,12 +519,37 @@ pub fn enable_workbench(cx: &mut App) {
 
     yard_ui::register_workbench_colors(cx);
     let shell = Extension::shell();
-    shell.on_action(cx, |_: &ToggleActivityBar, _, cx| toggle(ACTIVITY, cx));
-    shell.on_action(cx, |_: &TogglePrimarySideBar, _, cx| toggle(PRIMARY, cx));
-    shell.on_action(cx, |_: &ToggleSecondarySideBar, _, cx| {
-        toggle(SECONDARY, cx)
+    shell.on_action(cx, |_: &ToggleActivityBar, window, cx| {
+        toggle(ACTIVITY, window, cx)
     });
-    shell.on_action(cx, |_: &TogglePanel, _, cx| toggle(PANEL, cx));
+    shell.on_action(cx, |_: &TogglePrimarySideBar, window, cx| {
+        toggle(PRIMARY, window, cx)
+    });
+    shell.on_action(cx, |_: &ToggleSecondarySideBar, window, cx| {
+        toggle(SECONDARY, window, cx)
+    });
+    shell.on_action(cx, |_: &TogglePanel, window, cx| toggle(PANEL, window, cx));
+    shell.on_action(cx, |_: &FocusActivityBar, window, cx| {
+        focus_part(ACTIVITY, window, cx)
+    });
+    shell.on_action(cx, |_: &FocusPrimarySideBar, window, cx| {
+        focus_part(PRIMARY, window, cx)
+    });
+    shell.on_action(cx, |_: &FocusEditorArea, window, cx| {
+        focus_part(EDITOR, window, cx)
+    });
+    shell.on_action(cx, |_: &FocusPanel, window, cx| {
+        focus_part(PANEL, window, cx)
+    });
+    shell.on_action(cx, |_: &FocusSecondarySideBar, window, cx| {
+        focus_part(SECONDARY, window, cx)
+    });
+    shell.on_action(cx, |_: &FocusNextPart, window, cx| {
+        cycle_parts(true, window, cx)
+    });
+    shell.on_action(cx, |_: &FocusPreviousPart, window, cx| {
+        cycle_parts(false, window, cx)
+    });
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
     } else {
@@ -275,6 +558,8 @@ pub fn enable_workbench(cx: &mut App) {
     shell.bind_keys(
         cx,
         &[
+            ("f6", Box::new(FocusNextPart), "Shell"),
+            ("shift-f6", Box::new(FocusPreviousPart), "Shell"),
             (
                 &format!("{modifier}-b"),
                 Box::new(TogglePrimarySideBar),
@@ -290,13 +575,13 @@ pub fn enable_workbench(cx: &mut App) {
     );
 }
 
-fn toggle(part: &str, cx: &mut App) {
+fn toggle(part: &str, window: &mut Window, cx: &mut App) {
     let shown = is_hidden(cx, part);
     let _group = tracing::info_span!("workbench-toggle", part, shown).entered();
     if empty_now(cx, &NodeId::parse(part).unwrap(), Emptiness::Remembered) {
         tracing::info!("the anchor is empty");
     }
-    Extension::shell().set_hidden(cx, part, !shown);
+    set_hidden("yard", Some(window), cx, part, !shown);
     tracing::debug!(shown = !is_hidden(cx, part), "visibility updated");
 }
 
@@ -305,7 +590,7 @@ pub(super) fn record_resize(
     nodes: &[NodeId],
     preferred: &[Option<Pixels>],
     resized: yard_ui::Resized,
-    rem_size: Pixels,
+    window: &mut Window,
     cx: &mut App,
 ) {
     let yard_ui::Resized::Dragged {
@@ -318,7 +603,7 @@ pub(super) fn record_resize(
     };
     for (index, ((part, size), preferred)) in nodes.iter().zip(sizes).zip(preferred).enumerate() {
         if snapped_shut.contains(&index) {
-            Extension::shell().set_hidden(cx, part.as_str(), true);
+            set_hidden("yard", Some(window), cx, part.as_str(), true);
             continue;
         }
         if let yard_ui::AxisSize::Fixed(size) = size
@@ -328,7 +613,7 @@ pub(super) fn record_resize(
             record_size(
                 split,
                 part,
-                Some(Rems(f32::from(size) / f32::from(rem_size))),
+                Some(Rems(f32::from(size) / f32::from(window.rem_size()))),
                 cx,
             );
         }

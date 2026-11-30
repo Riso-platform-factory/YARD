@@ -1,7 +1,7 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "3bf15436df31b66c",
+      "extensions/command_palette/src/palette.rs": "6d5f5777a9a6343a",
       "extensions/command_palette/src/palette/matching.rs": "0dcb0101b9b3eb6d"
     },
     "promoted": "2026-11-30"
@@ -307,8 +307,8 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "14f36950b0eec33b",
-      "crates/yard_shell/src/shell/workbench.rs": "9c5860db0790b25c"
+      "crates/yard_shell/src/shell.rs": "7952a4bb03319eda",
+      "crates/yard_shell/src/shell/workbench.rs": "0f9b9d80cdd1a9f8"
     },
     "promoted": "2026-11-30"
   },

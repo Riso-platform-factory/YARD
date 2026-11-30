@@ -118,7 +118,9 @@ Registered only in an application with the frame, and listed in the command pale
 - **Focusing a part:**
   - shows it if hidden; an empty anchor cannot take the focus, and focusing it is refused with an `info!`;
   - focuses the node in it that last had the focus, or the part itself when none did.
-- **Hiding the part that has the focus** moves the focus to the editor area.
+- **Hiding the part that has the focus** moves the focus to the editor area: by its toggle, `yard::Hide`, snapping, or switching to a named layout that hides it. When the editor area is empty too, the focus goes to the window.
+- **Remembered focus:** a part remembers the node in it that last had the focus, even in a tab that is no longer selected; focusing the part selects that tab again. A removed node is forgotten.
+- **`tab` and `shift-tab` inside a part** wrap around within it.
 - **`f6` and `shift-f6`** move the focus through the shown parts that have content, in this order: Activity Bar, Primary Side Bar, editor area, Panel, Secondary Side Bar, wrapping around.
   - This is the only cycle between parts. `tab` and the arrow keys (#33) still move within one.
   - A modal (#33's focus trap) or the command palette keeps the focus: `f6` does nothing while one is open.

@@ -6,5 +6,17 @@
   "workbench.toggle_activity_bar": "yard: bật/tắt thanh hoạt động",
   "workbench.toggle_primary_side_bar": "yard: bật/tắt thanh bên chính",
   "workbench.toggle_secondary_side_bar": "yard: bật/tắt thanh bên phụ",
-  "workbench.toggle_panel": "yard: bật/tắt bảng dưới"
+  "workbench.toggle_panel": "yard: bật/tắt bảng dưới",
+  "workbench.focus_activity_bar": "yard: đưa tiêu điểm đến thanh hoạt động",
+  "workbench.focus_primary_side_bar": "yard: đưa tiêu điểm đến thanh bên chính",
+  "workbench.focus_editor_area": "yard: đưa tiêu điểm đến vùng soạn thảo",
+  "workbench.focus_panel": "yard: đưa tiêu điểm đến bảng",
+  "workbench.focus_secondary_side_bar": "yard: đưa tiêu điểm đến thanh bên phụ",
+  "workbench.focus_next_part": "yard: đưa tiêu điểm đến vùng kế tiếp",
+  "workbench.focus_previous_part": "yard: đưa tiêu điểm đến vùng trước",
+  "workbench.activity_bar": "Thanh hoạt động",
+  "workbench.primary_side_bar": "Thanh bên chính",
+  "workbench.editor": "Trình soạn thảo",
+  "workbench.panel": "Bảng",
+  "workbench.secondary_side_bar": "Thanh bên phụ"
 }

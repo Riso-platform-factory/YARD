@@ -8260,7 +8260,6 @@ dependencies = [
  "settings_editor",
  "toggle_tour",
  "tracing",
- "workbench_tour",
  "yard_app",
  "yard_build_config",
  "yard_i18n",

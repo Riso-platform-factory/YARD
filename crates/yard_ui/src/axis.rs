@@ -36,6 +36,7 @@ pub fn axis(
         on_resized: None,
         can_collapse: None,
         part_sashes: None,
+        cross_insets: None,
     }
 }
 
@@ -100,9 +101,17 @@ pub struct Axis {
     on_resized: Option<ResizedHandler>,
     can_collapse: Option<CollapseGuard>,
     part_sashes: Option<Rc<PartSashes>>,
+    cross_insets: Option<Vec<(Pixels, Pixels)>>,
 }
 
 impl Axis {
+    /// Uses shared part cuts and insets each child across the axis.
+    /// Negative insets extend the child.
+    pub fn arranged_parts(mut self, insets: Vec<(Pixels, Pixels)>) -> Self {
+        self.cross_insets = Some(insets);
+        self
+    }
+
     /// Restricts sashes to fixed parts next to a flexible child, without handles for hidden parts.
     pub fn part_sashes(
         mut self,
@@ -272,17 +281,44 @@ impl Element for Axis {
         if missing > 0. {
             tracing::trace!(split = %self.id, missing, "fixed children shrunk");
         }
-        let all_fixed = self
-            .shares
-            .borrow()
-            .iter()
-            .all(|child| child.collapsed || matches!(child.size, AxisSize::Fixed(_)));
+        let arranged = self.cross_insets.as_ref().map(|insets| {
+            (
+                insets,
+                rounded_part_cuts(&lengths, length, length >= total_minimum),
+            )
+        });
+        let all_fixed = arranged.is_none()
+            && self
+                .shares
+                .borrow()
+                .iter()
+                .all(|child| child.collapsed || matches!(child.size, AxisSize::Fixed(_)));
         let mut origin = bounds.origin;
+        let cross_axis = match self.axis {
+            Direction::Horizontal => Direction::Vertical,
+            Direction::Vertical => Direction::Horizontal,
+        };
         for (index, mut child) in std::mem::take(&mut self.children).into_iter().enumerate() {
-            let mut child_size = bounds
-                .size
-                .apply_along(self.axis, |_| px(lengths[index]))
-                .map(|dimension| dimension.round());
+            let (child_origin, mut child_size) = if let Some((insets, cuts)) = &arranged {
+                let (start, end) = insets.get(index).copied().unwrap_or_default();
+                let origin = bounds
+                    .origin
+                    .apply_along(self.axis, |position| position + cuts[index])
+                    .apply_along(cross_axis, |position| position + start);
+                let size = bounds
+                    .size
+                    .apply_along(self.axis, |_| cuts[index + 1] - cuts[index])
+                    .apply_along(cross_axis, |length| (length - start - end).max(px(0.)));
+                (origin, size)
+            } else {
+                (
+                    origin,
+                    bounds
+                        .size
+                        .apply_along(self.axis, |_| px(lengths[index]))
+                        .map(|dimension| dimension.round()),
+                )
+            };
             if all_fixed && !collapsed[index] && missing > 0. && length >= total_minimum {
                 // Rounding an earlier child up must not consume the room
                 // reserved for the remaining children's minimums.
@@ -313,11 +349,11 @@ impl Element for Axis {
             );
             if !self.shares.borrow()[index].collapsed {
                 child.layout_as_root(child_size.into(), window, cx);
-                child.prepaint_at(origin, window, cx);
+                child.prepaint_at(child_origin, window, cx);
             }
             layout.children.push(ChildLayout {
                 bounds: Bounds {
-                    origin,
+                    origin: child_origin,
                     size: child_size,
                 },
                 element: child,
@@ -325,13 +361,13 @@ impl Element for Axis {
             });
             origin = origin.apply_along(self.axis, |value| value + child_size.along(self.axis));
         }
-        for (index, child) in layout.children.iter_mut().enumerate() {
+        for (index, &is_collapsed) in collapsed.iter().enumerate() {
             // Only boundaries between shown neighbours have ordinary handles.
-            if !collapsed[index] && !collapsed[index + 1..].iter().any(|hidden| !hidden) {
+            if !is_collapsed && !collapsed[index + 1..].iter().any(|hidden| !hidden) {
                 continue;
             }
             let fixed_part = self.part_sashes.as_ref().and_then(|sashes| {
-                if collapsed[index] {
+                if is_collapsed {
                     None
                 } else {
                     sashes.part_at(&self.shares.borrow(), index)
@@ -340,9 +376,11 @@ impl Element for Axis {
             if self.part_sashes.is_some() && fixed_part.is_none() {
                 continue;
             }
+            let cross_bounds = layout.children[fixed_part.unwrap_or(index)].bounds;
+            let child = &mut layout.children[index];
             let forward = collapsed[index + 1..].iter().any(|collapsed| !collapsed)
                 || collapsed[..index].iter().all(|collapsed| *collapsed);
-            let open = collapsed[index].then_some((index, forward));
+            let open = is_collapsed.then_some((index, forward));
             let edge = if open.is_some() {
                 child.bounds.origin.along(self.axis)
                     + if forward {
@@ -401,8 +439,8 @@ impl Element for Axis {
                 (hit_start, px(hit_size))
             };
             let handle_bounds = Bounds {
-                origin: child.bounds.origin.apply_along(self.axis, |_| hit_start),
-                size: child.bounds.size.apply_along(self.axis, |_| hit_size),
+                origin: cross_bounds.origin.apply_along(self.axis, |_| hit_start),
+                size: cross_bounds.size.apply_along(self.axis, |_| hit_size),
             };
             let divider_edge = if outer {
                 let start = bounds.origin.along(self.axis);
@@ -426,9 +464,8 @@ impl Element for Axis {
                 open,
                 fixed_part,
                 divider: Bounds {
-                    origin: child.bounds.origin.apply_along(self.axis, |_| divider_edge),
-                    size: child
-                        .bounds
+                    origin: cross_bounds.origin.apply_along(self.axis, |_| divider_edge),
+                    size: cross_bounds
                         .size
                         .apply_along(self.axis, |_| px(DIVIDER_SIZE)),
                 },
@@ -649,13 +686,17 @@ fn child_lengths(children: &[AxisChild], length: f32) -> (Vec<f32>, f32) {
     )
 }
 
-// Side parts reach their minimum before the flexible editor gives up any space.
-fn part_lengths(children: &[AxisChild], length: f32) -> (Vec<f32>, f32) {
-    let minimum: f32 = children
+fn part_minimum(children: &[AxisChild]) -> f32 {
+    children
         .iter()
         .filter(|child| !child.collapsed)
         .map(|child| f32::from(child.min))
-        .sum();
+        .sum()
+}
+
+// Side parts reach their minimum before the flexible editor gives up any space.
+fn part_lengths(children: &[AxisChild], length: f32) -> (Vec<f32>, f32) {
+    let minimum = part_minimum(children);
     if length >= minimum {
         return child_lengths(children, length);
     }
@@ -673,6 +714,31 @@ fn part_lengths(children: &[AxisChild], length: f32) -> (Vec<f32>, f32) {
         })
         .collect();
     (lengths, minimum - length)
+}
+
+/// Rounded child boundaries relative to the start of an arranged part split.
+pub fn part_axis_cuts(children: &[AxisChild], length: Pixels) -> Vec<Pixels> {
+    let length = f32::from(length);
+    let (lengths, _) = part_lengths(children, length);
+    rounded_part_cuts(&lengths, length, length >= part_minimum(children))
+}
+
+fn rounded_part_cuts(lengths: &[f32], length: f32, fits: bool) -> Vec<Pixels> {
+    let mut position = 0.;
+    let last = lengths.iter().rposition(|&size| size > 0.);
+    std::iter::once(Pixels::ZERO)
+        .chain(lengths.iter().enumerate().map(|(index, size)| {
+            position += size;
+            let cut = px(position).round();
+            if fits && last.is_some_and(|last| index >= last) {
+                px(length)
+            } else if fits {
+                cut.min(px(length))
+            } else {
+                cut
+            }
+        }))
+        .collect()
 }
 
 fn preview_part_resize(

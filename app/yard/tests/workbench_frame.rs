@@ -6,6 +6,19 @@ use yard_shell::{inspect, is_hidden, node_bounds, node_focus_handle, window_user
 use yard_test::{TestApp, press_key};
 
 #[gpui::test]
+fn workbench_shorthand_keeps_the_original_anchor_bounds(cx: &mut TestAppContext) {
+    let app = TestApp::builder()
+        .application(yard_app::application!().workbench())
+        .extension("probe", with_bars)
+        .boot(cx);
+    resize(app.window().into(), cx, 1200., 900.);
+    let mut visual = app.visual(cx);
+    show_panel_and_secondary(&mut visual);
+    app.draw(cx);
+    assert_default_geometry(&mut visual, cx.read(yard_ui::ui_font_size));
+}
+
+#[gpui::test]
 fn without_opt_in_the_application_root_stays_at_the_top_and_toggles_are_absent(
     cx: &mut TestAppContext,
 ) {

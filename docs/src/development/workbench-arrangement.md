@@ -1,0 +1,126 @@
+# workbench-arrangement: the developer arranges the workbench's bars
+
+The workbench (#44) has one shape. The title bar and the status bar span the window, the side bars sit between them, and the panel sits between the side bars. Some applications want another: a status bar across the whole window with the side bars stopping above it, or side bars running to the top beside a title bar, as many macOS applications do. This slice lets the **developer** choose, in the application's code.
+
+- **It is layout, not theme.** It decides which bar runs past which, not the colors.
+- **Users never change it.** No setting, no action, no menu.
+- **By default no bar runs over another,** so an application that does not choose keeps #44's shape.
+
+## Design
+
+- **What can be chosen:** for each horizontal bar (the title bar, the status bar, and the panel), whether it spans the window or sits between the vertical bars, separately on the left and on the right.
+  - **The left flank** is the Activity Bar and the Primary Side Bar.
+  - **The right flank** is the Secondary Side Bar.
+- **The precedents:** Zed's `bottom_dock_layout` (`contained`, `full`, `left_aligned`, `right_aligned`) and VS Code's `workbench.panel.alignment` (`center`, `justify`, `left`, `right`). Both apply this choice to the panel alone, and both expose it to users. YARD applies it to every horizontal bar and keeps it with the developer.
+- **The logical tree does not change.** The anchors keep their ids and their parents in the layout tree. The arrangement only changes how the shell lays them out in the window. So saved layouts, named layouts, and sizes stay as they are, and no migration (#31) is needed.
+- **The sources** are in the research (`~/riso-codex/out/workbench-arrangement-research.txt`): Zed's `workspace.rs` (`bottom_dock_layout`), VS Code's `layout.ts` and `layoutActions.ts`, and YARD's shell.
+
+## What a developer writes
+
+```rust
+use yard_app::{Arrangement, BarSpan, Span};
+
+pub fn application() -> yard_app::Application {
+    yard_app::application!().workbench_with(
+        Arrangement::default()
+            .title_bar(BarSpan::both(Span::Inset))   // side bars run to the top
+            .status_bar(BarSpan::both(Span::Full)),  // the status bar spans the window
+    )
+}
+```
+
+- **`Span::Full`:** on that side, the bar spans the window. The flank on that side stops at the bar.
+- **`Span::Inset`:** on that side, the bar sits between the flanks. The flank runs past it.
+- **`BarSpan::new(left, right)`** sets each side; **`BarSpan::both(span)`** sets both.
+- **`.workbench()`** stays, and means `.workbench_with(Arrangement::default())`.
+- **The default:**
+
+  | Bar | Left | Right |
+  |---|---|---|
+  | Title bar | `Full` | `Full` |
+  | Status bar | `Full` | `Full` |
+  | Panel | `Inset` | `Inset` |
+
+- **`Application`'s field `workbench`** becomes `Option<Arrangement>`. `None` turns the workbench off. Code that writes the struct out by hand writes `workbench: None`.
+
+### Arrangements that are refused
+
+The window is laid out by cutting it into bands and flanks, one at a time, each across the whole space that is left. An arrangement that cannot be cut that way is refused. That happens in two cases:
+
+- **The panel spans a side that the status bar does not.** The panel would cut the flank in two.
+- **Crossed corners.** For example, the title bar spans only the left side and the status bar only the right: no bar or flank spans the whole window to start from.
+
+A refused arrangement is a mistake in the application's code. At startup it logs an `ERROR` naming the bars and sides that conflict, and the default arrangement is used.
+
+## The title bar and the status bar
+
+They already hold contributions in their slots: the title bar on the left, in the center, and on the right; the status bar on the left and on the right. Those slots, their ids, and what extensions place in them do not change.
+
+- **The status bar** draws nothing when nothing is placed in it, as today.
+- **The title bar is always drawn:** it carries the window's title, the window controls, and the area that drags the window. With no contributions it shows the title, as today.
+
+### A flank beside an inset title bar
+
+When a flank runs to the top, its top strip, as tall as the title bar, belongs to the title area:
+- it drags the window, and a double-click maximizes or restores it as the title bar does;
+- on macOS it holds the traffic lights when it is the left flank;
+- on Windows, and on Linux where the window controls are drawn, it holds the window controls on their side;
+- the flank's own content, such as its tab bar, starts below the strip.
+
+When that flank is hidden or empty, it takes no space, and the title bar reaches the edge of the window again with its controls. The window controls are never lost and never covered.
+
+## Zoom, focus, and accessibility
+
+- **Zoom** fills the area between the title bar and the status bar, as in #44, whatever the arrangement. Both bars stay visible.
+- **`f6` and `shift-f6`** keep #44's order and add the two bars when they hold something the keyboard can reach: title bar, Activity Bar, Primary Side Bar, editor area, Panel, Secondary Side Bar, status bar. The order does not depend on the arrangement.
+- **Accessibility:** the title bar is a group named "Title Bar", and the status bar keeps its toolbar, named "Status Bar". Names are translated.
+
+## Logging
+
+- **`workbench-place`** gets an `arrangement` field: the span of each bar on each side.
+- **A refused arrangement** is an `ERROR` in `workbench-place`, naming the bars and sides.
+- **Nothing is logged** while laying out a frame.
+
+## Tests
+
+Written first, by a worker who does not write the code.
+
+- **The default:** the same geometry as #44, pixel for pixel, with `.workbench()` and with `.workbench_with(Arrangement::default())`.
+- **Every combination:** a table of all 64 combinations of spans, each accepted or refused as the rule says.
+- **The status bar and the panel together:** customized on the same side, in both mirror images, with every cut checked.
+- **Each bar alone:** for the title bar, the status bar, and the panel, each of the four spans (both `Full`, both `Inset`, `Full` on one side only); the bounds of every anchor checked against the expected cuts.
+- **Refused arrangements:** the panel spanning a side the status bar does not, and crossed corners; each with its `ERROR` and the default arrangement used.
+- **Edges that meet:** with a fractional UI font size, or a saved size in rems, the anchors on either side of each cut meet with no gap and no overlap, and the sash sits on the cut.
+- **The status bar's content** stays inside its band: wider content is clipped, and the flank beside it still gets the clicks.
+- **Hidden and empty flanks:** a hidden or empty flank takes no space in any arrangement, and an inset title bar reaches the window's edge.
+- **Saved layouts:** the same user layer, named layout, and session restored under two arrangements. Sizes, visibility, and contributions are the same; the saved files are unchanged.
+- **Sizes:** a sash drag, reset, snap-hide, and the narrow-window rule under a non-default arrangement.
+- **Zoom** under a non-default arrangement keeps both bars.
+- **Focus and accessibility:** the `f6` order with the title bar and status bar; their region names.
+- **Native chrome** (part B), on macOS by hand: the traffic lights in a flank's top strip, dragging and double-clicking it, the flank hidden and the controls back in the title bar.
+- **Logging** in a file of its own, run 20 times.
+
+### The test extension, `examples/arrangement_tour`
+
+Without `ARRANGEMENT_TOUR` it does nothing. With a value, it places content in every anchor, the title bar and the status bar included. The value names a preset arrangement. Part A: `default`, `status-inset` (the side bars run down beside the status bar), `panel-justify` (the panel spans both sides), `panel-left` (the panel spans the left side only), and `refused` (an arrangement that is refused). Part B adds `orca` (the side bars run to the top beside the title bar; the status bar spans the window). `app/yard` reads the value at startup, while under review only, to pick the arrangement.
+
+## Stages
+
+- **Production parts changed in place,** stamped after each part's review by the standing approval: `yard_app/startup`, `yard_shell/shell`, and the `yard_ui` parts that draw the title bar (`title_bar`, `window_controls`, `client_decorations`) for part B.
+- **The test extension** is listed in `review.rs` while under review.
+- **The template's tests** change only if the `Application` field's type forces them to.
+
+The slice is built in two parts:
+- **Part A:** the API, validation, laying out the body, the panel, and the status bar, saved layouts, zoom, and logging. The title bar stays `Full` on both sides; asking for `Inset` logs an `ERROR` until part B, and the default is used.
+- **Part B:** an inset title bar with native chrome in a flank's top strip (traffic lights, window controls, dragging, Linux decorations), the `f6` order with both bars, and accessibility.
+
+## Documentation
+
+When the slice is done, the wiki gets a page as the first, optional step under **Develop**: "Arrange the layout". It covers the default, how to let a bar take more room, and the refused arrangements.
+
+## Not in this slice
+
+- Users changing the arrangement.
+- Moving the side bars to the other side, or the Activity Bar's position.
+- Status bar items with priorities (#48), and the title bar's menus, Command Center, and layout controls (#49).
+- Arrangements that cannot be cut into bands and flanks.

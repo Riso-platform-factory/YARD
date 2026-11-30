@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "161fe1a82cdd6598"
+      "crates/yard_app/src/startup.rs": "5cac12f078cf81cf"
     },
     "promoted": "2026-11-30"
   },
@@ -307,8 +307,9 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "7952a4bb03319eda",
-      "crates/yard_shell/src/shell/workbench.rs": "0f9b9d80cdd1a9f8"
+      "crates/yard_shell/src/shell.rs": "05e82f16187e88b4",
+      "crates/yard_shell/src/shell/workbench.rs": "f8a2e408b5754b49",
+      "crates/yard_shell/src/shell/workbench/arrangement.rs": "0c1788c467e41b51"
     },
     "promoted": "2026-11-30"
   },
@@ -341,7 +342,7 @@
   },
   "yard_test/harness": {
     "files": {
-      "crates/yard_test/src/harness.rs": "ff9004145ad9382e"
+      "crates/yard_test/src/harness.rs": "d265a58455da8c01"
     },
     "promoted": "2026-11-30"
   },
@@ -363,7 +364,7 @@
   },
   "yard_ui/axis": {
     "files": {
-      "crates/yard_ui/src/axis.rs": "c72c94c348b64d4e"
+      "crates/yard_ui/src/axis.rs": "da64df7cf3220afa"
     },
     "promoted": "2026-11-30"
   },

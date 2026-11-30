@@ -1,5 +1,9 @@
 use super::*;
 
+mod arrangement;
+pub(super) use arrangement::{ArrangedBody, ArrangementBounds, custom_arrangement};
+pub use arrangement::{Arrangement, BarSpan, Span};
+
 gpui::actions!(
     yard,
     [
@@ -40,9 +44,7 @@ pub(super) fn region(node: &NodeId) -> Option<(Role, &'static str)> {
 
 /// Finds the workbench part that owns a node, including a zoomed descendant.
 pub(super) fn part_of(state: &WindowState, node: &NodeId) -> Option<NodeId> {
-    if !state.workbench {
-        return None;
-    }
+    state.workbench?;
     let layers = state.tree.borrow();
     let tree = layers.current();
     let mut current = node.clone();
@@ -358,7 +360,7 @@ pub(super) fn anchor_is_empty(
     mode: Emptiness<'_>,
     cx: &App,
 ) -> bool {
-    if !state.workbench || !is_anchor(node) {
+    if state.workbench.is_none() || !is_anchor(node) {
         return false;
     }
     if node.as_str() == ACTIVITY {
@@ -401,7 +403,6 @@ pub(super) fn minimum(node: &NodeId) -> Option<Size<Rems>> {
 }
 
 fn place(tree: &mut Tree) {
-    let _group = tracing::info_span!("workbench-place").entered();
     for &(part, component, parent, shown) in NODES {
         {
             let _place = tracing::info_span!(
@@ -502,18 +503,34 @@ pub(super) fn surface(node: &NodeId, element: Div, cx: &App) -> Div {
 
 /// Installs the workbench in the startup layout before extensions place nodes.
 pub fn enable_workbench(cx: &mut App) {
+    enable_workbench_with(cx, Arrangement::default());
+}
+
+/// Installs the workbench with developer-selected spans.
+pub fn enable_workbench_with(cx: &mut App, arrangement: Arrangement) {
     let registry = cx.default_global::<Registry>();
     let mut default = registry.default.borrow_mut();
-    if default.workbench {
+    if default.workbench.is_some() {
         return;
     }
     let mut tree = default.tree.borrow_mut();
     let Some(startup) = tree.current_mut() else {
         return;
     };
-    place(startup);
+    let applied = {
+        let _group = tracing::info_span!("workbench-place", arrangement = ?arrangement).entered();
+        let applied = if let Some(reason) = arrangement.refusal() {
+            tracing::error!(reason, "workbench arrangement refused");
+            log::error!("workbench arrangement refused: {reason}");
+            Arrangement::default()
+        } else {
+            arrangement
+        };
+        place(startup);
+        applied
+    };
     drop(tree);
-    default.workbench = true;
+    default.workbench = Some(applied);
     drop(default);
     components(&mut registry.components);
 

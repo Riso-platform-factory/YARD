@@ -251,3 +251,77 @@ pub fn tabs_in_editor(cx: &mut App, ext: &Extension) {
     ext.place(cx, "documents", "yard.tabs", "app-root", "children");
     ext.place(cx, "draft", "probe.card", "documents", "children");
 }
+
+pub const TITLE: &str = "title_bar";
+pub const STATUS: &str = "status_bar";
+
+struct BarItem;
+
+impl Render for BarItem {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div().w(px(40.)).h(px(20.))
+    }
+}
+
+pub fn with_bars(cx: &mut App, ext: &Extension) {
+    populated(cx, ext);
+    ext.register(cx, "probe.bar-item", &[], |_, _, _, cx| {
+        cx.new(|_| BarItem).into()
+    });
+    for (id, bar, slot) in [
+        ("title-item", TITLE, "center"),
+        ("status-left", STATUS, "left"),
+        ("status-right", STATUS, "right"),
+    ] {
+        ext.place(cx, id, "probe.bar-item", bar, slot);
+    }
+}
+
+pub fn show_panel_and_secondary(visual: &mut VisualTestContext) {
+    dispatch(visual, "yard::TogglePanel");
+    dispatch(visual, "yard::ToggleSecondarySideBar");
+}
+
+pub fn frame_rect(left: Pixels, top: Pixels, right: Pixels, bottom: Pixels) -> Bounds<Pixels> {
+    Bounds::new(point(left, top), size(right - left, bottom - top))
+}
+
+pub fn assert_default_geometry(visual: &mut VisualTestContext, font: Pixels) {
+    let left = px(0.);
+    let right = px(1200.);
+    let bottom = px(900.);
+    let title_height = px(if cfg!(windows) { 32. } else { 34. });
+    let status_top = bottom - px(28.);
+    let primary_end = font * 16.;
+    let secondary_start = right - font * 16.;
+    let panel_top = status_top - font * 12.;
+    for (id, expected) in [
+        (TITLE, frame_rect(left, left, right, title_height)),
+        (STATUS, frame_rect(left, status_top, right, bottom)),
+        (FRAME, frame_rect(left, title_height, right, status_top)),
+        (
+            PRIMARY,
+            frame_rect(left, title_height, primary_end, status_top),
+        ),
+        (
+            SECONDARY,
+            frame_rect(secondary_start, title_height, right, status_top),
+        ),
+        (
+            CENTER,
+            frame_rect(primary_end, title_height, secondary_start, status_top),
+        ),
+        (
+            EDITOR,
+            frame_rect(primary_end, title_height, secondary_start, panel_top),
+        ),
+        (
+            PANEL,
+            frame_rect(primary_end, panel_top, secondary_start, status_top),
+        ),
+    ] {
+        assert_eq!(bounds(visual, id), expected, "{id}");
+    }
+    // #44 reserves the Activity Bar, but its renderer is empty until #45.
+    visual.update(|_, cx| assert!(node_bounds(cx, ACTIVITY).is_none()));
+}

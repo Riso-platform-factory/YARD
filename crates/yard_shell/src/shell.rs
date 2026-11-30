@@ -4,9 +4,10 @@ use super::session::SessionWindow;
 
 mod workbench;
 pub use workbench::{
-    FocusActivityBar, FocusEditorArea, FocusNextPart, FocusPanel, FocusPreviousPart,
-    FocusPrimarySideBar, FocusSecondarySideBar, ToggleActivityBar, TogglePanel,
-    TogglePrimarySideBar, ToggleSecondarySideBar, enable_workbench,
+    Arrangement, BarSpan, FocusActivityBar, FocusEditorArea, FocusNextPart, FocusPanel,
+    FocusPreviousPart, FocusPrimarySideBar, FocusSecondarySideBar, Span, ToggleActivityBar,
+    TogglePanel, TogglePrimarySideBar, ToggleSecondarySideBar, enable_workbench,
+    enable_workbench_with,
 };
 gpui::actions!(
     yard,
@@ -165,7 +166,7 @@ pub fn inspect(cx: &App) -> Vec<NodeInfo> {
         let tree_handle = layout_state.tree.clone();
         let layers = tree_handle.borrow();
         let tree = layers.current();
-        let root = if layout_state.workbench {
+        let root = if layout_state.workbench.is_some() {
             NodeId::parse(workbench::FRAME).ok()
         } else {
             layout_state.extension_root.clone()
@@ -367,7 +368,7 @@ fn apply_named_layout(
     collisions: &mut workbench::ReplayCollisions,
 ) {
     let state = window_state(cx);
-    let workbench = state.borrow().workbench;
+    let workbench = state.borrow().workbench.is_some();
     for operation in named.operations {
         let operation = match operation {
             Ok(operation) => operation,
@@ -569,30 +570,32 @@ struct WindowFrame {
 }
 
 impl Render for WindowFrame {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        yard_ui::v_flex()
-            .size_full()
-            .child(
-                tab_region(0, yard_ui::v_flex().flex_none())
-                    .children(self.slots.views("title_bar")),
-            )
-            .child(
-                tab_region(
-                    1,
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .grid()
-                        .grid_cols(1)
-                        .grid_rows(1),
-                )
-                .children(self.slots.views("body")),
-            )
-            .child(
-                tab_region(2, yard_ui::v_flex().flex_none())
-                    .children(self.slots.views("status_bar")),
-            )
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = window_context(window, cx);
+        let body = tab_region(
+            1,
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .grid()
+                .grid_cols(1)
+                .grid_rows(1),
+        )
+        .children(self.slots.views("body"));
+        let status =
+            tab_region(2, yard_ui::v_flex().flex_none()).children(self.slots.views("status_bar"));
+        let frame = yard_ui::v_flex().size_full().child(
+            tab_region(0, yard_ui::v_flex().flex_none()).children(self.slots.views("title_bar")),
+        );
+        if let Some(arrangement) = workbench::custom_arrangement(cx) {
+            return frame.child(workbench::ArrangedBody {
+                arrangement,
+                body: body.size_full().into_any_element(),
+                status: status.w_full().into_any_element(),
+            });
+        }
+        frame.child(body).child(status)
     }
 }
 
@@ -1070,7 +1073,7 @@ impl Render for NodeView {
             );
         if let Some(focus) = &self.focus
             && let Some((role, label)) = workbench::region(&self.node)
-            && window_state(cx).borrow().workbench
+            && window_state(cx).borrow().workbench.is_some()
         {
             return container
                 .when(
@@ -1380,7 +1383,8 @@ struct WindowState {
     splits: Vec<WeakEntity<Split>>,
     tabs: Vec<WeakEntity<Tabs>>,
     extension_root: Option<NodeId>,
-    workbench: bool,
+    workbench: Option<Arrangement>,
+    arrangement_bounds: Cell<Option<workbench::ArrangementBounds>>,
     workbench_focus: BTreeMap<NodeId, NodeId>,
     workbench_preview_focus: Option<(FocusHandle, NodeId)>,
     zoomed: Option<NodeId>,
@@ -1736,7 +1740,8 @@ impl WindowState {
             splits: Vec::new(),
             tabs: Vec::new(),
             extension_root: None,
-            workbench: false,
+            workbench: None,
+            arrangement_bounds: Cell::default(),
             workbench_focus: BTreeMap::new(),
             workbench_preview_focus: None,
             zoomed: None,
@@ -1996,7 +2001,7 @@ fn drop_target_name(cx: &App, shown: &NodeId) -> NodeId {
 
 fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId, zone: DropZone) {
     let _window_scope = window_scope(window, cx);
-    if window_state(cx).borrow().workbench && workbench::contains(shown) {
+    if window_state(cx).borrow().workbench.is_some() && workbench::contains(shown) {
         tracing::info!(node = %shown, reason = "workbench frame is protected", "drop refused");
         refresh_after_drop(cx);
         return;
@@ -2053,7 +2058,7 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
                 refresh_after_drop(cx);
                 return;
             }
-            if window_state(cx).borrow().workbench && workbench::contains(&parent) {
+            if window_state(cx).borrow().workbench.is_some() && workbench::contains(&parent) {
                 tracing::info!(node = %parent, reason = "workbench frame is protected", "drop refused");
                 refresh_after_drop(cx);
                 return;
@@ -2449,7 +2454,7 @@ fn node_minimum(
     cx: &App,
 ) -> Size<Pixels> {
     let to_pixels = |size: Size<Rems>| size.map(|rems| rems.to_pixels(rem_size));
-    if layout_state.workbench
+    if layout_state.workbench.is_some()
         && let Some(minimum) = workbench::minimum(node)
     {
         return to_pixels(minimum);
@@ -2526,6 +2531,11 @@ struct Split {
 }
 
 impl Split {
+    fn prepare(&mut self, window: &Window, cx: &App) {
+        self.rem_size = window.rem_size();
+        self.reconcile(cx, Emptiness::Layout);
+    }
+
     fn reconcile(&mut self, cx: &App, mode: Emptiness<'_>) {
         // The axis mutates this vector during mouse events. Save it against the
         // previous IDs before replacing it with the current shown children.
@@ -2563,8 +2573,9 @@ impl Split {
             let layers = self.slots.tree.borrow();
             let tree = layers.current();
             let views = self.slots.views.borrow();
-            let workbench_visibility = (layout_state.workbench && workbench::is_split(&self.node))
-                .then(|| workbench::visibility(tree));
+            let workbench_visibility = (layout_state.workbench.is_some()
+                && workbench::is_split(&self.node))
+            .then(|| workbench::visibility(tree));
             let nodes: Vec<_> = slot_nodes(
                 tree,
                 &layout_state.item_children.borrow(),
@@ -2629,7 +2640,7 @@ impl Split {
                 Axis::Vertical => hints.preferred.height,
             })
             .map(|preferred| preferred.to_pixels(self.rem_size));
-        let (size, given) = if layout_state.workbench && workbench::is_split(&self.node) {
+        let (size, given) = if layout_state.workbench.is_some() && workbench::is_split(&self.node) {
             let size = if node.as_str() == workbench::ACTIVITY {
                 yard_ui::AxisSize::Fixed(self.rem_size * 3.)
             } else if let Some(preferred) = workbench::sash_size(node) {
@@ -2694,8 +2705,7 @@ impl Split {
 impl Render for Split {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        self.rem_size = window.rem_size();
-        self.reconcile(cx, Emptiness::Layout);
+        self.prepare(window, cx);
         let children = self
             .shown_nodes
             .iter()
@@ -2801,6 +2811,16 @@ impl Render for Split {
             .enumerate()
             .filter_map(|(index, node)| workbench::sash_size(node).map(|_| index))
             .collect();
+        let axis = if let Some(bounds) = window_state(cx).borrow().arrangement_bounds.get() {
+            axis.arranged_parts(
+                self.shown_nodes
+                    .iter()
+                    .map(|node| bounds.cross_insets(node))
+                    .collect(),
+            )
+        } else {
+            axis
+        };
         axis.part_sashes(resizable, move |index, window, cx| {
             if !is_current(cx) {
                 return;
@@ -2933,7 +2953,7 @@ impl Render for Tabs {
             }
         }
         let parent = self.node.clone();
-        let part = window_state(cx).borrow().workbench && workbench::toggleable(&parent);
+        let part = window_state(cx).borrow().workbench.is_some() && workbench::toggleable(&parent);
         if part && nodes.is_empty() {
             self.bar_bounds = None;
             return div();
@@ -3154,7 +3174,7 @@ fn node_emptiness(
     {
         return *laid_out;
     }
-    let anchor = layout_state.workbench && workbench::toggleable(node);
+    let anchor = layout_state.workbench.is_some() && workbench::toggleable(node);
     if anchor && node.as_str() == workbench::ACTIVITY {
         return (true, false);
     }
@@ -3209,7 +3229,7 @@ fn node_emptiness(
     if empty
         && !anchor
         && (never_empty(tree, node)
-            || (layout_state.workbench
+            || (layout_state.workbench.is_some()
                 && (workbench::contains(node)
                     || layout_state.extension_root.as_ref() == Some(node))))
     {
@@ -3754,7 +3774,7 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
             } else if is_hidden(cx, node.as_str()) {
                 let state = window_state(cx);
                 let state = state.borrow();
-                if !(state.workbench && workbench::toggleable(node))
+                if !(state.workbench.is_some() && workbench::toggleable(node))
                     && let Some(handle) = state.root_focus_handle.clone()
                 {
                     handle.focus(window, cx);
@@ -4014,7 +4034,7 @@ pub fn node_bounds(cx: &App, node: &str) -> Option<Bounds<Pixels>> {
 /// ownership of workbench anchor handles for their named regions.
 pub fn focus_handle(cx: &App, node: &str) -> Option<FocusHandle> {
     let focus = shown_node_focus(cx, node)?;
-    if window_state(cx).borrow().workbench
+    if window_state(cx).borrow().workbench.is_some()
         && runtime_id(cx, node).is_some_and(|node| workbench::is_anchor(&node))
     {
         return None;
@@ -4366,7 +4386,7 @@ fn run_op(
         return;
     }
     let hiding_part = matches!(operation, Operation::SetHidden { hidden: true, .. })
-        && window_state(cx).borrow().workbench
+        && window_state(cx).borrow().workbench.is_some()
         && workbench::toggleable(&target_node);
     let focused = if hiding_part {
         window
@@ -5340,7 +5360,7 @@ fn operation_id(value: &str) -> Result<NodeId, yard_layout::IdError> {
 }
 
 fn refuse_reserved_id(state: &WindowState, node: &NodeId) -> bool {
-    if state.workbench && workbench::contains(node) {
+    if state.workbench.is_some() && workbench::contains(node) {
         tracing::info!(%node, reason = "workbench node ID is reserved", "placement refused");
         log::error!("duplicate node ID {node}: belongs to the workbench frame");
         return true;
@@ -5353,9 +5373,7 @@ fn workbench_rule_error(
     extension: &str,
     operation: &Operation,
 ) -> Option<&'static str> {
-    if !state.workbench {
-        return None;
-    }
+    state.workbench?;
     let protected = match operation {
         Operation::Add { node, parent, .. } => {
             workbench::contains(&node.id) || workbench::owns_slot(parent)
@@ -7635,7 +7653,7 @@ impl Extension {
             );
             return;
         }
-        let parent = NodeId::parse(if layout_state.workbench {
+        let parent = NodeId::parse(if layout_state.workbench.is_some() {
             workbench::EDITOR
         } else {
             "body"
@@ -7803,7 +7821,7 @@ impl Extension {
         }
         if is_frame_component(&component)
             || is_frame_slot(&parent, &slot)
-            || (state.borrow().workbench && workbench::owns_slot(&parent))
+            || (state.borrow().workbench.is_some() && workbench::owns_slot(&parent))
         {
             tracing::info!(
                 node = %id,
@@ -8058,7 +8076,7 @@ impl Shell {
         {
             return;
         }
-        let part = if self.state.borrow().workbench {
+        let part = if self.state.borrow().workbench.is_some() {
             focused_node(window, cx)
                 .and_then(|node| workbench::part_of(&self.state.borrow(), &node))
         } else {
@@ -8233,7 +8251,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     let _group = tracing::info_span!("shell-create",
         root = %ext_root.as_ref().map_or("none", NodeId::as_str), window = id.as_u64())
     .entered();
-    if ext_root.is_none() && !owned_state.borrow().workbench {
+    if ext_root.is_none() && owned_state.borrow().workbench.is_none() {
         tracing::info!("no root placed; the window shows the background");
     }
     let root = frame_root.and_then(|node| create_view(&node, None, window, cx));
@@ -8388,7 +8406,7 @@ fn apply_restored(
     let mut applied = 0usize;
     let mut skipped = 0usize;
     let mut kept = 0usize;
-    let workbench = state.borrow().workbench;
+    let workbench = state.borrow().workbench.is_some();
     for operation in operations {
         let (op, node) = layout_operation(&operation);
         if workbench && collisions.refuses(&operation, op, node) {
@@ -8413,10 +8431,10 @@ fn apply_restored(
                 tracing::info!(op, node = node.as_str(), reason, "skipped");
                 skipped += 1;
                 let layout = state.borrow();
-                let incompatible = layout.workbench
+                let incompatible = layout.workbench.is_some()
                     && (workbench_rule_error(&layout, extension, &operation).is_some()
                         || matches!(&operation, Operation::Move { parent, slot, .. } if is_frame_slot(parent, slot)));
-                if layout.workbench && (!extensions_off || incompatible) {
+                if layout.workbench.is_some() && (!extensions_off || incompatible) {
                     log::warn!("skipped saved layout operation {op} on {node}: {reason}");
                 }
                 drop(layout);
@@ -8444,6 +8462,7 @@ fn apply_session_layer(
         let state = state.borrow();
         state
             .workbench
+            .is_some()
             .then(|| layout_path(cx.global::<Registry>(), &state))
             .flatten()
     };
@@ -8484,7 +8503,7 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
     let (main, workbench) = {
         let state = window_state(cx);
         let state = state.borrow();
-        (state.main, state.workbench)
+        (state.main, state.workbench.is_some())
     };
     if main {
         // The session supplies the layers, but the main window still saves standalone layouts.
@@ -9470,7 +9489,7 @@ impl Render for Shell {
             layout_state
                 .zoomed
                 .as_ref()
-                .filter(|node| !layout_state.workbench || !workbench::is_anchor(node))
+                .filter(|node| layout_state.workbench.is_none() || !workbench::is_anchor(node))
                 .cloned()
         });
         // The body clears empty workbench anchors while choosing what to draw.

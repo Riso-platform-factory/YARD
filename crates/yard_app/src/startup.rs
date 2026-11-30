@@ -1,6 +1,7 @@
 use gpui::{App, AsyncApp, WindowOptions};
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 use yard_shell::yard_http::{self, HttpClient, NetworkSettings};
+pub use yard_shell::{Arrangement, BarSpan, Span};
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
 
 /// What an extension registers when the application starts.
@@ -16,13 +17,18 @@ pub struct Application {
     pub url_scheme: &'static str,
     pub update_url: &'static str,
     pub window_icon: Option<&'static [u8]>,
-    pub workbench: bool,
+    pub workbench: Option<Arrangement>,
 }
 
 impl Application {
     /// Enables the workbench frame for every window.
-    pub fn workbench(mut self) -> Self {
-        self.workbench = true;
+    pub fn workbench(self) -> Self {
+        self.workbench_with(Arrangement::default())
+    }
+
+    /// Enables the workbench with the given bar spans.
+    pub fn workbench_with(mut self, arrangement: Arrangement) -> Self {
+        self.workbench = Some(arrangement);
         self
     }
 }
@@ -44,7 +50,7 @@ macro_rules! application {
             url_scheme: env!("PRODUCT_URL_SCHEME"),
             update_url: env!("PRODUCT_UPDATE_URL"),
             window_icon,
-            workbench: false,
+            workbench: None,
         }
     }};
 }
@@ -364,8 +370,8 @@ fn init_app(
         let named_paths = paths.clone();
         yard_shell::set_named_layout_files(cx, move |name| named_paths.named_layout_file(name));
         yard_shell::bind_default_keys(cx);
-        if app.workbench {
-            yard_shell::enable_workbench(cx);
+        if let Some(arrangement) = app.workbench {
+            yard_shell::enable_workbench_with(cx, arrangement);
         }
         yard_ui::bind_text_input_keys(cx);
         yard_shell::handle_quit(cx);

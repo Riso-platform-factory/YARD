@@ -57,5 +57,6 @@
   - [Accessibility Preferences](./development/a11y-preferences.md)
   - [Icon Registry](./development/icon-registry.md)
   - [Workbench Frame](./development/workbench-frame.md)
+  - [Workbench Arrangement](./development/workbench-arrangement.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

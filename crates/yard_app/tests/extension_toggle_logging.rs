@@ -322,7 +322,7 @@ fn test_app() -> Application {
         url_scheme: "toggletest",
         update_url: "",
         window_icon: None,
-        workbench: false,
+        workbench: None,
     }
 }
 

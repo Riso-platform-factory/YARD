@@ -333,6 +333,40 @@ pub fn set_high_contrast(cx: &mut App, high_contrast: bool) {
     }
 }
 
+/// Registers the platform colors used by the workbench frame.
+#[doc(hidden)]
+pub fn register_workbench_colors(cx: &mut App) {
+    let registry = cx.default_global::<Registry>();
+    if !registry.owners.contains("yard") {
+        let namespace: Arc<str> = "yard".into();
+        registry.owners.insert(namespace.clone());
+        let owner = ColorOwner(namespace, Mutex::new(IconInit::Pending));
+        let definitions = [
+            (
+                "activity-bar-background",
+                "Activity Bar background",
+                "title_bar_background",
+            ),
+            ("activity-bar-border", "Activity Bar border", "border"),
+            (
+                "side-bar-background",
+                "Side Bar background",
+                "panel_background",
+            ),
+            ("side-bar-border", "Side Bar border", "border"),
+            ("panel-background", "Panel background", "panel_background"),
+            ("panel-border", "Panel border", "border"),
+        ]
+        .map(|(name, description, token)| {
+            let color = Color::Token(token);
+            ColorDefinition::new(name, description)
+                .light(color)
+                .dark(color)
+        });
+        register_colors(cx, &owner, &definitions);
+    }
+}
+
 pub(crate) fn init(cx: &mut App) {
     let base = Catalog::get(cx, "One Dark").expect("One Dark in theme catalog");
     rebuild(cx, base, false);

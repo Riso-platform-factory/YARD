@@ -1,6 +1,6 @@
 /// The sample application, from the values its build script sets.
 pub fn application() -> yard_app::Application {
-    yard_app::application!()
+    yard_app::application!().workbench()
 }
 
 /// The extensions that come with the application.

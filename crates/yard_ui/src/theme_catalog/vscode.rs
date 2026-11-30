@@ -66,6 +66,15 @@ workbench_colors!(
     scrollbar_thumb_active_background => "scrollbarSlider.activeBackground",
 );
 
+const PART_COLORS: &[(&str, &str)] = &[
+    ("activityBar.background", "yard.activity-bar-background"),
+    ("activityBar.border", "yard.activity-bar-border"),
+    ("sideBar.background", "yard.side-bar-background"),
+    ("sideBar.border", "yard.side-bar-border"),
+    ("panel.background", "yard.panel-background"),
+    ("panel.border", "yard.panel-border"),
+];
+
 #[derive(Default)]
 pub(crate) struct WorkbenchTheme {
     kind: Kind,
@@ -111,7 +120,7 @@ impl WorkbenchTheme {
         };
     }
 
-    pub fn into_entry(self, name: &str, base: &Theme) -> (ThemeEntry, usize) {
+    pub fn into_entry(mut self, name: &str, base: &Theme) -> (ThemeEntry, usize) {
         let mut theme = base.clone();
         theme.id = format!("vscode:{name}");
         theme.name = SharedString::from(name.to_owned());
@@ -122,6 +131,11 @@ impl WorkbenchTheme {
                 .or_else(|| self.colors.get(mapping.fallback?));
             if let Some(&color) = value {
                 (mapping.set)(&mut theme.styles.colors, color);
+            }
+        }
+        for &(source, token) in PART_COLORS {
+            if let Some(&color) = self.colors.get(source) {
+                self.yard_colors.entry(token.to_owned()).or_insert(color);
             }
         }
         let high_contrast = matches!(self.kind, Kind::HighContrastDark | Kind::HighContrastLight);
@@ -145,7 +159,8 @@ impl WorkbenchTheme {
             for (id, value) in colors {
                 let mapped = MAPPINGS
                     .iter()
-                    .any(|mapping| mapping.primary == id || mapping.fallback == Some(id.as_str()));
+                    .any(|mapping| mapping.primary == id || mapping.fallback == Some(id.as_str()))
+                    || PART_COLORS.iter().any(|(source, _)| source == id);
                 match (mapped, value.as_str()) {
                     (true, Some("default")) => {
                         self.colors.remove(id);

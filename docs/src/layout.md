@@ -94,6 +94,52 @@ Layout files use version `1` JSON with an `"operations"` array:
 - If a file is unreadable, malformed JSON, or has an unsupported version, YARD logs a `WARN` and falls back to the default layout.
 - On restore, each well-formed operation is validated against current shell rules; any refused operation (for example, a missing node or a newly required node) is skipped with an `INFO` reason and drops out on the next save while the remaining operations still apply. While an extension is turned off in the settings (see [Settings](./settings.md#turning-extensions-off)), skipped operations are kept in their place instead and written back, so turning the extension on again restores the layout; the `restored` line counts them as `kept`.
 
+## The Workbench
+
+An application can turn on the workbench: places in every window's body that extensions put their content in, beside each other.
+
+```rust
+// app/<name>/src/startup.rs
+pub fn application() -> yard_app::Application {
+    yard_app::application!().workbench()
+}
+```
+
+`app/yard` and applications made with `cargo xtask new-app` turn it on. An application that does not keeps its body as it is: the root it places.
+
+### Anchors
+
+| Anchor | Node | Holds |
+|---|---|---|
+| Activity Bar | `yard-activity-bar` | nothing yet |
+| Primary Side Bar | `yard-primary-side-bar` (`yard.tabs`) | nodes extensions place in it |
+| Editor area | `yard-editor-area` | the application's root |
+| Panel | `yard-panel` (`yard.tabs`) | nodes extensions place in it, under the editor area |
+| Secondary Side Bar | `yard-secondary-side-bar` (`yard.tabs`) | nodes extensions place in it |
+
+- **The application's root:** with the workbench, `place_root` puts its node in the editor area.
+- **Putting content in a side bar or the panel:** `ext.place(cx, "<node>", "<component>", "yard-primary-side-bar", "children")`, as in any `yard.tabs`.
+- **An empty anchor draws nothing:** an anchor nothing has been placed in takes no space. It shows no rail, no tab bar, no text, and no sash. It appears when something is placed in it, and keeps its shown state and size while empty.
+- **Reserved:** these ids belong to the shell. An extension cannot use them, and the anchors cannot be removed, moved, or wrapped in a new split. A layout saved with one of them is refused with a `WARN`.
+
+### Showing, Hiding, and Sizes
+
+| Action | macOS | Windows and Linux |
+|---|---|---|
+| `yard::TogglePrimarySideBar` | `cmd-b` | `ctrl-b` |
+| `yard::ToggleSecondarySideBar` | `cmd-alt-b` | `ctrl-alt-b` |
+| `yard::TogglePanel` | `cmd-j` | `ctrl-j` |
+| `yard::ToggleActivityBar` | — | — |
+
+- **At first:** the Primary Side Bar and the editor area are shown; the Secondary Side Bar and the Panel are hidden.
+- **The editor area** is always shown.
+- **Sizes:** the side bars start at `16rem` wide (at least `10rem`), the Panel at `12rem` tall (at least `6rem`). Dragging a sash resizes them; double-clicking it resets that one; dragging one shut hides it, with no grab line left. Sizes are remembered in rems, so they follow the UI font size.
+- **Remembered** per window and per named layout, like any layout change.
+
+### Colors
+
+`yard.activity-bar-background`, `yard.activity-bar-border`, `yard.side-bar-background`, `yard.side-bar-border`, `yard.panel-background`, and `yard.panel-border` are registered colors (see [Themes](./themes.md)). VS Code themes set them from `activityBar.*`, `sideBar.*`, and `panel.*`.
+
 ## Reference
 
 ### Lifecycle Trace Groups

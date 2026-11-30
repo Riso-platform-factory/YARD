@@ -1,10 +1,10 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "57080a3aaa0c47ab",
+      "extensions/command_palette/src/palette.rs": "3bf15436df31b66c",
       "extensions/command_palette/src/palette/matching.rs": "0dcb0101b9b3eb6d"
     },
-    "promoted": "2026-11-29"
+    "promoted": "2026-11-30"
   },
   "settings_editor/editor": {
     "files": {
@@ -22,13 +22,13 @@
   },
   "yard/startup": {
     "files": {
-      "app/yard/src/startup.rs": "bc0cbd1db0364d31"
+      "app/yard/src/startup.rs": "a27f81a360662b99"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-11-30"
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "56762a17e0b0fd1d"
+      "crates/yard_app/src/startup.rs": "161fe1a82cdd6598"
     },
     "promoted": "2026-11-30"
   },
@@ -307,7 +307,8 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "bcd706c9ef5416be"
+      "crates/yard_shell/src/shell.rs": "14f36950b0eec33b",
+      "crates/yard_shell/src/shell/workbench.rs": "9c5860db0790b25c"
     },
     "promoted": "2026-11-30"
   },
@@ -340,9 +341,9 @@
   },
   "yard_test/harness": {
     "files": {
-      "crates/yard_test/src/harness.rs": "5af647a2901023d6"
+      "crates/yard_test/src/harness.rs": "ff9004145ad9382e"
     },
-    "promoted": "2026-11-29"
+    "promoted": "2026-11-30"
   },
   "yard_test/logs": {
     "files": {
@@ -362,9 +363,9 @@
   },
   "yard_ui/axis": {
     "files": {
-      "crates/yard_ui/src/axis.rs": "19bd540110386317"
+      "crates/yard_ui/src/axis.rs": "c72c94c348b64d4e"
     },
-    "promoted": "2026-11-15"
+    "promoted": "2026-11-30"
   },
   "yard_ui/button": {
     "files": {
@@ -380,7 +381,7 @@
   },
   "yard_ui/colors": {
     "files": {
-      "crates/yard_ui/src/colors.rs": "6d6560c8aef7a709",
+      "crates/yard_ui/src/colors.rs": "24c5fab7011bf0ef",
       "crates/yard_ui/src/colors/builtin.rs": "61c3a3c83c6a0c05",
       "crates/yard_ui/src/colors/customizations.rs": "b4dded02bea80459"
     },
@@ -490,7 +491,7 @@
     "files": {
       "crates/yard_ui/src/theme_catalog.rs": "73b94101141dfc7b",
       "crates/yard_ui/src/theme_catalog/asset.rs": "2c10cde55396d989",
-      "crates/yard_ui/src/theme_catalog/vscode.rs": "d73bba3c627b58d3"
+      "crates/yard_ui/src/theme_catalog/vscode.rs": "7208656743a355a7"
     },
     "promoted": "2026-11-30"
   },

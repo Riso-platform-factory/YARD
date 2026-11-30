@@ -1,6 +1,11 @@
 //! Component factories and the root view kept by the main window.
 
 use super::session::SessionWindow;
+
+mod workbench;
+pub use workbench::{
+    ToggleActivityBar, TogglePanel, TogglePrimarySideBar, ToggleSecondarySideBar, enable_workbench,
+};
 gpui::actions!(
     yard,
     [
@@ -158,11 +163,12 @@ pub fn inspect(cx: &App) -> Vec<NodeInfo> {
         let tree_handle = layout_state.tree.clone();
         let layers = tree_handle.borrow();
         let tree = layers.current();
-        if let Some(root) = layout_state
-            .extension_root
-            .as_ref()
-            .and_then(|id| node_of(tree, id))
-        {
+        let root = if layout_state.workbench {
+            NodeId::parse(workbench::FRAME).ok()
+        } else {
+            layout_state.extension_root.clone()
+        };
+        if let Some(root) = root.as_ref().and_then(|id| node_of(tree, id)) {
             visit(&layout_state, tree, root, 0, None, &mut nodes);
         }
     }
@@ -339,23 +345,53 @@ fn layout_file_for(registry: &Registry, name: &str) -> Option<PathBuf> {
     }
 }
 
-fn replay_operation(cx: &mut App, extension: &str, operation: Operation) -> bool {
-    let node = match &operation {
-        Operation::Add { node, .. } => node.id.clone(),
-        Operation::Remove { node }
-        | Operation::Move { node, .. }
-        | Operation::SetHidden { node, .. }
-        | Operation::SetProps { node, .. } => node.clone(),
-    };
-    if let Err(reason) = shell_rule_error(extension, cx, &operation) {
-        tracing::info!(node = %node, reason, "skipped");
-        return false;
+fn layout_operation(operation: &Operation) -> (&'static str, &NodeId) {
+    match operation {
+        Operation::Add { node, .. } => ("add", &node.id),
+        Operation::Remove { node } => ("remove", node),
+        Operation::Move { node, .. } => ("move", node),
+        Operation::SetHidden { node, hidden: true } => ("hide", node),
+        Operation::SetHidden {
+            node,
+            hidden: false,
+        } => ("show", node),
+        Operation::SetProps { node, .. } => ("props", node),
     }
-    if let Err(error) = window_state(cx).borrow().tree.borrow_mut().apply(operation) {
-        tracing::info!(node = %node, reason = %error, "skipped");
-        return false;
+}
+
+fn apply_named_layout(
+    cx: &mut App,
+    named: NamedLayout,
+    collisions: &mut workbench::ReplayCollisions,
+) {
+    let state = window_state(cx);
+    let workbench = state.borrow().workbench;
+    for operation in named.operations {
+        let operation = match operation {
+            Ok(operation) => operation,
+            Err(reason) => {
+                tracing::info!(reason, "skipped");
+                continue;
+            }
+        };
+        let (op, node) = layout_operation(&operation);
+        if workbench && collisions.refuses(&operation, op, node) {
+            continue;
+        }
+        if let Err(reason) = shell_rule_error(&named.extension, cx, &operation) {
+            tracing::info!(node = %node, reason, "skipped");
+            continue;
+        }
+        let node = node.clone();
+        let applied = state.borrow().tree.borrow_mut().apply(operation);
+        match applied {
+            Ok(Applied::Added) => {
+                state.borrow_mut().named_nodes.insert(node);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::info!(node = %node, reason = %error, "skipped"),
+        }
     }
-    true
 }
 
 /// A placement that needs both props and a position. `props` is `Null` for
@@ -485,6 +521,8 @@ const FRAME_COMPONENTS: &[&str] = &[
     "yard.title_bar",
     "yard.body",
     "yard.status_bar",
+    "yard.activity_bar",
+    "yard.editor_area",
 ];
 
 fn is_frame_node(id: &NodeId) -> bool {
@@ -642,11 +680,19 @@ impl Render for BodyFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
         let zoomed_view = try_window_state(cx).and_then(|state_handle| {
-            let layout_state = state_handle.borrow();
-            layout_state
-                .zoomed
-                .as_ref()
-                .and_then(|node| layout_state.views.borrow().get(node).cloned())
+            let state = state_handle.borrow();
+            let node = state.zoomed.as_ref()?;
+            if workbench::anchor_is_empty(&state, node, Emptiness::Layout, cx) {
+                tracing::debug!(node = %node, "zoomed node is empty");
+                drop(state);
+                state_handle.borrow_mut().zoomed = None;
+                cx.defer_in(window, |_, window, cx| {
+                    let _window_scope = window_scope(window, cx);
+                    view_state_changed(cx);
+                });
+                return None;
+            }
+            state.views.borrow().get(node).cloned()
         });
         let views = match zoomed_view {
             Some(view) => vec![view],
@@ -1310,6 +1356,7 @@ struct WindowState {
     splits: Vec<WeakEntity<Split>>,
     tabs: Vec<WeakEntity<Tabs>>,
     extension_root: Option<NodeId>,
+    workbench: bool,
     zoomed: Option<NodeId>,
     shown_layout: SharedString,
     unavailable_layout: Option<String>,
@@ -1353,6 +1400,7 @@ impl Default for Registry {
                             shares,
                             sizes,
                             shown_nodes: Vec::new(),
+                            workbench_visibility: None,
                             shown_shares: Rc::new(RefCell::new(Vec::new())),
                             shown_given: Vec::new(),
                             rem_size,
@@ -1649,6 +1697,7 @@ impl WindowState {
             splits: Vec::new(),
             tabs: Vec::new(),
             extension_root: None,
+            workbench: false,
             zoomed: None,
             shown_layout: "yard.default".into(),
             unavailable_layout: None,
@@ -1906,6 +1955,11 @@ fn drop_target_name(cx: &App, shown: &NodeId) -> NodeId {
 
 fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId, zone: DropZone) {
     let _window_scope = window_scope(window, cx);
+    if window_state(cx).borrow().workbench && workbench::contains(shown) {
+        tracing::info!(node = %shown, reason = "workbench frame is protected", "drop refused");
+        refresh_after_drop(cx);
+        return;
+    }
     if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
         shell_move(cx, node, shown, "children", 0);
         return;
@@ -1955,6 +2009,11 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
         } else {
             if node == &parent {
                 tracing::info!("moving a node onto itself would make a cycle");
+                refresh_after_drop(cx);
+                return;
+            }
+            if window_state(cx).borrow().workbench && workbench::contains(&parent) {
+                tracing::info!(node = %parent, reason = "workbench frame is protected", "drop refused");
                 refresh_after_drop(cx);
                 return;
             }
@@ -2165,17 +2224,18 @@ struct SplitProps {
 }
 
 /// Reads shares and fixed sizes by child ID, keeping entries for absent children.
+/// Fixed sizes retain their stored units until the split assigns on-screen sizes.
 /// Invalid shares default to 1; invalid fixed sizes leave the child flexible.
 fn read_sizes(
     node: &NodeId,
     component: &ComponentId,
     props: &Props,
-) -> (BTreeMap<String, f32>, BTreeMap<String, Pixels>) {
+) -> (BTreeMap<String, f32>, BTreeMap<String, f32>) {
     let props = read_props::<SplitProps>(node, component, props);
     let sizes = props.sizes.into_iter().filter_map(|(child, value)| {
         let size = value.as_f64().map(|size| size as f32).filter(|size| size.is_finite() && *size > 0.);
         match size {
-            Some(size) => Some((child, gpui::px(size))),
+            Some(size) => Some((child, size)),
             None => {
                 log::warn!("prop sizes of node {node} cannot be read: the size of {child} is not a positive number; the default is used");
                 None
@@ -2232,7 +2292,7 @@ fn record_resize(
                                     split.shares.insert(node.to_string(), share);
                                 }
                                 yard_ui::AxisSize::Fixed(size) => {
-                                    split.sizes.insert(node.to_string(), size);
+                                    split.sizes.insert(node.to_string(), f32::from(size));
                                 }
                             }
                         }
@@ -2348,6 +2408,11 @@ fn node_minimum(
     cx: &App,
 ) -> Size<Pixels> {
     let to_pixels = |size: Size<Rems>| size.map(|rems| rems.to_pixels(rem_size));
+    if layout_state.workbench
+        && let Some(minimum) = workbench::minimum(node)
+    {
+        return to_pixels(minimum);
+    }
     let component = component_of(tree, node).map(ComponentId::as_str);
     let leaf = || {
         component_of(tree, node)
@@ -2405,8 +2470,10 @@ fn node_minimum(
 struct Split {
     node: NodeId,
     shares: BTreeMap<String, f32>,
-    sizes: BTreeMap<String, Pixels>,
+    // Workbench split props store rems. Other split props store pixels.
+    sizes: BTreeMap<String, f32>,
     shown_nodes: Vec<NodeId>,
+    workbench_visibility: Option<[bool; 4]>,
     shown_shares: Rc<RefCell<Vec<yard_ui::AxisChild>>>,
     /// The size each shown child with no entry in the props was given: its
     /// preferred size, or a share of 1.
@@ -2433,7 +2500,7 @@ impl Split {
                     self.shares.insert(node.to_string(), *share);
                 }
                 (None, yard_ui::AxisSize::Fixed(size)) => {
-                    self.sizes.insert(node.to_string(), *size);
+                    self.sizes.insert(node.to_string(), f32::from(*size));
                 }
                 // A child with no entry keeps no entry: a drag that is
                 // changing it carries its size to the next frame, until the
@@ -2448,14 +2515,16 @@ impl Split {
         // Entries of children that left the split, are hidden, or are empty
         // are kept, so that such a child has its share again when it is shown.
         // An empty child gets no room, no handle, and no collapsed line.
-        let nodes: Vec<NodeId> = {
+        let (nodes, workbench_visibility) = {
             let state_handle = window_state(cx);
             let layout_state = state_handle.borrow();
             let registry = cx.global::<Registry>();
             let layers = self.slots.tree.borrow();
             let tree = layers.current();
             let views = self.slots.views.borrow();
-            slot_nodes(
+            let workbench_visibility = (layout_state.workbench && workbench::is_split(&self.node))
+                .then(|| workbench::visibility(tree));
+            let nodes: Vec<_> = slot_nodes(
                 tree,
                 &layout_state.item_children.borrow(),
                 &self.node,
@@ -2466,20 +2535,23 @@ impl Split {
                 views.contains_key(child)
                     && !node_emptiness(registry, &layout_state, tree, &views, child, mode, cx).0
             })
-            .collect()
+            .collect();
+            (nodes, workbench_visibility)
         };
-        let same_nodes = nodes == self.shown_nodes;
+        let same_children =
+            nodes == self.shown_nodes && workbench_visibility == self.workbench_visibility;
+        self.workbench_visibility = workbench_visibility;
         let (shares, given): (Vec<_>, Vec<_>) = nodes
             .iter()
             .map(|node| {
                 let (mut child, given) = self.size_for(node, cx);
-                if same_nodes
+                if same_children
                     && given.is_some()
                     && let Some(size) = carried.get(node)
                 {
                     child.size = *size;
                 }
-                if same_nodes {
+                if same_children {
                     child.collapsed = self.shown_shares.borrow()
                         [self.shown_nodes.iter().position(|id| id == node).unwrap()]
                     .collapsed;
@@ -2488,8 +2560,9 @@ impl Split {
             })
             .unzip();
         self.shown_given = given;
-        if !same_nodes {
-            // A changed child set also ends any positional drag in the axis.
+        if !same_children {
+            // The axis cancels a positional drag when the vector changes.
+            // A visibility change in either workbench split invalidates both sashes.
             self.shown_shares = Rc::new(RefCell::new(shares));
         } else {
             *self.shown_shares.borrow_mut() = shares;
@@ -2515,12 +2588,24 @@ impl Split {
                 Axis::Vertical => hints.preferred.height,
             })
             .map(|preferred| preferred.to_pixels(self.rem_size));
-        let (size, given) = if let Some(size) = self
+        let (size, given) = if layout_state.workbench && workbench::is_split(&self.node) {
+            let size = if node.as_str() == workbench::ACTIVITY {
+                yard_ui::AxisSize::Fixed(self.rem_size * 3.)
+            } else if let Some(preferred) = workbench::sash_size(node) {
+                yard_ui::AxisSize::Fixed(self.sizes.get(node.as_str()).map_or_else(
+                    || preferred.to_pixels(self.rem_size),
+                    |&rems| Rems(rems).to_pixels(self.rem_size),
+                ))
+            } else {
+                yard_ui::AxisSize::Flex(1.)
+            };
+            (size, true)
+        } else if let Some(&size) = self
             .sizes
             .get(node.as_str())
             .or_else(|| self.sizes.get(template_id(node).as_str()))
         {
-            (yard_ui::AxisSize::Fixed(*size), false)
+            (yard_ui::AxisSize::Fixed(gpui::px(size)), false)
         } else if let Some(share) = self
             .shares
             .get(node.as_str())
@@ -2552,12 +2637,7 @@ impl Split {
         )
     }
 
-    fn set_sizes(
-        &mut self,
-        shares: BTreeMap<String, f32>,
-        sizes: BTreeMap<String, Pixels>,
-        cx: &App,
-    ) {
+    fn set_sizes(&mut self, shares: BTreeMap<String, f32>, sizes: BTreeMap<String, f32>, cx: &App) {
         self.shares = shares;
         self.sizes = sizes;
         let (shown, given) = self
@@ -2607,7 +2687,16 @@ impl Render for Split {
                 _ => None,
             })
             .collect();
-        yard_ui::axis(
+        let is_workbench = self.workbench_visibility.is_some();
+        let split_view = cx.entity().downgrade();
+        let shares = Rc::downgrade(&self.shown_shares);
+        // A mouse event can still reach the old sash before the next paint.
+        let is_current = move |cx: &App| {
+            split_view
+                .upgrade()
+                .is_some_and(|view| shares.ptr_eq(&Rc::downgrade(&view.read(cx).shown_shares)))
+        };
+        let axis = yard_ui::axis(
             SharedString::from(self.node.to_string()),
             self.axis,
             self.shown_shares.clone(),
@@ -2628,24 +2717,64 @@ impl Render for Split {
                 let state_handle = window_state(cx);
                 let layout_state = state_handle.borrow();
                 let registry = cx.global::<Registry>();
-                let allowed = required_rule_error(
-                    registry,
-                    &layout_state,
-                    &Operation::SetHidden {
-                        node: node.clone(),
-                        hidden: true,
-                    },
-                )
-                .is_none();
+                let allowed = (!is_workbench || workbench::toggleable(node))
+                    && required_rule_error(
+                        registry,
+                        &layout_state,
+                        &Operation::SetHidden {
+                            node: node.clone(),
+                            hidden: true,
+                        },
+                    )
+                    .is_none();
                 if !allowed {
-                    tracing::debug!(split = %split, child = %node, "required child kept");
+                    if is_workbench {
+                        tracing::trace!(split = %split, child = %node, "required child kept");
+                    } else {
+                        tracing::debug!(split = %split, child = %node, "required child kept");
+                    }
                 }
                 allowed
             }
         })
-        .on_resized(move |resized, window, cx| {
+        .on_resized({
+            let is_current = is_current.clone();
+            move |resized, window, cx| {
+                let _window_scope = window_scope(window, cx);
+                if is_workbench {
+                    if is_current(cx) {
+                        workbench::record_resize(
+                            &split,
+                            &shown,
+                            &preferred,
+                            resized,
+                            window.rem_size(),
+                            cx,
+                        );
+                    }
+                } else {
+                    record_resize(&split, &shown, &preferred, resized, cx);
+                }
+            }
+        });
+        if !is_workbench {
+            return axis;
+        }
+        let nodes = self.shown_nodes.clone();
+        let split = self.node.clone();
+        let resizable = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| workbench::sash_size(node).map(|_| index))
+            .collect();
+        axis.part_sashes(resizable, move |index, window, cx| {
+            if !is_current(cx) {
+                return;
+            }
             let _window_scope = window_scope(window, cx);
-            record_resize(&split, &shown, &preferred, resized, cx);
+            let part = &nodes[index];
+            let _group = tracing::info_span!("workbench-reset-size", part = %part).entered();
+            workbench::record_size(&split, part, None, cx);
         })
     }
 }
@@ -2770,6 +2899,11 @@ impl Render for Tabs {
             }
         }
         let parent = self.node.clone();
+        let part = window_state(cx).borrow().workbench && workbench::toggleable(&parent);
+        if part && nodes.is_empty() {
+            self.bar_bounds = None;
+            return div();
+        }
         let item_tabs = cx.global::<Registry>().item_tabs.contains_key(&self.node);
         let tabs = nodes
             .iter()
@@ -2868,10 +3002,13 @@ impl Render for Tabs {
         } else {
             bar
         };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
+        let content = div().flex().flex_col().size_full();
+        let content = if part {
+            workbench::surface(&parent, content, cx)
+        } else {
+            content
+        };
+        content
             .on_children_prepainted(move |children_bounds, window, cx| {
                 let _window_scope = window_context(window, cx);
                 let _ = bar_entity.update(cx, |tabs, _| {
@@ -2983,6 +3120,10 @@ fn node_emptiness(
     {
         return *laid_out;
     }
+    let anchor = layout_state.workbench && workbench::toggleable(node);
+    if anchor && node.as_str() == workbench::ACTIVITY {
+        return (true, false);
+    }
     let component = component_of(tree, node);
     let (mut empty, mut can) = match component.and_then(|component| registry.empties.get(component))
     {
@@ -3023,9 +3164,21 @@ fn node_emptiness(
             any_empty |= child_empty;
             none_shown &= child_empty || hidden(tree, child);
         }
-        empty |= !children.is_empty() && any_empty && none_shown;
+        if anchor {
+            // Tabs render only children that have a view and can be shown.
+            empty = none_shown;
+            can = true;
+        } else {
+            empty |= !children.is_empty() && any_empty && none_shown;
+        }
     }
-    if empty && never_empty(tree, node) {
+    if empty
+        && !anchor
+        && (never_empty(tree, node)
+            || (layout_state.workbench
+                && (workbench::contains(node)
+                    || layout_state.extension_root.as_ref() == Some(node))))
+    {
         empty = false;
     }
     if mode == Emptiness::Layout {
@@ -4142,6 +4295,11 @@ fn run_op(
             return;
         }
     };
+    if let Operation::Add { node, .. } = &operation
+        && refuse_reserved_id(&window_state(cx).borrow(), &node.id)
+    {
+        return;
+    }
     if !check_shell_rules(extension, cx, &operation) {
         return;
     }
@@ -5088,6 +5246,41 @@ fn operation_id(value: &str) -> Result<NodeId, yard_layout::IdError> {
     }
 }
 
+fn refuse_reserved_id(state: &WindowState, node: &NodeId) -> bool {
+    if state.workbench && workbench::contains(node) {
+        tracing::info!(%node, reason = "workbench node ID is reserved", "placement refused");
+        log::error!("duplicate node ID {node}: belongs to the workbench frame");
+        return true;
+    }
+    false
+}
+
+fn workbench_rule_error(
+    state: &WindowState,
+    extension: &str,
+    operation: &Operation,
+) -> Option<&'static str> {
+    if !state.workbench {
+        return None;
+    }
+    let protected = match operation {
+        Operation::Add { node, parent, .. } => {
+            workbench::contains(&node.id) || workbench::owns_slot(parent)
+        }
+        Operation::Move { node, parent, .. } => {
+            workbench::contains(node) || workbench::owns_slot(parent)
+        }
+        Operation::Remove { node } => workbench::contains(node),
+        Operation::SetHidden { node, .. } => {
+            workbench::contains(node) && !workbench::toggleable(node)
+        }
+        Operation::SetProps { node, .. } => {
+            workbench::contains(node) && !(extension == "yard" && workbench::is_split(node))
+        }
+    };
+    protected.then_some("workbench frame is protected")
+}
+
 fn check_shell_rules(extension: &str, cx: &mut App, operation: &Operation) -> bool {
     if let Some(node) = operation_copy(operation) {
         tracing::info!("{node} is a copy of an item slot");
@@ -5097,6 +5290,10 @@ fn check_shell_rules(extension: &str, cx: &mut App, operation: &Operation) -> bo
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
     let registry = cx.default_global::<Registry>();
+    if let Some(reason) = workbench_rule_error(&layout_state, extension, operation) {
+        tracing::info!(reason, "refused");
+        return false;
+    }
     if let Operation::Move { node, .. } = operation
         && layout_state.cycle_drop.as_ref() == Some(node)
     {
@@ -5269,6 +5466,9 @@ fn shell_rule_error(extension: &str, cx: &mut App, operation: &Operation) -> Res
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
     let registry = cx.default_global::<Registry>();
+    if let Some(reason) = workbench_rule_error(&layout_state, extension, operation) {
+        return Err(reason.into());
+    }
     match operation {
         Operation::Add {
             node, parent, slot, ..
@@ -6129,23 +6329,9 @@ impl Extension {
                 tracing::debug!("named layout user layer is in memory");
             }
         }
+        let mut collisions = workbench::ReplayCollisions::default();
         if let Some(named) = named {
-            for operation in named.operations {
-                match operation {
-                    Ok(operation) => {
-                        let added = match &operation {
-                            Operation::Add { node, .. } => Some(node.id.clone()),
-                            _ => None,
-                        };
-                        if replay_operation(cx, &named.extension, operation)
-                            && let Some(id) = added
-                        {
-                            window_state(cx).borrow_mut().named_nodes.insert(id);
-                        }
-                    }
-                    Err(reason) => tracing::info!(reason, "skipped"),
-                }
-            }
+            apply_named_layout(cx, named, &mut collisions);
         }
         window_state(cx).borrow().tree.borrow_mut().set_default();
         let session_file = window_state(cx)
@@ -6162,10 +6348,9 @@ impl Extension {
                 .get(name)
                 .cloned()
                 .unwrap_or_default();
-            let _group = tracing::info_span!("layout-restore", file = %file.display()).entered();
-            apply_restored(cx, saved);
+            apply_session_layer(cx, &file, saved, &mut collisions);
         } else if layout_path(cx.global::<Registry>(), &window_state(cx).borrow()).is_some() {
-            restore(cx);
+            restore(cx, &mut collisions);
         } else {
             window_state(cx).borrow_mut().item_new_pending.clear();
             let saved = window_state(cx)
@@ -6175,7 +6360,7 @@ impl Extension {
                 .cloned()
                 .unwrap_or_default();
             let _group = tracing::info_span!("layout-restore", layout = name).entered();
-            apply_restored(cx, saved);
+            apply_restored(cx, saved, &mut collisions);
         }
         let (root, removed) = {
             let state_handle = window_state(cx);
@@ -6474,19 +6659,17 @@ impl Extension {
         };
 
         let state_handle = window_state(cx);
-        let mut layout_state = state_handle.borrow_mut();
-        if let Some(reason) = zoom_refusal(&layout_state, &id) {
+        if let Some(reason) = zoom_refusal(&state_handle.borrow(), &id, Emptiness::Remembered, cx) {
             tracing::info!("{reason}");
             return;
         }
-        let previous = layout_state.zoomed.replace(id.clone());
+        let previous = state_handle.borrow_mut().zoomed.replace(id.clone());
         if let Some(previous) = &previous
             && *previous != id
         {
             tracing::debug!(previous = %previous, "replaced");
         }
         tracing::debug!(node, "zoomed");
-        drop(layout_state);
         cx.refresh_windows();
         if previous.as_ref() != Some(&id) {
             view_state_changed(cx);
@@ -7326,6 +7509,9 @@ impl Extension {
             log::error!("extension {} cannot place component {component}", self.name);
             return;
         }
+        if refuse_reserved_id(&window_state(cx).borrow(), &id) {
+            return;
+        }
         if is_frame_component(&component) {
             tracing::info!(
                 node = %id,
@@ -7349,10 +7535,15 @@ impl Extension {
             );
             return;
         }
-        let body = NodeId::parse("body").unwrap();
+        let parent = NodeId::parse(if layout_state.workbench {
+            workbench::EDITOR
+        } else {
+            "body"
+        })
+        .unwrap();
         let children = SlotName::parse("children").unwrap();
         if let Some(reason) =
-            context_rule_error(registry, &layout_state, &id, &component, &body, false)
+            context_rule_error(registry, &layout_state, &id, &component, &parent, false)
         {
             tracing::info!("{reason}");
             return;
@@ -7369,7 +7560,7 @@ impl Extension {
                     extension: self.name.clone(),
                     props,
                 },
-                &body,
+                &parent,
                 children,
             );
         if placed.is_ok() {
@@ -7506,7 +7697,14 @@ impl Extension {
                 return;
             }
         };
-        if is_frame_component(&component) || is_frame_slot(&parent, &slot) {
+        let state = window_state(cx);
+        if refuse_reserved_id(&state.borrow(), &id) {
+            return;
+        }
+        if is_frame_component(&component)
+            || is_frame_slot(&parent, &slot)
+            || (state.borrow().workbench && workbench::owns_slot(&parent))
+        {
             tracing::info!(
                 node = %id,
                 component = %component,
@@ -7834,6 +8032,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
             default.default_fixed = true;
         }
         let mut state = WindowState::new(default.tree.borrow().current().clone());
+        state.workbench = default.workbench;
         state.extension_root = default.extension_root.clone();
         if !registry.ever_opened {
             state.zoomed = default.zoomed.clone();
@@ -7879,7 +8078,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
         Some((window.window_handle(), Rc::downgrade(&item_subscriptions)));
     let restored = match saved {
         Some(saved) => restore_session(cx, saved),
-        None => restore(cx),
+        None => restore(cx, &mut workbench::ReplayCollisions::default()),
     };
     owned_state.borrow_mut().pending_states = pending_states;
     let (frame_root, ext_root) = {
@@ -7892,24 +8091,27 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     let _group = tracing::info_span!("shell-create",
         root = %ext_root.as_ref().map_or("none", NodeId::as_str), window = id.as_u64())
     .entered();
-    if ext_root.is_none() {
+    if ext_root.is_none() && !owned_state.borrow().workbench {
         tracing::info!("no root placed; the window shows the background");
     }
     let root = frame_root.and_then(|node| create_view(&node, None, window, cx));
-    {
+    let given_zoom = {
         let mut state = owned_state.borrow_mut();
         state.views_created = true;
-        if let Some(given) = state.given_zoom.take() {
-            give_zoom(&mut state, given);
-        }
-        let invalid = state.zoomed.as_ref().is_some_and(|node| {
-            let tree = state.tree.borrow();
-            !state.views.borrow().contains_key(node)
-                || !is_shown(tree.current(), node)
-                || !is_in_body(tree.current(), node)
-        });
+        state.given_zoom.take()
+    };
+    if let Some(given) = given_zoom {
+        give_zoom(&owned_state, given, cx);
+    } else {
+        let invalid = {
+            let state = owned_state.borrow();
+            state
+                .zoomed
+                .as_ref()
+                .is_some_and(|node| zoom_refusal(&state, node, Emptiness::Ask, cx).is_some())
+        };
         if invalid {
-            let node = state.zoomed.take().unwrap();
+            let node = owned_state.borrow_mut().zoomed.take().unwrap();
             tracing::debug!(node = %node, "zoom cleared");
         }
     }
@@ -7992,13 +8194,13 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     })
 }
 
-fn restore(cx: &mut App) -> bool {
+fn restore(cx: &mut App, collisions: &mut workbench::ReplayCollisions) -> bool {
     window_state(cx).borrow_mut().item_new_pending.clear();
     let Some(path) = layout_path(cx.global::<Registry>(), &window_state(cx).borrow()) else {
         return false;
     };
     let _group = tracing::info_span!("layout-restore", file = %path.display()).entered();
-    read_layout_file(cx, &path).is_some_and(|operations| apply_restored(cx, operations))
+    read_layout_file(cx, &path).is_some_and(|operations| apply_restored(cx, operations, collisions))
 }
 
 fn read_layout_file(cx: &App, path: &Path) -> Option<Vec<Operation>> {
@@ -8023,26 +8225,26 @@ pub fn set_extensions_off(cx: &mut App, off: bool) {
 }
 
 /// Applies saved operations to the window's layout, each checked by the
-/// rules of a live one; a refused one is skipped with an `INFO`.
-fn apply_restored(cx: &mut App, operations: Vec<Operation>) -> bool {
+/// rules of a live one. Refused workbench operations that cannot be replayed
+/// later also warn in the diagnostic log.
+fn apply_restored(
+    cx: &mut App,
+    operations: Vec<Operation>,
+    collisions: &mut workbench::ReplayCollisions,
+) -> bool {
     let state = window_state(cx);
     state.borrow_mut().failed_views.clear();
     let extensions_off = cx.global::<Registry>().extensions_off;
     let mut applied = 0usize;
     let mut skipped = 0usize;
     let mut kept = 0usize;
+    let workbench = state.borrow().workbench;
     for operation in operations {
-        let (op, node) = match &operation {
-            Operation::Add { node, .. } => ("add", node.id.clone()),
-            Operation::Remove { node } => ("remove", node.clone()),
-            Operation::Move { node, .. } => ("move", node.clone()),
-            Operation::SetHidden { node, hidden: true } => ("hide", node.clone()),
-            Operation::SetHidden {
-                node,
-                hidden: false,
-            } => ("show", node.clone()),
-            Operation::SetProps { node, .. } => ("props", node.clone()),
-        };
+        let (op, node) = layout_operation(&operation);
+        if workbench && collisions.refuses(&operation, op, node) {
+            skipped += 1;
+            continue;
+        }
         let extension = match &operation {
             Operation::Add { node, .. } => node.extension.as_str(),
             _ => "yard",
@@ -8060,7 +8262,15 @@ fn apply_restored(cx: &mut App, operations: Vec<Operation>) -> bool {
             Err(reason) => {
                 tracing::info!(op, node = node.as_str(), reason, "skipped");
                 skipped += 1;
-                if extensions_off {
+                let layout = state.borrow();
+                let incompatible = layout.workbench
+                    && (workbench_rule_error(&layout, extension, &operation).is_some()
+                        || matches!(&operation, Operation::Move { parent, slot, .. } if is_frame_slot(parent, slot)));
+                if layout.workbench && (!extensions_off || incompatible) {
+                    log::warn!("skipped saved layout operation {op} on {node}: {reason}");
+                }
+                drop(layout);
+                if extensions_off && !incompatible {
                     let mut state = state.borrow_mut();
                     let index = state.tree.borrow().user_layer().len();
                     state.kept_operations.push((index, operation));
@@ -8071,6 +8281,35 @@ fn apply_restored(cx: &mut App, operations: Vec<Operation>) -> bool {
     }
     tracing::debug!(applied, skipped, kept, "restored");
     applied > 0
+}
+
+fn apply_session_layer(
+    cx: &mut App,
+    file: &Path,
+    operations: Vec<Operation>,
+    collisions: &mut workbench::ReplayCollisions,
+) -> bool {
+    let standalone = {
+        let state = window_state(cx);
+        let state = state.borrow();
+        state
+            .workbench
+            .then(|| layout_path(cx.global::<Registry>(), &state))
+            .flatten()
+    };
+    if let Some(path) = standalone {
+        // The session owns the operations to apply. A colliding ID in the
+        // standalone copy still identifies a stale reference in that session.
+        let _group = tracing::info_span!("layout-restore", file = %path.display()).entered();
+        if let Some(operations) = read_layout_file(cx, &path) {
+            for operation in &operations {
+                let (op, node) = layout_operation(operation);
+                collisions.refuses(operation, op, node);
+            }
+        }
+    }
+    let _group = tracing::info_span!("layout-restore", file = %file.display()).entered();
+    apply_restored(cx, operations, collisions)
 }
 
 /// Shows the session's named layout with its user layers in the window
@@ -8092,7 +8331,12 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
     } else {
         "yard.default"
     };
-    if window_state(cx).borrow().main {
+    let (main, workbench) = {
+        let state = window_state(cx);
+        let state = state.borrow();
+        (state.main, state.workbench)
+    };
+    if main {
         // The session supplies the layers, but the main window still saves standalone layouts.
         let registry = cx.global::<Registry>();
         for name in saved
@@ -8101,7 +8345,8 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
             .map(String::as_str)
             .chain([shown, "yard.default"])
         {
-            if (name == "yard.default" || registry.named_layouts.contains_key(name))
+            if (!workbench || name != shown)
+                && (name == "yard.default" || registry.named_layouts.contains_key(name))
                 && let Some(path) = layout_file_for(registry, name)
             {
                 check_layout_file(cx, &path);
@@ -8125,33 +8370,18 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
         given.insert(shown.to_string());
         layout_state.session_layers = Some((saved.file.clone(), given));
     }
+    let mut collisions = workbench::ReplayCollisions::default();
     if let Some(named) = named {
         {
             let state_handle = window_state(cx);
             let layout_state = state_handle.borrow();
             *layout_state.tree.borrow_mut() = Layers::new(layout_state.startup_tree.clone());
         }
-        for operation in named.operations {
-            match operation {
-                Ok(operation) => {
-                    let added = match &operation {
-                        Operation::Add { node, .. } => Some(node.id.clone()),
-                        _ => None,
-                    };
-                    if replay_operation(cx, &named.extension, operation)
-                        && let Some(id) = added
-                    {
-                        window_state(cx).borrow_mut().named_nodes.insert(id);
-                    }
-                }
-                Err(reason) => tracing::info!(reason, "skipped"),
-            }
-        }
+        apply_named_layout(cx, named, &mut collisions);
         window_state(cx).borrow().tree.borrow_mut().set_default();
     }
-    let _group = tracing::info_span!("layout-restore", file = %saved.file.display()).entered();
     let operations = saved.layers.get(shown).cloned().unwrap_or_default();
-    apply_restored(cx, operations)
+    apply_session_layer(cx, &saved.file, operations, &mut collisions)
 }
 
 #[derive(Default)]
@@ -8850,7 +9080,12 @@ fn read_view_state(node: &NodeId, state: &serde_json::Value, key: &str) -> Optio
 
 /// Why a node cannot be zoomed now, if it cannot: a node in the body, not
 /// its root, shown, and with a view once the window's views exist.
-fn zoom_refusal(state: &WindowState, id: &NodeId) -> Option<&'static str> {
+fn zoom_refusal(
+    state: &WindowState,
+    id: &NodeId,
+    mode: Emptiness<'_>,
+    cx: &App,
+) -> Option<&'static str> {
     let layers = state.tree.borrow();
     let tree = layers.current();
     if component_of(tree, id).is_none() {
@@ -8865,6 +9100,8 @@ fn zoom_refusal(state: &WindowState, id: &NodeId) -> Option<&'static str> {
         Some("the node is hidden or under a hidden node")
     } else if state.views_created && !state.views.borrow().contains_key(id) {
         Some("the node has no view")
+    } else if workbench::anchor_is_empty(state, id, mode, cx) {
+        Some("the workbench anchor is empty")
     } else {
         None
     }
@@ -8872,21 +9109,20 @@ fn zoom_refusal(state: &WindowState, id: &NodeId) -> Option<&'static str> {
 
 /// Replaces the extension's starting zoom with the saved one, if the saved
 /// node can be zoomed now, as `set_zoomed` allows.
-fn give_zoom(state: &mut WindowState, given: Option<String>) {
+fn give_zoom(state: &RefCell<WindowState>, given: Option<String>, cx: &App) {
     let Some(saved) = given else {
-        state.zoomed = None;
+        state.borrow_mut().zoomed = None;
         return;
     };
     let node = NodeId::parse(&saved)
         .ok()
-        .filter(|node| zoom_refusal(state, node).is_none());
-    if let Some(node) = node {
+        .filter(|node| zoom_refusal(&state.borrow(), node, Emptiness::Ask, cx).is_none());
+    if let Some(node) = &node {
         tracing::debug!(node = %node, "zoom given");
-        state.zoomed = Some(node);
     } else {
         tracing::debug!(node = %saved, "saved zoom not given");
-        state.zoomed = None;
     }
+    state.borrow_mut().zoomed = node;
 }
 
 /// A zoom in or out by the user: save it soon. The starting zoom an
@@ -9081,10 +9317,14 @@ impl Render for Shell {
         let zoomed = try_window_state(cx).and_then(|state_handle| {
             let layout_state = state_handle.borrow();
             layout_state.laid_out.borrow_mut().clear();
-            layout_state.zoomed.clone()
+            layout_state
+                .zoomed
+                .as_ref()
+                .filter(|node| !layout_state.workbench || !workbench::is_anchor(node))
+                .cloned()
         });
-        // A zoomed node that becomes empty is zoomed out of, so that its
-        // container gives it no room and the focus leaves it.
+        // The body clears empty workbench anchors while choosing what to draw.
+        // Other zoomed nodes still zoom out after the layout reads their emptiness.
         if let Some(node) = zoomed
             && empty_now(cx, &node, Emptiness::Layout)
         {

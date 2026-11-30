@@ -8115,6 +8115,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
+name = "workbench_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8250,6 +8260,7 @@ dependencies = [
  "settings_editor",
  "toggle_tour",
  "tracing",
+ "workbench_tour",
  "yard_app",
  "yard_build_config",
  "yard_i18n",

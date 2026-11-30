@@ -2,5 +2,9 @@
   "new_item": "New Item",
   "saved_files_warning": "Some saved files are from a newer version or could not be read. They were left untouched.",
   "show_data_folder": "Show folder",
-  "window": "Window"
+  "window": "Window",
+  "workbench.toggle_activity_bar": "yard: toggle activity bar",
+  "workbench.toggle_primary_side_bar": "yard: toggle primary side bar",
+  "workbench.toggle_secondary_side_bar": "yard: toggle secondary side bar",
+  "workbench.toggle_panel": "yard: toggle panel"
 }

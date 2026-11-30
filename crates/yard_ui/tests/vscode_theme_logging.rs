@@ -217,7 +217,7 @@ fn user_load_groups_counts_and_warns_once_without_logging_color_values(cx: &mut 
             "sensitive color value logged: {output}"
         );
     }
-    for key in ["activityBar.background", "terminal.background"] {
+    for key in ["activityBar.foreground", "terminal.background"] {
         assert!(
             !output.contains(key),
             "ignored ID must only be counted: {output}"

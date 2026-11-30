@@ -651,8 +651,8 @@ fn makes_the_application_and_updates_the_workspace() {
         "src/startup.rs must define `pub fn application()`:\n{startup_rs}"
     );
     assert!(
-        startup_rs.contains("yard_app::application!()"),
-        "src/startup.rs must build the application with yard_app::application!():\n{startup_rs}"
+        startup_rs.contains("yard_app::application!().workbench()"),
+        "src/startup.rs must opt in with yard_app::application!().workbench():\n{startup_rs}"
     );
 
     // app/north-star/src/main.rs

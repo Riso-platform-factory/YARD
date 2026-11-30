@@ -103,6 +103,10 @@ fn command_label(name: &str, cx: &App) -> SharedString {
     match name {
         "command_palette::SelectNext" => t(cx, "command_palette.select_next"),
         "command_palette::SelectPrevious" => t(cx, "command_palette.select_previous"),
+        "yard::ToggleActivityBar" => t(cx, "yard_shell.workbench.toggle_activity_bar"),
+        "yard::TogglePrimarySideBar" => t(cx, "yard_shell.workbench.toggle_primary_side_bar"),
+        "yard::ToggleSecondarySideBar" => t(cx, "yard_shell.workbench.toggle_secondary_side_bar"),
+        "yard::TogglePanel" => t(cx, "yard_shell.workbench.toggle_panel"),
         "yard::ToggleZoom" => t(cx, "command_palette.action.toggle_zoom"),
         "yard::Hide" => t(cx, "command_palette.action.hide"),
         "yard::SelectNextTab" => t(cx, "command_palette.action.next_tab"),

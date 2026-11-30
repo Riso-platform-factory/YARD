@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "operations": [
+    { "op": "add", "node": "yard-panel", "component": "probe.card", "extension": "probe", "parent": "yard-primary-side-bar", "slot": "children" },
+    { "op": "hide", "node": "yard-panel" },
+    { "op": "show", "node": "yard-panel" },
+    { "op": "props", "node": "yard-panel", "props": { "title": "Stale panel" } },
+    { "op": "move", "node": "yard-panel", "parent": "app-root", "slot": "children" },
+    { "op": "remove", "node": "yard-panel" },
+    { "op": "add", "node": "stale-child", "component": "probe.card", "extension": "probe", "parent": "yard-panel", "slot": "children" },
+    { "op": "move", "node": "document", "parent": "yard-panel", "slot": "children" }
+  ]
+}

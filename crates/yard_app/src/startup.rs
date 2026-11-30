@@ -16,6 +16,15 @@ pub struct Application {
     pub url_scheme: &'static str,
     pub update_url: &'static str,
     pub window_icon: Option<&'static [u8]>,
+    pub workbench: bool,
+}
+
+impl Application {
+    /// Enables the workbench frame for every window.
+    pub fn workbench(mut self) -> Self {
+        self.workbench = true;
+        self
+    }
 }
 
 /// Builds an application from the values set by the calling crate's build script.
@@ -35,6 +44,7 @@ macro_rules! application {
             url_scheme: env!("PRODUCT_URL_SCHEME"),
             update_url: env!("PRODUCT_UPDATE_URL"),
             window_icon,
+            workbench: false,
         }
     }};
 }
@@ -354,6 +364,9 @@ fn init_app(
         let named_paths = paths.clone();
         yard_shell::set_named_layout_files(cx, move |name| named_paths.named_layout_file(name));
         yard_shell::bind_default_keys(cx);
+        if app.workbench {
+            yard_shell::enable_workbench(cx);
+        }
         yard_ui::bind_text_input_keys(cx);
         yard_shell::handle_quit(cx);
         cx.set_quit_mode(gpui::QuitMode::Explicit);

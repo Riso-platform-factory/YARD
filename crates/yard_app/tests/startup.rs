@@ -54,6 +54,7 @@ fn north_star(window_icon: Option<&'static [u8]>) -> Application {
         url_scheme: "northstar",
         update_url: "",
         window_icon,
+        workbench: false,
     }
 }
 
@@ -162,6 +163,7 @@ fn window_options_decode_each_applications_icon_independently(cx: &mut TestAppCo
         url_scheme: "southstar",
         update_url: "",
         window_icon: Some(second_png),
+        workbench: false,
     };
 
     cx.update(|cx| {

@@ -19,6 +19,7 @@ const DEFAULT_APPLICATION: Application = Application {
     url_scheme: "yardtest",
     update_url: "",
     window_icon: None,
+    workbench: false,
 };
 
 /// Sends both phases of a key press, including the key-up that activates focused buttons.

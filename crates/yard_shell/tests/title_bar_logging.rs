@@ -220,6 +220,8 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
             ext.place_root(cx, "root", "yard.row");
             ext.place(cx, "a", "tour.card", "root", "children");
             ext.place(cx, "item", "tour.card", "title_bar", "left");
+            ext.place(cx, "center_item", "tour.card", "title_bar", "center");
+            ext.set_hidden(cx, "center_item", true);
             ext.place(cx, "p_body_slot", "tour.card", "body", "children");
             ext.place(cx, "p_window_slot", "tour.card", "window", "title_bar");
             ext.place(cx, "p_frame_comp", "yard.window", "root", "children");
@@ -233,8 +235,8 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
-            (1, 0, 0, false),
-            "an item in left replaces the title"
+            (1, 0, 0, true),
+            "the title stays visible alongside a left item"
         );
         app.update(|cx| {
             for node in ["window", "title_bar", "body"] {
@@ -258,20 +260,27 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
             })
             .unwrap();
         let drawn = lines_of(&trace, || draw(window, &mut app));
-        assert_eq!(drawn_bar(&drawn), (1, 0, 0, false));
-        app.update(|cx| ext.set_hidden(cx, "item", true));
+        assert_eq!(drawn_bar(&drawn), (1, 0, 0, true));
+        app.update(|cx| ext.set_hidden(cx, "center_item", false));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
-            (0, 0, 0, true),
-            "a hidden item shows the title again"
+            (1, 1, 0, false),
+            "a shown center item replaces the title"
         );
-        app.update(|cx| ext.set_hidden(cx, "item", false));
+        app.update(|cx| ext.set_hidden(cx, "center_item", true));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
-            (1, 0, 0, false),
-            "a shown item hides the title"
+            (1, 0, 0, true),
+            "hiding the center item shows the title again"
+        );
+        app.update(|cx| ext.set_hidden(cx, "center_item", false));
+        let drawn = lines_of(&trace, || draw(window, &mut app));
+        assert_eq!(
+            drawn_bar(&drawn),
+            (1, 1, 0, false),
+            "showing the center item again hides the title"
         );
     });
     let captured = trace.0.lock().unwrap();

@@ -1,11 +1,12 @@
-use super::*;
-use gpui::{App, Window};
+use super::{both_open, register, root};
+use gpui::{App, Pixels, Point, Window, point, px};
 use std::{
     cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
 };
-use yard_shell::{Shell, node_bounds};
+use yard_app::{Meet, SideBar};
+use yard_shell::{Extension, Shell, node_bounds, side_bar_state};
 
 thread_local! {
     static RESULT: Cell<Option<std::thread::Result<()>>> = const { Cell::new(None) };
@@ -70,17 +71,13 @@ fn hit_test(window: isize, position: Point<Pixels>, scale: f32) -> isize {
 
 fn probe(cx: &mut App, ext: &Extension) {
     root(cx, ext);
-    ext.place(cx, "x", "probe.card", SECONDARY, "children");
+    register(cx, ext, "outline", SideBar::Right, "Outline", 0);
+    ext.place(cx, "caption-client", "probe.surface", "title_bar", "right");
     cx.observe_new::<Shell>(|_, _, cx| {
         cx.defer(|cx| {
             cx.windows()[0]
-                .update(cx, |_, window, cx| {
+                .update(cx, |_, window, _| {
                     window.activate_window();
-                    window.dispatch_action(
-                        cx.build_action("yard::ToggleSecondarySideBar", None)
-                            .unwrap(),
-                        cx,
-                    );
                     window.on_next_frame(check);
                 })
                 .expect("native shell window");
@@ -93,15 +90,15 @@ fn check(window: &mut Window, cx: &mut App) {
     let geometry = catch_unwind(AssertUnwindSafe(|| {
         window.refresh();
         window.draw(cx).clear(cx);
-        let title = node_bounds(cx, TITLE).expect("title bar");
-        let flank = node_bounds(cx, SECONDARY).expect("right flank");
-        let content = node_bounds(cx, "x").expect("right tab content");
-        assert!((content.top() - title.bottom()).abs() <= px(0.5));
+        let title = node_bounds(cx, "title_bar").expect("title bar");
+        let client = node_bounds(cx, "caption-client").expect("title contribution");
+        assert!(side_bar_state(cx, SideBar::Right).unwrap().open);
+        assert_eq!(client.intersect(&title), client);
         let native_window = unsafe { GetActiveWindow() };
         assert_ne!(native_window, 0, "active native shell window");
-        (native_window, window.scale_factor(), title, flank)
+        (native_window, window.scale_factor(), title, client)
     }));
-    let (native_window, scale, title, flank) = match geometry {
+    let (native_window, scale, title, client) = match geometry {
         Ok(geometry) => geometry,
         Err(error) => {
             RESULT.set(Some(Err(error)));
@@ -113,15 +110,21 @@ fn check(window: &mut Window, cx: &mut App) {
     let result = cx.background_executor().spawn(async move {
         catch_unwind(|| {
             let y = title.center().y;
-            for (offset, expected) in [(90., 8), (54., 9), (18., 20), (125., 2)] {
-                let actual = hit_test(native_window, point(flank.right() - px(offset), y), scale);
+            for (offset, expected) in [(90., 8), (54., 9), (18., 20)] {
+                let actual = hit_test(native_window, point(title.right() - px(offset), y), scale);
                 assert_eq!(
                     actual, expected,
                     "caption hit test at {offset}px from the edge"
                 );
             }
-            let tab = hit_test(native_window, point(flank.left() + px(20.), y), scale);
-            assert_eq!(tab, 1, "HTCLIENT on the tab itself");
+            let content = hit_test(native_window, client.center(), scale);
+            assert_eq!(content, 1, "HTCLIENT on the contribution itself");
+            let blank = point(title.center().x, y);
+            assert_eq!(
+                hit_test(native_window, blank, scale),
+                2,
+                "HTCAPTION on blank title space"
+            );
         })
     });
     cx.spawn(async move |cx| {
@@ -133,10 +136,10 @@ fn check(window: &mut Window, cx: &mut App) {
 
 #[test]
 #[ignore = "requires a Windows desktop and a fresh test product home"]
-fn windows_hit_test_distinguishes_buttons_blank_space_and_tabs() {
+fn windows_hit_test_distinguishes_buttons_blank_space_and_title_content() {
     // Window controls and title area: native hit testing sees the buttons and
-    // blank caption space while the actual tab remains ordinary client input.
-    let mut app = yard::startup::application().workbench_with(inset_title());
+    // blank caption space while the title contribution remains client input.
+    let mut app = yard::startup::application().bars(both_open().title_bar(Meet::Joined));
     app.product.name = "Yard Caption Test";
     app.product.identifier = "test.yard.caption";
     app.url_scheme = "yard-caption-test";
@@ -150,7 +153,7 @@ fn windows_hit_test_distinguishes_buttons_blank_space_and_tabs() {
         "{variable} must be empty"
     );
 
-    // The shared fixture registers probe.card, including the right tab's content.
+    // The shared fixture places an interactive right title contribution.
     // GPUI's Windows quit posts WM_QUIT and returns to libtest.
     yard_app::run(app, &[("probe", probe)], |_, _| Vec::new());
     if let Err(error) = RESULT.take().expect("ran the native caption probe") {

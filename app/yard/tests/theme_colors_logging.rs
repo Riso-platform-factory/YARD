@@ -57,7 +57,14 @@ fn color_diagnostics_are_grouped_rate_limited_and_redacted(cx: &mut TestAppConte
         let on_disk = std::fs::read_to_string(app.paths().settings_file()).unwrap();
         assert!(on_disk.contains("\"disabled.badge\""));
 
-        let registration = trace.group("color-register").expect("registration group");
+        let registration = trace
+            .groups()
+            .into_iter()
+            .find(|group| {
+                group.name == "color-register"
+                    && group.fields["extension"].trim_matches('"') == "sample"
+            })
+            .expect("sample registration group");
         assert_eq!(registration.fields["extension"].trim_matches('"'), "sample");
         assert_eq!(registration.fields["count"], "2");
         assert!(
@@ -179,7 +186,8 @@ fn disabled_extension_leaves_its_customization_in_settings_and_warns_once(cx: &m
             !trace
                 .groups()
                 .iter()
-                .any(|group| group.name == "color-register")
+                .any(|group| group.name == "color-register"
+                    && group.fields["extension"].trim_matches('"') != "yard")
         );
         let warnings: Vec<_> = trace
             .lines()

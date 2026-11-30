@@ -1,0 +1,402 @@
+mod window_bars_support;
+
+use gpui::{TestAppContext, px};
+use window_bars_support::*;
+use yard_app::{Bars, Meet};
+use yard_shell::Extension;
+
+#[path = "window_bars_support/clipping.rs"]
+mod clipping;
+
+#[cfg(target_os = "linux")]
+#[path = "window_bars_support/linux_controls.rs"]
+mod linux_controls;
+
+#[cfg(target_os = "windows")]
+#[path = "window_bars_support/windows_controls.rs"]
+mod windows_controls;
+
+#[gpui::test]
+fn title_and_status_groups_keep_slot_order_and_caption_clearance(cx: &mut TestAppContext) {
+    for meet in [Meet::Plain, Meet::Joined] {
+        let mut cx = cx.new_app();
+        let app = large_app(
+            &mut cx,
+            both_open().title_bar(meet).status_bar(meet),
+            with_bars,
+        );
+        let mut visual = app.visual(&cx);
+        for right_open in [true, false] {
+            let [left_caption, right_caption] =
+                visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
+            let title = bounds(&mut visual, TITLE);
+            let left = bounds(&mut visual, "probe-title-left");
+            let left_toggle = bounds(&mut visual, TOGGLE_LEFT);
+            let right = bounds(&mut visual, "probe-title-right");
+            let right_toggle = bounds(&mut visual, TOGGLE_RIGHT);
+            assert!(title.left() + left_caption <= left.left());
+            assert!(left.right() <= left_toggle.left());
+            assert!(right.right() <= right_toggle.left());
+            assert!(right_toggle.right() <= title.right() - right_caption);
+            if cfg!(target_os = "macos") {
+                assert!([px(71.), px(78.)].contains(&left_caption));
+                assert_eq!(right_caption, px(0.));
+            }
+            if cfg!(target_os = "windows") {
+                assert_eq!(left_caption, px(0.));
+                assert_eq!(right_caption, px(108.));
+            }
+            if right_open {
+                let outline = bounds(&mut visual, "yard-view-icon-outline");
+                let history = bounds(&mut visual, "yard-view-icon-history");
+                assert!(outline.right() <= history.left() && history.right() <= right.left());
+            }
+            for (group, members) in [
+                ("yard-title-left", &["probe-title-left", TOGGLE_LEFT][..]),
+                ("yard-title-middle", &["probe-title-center"][..]),
+                ("yard-title-right", &["probe-title-right", TOGGLE_RIGHT][..]),
+                ("yard-status-left", &["probe-status-left"][..]),
+                ("yard-status-middle", &["probe-status-center"][..]),
+                ("yard-status-right", &["probe-status-right"][..]),
+            ] {
+                let area = bounds(&mut visual, group);
+                for &member in members {
+                    let child = bounds(&mut visual, member);
+                    assert_eq!(child.intersect(&area), child, "{member} belongs to {group}");
+                }
+            }
+            let status_middle_group = bounds(&mut visual, "yard-status-middle");
+            assert!(
+                (bounds(&mut visual, "probe-status-center").center().x
+                    - status_middle_group.center().x)
+                    .abs()
+                    <= px(1.)
+            );
+            let status_left = bounds(&mut visual, "probe-status-left");
+            let status_middle = bounds(&mut visual, "probe-status-center");
+            let status_right = bounds(&mut visual, "probe-status-right");
+            assert!(
+                status_left.right() <= status_middle.left()
+                    && status_middle.right() <= status_right.left()
+            );
+            if right_open {
+                click(&mut visual, TOGGLE_RIGHT);
+                app.draw(&mut cx);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn the_title_replaces_an_empty_middle_even_when_the_left_group_has_content(
+    cx: &mut TestAppContext,
+) {
+    fn title_center(cx: &mut gpui::App, ext: &Extension) {
+        root(cx, ext);
+        ext.place(cx, "probe-title-left", "probe.surface", "title_bar", "left");
+        ext.place(
+            cx,
+            "probe-title-center",
+            "probe.surface",
+            "title_bar",
+            "center",
+        );
+    }
+
+    let app = large_app(cx, Bars::default(), title_center);
+    let mut visual = app.visual(cx);
+    cx.update(|cx| yard_shell::set_window_title(cx, "Window bars probe"));
+    app.draw(cx);
+    absent(&mut visual, &["WINDOW-TITLE-Window bars probe"]);
+    visual.update(|_, cx| {
+        let ext = cx.global::<Probe>().0.clone();
+        ext.remove(cx, "probe-title-center");
+    });
+    app.draw(cx);
+    let title = bounds(&mut visual, "WINDOW-TITLE-Window bars probe");
+    let middle = bounds(&mut visual, "yard-title-middle");
+    assert_eq!(title.intersect(&middle), title);
+    bounds(&mut visual, "probe-title-left");
+}
+
+#[gpui::test]
+fn joined_groups_clip_oversized_slot_content_at_their_column_edges(cx: &mut TestAppContext) {
+    let app = large_app(
+        cx,
+        both_open().title_bar(Meet::Joined).status_bar(Meet::Joined),
+        clipping::wide_items,
+    );
+    let mut visual = app.visual(cx);
+    let title = bounds(&mut visual, TITLE);
+    let [left_caption, right_caption] =
+        visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
+    for (item, group) in [
+        ("wide-title-left", "yard-title-left"),
+        ("wide-title-right", "yard-title-right"),
+        ("wide-status-left", "yard-status-left"),
+        ("wide-status-right", "yard-status-right"),
+    ] {
+        let group = bounds(&mut visual, group);
+        let (unclipped, painted) = cx.read(|cx| clipping::paint(cx, item));
+        assert!(unclipped.size.width > group.size.width, "{item}");
+        assert!(
+            painted.size.width > px(0.) && painted.size.width < unclipped.size.width,
+            "{item}"
+        );
+        assert_eq!(painted.intersect(&group), painted, "{item}");
+        if item == "wide-title-left" {
+            assert!(painted.left() >= title.left() + left_caption);
+        }
+        if item == "wide-title-right" {
+            assert!(painted.right() <= title.right() - right_caption);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn appkit_keeps_drag_ownership_for_a_plain_title(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+    use yard_test::capture_trace;
+
+    capture_trace(|trace| {
+        let app = large_app(cx, Bars::default(), with_bars);
+        let options = cx.read(|cx| {
+            yard_app::window_options(yard::startup::application().bars(Bars::default()), cx)
+        });
+        assert!(!options.app_owns_titlebar_drag);
+        let mut visual = app.visual(cx);
+        let title = bounds(&mut visual, TITLE);
+        let from = point(title.center().x - px(120.), title.center().y);
+        visual.simulate_mouse_move(from, None, Default::default());
+        visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        app.draw(cx);
+        visual.simulate_mouse_move(
+            point(from.x + px(8.), from.y),
+            MouseButton::Left,
+            Default::default(),
+        );
+        assert!(
+            trace
+                .groups()
+                .iter()
+                .all(|group| group.name != "window-control"
+                    || group.fields.get("action").map(String::as_str) != Some("move"))
+        );
+    });
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn blank_left_title(visual: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    let title = bounds(visual, TITLE);
+    let item = bounds(visual, "probe-title-left");
+    let toggle = bounds(visual, TOGGLE_LEFT);
+    let segment_end = bounds(visual, LEFT).right();
+    let (start, end) = if toggle.left() - item.right() > segment_end - toggle.right() {
+        (item.right(), toggle.left())
+    } else {
+        (toggle.right(), segment_end)
+    };
+    assert!(end - start > px(8.));
+    let at = gpui::point((start + end) / 2., title.center().y);
+    assert!(title.contains(&at) && !toggle.contains(&at) && !item.contains(&at));
+    at
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn pressing_blank_joined_title_space_and_moving_reaches_the_window_move_handler(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{MouseButton, point};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use yard_test::capture_trace;
+
+    for exclude_required_regions in [false, true] {
+        let mut cx = cx.new_app();
+        capture_trace(|trace| {
+            let mut bars = both_open().title_bar(Meet::Joined);
+            if exclude_required_regions {
+                bars = bars
+                    .without(yard_app::Region::TitleBar)
+                    .without(yard_app::Region::Body);
+            }
+            let app = large_app(&mut cx, bars, with_bars);
+            let mut visual = app.visual(&cx);
+            let toggle = bounds(&mut visual, TOGGLE_LEFT);
+            let from = blank_left_title(&mut visual);
+            let to = point(toggle.center().x, from.y);
+            assert!(toggle.contains(&to));
+            visual.simulate_mouse_move(from, None, Default::default());
+            visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            app.draw(&mut cx);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            }));
+            assert!(
+                trace
+                    .groups()
+                    .iter()
+                    .any(|group| group.name == "window-control"
+                        && group.fields.get("action").map(String::as_str) == Some("move"))
+            );
+            assert!(result.is_err(), "the move reached GPUI's native boundary");
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn double_clicking_blank_joined_title_space_maximizes(cx: &mut TestAppContext) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use yard_test::capture_trace;
+
+    capture_trace(|trace| {
+        let app = large_app(cx, both_open().title_bar(Meet::Joined), with_bars);
+        let mut visual = app.visual(cx);
+        let from = blank_left_title(&mut visual);
+        visual.simulate_mouse_move(from, None, Default::default());
+        let result = catch_unwind(AssertUnwindSafe(|| double_click(&mut visual, from)));
+        assert!(
+            trace
+                .groups()
+                .iter()
+                .any(|group| group.name == "window-control"
+                    && group.fields.get("action").map(String::as_str) == Some("maximize"))
+        );
+        assert!(result.is_err(), "maximize reached GPUI's native boundary");
+    });
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn windows_caption_buttons_keep_their_hit_areas_with_open_closed_and_narrow_side_bars(
+    cx: &mut TestAppContext,
+) {
+    use gpui::point;
+    use yard_test::capture_trace;
+
+    capture_trace(|trace| {
+        let app = large_app(cx, both_open().title_bar(Meet::Joined), with_bars);
+        let mut visual = app.visual(cx);
+        for (width, open) in [(1200., true), (1200., false), (500., true)] {
+            if state(&mut visual, yard_app::SideBar::Right).open != open {
+                click(&mut visual, TOGGLE_RIGHT);
+                app.draw(cx);
+            }
+            resize(app.window().into(), cx, width, 900.);
+            let title = bounds(&mut visual, TITLE);
+            assert_eq!((title.left(), title.right()), (px(0.), px(width)));
+            for (right, action) in [(108., "minimize"), (72., "maximize"), (36., "close")] {
+                for (dx, dy) in [(1., -15.), (35., -15.), (1., 15.), (35., 15.)] {
+                    let cursor = point(
+                        title.right() - px(right) + px(dx),
+                        title.center().y + px(dy),
+                    );
+                    let mark = trace.groups().len();
+                    visual.simulate_click(cursor, Default::default());
+                    assert!(
+                        trace.groups()[mark..]
+                            .iter()
+                            .any(|group| group.name == "window-control"
+                                && group.fields.get("action").map(String::as_str) == Some(action)
+                                && trace
+                                    .lines_in(group)
+                                    .iter()
+                                    .any(|line| line.message == "left to the system")),
+                        "{action} at {cursor:?}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn left_title_control_gap(visual: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    let first = bounds(visual, "probe-title-left");
+    let second = bounds(visual, "second-title-control");
+    let y = first.center().y;
+    let at = gpui::point((first.right() + second.left()) / 2., y);
+    assert!(
+        first.right() < at.x && at.x < second.left(),
+        "controls must leave a gap"
+    );
+    assert!(bounds(visual, "yard-title-left").contains(&at));
+    at
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn with_two_left_controls(cx: &mut gpui::App, ext: &Extension) {
+    with_bars(cx, ext);
+    ext.place(
+        cx,
+        "second-title-control",
+        "probe.surface",
+        "title_bar",
+        "left",
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn a_press_between_joined_title_controls_starts_the_window_drag(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use yard_test::capture_trace;
+
+    capture_trace(|trace| {
+        let app = large_app(
+            cx,
+            both_open().title_bar(Meet::Joined),
+            with_two_left_controls,
+        );
+        let mut visual = app.visual(cx);
+        let from = left_title_control_gap(&mut visual);
+        let to = point(
+            bounds(&mut visual, "second-title-control").center().x,
+            from.y,
+        );
+        visual.simulate_mouse_move(from, None, Default::default());
+        visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        app.draw(cx);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        }));
+        assert!(
+            trace
+                .groups()
+                .iter()
+                .any(|group| group.name == "window-control"
+                    && group.fields.get("action").map(String::as_str) == Some("move"))
+        );
+        assert!(result.is_err(), "the drag reaches GPUI's native boundary");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn double_clicking_between_joined_title_controls_maximizes(cx: &mut TestAppContext) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use yard_test::capture_trace;
+
+    capture_trace(|trace| {
+        let app = large_app(
+            cx,
+            both_open().title_bar(Meet::Joined),
+            with_two_left_controls,
+        );
+        let mut visual = app.visual(cx);
+        let from = left_title_control_gap(&mut visual);
+        visual.simulate_mouse_move(from, None, Default::default());
+        let result = catch_unwind(AssertUnwindSafe(|| double_click(&mut visual, from)));
+        assert!(
+            trace
+                .groups()
+                .iter()
+                .any(|group| group.name == "window-control"
+                    && group.fields.get("action").map(String::as_str) == Some("maximize"))
+        );
+        assert!(result.is_err(), "maximize reaches GPUI's native boundary");
+    });
+}

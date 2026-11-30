@@ -17,7 +17,7 @@ use ui::DynamicSpacing;
 pub struct StatusBar {
     id: ElementId,
     label: Option<SharedString>,
-    window_edges: [bool; 2],
+    groups: Option<[Pixels; 2]>,
     left: Vec<AnyElement>,
     center: Vec<AnyElement>,
     right: Vec<AnyElement>,
@@ -28,7 +28,7 @@ impl StatusBar {
         Self {
             id: id.into(),
             label: None,
-            window_edges: [true; 2],
+            groups: None,
             left: Vec::new(),
             center: Vec::new(),
             right: Vec::new(),
@@ -55,8 +55,9 @@ impl StatusBar {
         self
     }
 
-    pub fn window_edges(mut self, edges: [bool; 2]) -> Self {
-        self.window_edges = edges;
+    /// Draws the three window-bar groups with the given joined segment widths.
+    pub fn window_groups(mut self, widths: [Pixels; 2]) -> Self {
+        self.groups = Some(widths);
         self
     }
 }
@@ -64,7 +65,6 @@ impl StatusBar {
 impl RenderOnce for StatusBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let background = cx.theme().colors().status_bar_background;
-        let [left_edge, right_edge] = self.window_edges;
         let gap = DynamicSpacing::Base08.rems(cx);
         let bar = h_flex()
             .id(self.id)
@@ -72,16 +72,18 @@ impl RenderOnce for StatusBar {
             .w_full()
             .flex_none()
             .justify_between()
-            .gap(gap)
-            .p(DynamicSpacing::Base04.rems(cx))
+            .when(self.groups.is_some(), |bar| bar.items_stretch())
+            .when(self.groups.is_none(), |bar| {
+                bar.gap(gap).p(DynamicSpacing::Base04.rems(cx))
+            })
             .bg(background)
             .map(|bar| match window.window_decorations() {
                 Decorations::Server => bar,
                 Decorations::Client { tiling } => bar
-                    .when(right_edge && !(tiling.bottom || tiling.right), |bar| {
+                    .when(!(tiling.bottom || tiling.right), |bar| {
                         bar.rounded_br(CLIENT_SIDE_DECORATION_ROUNDING)
                     })
-                    .when(left_edge && !(tiling.bottom || tiling.left), |bar| {
+                    .when(!(tiling.bottom || tiling.left), |bar| {
                         bar.rounded_bl(CLIENT_SIDE_DECORATION_ROUNDING)
                     })
                     // The bar covers the frame's border, so that the rounded
@@ -100,6 +102,31 @@ impl RenderOnce for StatusBar {
                     .border_b(px(1.))
                     .border_color(background),
             });
+        if let Some([left, right]) = self.groups {
+            let padding = DynamicSpacing::Base04.rems(cx);
+            let items = |children: Vec<AnyElement>| h_flex().min_w_0().gap_1().children(children);
+            return Toolbar::navigation(
+                bar.child(
+                    window_bar_group("yard-status-left", left, true, cx)
+                        .p(padding)
+                        .child(items(self.left)),
+                )
+                .child(
+                    window_bar_group("yard-status-middle", Pixels::ZERO, true, cx)
+                        .flex_1()
+                        .py(padding)
+                        .justify_center()
+                        .child(items(self.center)),
+                )
+                .child(
+                    window_bar_group("yard-status-right", right, false, cx)
+                        .flex_shrink_0()
+                        .justify_end()
+                        .p(padding)
+                        .child(items(self.right)),
+                ),
+            );
+        }
         let left = h_flex()
             .gap_1()
             .min_w_0()
@@ -125,6 +152,30 @@ impl RenderOnce for StatusBar {
         };
         Toolbar::navigation(bar)
     }
+}
+
+pub(crate) fn window_bar_group(id: &'static str, width: Pixels, left: bool, cx: &App) -> gpui::Div {
+    h_flex()
+        .debug_selector(move || id.into())
+        .min_w_0()
+        .overflow_x_hidden()
+        .when(width > Pixels::ZERO, |group| {
+            group
+                .w(width)
+                .flex_none()
+                .when_some(
+                    crate::color("yard.side-bar-background", cx),
+                    |group, color| group.bg(color),
+                )
+                .when_some(crate::color("yard.side-bar-border", cx), |group, color| {
+                    if left {
+                        group.border_r_1()
+                    } else {
+                        group.border_l_1()
+                    }
+                    .border_color(color)
+                })
+        })
 }
 
 struct CenteredSlots {

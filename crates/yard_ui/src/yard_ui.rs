@@ -44,7 +44,7 @@ pub use client_decorations::*;
 pub use colors::{
     Color, ColorDefinition, ColorNamespaceStatus, ColorOwner, claim_color_namespace,
     close_color_namespace_claims, color, color_namespace_status, high_contrast, register_colors,
-    register_workbench_colors, set_high_contrast,
+    register_window_bar_colors, set_high_contrast,
 };
 pub use divider::*;
 pub use dropdown::Dropdown;

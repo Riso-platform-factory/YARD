@@ -235,6 +235,20 @@ pub fn register_colors(cx: &mut App, owner: &ColorOwner, definitions: &[ColorDef
     let extension = owner.0.as_ref();
     let _group =
         tracing::info_span!("color-register", extension, count = definitions.len()).entered();
+    let accepted = register_definitions(cx, owner, definitions);
+    tracing::debug!(
+        accepted,
+        refused = definitions.len() - accepted,
+        "registered colors"
+    );
+}
+
+fn register_definitions(
+    cx: &mut App,
+    owner: &ColorOwner,
+    definitions: &[ColorDefinition],
+) -> usize {
+    let extension = owner.0.as_ref();
     let registry = cx.default_global::<Registry>();
     if !registry
         .owners
@@ -242,12 +256,7 @@ pub fn register_colors(cx: &mut App, owner: &ColorOwner, definitions: &[ColorDef
         .is_some_and(|key| Arc::ptr_eq(key, &owner.0))
     {
         log::warn!("color namespace {extension:?} is not owned by this key");
-        tracing::debug!(
-            accepted = 0,
-            refused = definitions.len(),
-            "registered colors"
-        );
-        return;
+        return 0;
     }
     let schedule_refresh = registry.registration_finished
         && registry
@@ -285,14 +294,10 @@ pub fn register_colors(cx: &mut App, owner: &ColorOwner, definitions: &[ColorDef
             }
         }
     }
-    tracing::debug!(
-        accepted,
-        refused = definitions.len() - accepted,
-        "registered colors"
-    );
     if schedule_refresh && previous_revision != registry.revision {
         cx.defer(refresh);
     }
+    accepted
 }
 
 /// Looks up a built-in or registered color in the active snapshot.
@@ -333,9 +338,9 @@ pub fn set_high_contrast(cx: &mut App, high_contrast: bool) {
     }
 }
 
-/// Registers the platform colors used by the workbench frame.
+/// Registers the platform colors used by the window bars.
 #[doc(hidden)]
-pub fn register_workbench_colors(cx: &mut App) {
+pub fn register_window_bar_colors(cx: &mut App) {
     let registry = cx.default_global::<Registry>();
     if !registry.owners.contains("yard") {
         let namespace: Arc<str> = "yard".into();
@@ -354,8 +359,6 @@ pub fn register_workbench_colors(cx: &mut App) {
                 "panel_background",
             ),
             ("side-bar-border", "Side Bar border", "border"),
-            ("panel-background", "Panel background", "panel_background"),
-            ("panel-border", "Panel border", "border"),
         ]
         .map(|(name, description, token)| {
             let color = Color::Token(token);

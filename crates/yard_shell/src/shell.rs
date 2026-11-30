@@ -2,13 +2,8 @@
 
 use super::session::SessionWindow;
 
-mod workbench;
-pub use workbench::{
-    Arrangement, BarSpan, FocusActivityBar, FocusEditorArea, FocusNextPart, FocusPanel,
-    FocusPreviousPart, FocusPrimarySideBar, FocusSecondarySideBar, Span, ToggleActivityBar,
-    TogglePanel, TogglePrimarySideBar, ToggleSecondarySideBar, enable_workbench,
-    enable_workbench_with,
-};
+pub(super) mod side_bars;
+pub use side_bars::*;
 gpui::actions!(
     yard,
     [
@@ -166,11 +161,7 @@ pub fn inspect(cx: &App) -> Vec<NodeInfo> {
         let tree_handle = layout_state.tree.clone();
         let layers = tree_handle.borrow();
         let tree = layers.current();
-        let root = if layout_state.workbench.is_some() {
-            NodeId::parse(workbench::FRAME).ok()
-        } else {
-            layout_state.extension_root.clone()
-        };
+        let root = &layout_state.extension_root;
         if let Some(root) = root.as_ref().and_then(|id| node_of(tree, id)) {
             visit(&layout_state, tree, root, 0, None, &mut nodes);
         }
@@ -362,13 +353,104 @@ fn layout_operation(operation: &Operation) -> (&'static str, &NodeId) {
     }
 }
 
-fn apply_named_layout(
-    cx: &mut App,
-    named: NamedLayout,
-    collisions: &mut workbench::ReplayCollisions,
-) {
+fn retired_anchor(id: &str) -> bool {
+    matches!(
+        id,
+        "yard-workbench"
+            | "yard-workbench-center"
+            | "yard-editor-area"
+            | "yard-panel"
+            | "yard-primary-side-bar"
+            | "yard-secondary-side-bar"
+            | "yard-activity-bar"
+    )
+}
+
+#[derive(Default)]
+struct RetiredReplay(BTreeSet<NodeId>);
+
+impl RetiredReplay {
+    fn rejects(&mut self, tree: &Tree, operation: &Operation) -> bool {
+        let (_, node) = layout_operation(operation);
+        let retired = |node: &NodeId| {
+            retired_anchor(node.as_str())
+                || (self.0.contains(node) && node_of(tree, node).is_none())
+        };
+        match operation {
+            Operation::Add { parent, at, .. } => {
+                if retired(parent) || retired_position(at, retired) {
+                    if node_of(tree, node).is_none() {
+                        self.0.insert(node.clone());
+                    }
+                    true
+                } else {
+                    retired_anchor(node.as_str())
+                }
+            }
+            Operation::Remove { .. } => {
+                let skip = retired(node);
+                self.0.remove(node);
+                skip
+            }
+            Operation::Move { parent, at, .. } => {
+                retired(node) || retired(parent) || retired_position(at, retired)
+            }
+            _ => retired(node),
+        }
+    }
+
+    fn end_retirement_for_add(&mut self, operation: &Operation) {
+        if let Operation::Add { node, .. } = operation {
+            self.0.remove(&node.id);
+        }
+    }
+
+    fn skip(&mut self, state: &WindowState, operation: &Operation) -> bool {
+        if !self.rejects(state.tree.borrow().current(), operation) {
+            return false;
+        }
+        let (op, node) = layout_operation(operation);
+        tracing::info!(
+            op,
+            node = node.as_str(),
+            reason = "window layout anchor removed",
+            "skipped"
+        );
+        true
+    }
+}
+
+fn retired_position(at: &Position, retired: impl Fn(&NodeId) -> bool) -> bool {
+    matches!(at, Position::Before(node) | Position::After(node) if retired(node))
+}
+
+fn refuse_retired_id(node: &str) -> bool {
+    if retired_anchor(node) {
+        tracing::info!("retired window layout anchor id is reserved");
+        return true;
+    }
+    false
+}
+
+fn apply_replayed_operation(
+    cx: &App,
+    state: &WindowState,
+    extension: &str,
+    operation: &Operation,
+    retired: &mut RetiredReplay,
+) -> Result<Applied, String> {
+    shell_rule_error(extension, cx, state, operation)?;
+    let applied = state
+        .tree
+        .borrow_mut()
+        .apply(operation.clone())
+        .map_err(|error| error.to_string())?;
+    retired.end_retirement_for_add(operation);
+    Ok(applied)
+}
+
+fn apply_named_layout(cx: &mut App, named: NamedLayout, retired: &mut RetiredReplay) {
     let state = window_state(cx);
-    let workbench = state.borrow().workbench.is_some();
     for operation in named.operations {
         let operation = match operation {
             Ok(operation) => operation,
@@ -377,16 +459,13 @@ fn apply_named_layout(
                 continue;
             }
         };
-        let (op, node) = layout_operation(&operation);
-        if workbench && collisions.refuses(&operation, op, node) {
-            continue;
-        }
-        if let Err(reason) = shell_rule_error(&named.extension, cx, &operation) {
-            tracing::info!(node = %node, reason, "skipped");
+        let (_, node) = layout_operation(&operation);
+        if retired.skip(&state.borrow(), &operation) {
             continue;
         }
         let node = node.clone();
-        let applied = state.borrow().tree.borrow_mut().apply(operation);
+        let applied =
+            apply_replayed_operation(cx, &state.borrow(), &named.extension, &operation, retired);
         match applied {
             Ok(Applied::Added) => {
                 state.borrow_mut().named_nodes.insert(node);
@@ -524,8 +603,6 @@ const FRAME_COMPONENTS: &[&str] = &[
     "yard.title_bar",
     "yard.body",
     "yard.status_bar",
-    "yard.activity_bar",
-    "yard.editor_area",
 ];
 
 fn is_frame_node(id: &NodeId) -> bool {
@@ -541,11 +618,6 @@ fn is_frame_slot(parent: &NodeId, slot: &SlotName) -> bool {
         (parent.as_str(), slot.as_str()),
         ("window", "title_bar" | "body" | "status_bar") | ("body", "children")
     )
-}
-
-fn is_bar_item(tree: &Tree, id: &NodeId) -> bool {
-    current_location(tree, id)
-        .is_some_and(|(parent, _, _, _)| matches!(parent.as_str(), "title_bar" | "status_bar"))
 }
 
 fn is_in_body(tree: &Tree, id: &NodeId) -> bool {
@@ -567,36 +639,87 @@ fn tab_region(index: isize, region: Div) -> Div {
 
 struct WindowFrame {
     slots: Slots,
+    focus: [FocusHandle; 6],
 }
 
 impl Render for WindowFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _scope = window_context(window, cx);
-        let body = tab_region(
-            1,
+        side_bars::prepare_window(window, cx, self.focus.clone());
+        let region =
+            |i: usize, element: Div| tab_region(i as isize, element).track_focus(&self.focus[i]);
+        let keep_focus =
+            |element: Div| element.on_any_mouse_down(|_, window, _| window.prevent_default());
+        let [left_width, right_width] = side_bars::widths(cx, window);
+        let activity_width = side_bars::activity_width(cx, window);
+        // Leave room between both sash hit areas even when the row overflows.
+        let body_min = if left_width > Pixels::ZERO && right_width > Pixels::ZERO {
+            side_bars::SASH_WIDTH
+        } else {
+            Pixels::ZERO
+        };
+        let body = region(
+            3,
             div()
                 .flex_1()
-                .min_h_0()
-                .w_full()
+                .min_w(body_min)
+                .h_full()
                 .grid()
                 .grid_cols(1)
                 .grid_rows(1),
         )
+        .id("yard-body")
+        .debug_selector(|| "yard-body".into())
+        .role(Role::Main)
+        .when_some(
+            window_state(cx).borrow().extension_root.clone(),
+            |body, root| body.aria_label(tab_title(&root, cx).0),
+        )
         .children(self.slots.views("body"));
-        let status =
-            tab_region(2, yard_ui::v_flex().flex_none()).children(self.slots.views("status_bar"));
-        let title = tab_region(0, yard_ui::v_flex().flex_none().w_full())
-            .children(self.slots.views("title_bar"));
-        let frame = yard_ui::v_flex().size_full();
-        if let Some(arrangement) = workbench::custom_arrangement(cx) {
-            return frame.child(workbench::ArrangedFrame {
-                arrangement,
-                title: title.into_any_element(),
-                body: body.size_full().into_any_element(),
-                status: status.w_full().into_any_element(),
-            });
-        }
-        frame.child(title).child(body).child(status)
+        let title = region(0, yard_ui::v_flex().w_full().flex_none())
+            .child(keep_focus(yard_ui::v_flex().w_full()).children(self.slots.views("title_bar")));
+        let status = region(5, yard_ui::v_flex().w_full().flex_none())
+            .child(keep_focus(yard_ui::v_flex().w_full()).children(self.slots.views("status_bar")));
+        let activity = side_bars::activity(cx).map(|activity| {
+            region(1, div().flex_none().w(activity_width).h_full())
+                .child(keep_focus(div().size_full()).child(activity))
+        });
+        let left = side_bars::panel(SideBar::Left, left_width, window, cx)
+            .map(|panel| region(2, div().flex_none().w(left_width).h_full()).child(panel));
+        let right = side_bars::panel(SideBar::Right, right_width, window, cx)
+            .map(|panel| region(4, div().flex_none().w(right_width).h_full()).child(panel));
+        yard_ui::v_flex()
+            .id("window-bars")
+            .size_full()
+            .child(side_bars::drag_events())
+            .child(title)
+            .child(
+                yard_ui::h_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .min_w(activity_width + left_width + body_min + right_width)
+                    .children(activity)
+                    .children(left)
+                    .child(body)
+                    .children(right)
+                    .when(left_width > Pixels::ZERO, |row| {
+                        row.child(side_bars::sash(
+                            SideBar::Left,
+                            left_width,
+                            activity_width + left_width,
+                        ))
+                    })
+                    .when(right_width > Pixels::ZERO, |row| {
+                        row.child(side_bars::sash(SideBar::Right, right_width, right_width))
+                    }),
+            )
+            .children(
+                side_bars::config(cx)
+                    .includes(Region::StatusBar)
+                    .then_some(status),
+            )
     }
 }
 
@@ -611,59 +734,62 @@ impl Render for TitleBarFrame {
         let left = self.slots.views("left");
         let center = self.slots.views("center");
         let right = self.slots.views("right");
-        let title_shown = left.is_empty();
         tracing::trace!(
             left = left.len(),
             center = center.len(),
             right = right.len(),
-            title = title_shown,
+            title = center.is_empty(),
             "rendering title bar",
         );
-        let window_title = cx
-            .try_global::<Registry>()
-            .and_then(|registry| registry.window_title.clone())
-            .unwrap_or_default();
-        let state = window_state(cx);
-        let state = state.borrow();
-        let title_flanks = state
-            .arrangement_bounds
-            .get()
-            .map_or([Pixels::ZERO; 2], |bounds| bounds.title_flanks);
-        let inset_arrangement = state.workbench.is_some_and(Arrangement::has_inset_title);
-        drop(state);
+        let config = side_bars::config(cx);
         let mut bar = yard_ui::TitleBar::new(SharedString::from(self.node.to_string()))
-            .caption_flanks(title_flanks);
-        if inset_arrangement {
-            bar = bar.inset_arrangement();
-        }
-        if title_shown {
-            let selector_title = window_title.clone();
-            bar = bar.left(
-                div()
-                    .debug_selector(move || format!("WINDOW-TITLE-{selector_title}"))
-                    .child(
-                        yard_ui::Label::new(window_title)
-                            .size(yard_ui::LabelSize::Small)
-                            .color(yard_ui::TextColor::Muted),
-                    ),
+            .window_groups(
+                side_bars::segments(config.title, cx, window),
+                config.title == Meet::Joined,
             );
-        } else {
-            for view in left {
-                bar = bar.left(view);
-            }
+        for view in left {
+            bar = bar.left(view);
+        }
+        if let Some(toggle) = side_bars::toggle_control(cx, SideBar::Left) {
+            bar = bar.left(toggle);
+        }
+        for icon in side_bars::icons(cx, SideBar::Left, ViewIcons::TitleBar) {
+            bar = bar.left(icon);
+        }
+        if center.is_empty() {
+            let title = cx
+                .global::<Registry>()
+                .window_title
+                .clone()
+                .unwrap_or_default();
+            let selector = format!("WINDOW-TITLE-{title}");
+            bar = bar.center(
+                div().debug_selector(move || selector.clone()).child(
+                    yard_ui::Label::new(title)
+                        .size(yard_ui::LabelSize::Small)
+                        .color(yard_ui::TextColor::Muted),
+                ),
+            );
         }
         for view in center {
             bar = bar.center(view);
         }
+        for icon in side_bars::icons(cx, SideBar::Right, ViewIcons::TitleBar) {
+            bar = bar.right(icon);
+        }
         for view in right {
             bar = bar.right(view);
         }
+        if let Some(toggle) = side_bars::toggle_control(cx, SideBar::Right) {
+            bar = bar.right(toggle);
+        }
         div()
             .id("title-area")
+            .debug_selector(|| "yard-title-bar".into())
             .relative()
             .w_full()
             .role(Role::Group)
-            .aria_label(yard_i18n::t(cx, "yard_shell.workbench.title_bar"))
+            .aria_label(yard_i18n::t(cx, "yard_shell.window_bars.title_bar"))
             .child(bar)
     }
 }
@@ -688,14 +814,13 @@ impl Render for StatusBarFrame {
             right = right.len(),
             "rendering status bar"
         );
-        let edges = window_state(cx)
-            .borrow()
-            .arrangement_bounds
-            .get()
-            .map_or([true; 2], |bounds| bounds.status_edges);
         let mut bar = yard_ui::StatusBar::new(SharedString::from(self.node.to_string()))
-            .window_edges(edges)
-            .aria_label(yard_i18n::t(cx, "yard_shell.workbench.status_bar"));
+            .window_groups(side_bars::segments(
+                side_bars::config(cx).status,
+                cx,
+                window,
+            ))
+            .aria_label(yard_i18n::t(cx, "yard_shell.window_bars.status_bar"));
         for view in left {
             bar = bar.left(view);
         }
@@ -705,7 +830,10 @@ impl Render for StatusBarFrame {
         for view in right {
             bar = bar.right(view);
         }
-        bar.into_any_element()
+        div()
+            .debug_selector(|| "yard-status-bar".into())
+            .child(bar)
+            .into_any_element()
     }
 }
 
@@ -719,16 +847,6 @@ impl Render for BodyFrame {
         let zoomed_view = try_window_state(cx).and_then(|state_handle| {
             let state = state_handle.borrow();
             let node = state.zoomed.as_ref()?;
-            if workbench::anchor_is_empty(&state, node, Emptiness::Layout, cx) {
-                tracing::debug!(node = %node, "zoomed node is empty");
-                drop(state);
-                state_handle.borrow_mut().zoomed = None;
-                cx.defer_in(window, |_, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    view_state_changed(cx);
-                });
-                return None;
-            }
             state.views.borrow().get(node).cloned()
         });
         let views = match zoomed_view {
@@ -976,6 +1094,7 @@ fn click_toggle(cx: &mut App, toggle: &NodeId) {
 struct NodeFocus {
     handle: FocusHandle,
     taken: Cell<bool>,
+    clipped: Cell<bool>,
 }
 
 struct NodeView {
@@ -989,21 +1108,47 @@ impl Render for NodeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
         let node = self.node.clone();
-        let (in_bar, content_tab_group) = try_window_state(cx).map_or((false, false), |state| {
-            let state = state.borrow();
-            let layers = state.tree.borrow();
-            let tree = layers.current();
-            let in_bar = is_bar_item(tree, &self.node);
-            let is_container = component_of(tree, &self.node).is_some_and(|component| {
-                matches!(component.as_str(), "yard.row" | "yard.column" | "yard.tabs")
+        let (in_bar, in_title, content_tab_group) =
+            try_window_state(cx).map_or((false, false, false), |state| {
+                let state = state.borrow();
+                let layers = state.tree.borrow();
+                let tree = layers.current();
+                let parent = current_location(tree, &self.node).map(|(parent, _, _, _)| parent);
+                let in_bar = parent
+                    .as_ref()
+                    .is_some_and(|parent| matches!(parent.as_str(), "title_bar" | "status_bar"));
+                let in_title = parent
+                    .as_ref()
+                    .is_some_and(|parent| parent.as_str() == "title_bar");
+                let is_container = component_of(tree, &self.node).is_some_and(|component| {
+                    matches!(component.as_str(), "yard.row" | "yard.column" | "yard.tabs")
+                });
+                // Split and tab layouts assign ordered regions to their own children.
+                (in_bar, in_title, !in_bar && !is_container)
             });
-            // Split and tab layouts assign ordered regions to their own children.
-            (in_bar, !in_bar && !is_container)
-        });
         let container = if matches!(self.node.as_str(), "title_bar" | "status_bar") {
             div().relative().w_full().flex_none()
         } else if in_bar {
-            yard_ui::h_flex().relative().h_full().flex_shrink_0()
+            // On Windows, interactive contributions mask the native caption hitbox.
+            yard_ui::h_flex()
+                .relative()
+                .h_full()
+                .flex_shrink_0()
+                .when(in_title && cfg!(target_os = "windows"), |item| {
+                    item.occlude()
+                })
+                .when(in_title, |item| {
+                    let focus = self.focus.as_ref().map(|focus| focus.handle.clone());
+                    item.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        if !window.default_prevented()
+                            && let Some(focus) = &focus
+                        {
+                            focus.focus(window, cx);
+                            window.prevent_default();
+                        }
+                        cx.stop_propagation();
+                    })
+                })
         } else {
             div()
                 .relative()
@@ -1103,54 +1248,10 @@ impl Render for NodeView {
                 self.zone
                     .map(|zone| zone_overlay(zone, yard_ui::palette(cx).drop_target)),
             );
-        if workbench::is_chrome_bar(&self.node) {
-            return container
-                .when_some(self.focus.as_ref(), |container, focus| {
-                    container
-                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                            window.prevent_default()
-                        })
-                        .when(self.node.as_str() == "title_bar", |container| {
-                            container.on_action(|_: &workbench::TitleFocusScope, _, _| {})
-                        })
-                        .when(self.node.as_str() == "status_bar", |container| {
-                            container.on_action(|_: &workbench::StatusFocusScope, _, _| {})
-                        })
-                        // The marker is in the tab order without covering the bar.
-                        .child(
-                            div()
-                                .id("bar-focus-start")
-                                .absolute()
-                                .size(Pixels::ZERO)
-                                .track_focus(&focus.handle),
-                        )
-                })
-                .into_any_element();
-        }
-        if let Some(focus) = &self.focus
-            && let Some((role, label)) = workbench::region(&self.node)
-            && window_state(cx).borrow().workbench.is_some()
-        {
-            return container
-                .when(
-                    !workbench::anchor_is_empty(
-                        &window_state(cx).borrow(),
-                        &self.node,
-                        Emptiness::Remembered,
-                        cx,
-                    ),
-                    |container| {
-                        container
-                            .role(role)
-                            .aria_label(yard_i18n::t(cx, label))
-                            .track_focus(&focus.handle)
-                    },
-                )
-                .into_any_element();
-        }
         NodeElement {
             container: Some(container),
             focus: self.focus.clone(),
+            in_bar,
         }
         .into_any_element()
     }
@@ -1161,6 +1262,7 @@ impl Render for NodeView {
 struct NodeElement {
     container: Option<Stateful<Div>>,
     focus: Option<Rc<NodeFocus>>,
+    in_bar: bool,
 }
 
 impl IntoElement for NodeElement {
@@ -1234,6 +1336,11 @@ impl Element for NodeElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        if let Some(focus) = &self.focus {
+            focus
+                .clipped
+                .set(self.in_bar && side_bars::fully_clipped(bounds, window));
+        }
         self.container
             .as_mut()
             .unwrap()
@@ -1439,11 +1546,6 @@ struct WindowState {
     splits: Vec<WeakEntity<Split>>,
     tabs: Vec<WeakEntity<Tabs>>,
     extension_root: Option<NodeId>,
-    workbench: Option<Arrangement>,
-    arrangement_bounds: Cell<Option<workbench::ArrangementBounds>>,
-    inset_title: Cell<bool>,
-    workbench_focus: BTreeMap<NodeId, NodeId>,
-    workbench_preview_focus: Option<(FocusHandle, NodeId)>,
     zoomed: Option<NodeId>,
     shown_layout: SharedString,
     unavailable_layout: Option<String>,
@@ -1487,7 +1589,6 @@ impl Default for Registry {
                             shares,
                             sizes,
                             shown_nodes: Vec::new(),
-                            workbench_visibility: None,
                             shown_shares: Rc::new(RefCell::new(Vec::new())),
                             shown_given: Vec::new(),
                             rem_size,
@@ -1546,7 +1647,13 @@ impl Default for Registry {
                     SlotName::parse("body").unwrap(),
                     SlotName::parse("status_bar").unwrap(),
                 ],
-                create: Rc::new(|_, slots, _, cx| cx.new(|_| WindowFrame { slots }).into()),
+                create: Rc::new(|_, slots, _, cx| {
+                    cx.new(|cx| WindowFrame {
+                        slots,
+                        focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(false)),
+                    })
+                    .into()
+                }),
             },
         );
         components.insert(
@@ -1745,15 +1852,6 @@ impl Global for Registry {}
 impl WindowState {
     fn remove_node_focus(&mut self, node: &NodeId) {
         self.focus_handles.remove(node);
-        self.workbench_focus
-            .retain(|_, remembered| remembered != node);
-        if self
-            .workbench_preview_focus
-            .as_ref()
-            .is_some_and(|(_, focused)| focused == node)
-        {
-            self.workbench_preview_focus = None;
-        }
     }
 
     fn saved_user_layer(&self) -> Vec<Operation> {
@@ -1798,11 +1896,6 @@ impl WindowState {
             splits: Vec::new(),
             tabs: Vec::new(),
             extension_root: None,
-            workbench: None,
-            arrangement_bounds: Cell::default(),
-            inset_title: Cell::default(),
-            workbench_focus: BTreeMap::new(),
-            workbench_preview_focus: None,
             zoomed: None,
             shown_layout: "yard.default".into(),
             unavailable_layout: None,
@@ -2060,11 +2153,6 @@ fn drop_target_name(cx: &App, shown: &NodeId) -> NodeId {
 
 fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId, zone: DropZone) {
     let _window_scope = window_scope(window, cx);
-    if window_state(cx).borrow().workbench.is_some() && workbench::contains(shown) {
-        tracing::info!(node = %shown, reason = "workbench frame is protected", "drop refused");
-        refresh_after_drop(cx);
-        return;
-    }
     if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
         shell_move(cx, node, shown, "children", 0);
         return;
@@ -2114,11 +2202,6 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
         } else {
             if node == &parent {
                 tracing::info!("moving a node onto itself would make a cycle");
-                refresh_after_drop(cx);
-                return;
-            }
-            if window_state(cx).borrow().workbench.is_some() && workbench::contains(&parent) {
-                tracing::info!(node = %parent, reason = "workbench frame is protected", "drop refused");
                 refresh_after_drop(cx);
                 return;
             }
@@ -2513,11 +2596,6 @@ fn node_minimum(
     cx: &App,
 ) -> Size<Pixels> {
     let to_pixels = |size: Size<Rems>| size.map(|rems| rems.to_pixels(rem_size));
-    if layout_state.workbench.is_some()
-        && let Some(minimum) = workbench::minimum(node)
-    {
-        return to_pixels(minimum);
-    }
     let component = component_of(tree, node).map(ComponentId::as_str);
     let leaf = || {
         component_of(tree, node)
@@ -2575,10 +2653,8 @@ fn node_minimum(
 struct Split {
     node: NodeId,
     shares: BTreeMap<String, f32>,
-    // Workbench split props store rems. Other split props store pixels.
     sizes: BTreeMap<String, f32>,
     shown_nodes: Vec<NodeId>,
-    workbench_visibility: Option<[bool; 4]>,
     shown_shares: Rc<RefCell<Vec<yard_ui::AxisChild>>>,
     /// The size each shown child with no entry in the props was given: its
     /// preferred size, or a share of 1.
@@ -2625,16 +2701,13 @@ impl Split {
         // Entries of children that left the split, are hidden, or are empty
         // are kept, so that such a child has its share again when it is shown.
         // An empty child gets no room, no handle, and no collapsed line.
-        let (nodes, workbench_visibility) = {
+        let nodes = {
             let state_handle = window_state(cx);
             let layout_state = state_handle.borrow();
             let registry = cx.global::<Registry>();
             let layers = self.slots.tree.borrow();
             let tree = layers.current();
             let views = self.slots.views.borrow();
-            let workbench_visibility = (layout_state.workbench.is_some()
-                && workbench::is_split(&self.node))
-            .then(|| workbench::visibility(tree));
             let nodes: Vec<_> = slot_nodes(
                 tree,
                 &layout_state.item_children.borrow(),
@@ -2647,11 +2720,9 @@ impl Split {
                     && !node_emptiness(registry, &layout_state, tree, &views, child, mode, cx).0
             })
             .collect();
-            (nodes, workbench_visibility)
+            nodes
         };
-        let same_children =
-            nodes == self.shown_nodes && workbench_visibility == self.workbench_visibility;
-        self.workbench_visibility = workbench_visibility;
+        let same_children = nodes == self.shown_nodes;
         let (shares, given): (Vec<_>, Vec<_>) = nodes
             .iter()
             .map(|node| {
@@ -2673,7 +2744,6 @@ impl Split {
         self.shown_given = given;
         if !same_children {
             // The axis cancels a positional drag when the vector changes.
-            // A visibility change in either workbench split invalidates both sashes.
             self.shown_shares = Rc::new(RefCell::new(shares));
         } else {
             *self.shown_shares.borrow_mut() = shares;
@@ -2699,19 +2769,7 @@ impl Split {
                 Axis::Vertical => hints.preferred.height,
             })
             .map(|preferred| preferred.to_pixels(self.rem_size));
-        let (size, given) = if layout_state.workbench.is_some() && workbench::is_split(&self.node) {
-            let size = if node.as_str() == workbench::ACTIVITY {
-                yard_ui::AxisSize::Fixed(self.rem_size * 3.)
-            } else if let Some(preferred) = workbench::sash_size(node) {
-                yard_ui::AxisSize::Fixed(self.sizes.get(node.as_str()).map_or_else(
-                    || preferred.to_pixels(self.rem_size),
-                    |&rems| Rems(rems).to_pixels(self.rem_size),
-                ))
-            } else {
-                yard_ui::AxisSize::Flex(1.)
-            };
-            (size, true)
-        } else if let Some(&size) = self
+        let (size, given) = if let Some(&size) = self
             .sizes
             .get(node.as_str())
             .or_else(|| self.sizes.get(template_id(node).as_str()))
@@ -2797,16 +2855,7 @@ impl Render for Split {
                 _ => None,
             })
             .collect();
-        let is_workbench = self.workbench_visibility.is_some();
-        let split_view = cx.entity().downgrade();
-        let shares = Rc::downgrade(&self.shown_shares);
-        // A mouse event can still reach the old sash before the next paint.
-        let is_current = move |cx: &App| {
-            split_view
-                .upgrade()
-                .is_some_and(|view| shares.ptr_eq(&Rc::downgrade(&view.read(cx).shown_shares)))
-        };
-        let axis = yard_ui::axis(
+        yard_ui::axis(
             SharedString::from(self.node.to_string()),
             self.axis,
             self.shown_shares.clone(),
@@ -2827,67 +2876,24 @@ impl Render for Split {
                 let state_handle = window_state(cx);
                 let layout_state = state_handle.borrow();
                 let registry = cx.global::<Registry>();
-                let allowed = (!is_workbench || workbench::toggleable(node))
-                    && required_rule_error(
-                        registry,
-                        &layout_state,
-                        &Operation::SetHidden {
-                            node: node.clone(),
-                            hidden: true,
-                        },
-                    )
-                    .is_none();
+                let allowed = required_rule_error(
+                    registry,
+                    &layout_state,
+                    &Operation::SetHidden {
+                        node: node.clone(),
+                        hidden: true,
+                    },
+                )
+                .is_none();
                 if !allowed {
-                    if is_workbench {
-                        tracing::trace!(split = %split, child = %node, "required child kept");
-                    } else {
-                        tracing::debug!(split = %split, child = %node, "required child kept");
-                    }
+                    tracing::debug!(split = %split, child = %node, "required child kept");
                 }
                 allowed
             }
         })
-        .on_resized({
-            let is_current = is_current.clone();
-            move |resized, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                if is_workbench {
-                    if is_current(cx) {
-                        workbench::record_resize(&split, &shown, &preferred, resized, window, cx);
-                    }
-                } else {
-                    record_resize(&split, &shown, &preferred, resized, cx);
-                }
-            }
-        });
-        if !is_workbench {
-            return axis;
-        }
-        let nodes = self.shown_nodes.clone();
-        let split = self.node.clone();
-        let resizable = nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, node)| workbench::sash_size(node).map(|_| index))
-            .collect();
-        let axis = if let Some(bounds) = window_state(cx).borrow().arrangement_bounds.get() {
-            axis.arranged_parts(
-                self.shown_nodes
-                    .iter()
-                    .map(|node| bounds.cross_insets(node))
-                    .collect(),
-            )
-        } else {
-            axis
-        };
-        axis.part_sashes(resizable, move |index, window, cx| {
-            if !is_current(cx) {
-                return;
-            }
+        .on_resized(move |resized, window, cx| {
             let _window_scope = window_scope(window, cx);
-            let part = &nodes[index];
-            let _group = tracing::info_span!("workbench-reset-size", part = %part).entered();
-            workbench::record_size(&split, part, None, cx);
+            record_resize(&split, &shown, &preferred, resized, cx);
         })
     }
 }
@@ -3012,11 +3018,7 @@ impl Render for Tabs {
             }
         }
         let parent = self.node.clone();
-        let part = window_state(cx).borrow().workbench.is_some() && workbench::toggleable(&parent);
-        if part && nodes.is_empty() {
-            self.bar_bounds = None;
-            return div();
-        }
+
         let item_tabs = cx.global::<Registry>().item_tabs.contains_key(&self.node);
         let tabs = nodes
             .iter()
@@ -3088,22 +3090,9 @@ impl Render for Tabs {
             .focus_handles
             .get(&self.node)
             .map(|focus| focus.handle.clone());
-        let caption = window_state(cx)
-            .borrow()
-            .arrangement_bounds
-            .get()
-            .and_then(|bounds| bounds.caption_tab_bar(&parent));
-        let left_corner = parent.as_str() != workbench::SECONDARY;
-        let corner = caption.map_or(Pixels::ZERO, |_| {
-            yard_ui::client_top_corner(window, left_corner)
-        });
         let bar = yard_ui::TabBar::new(SharedString::from(self.node.to_string()))
             .tabs(tabs)
             .track_scroll(&self.scroll)
-            .when_some(caption, |bar, (height, reserve)| {
-                bar.window_drag_area(height, reserve, workbench::side_bar_background(cx))
-                    .round_top_corner(left_corner, corner)
-            })
             .when_some(mouse_focus, |bar, focus| bar.focus_on_mouse_down(focus))
             .on_drop::<DraggedNode>(move |dragged, window, cx| {
                 let _window_scope = window_scope(window, cx);
@@ -3129,17 +3118,6 @@ impl Render for Tabs {
             bar
         };
         let content = div().flex().flex_col().size_full();
-        let content = if part {
-            workbench::surface(&parent, content, cx).map(|surface| {
-                if left_corner {
-                    surface.rounded_tl(corner)
-                } else {
-                    surface.rounded_tr(corner)
-                }
-            })
-        } else {
-            content
-        };
         content
             .on_children_prepainted(move |children_bounds, window, cx| {
                 let _window_scope = window_context(window, cx);
@@ -3252,10 +3230,6 @@ fn node_emptiness(
     {
         return *laid_out;
     }
-    let anchor = layout_state.workbench.is_some() && workbench::toggleable(node);
-    if anchor && node.as_str() == workbench::ACTIVITY {
-        return (true, false);
-    }
     let component = component_of(tree, node);
     let (mut empty, mut can) = match component.and_then(|component| registry.empties.get(component))
     {
@@ -3296,21 +3270,9 @@ fn node_emptiness(
             any_empty |= child_empty;
             none_shown &= child_empty || hidden(tree, child);
         }
-        if anchor {
-            // Tabs render only children that have a view and can be shown.
-            empty = none_shown;
-            can = true;
-        } else {
-            empty |= !children.is_empty() && any_empty && none_shown;
-        }
+        empty |= !children.is_empty() && any_empty && none_shown;
     }
-    if empty
-        && !anchor
-        && (never_empty(tree, node)
-            || (layout_state.workbench.is_some()
-                && (workbench::contains(node)
-                    || layout_state.extension_root.as_ref() == Some(node))))
-    {
+    if empty && never_empty(tree, node) {
         empty = false;
     }
     if mode == Emptiness::Layout {
@@ -3852,9 +3814,7 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
             } else if is_hidden(cx, node.as_str()) {
                 let state = window_state(cx);
                 let state = state.borrow();
-                if !(state.workbench.is_some() && workbench::toggleable(node))
-                    && let Some(handle) = state.root_focus_handle.clone()
-                {
+                if let Some(handle) = state.root_focus_handle.clone() {
                     handle.focus(window, cx);
                 }
                 true
@@ -3907,7 +3867,6 @@ fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, 
         LayoutAction::FocusDown => Point::new(center.x, bounds.bottom() + distance),
         _ => unreachable!(),
     };
-    let part = workbench::part_of(&layout_state, node);
     let mut shown = BTreeSet::new();
     find_in_drawn::<()>(registry, &layout_state, cx, |node| {
         shown.insert(node.clone());
@@ -3932,7 +3891,6 @@ fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, 
                         | "yard.title_bar"
                         | "yard.status_bar"
                         | "yard.body"
-                        | "yard.editor_area"
                 )
             });
             let has_shown_child = tree
@@ -3943,8 +3901,8 @@ fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, 
             }
             let bounds = layout_state.bounds.get(candidate);
             tracing::trace!(candidate = %candidate, bounds = ?bounds, "considered");
-            (bounds.is_some_and(|bounds| bounds.contains(&point))
-                && (part.is_none() || workbench::part_of(&layout_state, candidate) == part))
+            bounds
+                .is_some_and(|bounds| bounds.contains(&point))
                 .then(|| candidate.clone())
         });
         if target.is_some() || !inside_shown {
@@ -4108,15 +4066,18 @@ pub fn node_bounds(cx: &App, node: &str) -> Option<Bounds<Pixels>> {
 }
 
 /// Takes a shown node's focus handle from its shell wrapper. Track it on a
-/// component element with an ID and an accessibility role. The shell keeps
-/// ownership of workbench anchor handles for their named regions.
+/// component element with an ID and an accessibility role.
 pub fn focus_handle(cx: &App, node: &str) -> Option<FocusHandle> {
-    let focus = shown_node_focus(cx, node)?;
-    if window_state(cx).borrow().workbench.is_some()
-        && runtime_id(cx, node).is_some_and(|node| workbench::is_anchor(&node))
-    {
-        return None;
-    }
+    let focus = shown_node_focus(cx, node).or_else(|| {
+        let target = runtime_id(cx, node)?;
+        let state = try_window_state(cx)?;
+        let state = state.borrow();
+        if state.views.borrow().contains_key(&target) {
+            return None;
+        }
+        // The factory can claim the handle before its view enters the registry.
+        state.focus_handles.get(&target).cloned()
+    })?;
     focus.taken.set(true);
     Some(focus.handle.clone())
 }
@@ -4138,9 +4099,6 @@ fn shown_node_focus(cx: &App, node: &str) -> Option<Rc<NodeFocus>> {
     }
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
-    if workbench::anchor_is_empty(&layout_state, &target, Emptiness::Remembered, cx) {
-        return None;
-    }
     let registry = cx.try_global::<Registry>()?;
     find_in_drawn(registry, &layout_state, cx, |current| {
         (current == &target)
@@ -4424,7 +4382,7 @@ fn set_hidden(
 
 fn run_op(
     extension: &str,
-    mut window: Option<&mut Window>,
+    window: Option<&mut Window>,
     cx: &mut App,
     op: &'static str,
     node: &str,
@@ -4455,24 +4413,12 @@ fn run_op(
             return;
         }
     };
-    if let Operation::Add { node, .. } = &operation
-        && refuse_reserved_id(&window_state(cx).borrow(), &node.id)
-    {
+    if matches!(&operation, Operation::Add { node, .. } if refuse_retired_id(node.id.as_str())) {
         return;
     }
     if !check_shell_rules(extension, cx, &operation) {
         return;
     }
-    let hiding_part = matches!(operation, Operation::SetHidden { hidden: true, .. })
-        && window_state(cx).borrow().workbench.is_some()
-        && workbench::toggleable(&target_node);
-    let focused = if hiding_part {
-        window
-            .as_deref()
-            .and_then(|window| workbench::focused_node_for_hide(window, cx))
-    } else {
-        None
-    };
     let added = match &operation {
         Operation::Add { node, .. } => Some(node.clone()),
         _ => None,
@@ -4485,10 +4431,9 @@ fn run_op(
     let Ok(applied) = applied else {
         return;
     };
-    let visibility_changed = matches!(applied, Applied::SetHidden(true));
     match applied {
         Applied::Added => {
-            if let (Some(node), Some(window)) = (added, window.as_deref_mut()) {
+            if let (Some(node), Some(window)) = (added, window) {
                 let location = {
                     let state_handle = window_state(cx);
                     let layout_state = state_handle.borrow();
@@ -4589,26 +4534,6 @@ fn run_op(
         }) {
             let node = layout_state.zoomed.take().unwrap();
             tracing::debug!(node = %node, "zoom cleared");
-        }
-    }
-    if hiding_part && visibility_changed {
-        if let Some(window) = window {
-            workbench::restore_focus_after_hide(&target_node, focused, window, cx);
-        } else if let Some(window) = window_state(cx)
-            .borrow()
-            .item_window
-            .as_ref()
-            .map(|(window, _)| *window)
-        {
-            cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    if is_hidden(cx, target_node.as_str()) {
-                        let focused = workbench::focused_node_for_hide(window, cx);
-                        workbench::restore_focus_after_hide(&target_node, focused, window, cx);
-                    }
-                });
-            });
         }
     }
     reconcile_containers(cx);
@@ -5437,37 +5362,12 @@ fn operation_id(value: &str) -> Result<NodeId, yard_layout::IdError> {
     }
 }
 
-fn refuse_reserved_id(state: &WindowState, node: &NodeId) -> bool {
-    if state.workbench.is_some() && workbench::contains(node) {
-        tracing::info!(%node, reason = "workbench node ID is reserved", "placement refused");
-        log::error!("duplicate node ID {node}: belongs to the workbench frame");
-        return true;
-    }
-    false
-}
-
-fn workbench_rule_error(
-    state: &WindowState,
-    extension: &str,
-    operation: &Operation,
-) -> Option<&'static str> {
-    state.workbench?;
-    let protected = match operation {
-        Operation::Add { node, parent, .. } => {
-            workbench::contains(&node.id) || workbench::owns_slot(parent)
-        }
-        Operation::Move { node, parent, .. } => {
-            workbench::contains(node) || workbench::owns_slot(parent)
-        }
-        Operation::Remove { node } => workbench::contains(node),
-        Operation::SetHidden { node, .. } => {
-            workbench::contains(node) && !workbench::toggleable(node)
-        }
-        Operation::SetProps { node, .. } => {
-            workbench::contains(node) && !(extension == "yard" && workbench::is_split(node))
-        }
+fn excluded_destination(cx: &App, operation: &Operation) -> Option<Region> {
+    let parent = match operation {
+        Operation::Add { parent, .. } | Operation::Move { parent, .. } => parent,
+        _ => return None,
     };
-    protected.then_some("workbench frame is protected")
+    side_bars::excluded_slot(side_bars::config(cx), parent.as_str())
 }
 
 fn check_shell_rules(extension: &str, cx: &mut App, operation: &Operation) -> bool {
@@ -5476,13 +5376,13 @@ fn check_shell_rules(extension: &str, cx: &mut App, operation: &Operation) -> bo
         return false;
     }
 
+    if let Some(region) = excluded_destination(cx, operation) {
+        tracing::info!(?region, reason = "region left out", "placement refused");
+        return false;
+    }
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
     let registry = cx.default_global::<Registry>();
-    if let Some(reason) = workbench_rule_error(&layout_state, extension, operation) {
-        tracing::info!(reason, "refused");
-        return false;
-    }
     if let Operation::Move { node, .. } = operation
         && layout_state.cycle_drop.as_ref() == Some(node)
     {
@@ -5647,22 +5547,25 @@ fn check_shell_rules(extension: &str, cx: &mut App, operation: &Operation) -> bo
     }
 }
 
-fn shell_rule_error(extension: &str, cx: &mut App, operation: &Operation) -> Result<(), String> {
+fn shell_rule_error(
+    extension: &str,
+    cx: &App,
+    layout_state: &WindowState,
+    operation: &Operation,
+) -> Result<(), String> {
     if let Some(node) = operation_copy(operation) {
         return Err(format!("{node} is a copy of an item slot"));
     }
 
-    let state_handle = window_state(cx);
-    let layout_state = state_handle.borrow();
-    let registry = cx.default_global::<Registry>();
-    if let Some(reason) = workbench_rule_error(&layout_state, extension, operation) {
-        return Err(reason.into());
+    if let Some(region) = excluded_destination(cx, operation) {
+        return Err(format!("{region:?}: region left out"));
     }
+    let registry = cx.global::<Registry>();
     match operation {
         Operation::Add {
             node, parent, slot, ..
         } => {
-            if let Some(reason) = slot_count_rule_error(registry, &layout_state, parent, slot, None)
+            if let Some(reason) = slot_count_rule_error(registry, layout_state, parent, slot, None)
             {
                 return Err(reason);
             }
@@ -5688,13 +5591,13 @@ fn shell_rule_error(extension: &str, cx: &mut App, operation: &Operation) -> Res
             {
                 return Err("parent component does not declare slot".into());
             }
-            operation_context_error(registry, &layout_state, operation).map_or(Ok(()), Err)
+            operation_context_error(registry, layout_state, operation).map_or(Ok(()), Err)
         }
         Operation::Move {
             node, parent, slot, ..
         } => {
             if let Some(reason) =
-                slot_count_rule_error(registry, &layout_state, parent, slot, Some(node))
+                slot_count_rule_error(registry, layout_state, parent, slot, Some(node))
             {
                 return Err(reason);
             }
@@ -5715,7 +5618,7 @@ fn shell_rule_error(extension: &str, cx: &mut App, operation: &Operation) -> Res
             {
                 return Err("parent component does not declare slot".into());
             }
-            operation_context_error(registry, &layout_state, operation).map_or(Ok(()), Err)
+            operation_context_error(registry, layout_state, operation).map_or(Ok(()), Err)
         }
         Operation::Remove { node } | Operation::SetHidden { node, .. } => {
             if is_frame_node(node) {
@@ -5724,7 +5627,7 @@ fn shell_rule_error(extension: &str, cx: &mut App, operation: &Operation) -> Res
             if layout_state.extension_root.as_ref() == Some(node) {
                 return Err("the root cannot be removed, moved, hidden, or shown".into());
             }
-            required_rule_error(registry, &layout_state, operation).map_or(Ok(()), Err)
+            required_rule_error(registry, layout_state, operation).map_or(Ok(()), Err)
         }
         Operation::SetProps { node, .. } => {
             if is_frame_node(node) {
@@ -6339,9 +6242,11 @@ impl Extension {
             }
             yard_ui::ColorNamespaceStatus::Closed => None,
         };
+        let registry = cx.global_mut::<Registry>();
         if enabled {
-            let extensions = &mut cx.global_mut::<Registry>().extensions;
-            extensions.insert(name.into(), extensions.len());
+            registry
+                .extensions
+                .insert(name.into(), registry.extensions.len());
         }
         Some(Self {
             name: name.into(),
@@ -6463,13 +6368,7 @@ impl Extension {
             tracing::info!(name, "no named layout");
             return;
         }
-        let focused = workbench::focused_node_for_hide(window, cx);
-        let focused_part = focused.as_ref().and_then(|node| {
-            let state = window_state(cx);
-            let mut state = state.borrow_mut();
-            workbench::remember_focus(&mut state, node);
-            workbench::part_of(&state, node)
-        });
+        let focused = focused_node(window, cx);
         let (before, before_props, before_components) = {
             let state_handle = window_state(cx);
             let mut layout_state = state_handle.borrow_mut();
@@ -6524,9 +6423,9 @@ impl Extension {
                 tracing::debug!("named layout user layer is in memory");
             }
         }
-        let mut collisions = workbench::ReplayCollisions::default();
+        let mut retired = RetiredReplay::default();
         if let Some(named) = named {
-            apply_named_layout(cx, named, &mut collisions);
+            apply_named_layout(cx, named, &mut retired);
         }
         window_state(cx).borrow().tree.borrow_mut().set_default();
         let session_file = window_state(cx)
@@ -6543,9 +6442,9 @@ impl Extension {
                 .get(name)
                 .cloned()
                 .unwrap_or_default();
-            apply_session_layer(cx, &file, saved, &mut collisions);
+            apply_session_layer(cx, &file, saved, &mut retired);
         } else if layout_path(cx.global::<Registry>(), &window_state(cx).borrow()).is_some() {
-            restore(cx, &mut collisions);
+            restore(cx, &mut retired);
         } else {
             window_state(cx).borrow_mut().item_new_pending.clear();
             let saved = window_state(cx)
@@ -6555,7 +6454,7 @@ impl Extension {
                 .cloned()
                 .unwrap_or_default();
             let _group = tracing::info_span!("layout-restore", layout = name).entered();
-            apply_restored(cx, saved, &mut collisions);
+            apply_restored(cx, saved, &mut retired);
         }
         let (root, removed) = {
             let state_handle = window_state(cx);
@@ -6620,11 +6519,7 @@ impl Extension {
             )
             .is_some()
         });
-        if let Some(part) = focused_part.filter(|part| is_hidden(cx, part.as_str())) {
-            workbench::focus_after_hide(&part, window, cx);
-        } else if !focus_kept
-            && let Some(handle) = window_state(cx).borrow().root_focus_handle.clone()
-        {
+        if !focus_kept && let Some(handle) = window_state(cx).borrow().root_focus_handle.clone() {
             handle.focus(window, cx);
         }
         let after = window_state(cx)
@@ -6855,7 +6750,7 @@ impl Extension {
         };
 
         let state_handle = window_state(cx);
-        if let Some(reason) = zoom_refusal(&state_handle.borrow(), &id, Emptiness::Remembered, cx) {
+        if let Some(reason) = zoom_refusal(&state_handle.borrow(), &id) {
             tracing::info!("{reason}");
             return;
         }
@@ -7670,6 +7565,9 @@ impl Extension {
         props: Result<Props, String>,
     ) {
         let _group = tracing::info_span!("root-place", node, component).entered();
+        if refuse_retired_id(node) {
+            return;
+        }
         if no_window(cx) {
             tracing::info!("no window");
             return;
@@ -7705,9 +7603,6 @@ impl Extension {
             log::error!("extension {} cannot place component {component}", self.name);
             return;
         }
-        if refuse_reserved_id(&window_state(cx).borrow(), &id) {
-            return;
-        }
         if is_frame_component(&component) {
             tracing::info!(
                 node = %id,
@@ -7718,6 +7613,10 @@ impl Extension {
             return;
         }
 
+        if let Some(region) = side_bars::excluded_slot(side_bars::config(cx), "body") {
+            tracing::info!(?region, reason = "region left out", "placement refused");
+            return;
+        }
         let state_handle = window_state(cx);
         let mut layout_state = state_handle.borrow_mut();
         let registry = cx.default_global::<Registry>();
@@ -7731,12 +7630,7 @@ impl Extension {
             );
             return;
         }
-        let parent = NodeId::parse(if layout_state.workbench.is_some() {
-            workbench::EDITOR
-        } else {
-            "body"
-        })
-        .unwrap();
+        let parent = NodeId::parse("body").unwrap();
         let children = SlotName::parse("children").unwrap();
         if let Some(reason) =
             context_rule_error(registry, &layout_state, &id, &component, &parent, false)
@@ -7844,6 +7738,9 @@ impl Extension {
         at: Position,
     ) {
         let _group = tracing::info_span!("node-place", node, component, parent, slot).entered();
+        if refuse_retired_id(node) {
+            return;
+        }
         if no_window(cx) {
             tracing::info!("no window");
             return;
@@ -7893,14 +7790,7 @@ impl Extension {
                 return;
             }
         };
-        let state = window_state(cx);
-        if refuse_reserved_id(&state.borrow(), &id) {
-            return;
-        }
-        if is_frame_component(&component)
-            || is_frame_slot(&parent, &slot)
-            || (state.borrow().workbench.is_some() && workbench::owns_slot(&parent))
-        {
+        if is_frame_component(&component) || is_frame_slot(&parent, &slot) {
             tracing::info!(
                 node = %id,
                 component = %component,
@@ -7909,6 +7799,10 @@ impl Extension {
                 slot = %slot,
                 "the window's frame belongs to the shell",
             );
+            return;
+        }
+        if let Some(region) = side_bars::excluded_slot(side_bars::config(cx), parent.as_str()) {
+            tracing::info!(?region, reason = "region left out", "placement refused");
             return;
         }
         if let Some(reason) = slot_count_rule_error(
@@ -8154,63 +8048,20 @@ impl Shell {
         {
             return;
         }
-        let part = if self.state.borrow().workbench.is_some() {
-            focused_node(window, cx)
-                .and_then(|node| workbench::part_of(&self.state.borrow(), &node))
-        } else {
-            None
-        };
         let (direction, step): (_, fn(&mut Window, &mut App)) = if forward {
             ("next", Window::focus_next)
         } else {
             ("previous", Window::focus_prev)
         };
-        if let (Some(part), Some(previous)) = (part, window.focused(cx)) {
-            // Follow GPUI's rendered order, including cached views, until
-            // we reach this part again or have no further stops to try.
-            let mut outside = Vec::new();
-            loop {
-                step(window, cx);
-                if focused_node(window, cx)
-                    .and_then(|node| workbench::part_of(&self.state.borrow(), &node))
-                    .as_ref()
-                    == Some(&part)
-                {
-                    break;
-                }
-                let Some(current) = window.focused(cx).filter(|focus| !outside.contains(focus))
-                else {
-                    previous.focus(window, cx);
-                    break;
-                };
-                outside.push(current);
-            }
-        } else {
-            step(window, cx);
-        }
+        step(window, cx);
         tracing::trace!(direction, "focus moved");
     }
 
     fn sync_focus(&mut self, window: &Window, cx: &App) {
         let _window_scope = window_context(window, cx);
         let current = focused_node(window, cx);
-        {
-            let mut state = self.state.borrow_mut();
-            if state
-                .workbench_preview_focus
-                .as_ref()
-                .is_some_and(|(handle, _)| current.is_none() && handle.is_focused(window))
-            {
-                // A live sash preview temporarily unmounts the part and its focus path.
-                return;
-            }
-            state.workbench_preview_focus = None;
-        }
         if self.last_focused == current {
             return;
-        }
-        if let Some(node) = &current {
-            workbench::remember_focus(&mut self.state.borrow_mut(), node);
         }
         self.last_focused = current.clone();
         let node = current.as_ref().map_or("none", NodeId::as_str);
@@ -8270,7 +8121,6 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
             default.default_fixed = true;
         }
         let mut state = WindowState::new(default.tree.borrow().current().clone());
-        state.workbench = default.workbench;
         state.extension_root = default.extension_root.clone();
         if !registry.ever_opened {
             state.zoomed = default.zoomed.clone();
@@ -8311,12 +8161,15 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
         owned_state.borrow().main,
     );
     let _window = window_scope(window, cx);
+    if let Some(saved) = saved {
+        side_bars::restore_state(cx, id, saved.side_bars.clone());
+    }
     let item_subscriptions = Rc::new(RefCell::new(BTreeMap::new()));
     owned_state.borrow_mut().item_window =
         Some((window.window_handle(), Rc::downgrade(&item_subscriptions)));
     let restored = match saved {
         Some(saved) => restore_session(cx, saved),
-        None => restore(cx, &mut workbench::ReplayCollisions::default()),
+        None => restore(cx, &mut RetiredReplay::default()),
     };
     owned_state.borrow_mut().pending_states = pending_states;
     let (frame_root, ext_root) = {
@@ -8329,7 +8182,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     let _group = tracing::info_span!("shell-create",
         root = %ext_root.as_ref().map_or("none", NodeId::as_str), window = id.as_u64())
     .entered();
-    if ext_root.is_none() && owned_state.borrow().workbench.is_none() {
+    if ext_root.is_none() {
         tracing::info!("no root placed; the window shows the background");
     }
     let root = frame_root.and_then(|node| create_view(&node, None, window, cx));
@@ -8339,14 +8192,14 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
         state.given_zoom.take()
     };
     if let Some(given) = given_zoom {
-        give_zoom(&owned_state, given, cx);
+        give_zoom(&owned_state, given);
     } else {
         let invalid = {
             let state = owned_state.borrow();
             state
                 .zoomed
                 .as_ref()
-                .is_some_and(|node| zoom_refusal(&state, node, Emptiness::Ask, cx).is_some())
+                .is_some_and(|node| zoom_refusal(&state, node).is_some())
         };
         if invalid {
             let node = owned_state.borrow_mut().zoomed.take().unwrap();
@@ -8404,6 +8257,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
                 let _group = tracing::info_span!("window-close", window = id.as_u64()).entered();
                 close_session_window(cx, id);
                 cx.default_global::<Registry>().windows.remove(&id);
+                side_bars::forget(cx, id);
                 cx.global::<Registry>()
                     .active_history
                     .borrow_mut()
@@ -8419,19 +8273,13 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
             _activation: cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     remember_active(cx.global::<Registry>(), window.window_handle().window_id());
+                } else {
+                    side_bars::end_drag(window, cx);
                 }
             }),
             _focus_lost: cx.on_focus_lost(window, |shell: &mut Shell, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 let focus = shell.modal_layer.read(cx).focus_target_on_loss(window, cx);
-                if focus.is_none()
-                    && let Some(node) = &shell.last_focused
-                    && let Some(handle) = window.focused(cx)
-                    && workbench::is_snap_preview(&shell.state.borrow(), node, cx)
-                {
-                    shell.state.borrow_mut().workbench_preview_focus = Some((handle, node.clone()));
-                    return;
-                }
                 focus.as_ref().unwrap_or(&shell.handle).focus(window, cx);
                 shell.sync_focus(window, cx);
                 window.on_next_frame(|window, _| window.refresh());
@@ -8440,13 +8288,13 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     })
 }
 
-fn restore(cx: &mut App, collisions: &mut workbench::ReplayCollisions) -> bool {
+fn restore(cx: &mut App, retired: &mut RetiredReplay) -> bool {
     window_state(cx).borrow_mut().item_new_pending.clear();
     let Some(path) = layout_path(cx.global::<Registry>(), &window_state(cx).borrow()) else {
         return false;
     };
     let _group = tracing::info_span!("layout-restore", file = %path.display()).entered();
-    read_layout_file(cx, &path).is_some_and(|operations| apply_restored(cx, operations, collisions))
+    read_layout_file(cx, &path).is_some_and(|operations| apply_restored(cx, operations, retired))
 }
 
 fn read_layout_file(cx: &App, path: &Path) -> Option<Vec<Operation>> {
@@ -8471,52 +8319,34 @@ pub fn set_extensions_off(cx: &mut App, off: bool) {
 }
 
 /// Applies saved operations to the window's layout, each checked by the
-/// rules of a live one. Refused workbench operations that cannot be replayed
-/// later also warn in the diagnostic log.
-fn apply_restored(
-    cx: &mut App,
-    operations: Vec<Operation>,
-    collisions: &mut workbench::ReplayCollisions,
-) -> bool {
+/// rules of a live one.
+fn apply_restored(cx: &mut App, operations: Vec<Operation>, retired: &mut RetiredReplay) -> bool {
     let state = window_state(cx);
     state.borrow_mut().failed_views.clear();
-    let extensions_off = cx.global::<Registry>().extensions_off;
+    let registry = cx.global::<Registry>();
     let mut applied = 0usize;
     let mut skipped = 0usize;
     let mut kept = 0usize;
-    let workbench = state.borrow().workbench.is_some();
     for operation in operations {
         let (op, node) = layout_operation(&operation);
-        if workbench && collisions.refuses(&operation, op, node) {
+        if retired.skip(&state.borrow(), &operation) {
             skipped += 1;
             continue;
         }
-        let extension = match &operation {
-            Operation::Add { node, .. } => node.extension.as_str(),
-            _ => "yard",
-        };
-        let result = shell_rule_error(extension, cx, &operation).and_then(|()| {
-            state
-                .borrow()
-                .tree
-                .borrow_mut()
-                .apply(operation.clone())
-                .map_err(|error| error.to_string())
-        });
+        let result = apply_replayed_operation(
+            cx,
+            &state.borrow(),
+            saved_operation_extension(&operation),
+            &operation,
+            retired,
+        );
         match result {
             Ok(_) => applied += 1,
             Err(reason) => {
                 tracing::info!(op, node = node.as_str(), reason, "skipped");
                 skipped += 1;
-                let layout = state.borrow();
-                let incompatible = layout.workbench.is_some()
-                    && (workbench_rule_error(&layout, extension, &operation).is_some()
-                        || matches!(&operation, Operation::Move { parent, slot, .. } if is_frame_slot(parent, slot)));
-                if layout.workbench.is_some() && (!extensions_off || incompatible) {
-                    log::warn!("skipped saved layout operation {op} on {node}: {reason}");
-                }
-                drop(layout);
-                if extensions_off && !incompatible {
+                if registry.extensions_off {
+                    retired.end_retirement_for_add(&operation);
                     let mut state = state.borrow_mut();
                     let index = state.tree.borrow().user_layer().len();
                     state.kept_operations.push((index, operation));
@@ -8529,34 +8359,66 @@ fn apply_restored(
     applied > 0
 }
 
+fn saved_operation_extension(operation: &Operation) -> &str {
+    match operation {
+        Operation::Add { node, .. } => node.extension.as_str(),
+        _ => "yard",
+    }
+}
+
+fn filter_unshown_layer(
+    cx: &App,
+    window: &WindowState,
+    layout: &str,
+    operations: &[Operation],
+) -> Vec<Operation> {
+    // Validate operations against this layout's own tree without changing the shown layout.
+    let mut state = WindowState::new(window.startup_tree.clone());
+    state.extension_root.clone_from(&window.extension_root);
+    state.default_fixed = window.default_fixed;
+    let mut retired = RetiredReplay::default();
+    if let Some(named) = cx.global::<Registry>().named_layouts.get(layout) {
+        for operation in named
+            .operations
+            .iter()
+            .filter_map(|operation| operation.as_ref().ok())
+        {
+            if !retired.rejects(state.tree.borrow().current(), operation) {
+                let _ =
+                    apply_replayed_operation(cx, &state, &named.extension, operation, &mut retired);
+            }
+        }
+    }
+    state.tree.borrow_mut().set_default();
+    let mut kept = Vec::new();
+    for operation in operations {
+        if retired.skip(&state, operation) {
+            continue;
+        }
+        let result = apply_replayed_operation(
+            cx,
+            &state,
+            saved_operation_extension(operation),
+            operation,
+            &mut retired,
+        );
+        // Preserve failures so the layer can try them when it is shown.
+        if result.is_err() {
+            retired.end_retirement_for_add(operation);
+        }
+        kept.push(operation.clone());
+    }
+    kept
+}
+
 fn apply_session_layer(
     cx: &mut App,
     file: &Path,
     operations: Vec<Operation>,
-    collisions: &mut workbench::ReplayCollisions,
+    retired: &mut RetiredReplay,
 ) -> bool {
-    let standalone = {
-        let state = window_state(cx);
-        let state = state.borrow();
-        state
-            .workbench
-            .is_some()
-            .then(|| layout_path(cx.global::<Registry>(), &state))
-            .flatten()
-    };
-    if let Some(path) = standalone {
-        // The session owns the operations to apply. A colliding ID in the
-        // standalone copy still identifies a stale reference in that session.
-        let _group = tracing::info_span!("layout-restore", file = %path.display()).entered();
-        if let Some(operations) = read_layout_file(cx, &path) {
-            for operation in &operations {
-                let (op, node) = layout_operation(operation);
-                collisions.refuses(operation, op, node);
-            }
-        }
-    }
     let _group = tracing::info_span!("layout-restore", file = %file.display()).entered();
-    apply_restored(cx, operations, collisions)
+    apply_restored(cx, operations, retired)
 }
 
 /// Shows the session's named layout with its user layers in the window
@@ -8578,12 +8440,7 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
     } else {
         "yard.default"
     };
-    let (main, workbench) = {
-        let state = window_state(cx);
-        let state = state.borrow();
-        (state.main, state.workbench.is_some())
-    };
-    if main {
+    if window_state(cx).borrow().main {
         // The session supplies the layers, but the main window still saves standalone layouts.
         let registry = cx.global::<Registry>();
         for name in saved
@@ -8592,8 +8449,7 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
             .map(String::as_str)
             .chain([shown, "yard.default"])
         {
-            if (!workbench || name != shown)
-                && (name == "yard.default" || registry.named_layouts.contains_key(name))
+            if (name == "yard.default" || registry.named_layouts.contains_key(name))
                 && let Some(path) = layout_file_for(registry, name)
             {
                 check_layout_file(cx, &path);
@@ -8607,7 +8463,13 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
             .layers
             .iter()
             .filter(|(layout, _)| layout.as_str() != shown)
-            .map(|(layout, operations)| (layout.clone(), operations.clone()))
+            .map(|(layout, operations)| {
+                let _group =
+                    tracing::info_span!("layout-restore", file = %saved.file.display(), layout)
+                        .entered();
+                let operations = filter_unshown_layer(cx, &layout_state, layout, operations);
+                (layout.clone(), operations)
+            })
             .collect();
         layout_state.shown_layout = shown.to_string().into();
         if shown != name && cx.global::<Registry>().extensions_off {
@@ -8617,18 +8479,18 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
         given.insert(shown.to_string());
         layout_state.session_layers = Some((saved.file.clone(), given));
     }
-    let mut collisions = workbench::ReplayCollisions::default();
+    let mut retired = RetiredReplay::default();
     if let Some(named) = named {
         {
             let state_handle = window_state(cx);
             let layout_state = state_handle.borrow();
             *layout_state.tree.borrow_mut() = Layers::new(layout_state.startup_tree.clone());
         }
-        apply_named_layout(cx, named, &mut collisions);
+        apply_named_layout(cx, named, &mut retired);
         window_state(cx).borrow().tree.borrow_mut().set_default();
     }
     let operations = saved.layers.get(shown).cloned().unwrap_or_default();
-    apply_session_layer(cx, &saved.file, operations, &mut collisions)
+    apply_session_layer(cx, &saved.file, operations, &mut retired)
 }
 
 #[derive(Default)]
@@ -9327,12 +9189,7 @@ fn read_view_state(node: &NodeId, state: &serde_json::Value, key: &str) -> Optio
 
 /// Why a node cannot be zoomed now, if it cannot: a node in the body, not
 /// its root, shown, and with a view once the window's views exist.
-fn zoom_refusal(
-    state: &WindowState,
-    id: &NodeId,
-    mode: Emptiness<'_>,
-    cx: &App,
-) -> Option<&'static str> {
+fn zoom_refusal(state: &WindowState, id: &NodeId) -> Option<&'static str> {
     let layers = state.tree.borrow();
     let tree = layers.current();
     if component_of(tree, id).is_none() {
@@ -9347,8 +9204,6 @@ fn zoom_refusal(
         Some("the node is hidden or under a hidden node")
     } else if state.views_created && !state.views.borrow().contains_key(id) {
         Some("the node has no view")
-    } else if workbench::anchor_is_empty(state, id, mode, cx) {
-        Some("the workbench anchor is empty")
     } else {
         None
     }
@@ -9356,14 +9211,14 @@ fn zoom_refusal(
 
 /// Replaces the extension's starting zoom with the saved one, if the saved
 /// node can be zoomed now, as `set_zoomed` allows.
-fn give_zoom(state: &RefCell<WindowState>, given: Option<String>, cx: &App) {
+fn give_zoom(state: &RefCell<WindowState>, given: Option<String>) {
     let Some(saved) = given else {
         state.borrow_mut().zoomed = None;
         return;
     };
     let node = NodeId::parse(&saved)
         .ok()
-        .filter(|node| zoom_refusal(&state.borrow(), node, Emptiness::Ask, cx).is_none());
+        .filter(|node| zoom_refusal(&state.borrow(), node).is_none());
     if let Some(node) = &node {
         tracing::debug!(node = %node, "zoom given");
     } else {
@@ -9482,16 +9337,11 @@ fn create_view(
     };
     let created = kept.is_none();
     let view = kept.unwrap_or_else(|| {
-        let chrome_bar =
-            workbench::is_chrome_bar(&node.id) && window_state(cx).borrow().workbench.is_some();
-        let focus = (!is_frame_node(&node.id) || chrome_bar).then(|| {
+        let focus = (!is_frame_node(&node.id)).then(|| {
             let focus = Rc::new(NodeFocus {
-                handle: if chrome_bar {
-                    cx.focus_handle().tab_index(isize::MIN)
-                } else {
-                    cx.focus_handle()
-                },
+                handle: cx.focus_handle(),
                 taken: Cell::new(false),
+                clipped: Cell::new(false),
             });
             window_state(cx)
                 .borrow_mut()
@@ -9566,19 +9416,12 @@ fn create_view(
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        self.state.borrow().inset_title.set(false);
         tracing::trace!("rendering shell");
         let zoomed = try_window_state(cx).and_then(|state_handle| {
             let layout_state = state_handle.borrow();
             layout_state.laid_out.borrow_mut().clear();
-            layout_state
-                .zoomed
-                .as_ref()
-                .filter(|node| layout_state.workbench.is_none() || !workbench::is_anchor(node))
-                .cloned()
+            layout_state.zoomed.clone()
         });
-        // The body clears empty workbench anchors while choosing what to draw.
-        // Other zoomed nodes still zoom out after the layout reads their emptiness.
         if let Some(node) = zoomed
             && empty_now(cx, &node, Emptiness::Layout)
         {
@@ -9616,6 +9459,34 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &FocusPrevious, window, cx| {
                 shell.move_focus(false, window, cx);
             }))
+            .when(side_bar_state(cx, SideBar::Left).is_some(), |root| {
+                root.on_action(|_: &ToggleLeftSideBar, window, cx| {
+                    side_bars::toggle(cx, window, SideBar::Left)
+                })
+            })
+            .when(side_bar_state(cx, SideBar::Right).is_some(), |root| {
+                root.on_action(|_: &ToggleRightSideBar, window, cx| {
+                    side_bars::toggle(cx, window, SideBar::Right)
+                })
+            })
+            .on_action(
+                cx.listener(|shell, _: &side_bars::FocusNextRegion, window, cx| {
+                    if !shell.modal_layer.read(cx).has_active_modal() {
+                        side_bars::cycle(true, window, cx, |window, cx| {
+                            shell.sync_focus(window, cx)
+                        });
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|shell, _: &side_bars::FocusPreviousRegion, window, cx| {
+                    if !shell.modal_layer.read(cx).has_active_modal() {
+                        side_bars::cycle(false, window, cx, |window, cx| {
+                            shell.sync_focus(window, cx)
+                        });
+                    }
+                }),
+            )
             .on_action(|_: &CloseWindow, window, cx| request_window_close(window, cx))
             .on_action(|_: &Minimize, window, cx| {
                 let _group = tracing::info_span!(
@@ -9698,10 +9569,8 @@ impl Render for Shell {
                     .child(self.modal_layer.clone()),
             );
         // The window's frame, drawn by YARD on Linux, and its background.
-        let state = self.state.clone();
-        yard_ui::client_decorations_with_inset_title(root, window, cx, move || {
-            state.borrow().inset_title.get()
-        })
+        let caption_resize = side_bars::config(cx).joined_title();
+        yard_ui::client_decorations_with_caption_resize(root, window, cx, caption_resize)
     }
 }
 

@@ -71,8 +71,6 @@ const PART_COLORS: &[(&str, &str)] = &[
     ("activityBar.border", "yard.activity-bar-border"),
     ("sideBar.background", "yard.side-bar-background"),
     ("sideBar.border", "yard.side-bar-border"),
-    ("panel.background", "yard.panel-background"),
-    ("panel.border", "yard.panel-border"),
 ];
 
 #[derive(Default)]

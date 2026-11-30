@@ -10,8 +10,7 @@
 use gpui::{
     Along, AnyElement, App, Axis as Direction, Bounds, CursorStyle, Element, ElementId,
     GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, px,
-    relative, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, px, relative, size,
 };
 use std::{
     cell::RefCell,
@@ -35,8 +34,6 @@ pub fn axis(
         children,
         on_resized: None,
         can_collapse: None,
-        part_sashes: None,
-        cross_insets: None,
     }
 }
 
@@ -69,30 +66,6 @@ pub enum Resized {
 type CollapseGuard = Rc<dyn Fn(usize, &App) -> bool>;
 
 type ResizedHandler = Rc<dyn Fn(Resized, &mut Window, &mut App)>;
-type ResetPart = Rc<dyn Fn(usize, &mut Window, &mut App)>;
-
-struct PartSashes {
-    resizable: Vec<usize>,
-    reset: ResetPart,
-}
-
-impl PartSashes {
-    fn part_at(&self, children: &[AxisChild], left: usize) -> Option<usize> {
-        let right = left
-            + 1
-            + children[left + 1..]
-                .iter()
-                .position(|child| !child.collapsed)?;
-        [(left, right), (right, left)]
-            .into_iter()
-            .find_map(|(part, neighbor)| {
-                (self.resizable.contains(&part)
-                    && matches!(children[neighbor].size, AxisSize::Flex(_)))
-                .then_some(part)
-            })
-    }
-}
-
 pub struct Axis {
     id: ElementId,
     axis: Direction,
@@ -100,31 +73,9 @@ pub struct Axis {
     children: Vec<AnyElement>,
     on_resized: Option<ResizedHandler>,
     can_collapse: Option<CollapseGuard>,
-    part_sashes: Option<Rc<PartSashes>>,
-    cross_insets: Option<Vec<(Pixels, Pixels)>>,
 }
 
 impl Axis {
-    /// Uses shared part cuts and insets each child across the axis.
-    /// Negative insets extend the child.
-    pub fn arranged_parts(mut self, insets: Vec<(Pixels, Pixels)>) -> Self {
-        self.cross_insets = Some(insets);
-        self
-    }
-
-    /// Restricts sashes to fixed parts next to a flexible child, without handles for hidden parts.
-    pub fn part_sashes(
-        mut self,
-        resizable: Vec<usize>,
-        reset: impl Fn(usize, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.part_sashes = Some(Rc::new(PartSashes {
-            resizable,
-            reset: Rc::new(reset),
-        }));
-        self
-    }
-
     /// Chooses which children may snap shut; without a guard none may collapse.
     pub fn can_collapse(mut self, f: impl Fn(usize, &App) -> bool + 'static) -> Self {
         self.can_collapse = Some(Rc::new(f));
@@ -151,7 +102,6 @@ struct HandleLayout {
     hitbox: Hitbox,
     divider: Bounds<Pixels>,
     open: Option<(usize, bool)>,
-    fixed_part: Option<usize>,
 }
 
 struct ChildLayout {
@@ -262,11 +212,7 @@ impl Element for Axis {
         }
         tracing::trace!(split = %self.id, mins = ?mins, "child minimums");
         let length = f32::from(bounds.size.along(self.axis));
-        let (lengths, missing) = if self.part_sashes.is_some() {
-            part_lengths(&self.shares.borrow(), length)
-        } else {
-            child_lengths(&self.shares.borrow(), length)
-        };
+        let (lengths, missing) = child_lengths(&self.shares.borrow(), length);
         let collapsed: Vec<bool> = self
             .shares
             .borrow()
@@ -281,44 +227,17 @@ impl Element for Axis {
         if missing > 0. {
             tracing::trace!(split = %self.id, missing, "fixed children shrunk");
         }
-        let arranged = self.cross_insets.as_ref().map(|insets| {
-            (
-                insets,
-                rounded_part_cuts(&lengths, length, length >= total_minimum),
-            )
-        });
-        let all_fixed = arranged.is_none()
-            && self
-                .shares
-                .borrow()
-                .iter()
-                .all(|child| child.collapsed || matches!(child.size, AxisSize::Fixed(_)));
+        let all_fixed = self
+            .shares
+            .borrow()
+            .iter()
+            .all(|child| child.collapsed || matches!(child.size, AxisSize::Fixed(_)));
         let mut origin = bounds.origin;
-        let cross_axis = match self.axis {
-            Direction::Horizontal => Direction::Vertical,
-            Direction::Vertical => Direction::Horizontal,
-        };
         for (index, mut child) in std::mem::take(&mut self.children).into_iter().enumerate() {
-            let (child_origin, mut child_size) = if let Some((insets, cuts)) = &arranged {
-                let (start, end) = insets.get(index).copied().unwrap_or_default();
-                let origin = bounds
-                    .origin
-                    .apply_along(self.axis, |position| position + cuts[index])
-                    .apply_along(cross_axis, |position| position + start);
-                let size = bounds
-                    .size
-                    .apply_along(self.axis, |_| cuts[index + 1] - cuts[index])
-                    .apply_along(cross_axis, |length| (length - start - end).max(px(0.)));
-                (origin, size)
-            } else {
-                (
-                    origin,
-                    bounds
-                        .size
-                        .apply_along(self.axis, |_| px(lengths[index]))
-                        .map(|dimension| dimension.round()),
-                )
-            };
+            let mut child_size = bounds
+                .size
+                .apply_along(self.axis, |_| px(lengths[index]))
+                .map(|dimension| dimension.round());
             if all_fixed && !collapsed[index] && missing > 0. && length >= total_minimum {
                 // Rounding an earlier child up must not consume the room
                 // reserved for the remaining children's minimums.
@@ -349,11 +268,11 @@ impl Element for Axis {
             );
             if !self.shares.borrow()[index].collapsed {
                 child.layout_as_root(child_size.into(), window, cx);
-                child.prepaint_at(child_origin, window, cx);
+                child.prepaint_at(origin, window, cx);
             }
             layout.children.push(ChildLayout {
                 bounds: Bounds {
-                    origin: child_origin,
+                    origin,
                     size: child_size,
                 },
                 element: child,
@@ -366,24 +285,7 @@ impl Element for Axis {
             if !is_collapsed && !collapsed[index + 1..].iter().any(|hidden| !hidden) {
                 continue;
             }
-            let fixed_part = self.part_sashes.as_ref().and_then(|sashes| {
-                if is_collapsed {
-                    None
-                } else {
-                    sashes.part_at(&self.shares.borrow(), index)
-                }
-            });
-            if self.part_sashes.is_some() && fixed_part.is_none() {
-                continue;
-            }
-            let mut cross_bounds = layout.children[fixed_part.unwrap_or(index)].bounds;
-            // A flank can extend up into the title area. The sash starts at
-            // the body, leaving that strip to the window's caption hit test.
-            if arranged.is_some() && self.axis == Direction::Horizontal {
-                let header = (bounds.top() - cross_bounds.top()).max(px(0.));
-                cross_bounds.origin.y += header;
-                cross_bounds.size.height -= header;
-            }
+            let cross_bounds = layout.children[index].bounds;
             let child = &mut layout.children[index];
             let forward = collapsed[index + 1..].iter().any(|collapsed| !collapsed)
                 || collapsed[..index].iter().all(|collapsed| *collapsed);
@@ -409,14 +311,10 @@ impl Element for Axis {
             } else {
                 edge
             };
-            let following_hidden = if self.part_sashes.is_some() {
-                0
-            } else {
-                collapsed[index + 1..]
-                    .iter()
-                    .take_while(|hidden| **hidden)
-                    .count()
-            };
+            let following_hidden = collapsed[index + 1..]
+                .iter()
+                .take_while(|hidden| **hidden)
+                .count();
             let hit_size = if outer {
                 2. * HANDLE_HITBOX_SIZE
             } else {
@@ -469,7 +367,6 @@ impl Element for Axis {
             child.handle = Some(HandleLayout {
                 hitbox: window.insert_hitbox(handle_bounds, HitboxBehavior::BlockMouse),
                 open,
-                fixed_part,
                 divider: Bounds {
                     origin: cross_bounds.origin.apply_along(self.axis, |_| divider_edge),
                     size: cross_bounds
@@ -526,22 +423,8 @@ impl Element for Axis {
                 let hitbox = handle.hitbox.clone();
                 let id = self.id.to_string();
                 let on_resized = self.on_resized.clone();
-                let reset = handle
-                    .fixed_part
-                    .zip(self.part_sashes.as_ref().map(|sashes| sashes.reset.clone()));
                 move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase.bubble()
-                        && (reset.is_none() || event.button == MouseButton::Left)
-                        && hitbox.is_hovered(window)
-                    {
-                        if let Some((part, reset)) = &reset
-                            && event.click_count >= 2
-                        {
-                            reset(*part, window, cx);
-                            window.refresh();
-                            cx.stop_propagation();
-                            return;
-                        }
+                    if phase.bubble() && hitbox.is_hovered(window) {
                         dragged_handle.replace(Some(index));
                         drag_open.replace(open);
                         refused.borrow_mut().clear();
@@ -570,13 +453,11 @@ impl Element for Axis {
                 let drag_start = layout.drag_start.clone();
                 let drag_open = layout.drag_open.clone();
                 let can_collapse = self.can_collapse.clone();
-                let part_sashes = self.part_sashes.clone();
                 let refused = layout.refused.clone();
                 let axis = self.axis;
                 let id = self.id.to_string();
                 move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase.bubble()
-                        && (part_sashes.is_none() || event.pressed_button == Some(MouseButton::Left))
                         && let Some(index) = *dragged_handle.borrow()
                     {
                         let start = drag_start.borrow();
@@ -594,19 +475,11 @@ impl Element for Axis {
                             }
                             allowed
                         };
-                        let next = if let Some(sashes) = &part_sashes {
-                            preview_part_resize(&start, sashes, index, length, target, collapse)
-                        } else {
-                            preview_resize(&start, index, *drag_open.borrow(), length, target, &mut collapse)
-                        };
+                        let next = preview_resize(&start, index, *drag_open.borrow(), length, target, &mut collapse);
                         refused.replace(next_refused);
                         for (child, (before, after)) in children.iter().zip(&next).enumerate() {
                             if before.collapsed != after.collapsed {
-                                if part_sashes.is_some() {
-                                    tracing::trace!(split = id, child, shut = after.collapsed, "snap preview");
-                                } else {
-                                    tracing::debug!(split = id, child, shut = after.collapsed, "snap preview");
-                                }
+                                tracing::debug!(split = id, child, shut = after.collapsed, "snap preview");
                             }
                         }
                         if *children != next {
@@ -624,12 +497,8 @@ impl Element for Axis {
             let shares = self.shares.clone();
             let id = self.id.to_string();
             let on_resized = self.on_resized.clone();
-            let primary_only = self.part_sashes.is_some();
-            move |event: &MouseUpEvent, phase, window, cx| {
-                if phase.bubble()
-                    && (!primary_only || event.button == MouseButton::Left)
-                    && dragged_handle.replace(None).is_some()
-                {
+            move |_: &MouseUpEvent, phase, window, cx| {
+                if phase.bubble() && dragged_handle.replace(None).is_some() {
                     let children = shares.borrow().clone();
                     let sizes = split_children(&children).0;
                     tracing::debug!(id, shares = ?sizes, "resize ended");
@@ -691,101 +560,6 @@ fn child_lengths(children: &[AxisChild], length: f32) -> (Vec<f32>, f32) {
             .collect(),
         missing,
     )
-}
-
-fn part_minimum(children: &[AxisChild]) -> f32 {
-    children
-        .iter()
-        .filter(|child| !child.collapsed)
-        .map(|child| f32::from(child.min))
-        .sum()
-}
-
-// Side parts reach their minimum before the flexible editor gives up any space.
-fn part_lengths(children: &[AxisChild], length: f32) -> (Vec<f32>, f32) {
-    let minimum = part_minimum(children);
-    if length >= minimum {
-        return child_lengths(children, length);
-    }
-    let editor = (length - minimum).min(0.);
-    let lengths = children
-        .iter()
-        .map(|child| {
-            if child.collapsed {
-                0.
-            } else if matches!(child.size, AxisSize::Flex(_)) {
-                (f32::from(child.min) + editor).max(0.)
-            } else {
-                child.min.into()
-            }
-        })
-        .collect();
-    (lengths, minimum - length)
-}
-
-/// Rounded child boundaries relative to the start of an arranged part split.
-pub fn part_axis_cuts(children: &[AxisChild], length: Pixels) -> Vec<Pixels> {
-    let length = f32::from(length);
-    let (lengths, _) = part_lengths(children, length);
-    rounded_part_cuts(&lengths, length, length >= part_minimum(children))
-}
-
-fn rounded_part_cuts(lengths: &[f32], length: f32, fits: bool) -> Vec<Pixels> {
-    let mut position = 0.;
-    let last = lengths.iter().rposition(|&size| size > 0.);
-    std::iter::once(Pixels::ZERO)
-        .chain(lengths.iter().enumerate().map(|(index, size)| {
-            position += size;
-            let cut = px(position).round();
-            if fits && last.is_some_and(|last| index >= last) {
-                px(length)
-            } else if fits {
-                cut.min(px(length))
-            } else {
-                cut
-            }
-        }))
-        .collect()
-}
-
-fn preview_part_resize(
-    start: &[AxisChild],
-    sashes: &PartSashes,
-    left: usize,
-    length: f32,
-    target: f32,
-    mut can_collapse: impl FnMut(usize) -> bool,
-) -> Vec<AxisChild> {
-    let mut result = start.to_vec();
-    let Some(part) = sashes.part_at(start, left) else {
-        return result;
-    };
-    let (lengths, _) = part_lengths(start, length);
-    let edge: f32 = lengths[..=left].iter().sum();
-    let desired = lengths[part]
-        + if part == left {
-            target - edge
-        } else {
-            edge - target
-        };
-    let minimum: f32 = start[part].min.into();
-    if desired < minimum / 2. && can_collapse(part) {
-        result[part].collapsed = true;
-    } else {
-        let reserved: f32 = start
-            .iter()
-            .zip(lengths)
-            .enumerate()
-            .filter(|(i, (child, _))| *i != part && !child.collapsed)
-            .map(|(_, (child, drawn))| match child.size {
-                AxisSize::Flex(_) => child.min.into(),
-                AxisSize::Fixed(_) => drawn,
-            })
-            .sum();
-        result[part].size =
-            AxisSize::Fixed(px(desired.clamp(minimum, (length - reserved).max(minimum))));
-    }
-    result
 }
 
 // Every move is evaluated from the mouse-down snapshot, so reversing a preview

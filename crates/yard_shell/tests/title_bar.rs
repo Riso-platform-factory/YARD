@@ -226,40 +226,50 @@ fn the_bar_sits_on_top_and_the_body_and_root_fill_below(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn the_window_title_is_drawn_in_the_bar_only_while_left_is_empty(cx: &mut TestAppContext) {
+fn the_window_title_is_drawn_in_the_middle_only_while_center_is_empty(cx: &mut TestAppContext) {
     let (ext, window) = open_app(cx, |cx, ext| {
         yard_shell::set_window_title(cx, "Tour");
         ext.place_root(cx, "root", "tour.card");
-        ext.place(cx, "item", "tour.card", "title_bar", "left");
-        ext.set_hidden(cx, "item", true);
+        ext.place(cx, "left_item", "tour.card", "title_bar", "left");
+        ext.place(cx, "center_item", "tour.card", "title_bar", "center");
+        ext.set_hidden(cx, "left_item", true);
+        ext.set_hidden(cx, "center_item", true);
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     let bar = node_bounds(&mut visual, "title_bar").expect("the bar is drawn");
     let title = drawn_title(&mut visual).expect("the text Tour is drawn in the bar");
     assert_inside(bar, title);
+    let middle = visual
+        .debug_bounds("yard-title-middle")
+        .expect("the bar's middle is drawn");
+    assert_inside(middle, title);
+
+    cx.update(|cx| ext.set_hidden(cx, "left_item", false));
+    draw(window, cx);
+    assert!(node_bounds(&mut visual, "left_item").is_some());
     assert!(
-        title.center().x < bar.center().x,
-        "the title is in the bar's left part: {title:?} in {bar:?}"
+        drawn_title(&mut visual).is_some(),
+        "the title stays visible alongside a left item"
     );
-    cx.update(|cx| ext.set_hidden(cx, "item", false));
+    cx.update(|cx| ext.set_hidden(cx, "center_item", false));
     draw(window, cx);
     assert_eq!(
         drawn_title(&mut visual),
         None,
-        "a shown item replaces the title"
+        "a shown center item replaces the title"
     );
-    cx.update(|cx| ext.set_hidden(cx, "item", true));
+    cx.update(|cx| ext.set_hidden(cx, "center_item", true));
     draw(window, cx);
     assert!(
         drawn_title(&mut visual).is_some(),
-        "a hidden item shows the title again"
+        "hiding the center item shows the title again"
     );
-    cx.update(|cx| ext.set_hidden(cx, "item", false));
+    cx.update(|cx| ext.set_hidden(cx, "center_item", false));
     draw(window, cx);
     assert_eq!(
         drawn_title(&mut visual),
         None,
-        "a shown item hides the title"
+        "showing the center item again hides the title"
     );
 }
 

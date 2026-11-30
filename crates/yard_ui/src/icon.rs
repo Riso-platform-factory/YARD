@@ -22,6 +22,10 @@ pub enum IconName {
     GenericRestore,
     Info,
     Plus,
+    SideBarLeftOpen,
+    SideBarLeftClosed,
+    SideBarRightOpen,
+    SideBarRightClosed,
     Warning,
     XCircle,
 }
@@ -38,6 +42,10 @@ impl IconName {
         Self::GenericRestore,
         Self::Info,
         Self::Plus,
+        Self::SideBarLeftOpen,
+        Self::SideBarLeftClosed,
+        Self::SideBarRightOpen,
+        Self::SideBarRightClosed,
         Self::Warning,
         Self::XCircle,
     ];
@@ -54,6 +62,10 @@ impl IconName {
             Self::GenericRestore => "icons/generic_restore.svg",
             Self::Info => "icons/info.svg",
             Self::Plus => "icons/plus.svg",
+            Self::SideBarLeftOpen => "icons/side_bar_left_open.svg",
+            Self::SideBarLeftClosed => "icons/side_bar_left_closed.svg",
+            Self::SideBarRightOpen => "icons/side_bar_right_open.svg",
+            Self::SideBarRightClosed => "icons/side_bar_right_closed.svg",
             Self::Warning => "icons/warning.svg",
             Self::XCircle => "icons/x_circle.svg",
         }
@@ -71,6 +83,10 @@ impl IconName {
             Self::GenericRestore => "yard.generic_restore",
             Self::Info => "yard.info",
             Self::Plus => "yard.plus",
+            Self::SideBarLeftOpen => "yard.side_bar_left_open",
+            Self::SideBarLeftClosed => "yard.side_bar_left_closed",
+            Self::SideBarRightOpen => "yard.side_bar_right_open",
+            Self::SideBarRightClosed => "yard.side_bar_right_closed",
             Self::Warning => "yard.warning",
             Self::XCircle => "yard.x_circle",
         }
@@ -284,6 +300,22 @@ const FILES: &[(&str, &[u8])] = &[
     ),
     ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
     ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
+    (
+        "icons/side_bar_left_open.svg",
+        include_bytes!("../assets/icons/side_bar_left_open.svg"),
+    ),
+    (
+        "icons/side_bar_left_closed.svg",
+        include_bytes!("../assets/icons/side_bar_left_closed.svg"),
+    ),
+    (
+        "icons/side_bar_right_open.svg",
+        include_bytes!("../assets/icons/side_bar_right_open.svg"),
+    ),
+    (
+        "icons/side_bar_right_closed.svg",
+        include_bytes!("../assets/icons/side_bar_right_closed.svg"),
+    ),
     (
         "icons/warning.svg",
         include_bytes!("../assets/icons/warning.svg"),

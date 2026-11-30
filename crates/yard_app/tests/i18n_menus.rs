@@ -71,7 +71,7 @@ fn test_app() -> Application {
         url_scheme: "northstar",
         update_url: "",
         window_icon: None,
-        workbench: None,
+        bars: yard_app::Bars::default(),
     }
 }
 

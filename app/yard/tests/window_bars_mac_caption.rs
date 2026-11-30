@@ -2,7 +2,7 @@
 fn main() {}
 
 #[cfg(target_os = "macos")]
-mod workbench_support;
+mod window_bars_support;
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -11,18 +11,18 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod probe {
-    use super::workbench_support::*;
+    use super::window_bars_support::*;
     use gpui::{
-        App, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Window, px,
-        size,
+        App, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Window,
+        point, px, size,
     };
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},
         path::PathBuf,
         time::{Duration, Instant},
     };
-    use yard_app::{Arrangement, BarSpan, Span};
-    use yard_shell::{Extension, Shell, node_bounds};
+    use yard_app::{Bars, Meet, SideBar};
+    use yard_shell::{Extension, Shell, node_bounds, side_bar_state};
 
     fn fail(message: &str) -> ! {
         eprintln!("macOS caption probe failed: {message}");
@@ -31,7 +31,8 @@ mod probe {
     }
 
     fn probe(cx: &mut App, ext: &Extension) {
-        with_bars(cx, ext);
+        root(cx, ext);
+        left_views(cx, ext);
         cx.observe_new::<Shell>(|_, _, cx| {
             cx.defer(|cx| {
                 let Some(window) = cx.windows().first().copied() else {
@@ -59,25 +60,24 @@ mod probe {
         let result = catch_unwind(AssertUnwindSafe(|| {
             window.refresh();
             window.draw(cx).clear(cx);
-            let title = node_bounds(cx, TITLE);
-            let flank = node_bounds(cx, PRIMARY);
-            let files = node_bounds(cx, "files");
-            let inset = title.zip(flank).filter(|(title, flank)| {
-                files.is_some() && flank.left() < title.left() && flank.top() < title.bottom()
-            });
-            let Some((title, flank)) = inset else {
+            let title = node_bounds(cx, "title_bar");
+            let side = side_bar_state(cx, SideBar::Left);
+            let Some((title, side)) = title
+                .zip(side)
+                .filter(|(_, side)| side.open && side.view.as_deref() == Some("explorer"))
+            else {
                 if Instant::now() >= deadline {
-                    fail(&format!(
-                        "timed out waiting for a populated inset primary flank (title={title:?}, primary={flank:?}, files={files:?})"
-                    ));
+                    fail("timed out waiting for the joined title and its open left side bar");
                 }
                 return None;
             };
             assert!(!window.is_maximized());
             let before = window.viewport_size();
             let [reserve, _] = yard_ui::caption_footprint(window, cx);
-            let cursor = mac_caption_clearance_cursor(title, flank, reserve);
-            assert!(reserve > px(8.) && flank.contains(&cursor) && !title.contains(&cursor));
+            let rem = window.rem_size();
+            let cursor = point(title.left() + reserve + rem * 4., title.center().y);
+            assert!(reserve > px(8.) && title.contains(&cursor));
+            assert!(cursor.x < title.left() + rem * (3. + side.width_rems));
             window.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position: cursor,
@@ -133,17 +133,22 @@ mod probe {
                         std::process::exit(0);
                     }
                 }
-                fail("double-clicking blank traffic-light clearance did not zoom the window");
+                fail(
+                    "double-clicking blank space beside the traffic lights did not zoom the window",
+                );
             })
             .detach();
     }
 
     pub(super) fn run() {
         // On a macOS desktop configured to Zoom on title double-click, run from the workspace root:
-        // YARD_MAC_CAPTION_TEST_HOME="$(mktemp -d)" cargo test -p yard --test workbench_mac_caption_clearance
+        // YARD_MAC_CAPTION_TEST_HOME="$(mktemp -d)" cargo test -p yard --test window_bars_mac_caption
         // Without this opt-in, ordinary workspace tests skip the native probe.
-        let mut app = yard::startup::application()
-            .workbench_with(Arrangement::default().title_bar(BarSpan::both(Span::Inset)));
+        let mut app = yard::startup::application().bars(
+            Bars::default()
+                .title_bar(Meet::Joined)
+                .open_at_first(SideBar::Left),
+        );
         app.product.name = "Yard Mac Caption Test";
         app.product.identifier = "test.yard.mac-caption";
         app.url_scheme = "yard-mac-caption-test";

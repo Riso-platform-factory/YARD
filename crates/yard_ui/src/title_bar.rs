@@ -12,8 +12,8 @@ use crate::{
 use gpui::{
     AnyElement, App, Decorations, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowControlArea, canvas, div,
-    point, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowControlArea, canvas, point,
+    prelude::FluentBuilder, px,
 };
 use std::sync::Arc;
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_BORDER, CLIENT_SIDE_DECORATION_ROUNDING};
@@ -58,7 +58,7 @@ pub fn caption_footprint(window: &Window, cx: &App) -> [Pixels; 2] {
 pub struct TitleBar {
     id: ElementId,
     protect_caption: bool,
-    caption_flanks: [Pixels; 2],
+    joined_groups: Option<[Pixels; 2]>,
     left: Vec<AnyElement>,
     center: Vec<AnyElement>,
     right: Vec<AnyElement>,
@@ -73,7 +73,7 @@ impl TitleBar {
         Self {
             id: id.into(),
             protect_caption: false,
-            caption_flanks: [Pixels::ZERO; 2],
+            joined_groups: None,
             left: Vec::new(),
             center: Vec::new(),
             right: Vec::new(),
@@ -111,15 +111,10 @@ impl TitleBar {
         self
     }
 
-    /// Uses app-owned caption dragging and reserves control space for an inset arrangement.
-    pub fn inset_arrangement(mut self) -> Self {
-        self.protect_caption = true;
-        self
-    }
-
-    /// Widths of the flanks whose tab bars share the title row.
-    pub fn caption_flanks(mut self, widths: [Pixels; 2]) -> Self {
-        self.caption_flanks = widths;
+    /// Draws the three window-bar groups with the given joined segment widths.
+    pub fn window_groups(mut self, widths: [Pixels; 2], joined: bool) -> Self {
+        self.joined_groups = Some(widths);
+        self.protect_caption = joined;
         self
     }
 }
@@ -128,23 +123,13 @@ impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // GPUI uses a fixed caption height on Windows. Keep it as the minimum
         // while giving the bar contents room to grow with the UI font.
-        let mut height = ui::utils::platform_title_bar_height(window).max(1.75 * window.rem_size());
-        let [left_flank, right_flank] = self.caption_flanks;
-        let [left_edge, right_edge] = self.caption_flanks.map(|width| width == Pixels::ZERO);
-        let inset = !left_edge || !right_edge;
+        let height = ui::utils::platform_title_bar_height(window).max(1.75 * window.rem_size());
         let fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
         let mac_traffic_lights = cfg!(target_os = "macos") && !fullscreen;
         let protect = self.protect_caption;
         let decorations = window.window_decorations();
         let supported = window.window_controls();
         let color = cx.theme().colors().title_bar_background;
-        let client_border = match decorations {
-            Decorations::Client { .. } => CLIENT_SIDE_DECORATION_BORDER,
-            Decorations::Server => Pixels::ZERO,
-        };
-        if inset {
-            height = height.max(crate::tab_bar_height(cx) + client_border * 2.);
-        }
         let (platform, button_decorations, layout) = self.host(decorations, cx);
         let DrawnSides { left, right } = if fullscreen {
             DrawnSides::default()
@@ -152,29 +137,35 @@ impl RenderOnce for TitleBar {
             drawn_sides(platform, button_decorations, layout)
         };
         let windows = draws_windows_buttons(platform, fullscreen);
-        let left_controls =
-            |buttons| WindowButtons::new("left-window-controls", buttons).fixed_width(protect);
-        let right_controls =
-            |buttons| WindowButtons::new("right-window-controls", buttons).fixed_width(protect);
-        let windows_controls =
-            || WindowsWindowButtons::new("windows-window-controls").fixed_width(protect);
-        let left_in_title = left.filter(|_| left_edge);
-        let right_in_title = right.filter(|_| right_edge);
+        let left_controls = |buttons| {
+            WindowButtons::new("left-window-controls", buttons)
+                .fixed_width(self.joined_groups.is_some())
+                .caption_hit_areas()
+        };
+        let right_controls = |buttons| {
+            WindowButtons::new("right-window-controls", buttons)
+                .fixed_width(self.joined_groups.is_some())
+                .caption_hit_areas()
+        };
+        let windows_controls = || {
+            WindowsWindowButtons::new("windows-window-controls")
+                .fixed_width(self.joined_groups.is_some())
+        };
         // On Windows the system moves, maximizes, and opens the menu from the
         // bar itself, through its control area.
-        let windows_buttons = right_edge && windows;
+        let windows_buttons = windows;
         let traffic_light_clearance = if mac_traffic_lights {
-            (px(ui::utils::TRAFFIC_LIGHT_PADDING) - left_flank).max(Pixels::ZERO)
+            px(ui::utils::TRAFFIC_LIGHT_PADDING)
         } else {
             Pixels::ZERO
         };
         let button_width =
             |buttons: ButtonSide| linux_button_width(&buttons, supported, window.rem_size());
-        let left_min = left_in_title.map_or(traffic_light_clearance, button_width);
+        let left_min = left.map_or(traffic_light_clearance, button_width);
         let right_min = if windows_buttons {
             WINDOWS_BUTTONS_WIDTH
         } else {
-            right_in_title.map_or(Pixels::ZERO, button_width)
+            right.map_or(Pixels::ZERO, button_width)
         };
         let bar = h_flex()
             .id(self.id.clone())
@@ -184,14 +175,15 @@ impl RenderOnce for TitleBar {
             .flex_none()
             .h(height)
             .bg(color);
-        let bar = window_drag_area(bar, self.id, protect, window, cx)
-            .map(|bar| match decorations {
+        let group_widths = self.joined_groups;
+        let bar =
+            window_drag_area(bar, self.id, protect, window, cx).map(|bar| match decorations {
                 Decorations::Server => bar,
                 Decorations::Client { tiling } => bar
-                    .when(right_edge && !(tiling.top || tiling.right), |bar| {
+                    .when(!(tiling.top || tiling.right), |bar| {
                         bar.rounded_tr(CLIENT_SIDE_DECORATION_ROUNDING)
                     })
-                    .when(left_edge && !(tiling.top || tiling.left), |bar| {
+                    .when(!(tiling.top || tiling.left), |bar| {
                         bar.rounded_tl(CLIENT_SIDE_DECORATION_ROUNDING)
                     })
                     // The bar covers the frame's border, so that the rounded
@@ -200,12 +192,83 @@ impl RenderOnce for TitleBar {
                     .mb(-CLIENT_SIDE_DECORATION_BORDER)
                     .border_t(CLIENT_SIDE_DECORATION_BORDER)
                     .border_b(CLIENT_SIDE_DECORATION_BORDER)
-                    .when(left_edge, |bar| bar.border_l(CLIENT_SIDE_DECORATION_BORDER))
-                    .when(right_edge, |bar| {
-                        bar.border_r(CLIENT_SIDE_DECORATION_BORDER)
-                    })
+                    .border_l(CLIENT_SIDE_DECORATION_BORDER)
+                    .border_r(CLIENT_SIDE_DECORATION_BORDER)
                     .border_color(color),
-            })
+            });
+        if let Some([mut left_width, mut right_width]) = group_widths {
+            use crate::status_bar::window_bar_group;
+            let edge_border = match decorations {
+                Decorations::Client { .. } => CLIENT_SIDE_DECORATION_BORDER,
+                Decorations::Server => Pixels::ZERO,
+            };
+            let room = crate::client_decorations::client_content_width(window) - edge_border * 2.;
+            // The frame and content row have the same outer edges. Each
+            // title segment starts inside the title's border, so remove that
+            // outer border from its width to put its inner edge on the sash.
+            left_width = (left_width - edge_border).max(Pixels::ZERO);
+            right_width = (right_width - edge_border).max(Pixels::ZERO);
+            if left_width < left_min || left_width + right_min > room {
+                left_width = Pixels::ZERO;
+            }
+            if right_width < right_min || right_width + left_min > room {
+                right_width = Pixels::ZERO;
+            }
+            if left_width + right_width > room {
+                left_width = Pixels::ZERO;
+            }
+
+            let plain = [left_width, right_width] == [Pixels::ZERO; 2];
+            let items = |children: Vec<AnyElement>| {
+                h_flex()
+                    .h_full()
+                    .min_w_0()
+                    .overflow_x_hidden()
+                    .gap_1()
+                    .children(children)
+            };
+            let left_items = h_flex()
+                .h_full()
+                .min_w_0()
+                .overflow_x_hidden()
+                .pl(traffic_light_clearance)
+                .when(
+                    traffic_light_clearance == Pixels::ZERO && left.is_none(),
+                    |group| group.pl_1(),
+                )
+                .child(items(self.left));
+            let right_items =
+                items(self.right).when(!windows_buttons && right.is_none(), |group| group.pr_2());
+            return bar
+                .overflow_x_hidden()
+                .child(
+                    window_bar_group("yard-title-left", left_width, true, cx)
+                        .h_full()
+                        .when(plain, |group| group.flex_1())
+                        .min_w(left_min)
+                        .children(left.map(left_controls))
+                        .child(left_items),
+                )
+                .child(
+                    window_bar_group("yard-title-middle", Pixels::ZERO, true, cx)
+                        .h_full()
+                        .when(!plain, |group| group.flex_1())
+                        .justify_center()
+                        .child(items(self.center)),
+                )
+                .child(
+                    window_bar_group("yard-title-right", right_width, false, cx)
+                        .h_full()
+                        .when(plain, |group| group.flex_1())
+                        .min_w(right_min)
+                        .justify_end()
+                        .child(right_items)
+                        .children(right.map(right_controls))
+                        .children(windows_buttons.then(windows_controls)),
+                )
+                .into_any_element();
+        }
+        let bar = bar
             // Reserve the caption buttons before sharing the remaining width
             // between the slots. Long contributions can shrink and clip.
             .child(
@@ -213,7 +276,7 @@ impl RenderOnce for TitleBar {
                     .h_full()
                     .flex_1()
                     .when(protect, |side| side.min_w(left_min))
-                    .children(left_in_title.map(left_controls))
+                    .children(left.map(left_controls))
                     .child(
                         h_flex()
                             .h_full()
@@ -222,7 +285,7 @@ impl RenderOnce for TitleBar {
                                 bar.pl(traffic_light_clearance)
                             })
                             .when(
-                                traffic_light_clearance == Pixels::ZERO && left_in_title.is_none(),
+                                traffic_light_clearance == Pixels::ZERO && left.is_none(),
                                 |bar| bar.pl_2(),
                             )
                             .when(!self.left.is_empty(), |bar| {
@@ -260,9 +323,7 @@ impl RenderOnce for TitleBar {
                         h_flex()
                             .h_full()
                             .when(protect, |slot| slot.min_w_0().overflow_x_hidden())
-                            .when(right_in_title.is_none() && !windows_buttons, |bar| {
-                                bar.pr_2()
-                            })
+                            .when(right.is_none() && !windows_buttons, |bar| bar.pr_2())
                             .when(!self.right.is_empty(), |bar| {
                                 bar.child(
                                     h_flex()
@@ -275,39 +336,10 @@ impl RenderOnce for TitleBar {
                                 )
                             }),
                     )
-                    .children(right_in_title.map(right_controls))
+                    .children(right.map(right_controls))
                     .children(windows_buttons.then(windows_controls)),
             );
-        if !inset {
-            return bar.into_any_element();
-        }
-        // The caption buttons paint over the tab bars reserved for them.
-        // Keep them in the title subtree so they share its accessibility group.
-        let caption = || h_flex().absolute().top_0().h_full();
-        div()
-            .relative()
-            .w_full()
-            .child(bar)
-            .when(!left_edge, |row| {
-                row.children(left.map(left_controls).map(|buttons| {
-                    caption()
-                        .left(client_border - left_flank)
-                        .child(buttons.caption_overlay())
-                }))
-            })
-            .when(!right_edge, |row| {
-                row.children(right.map(right_controls).map(|buttons| {
-                    caption()
-                        .right(client_border - right_flank)
-                        .child(buttons.caption_overlay())
-                }))
-                .children(
-                    windows
-                        .then(windows_controls)
-                        .map(|buttons| caption().right(-right_flank).child(buttons)),
-                )
-            })
-            .into_any_element()
+        bar.into_any_element()
     }
 }
 

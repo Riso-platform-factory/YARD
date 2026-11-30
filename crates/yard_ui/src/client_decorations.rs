@@ -9,7 +9,6 @@ use gpui::{
     ResizeEdge, Stateful, Styled, Tiling, Window, WindowBackgroundAppearance, canvas, div, point,
     prelude::FluentBuilder, px, size, transparent_black,
 };
-use std::rc::Rc;
 use theme::{
     ActiveTheme, CLIENT_SIDE_DECORATION_BORDER, CLIENT_SIDE_DECORATION_ROUNDING,
     CLIENT_SIDE_DECORATION_SHADOW, ClientDecorationsExt,
@@ -34,16 +33,18 @@ pub fn window_background(cx: &App) -> WindowBackgroundAppearance {
     }
 }
 
-/// The inner radius of an exposed top corner in a client-decorated window.
-pub fn client_top_corner(window: &Window, left: bool) -> Pixels {
-    match window.window_decorations() {
-        Decorations::Client { tiling }
-            if !(tiling.top || if left { tiling.left } else { tiling.right }) =>
-        {
-            CLIENT_SIDE_DECORATION_ROUNDING - CLIENT_SIDE_DECORATION_BORDER
-        }
-        _ => Pixels::ZERO,
+/// Width inside the frame and shadow in a client-decorated window.
+pub fn client_content_width(window: &Window) -> Pixels {
+    let mut width = window.viewport_size().width;
+    if let Decorations::Client { tiling } = window.window_decorations() {
+        let edge = CLIENT_SIDE_DECORATION_BORDER + CLIENT_SIDE_DECORATION_SHADOW;
+        width -= edge
+            * [tiling.left, tiling.right]
+                .into_iter()
+                .filter(|tiled| !tiled)
+                .count() as f32;
     }
+    width.max(Pixels::ZERO)
 }
 
 /// Wraps a window's root. With client decorations it draws the window's
@@ -55,20 +56,16 @@ pub fn client_decorations(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    client_decorations_with_inset_title(element, window, cx, || false)
+    client_decorations_with_caption_resize(element, window, cx, false)
 }
 
-/// Uses capture-phase resize handling when flank tab bars sit beside the title.
-pub fn client_decorations_with_inset_title(
+/// Uses capture-phase edge resizing when the title bar owns caption dragging.
+pub fn client_decorations_with_caption_resize(
     element: impl IntoElement,
     window: &mut Window,
     cx: &mut App,
-    inset_title: impl Fn() -> bool + 'static,
+    caption_resize: bool,
 ) -> Stateful<Div> {
-    let inset_title = Rc::new(inset_title);
-    let inset_for_bubble = inset_title.clone();
-    let inset_for_cursor = inset_title.clone();
-    let inset_for_hitbox = inset_title.clone();
     let decorations = window.window_decorations();
     let is_resizable = window.is_resizable();
     let tiling = match decorations {
@@ -113,7 +110,7 @@ pub fn client_decorations_with_inset_title(
                 .when(!tiling.right, |div| div.pr(CLIENT_SIDE_DECORATION_SHADOW))
                 .when(is_resizable, |div| {
                     div.on_mouse_move(move |event, window, cx| {
-                        let size = resize_size(window, inset_for_cursor());
+                        let size = resize_size(window, caption_resize);
                         let edge = resize_edge(
                             event.position,
                             CLIENT_SIDE_DECORATION_SHADOW,
@@ -128,7 +125,7 @@ pub fn client_decorations_with_inset_title(
                     .on_mouse_down(
                         MouseButton::Left,
                         move |event, window, _| {
-                            if inset_for_bubble() {
+                            if caption_resize {
                                 return;
                             }
                             let size = window.window_bounds().get_bounds().size;
@@ -193,14 +190,13 @@ pub fn client_decorations_with_inset_title(
                         window.insert_hitbox(
                             Bounds::new(
                                 point(px(0.0), px(0.0)),
-                                resize_size(window, inset_for_hitbox()),
+                                resize_size(window, caption_resize),
                             ),
                             HitboxBehavior::Normal,
                         )
                     },
                     move |_, hitbox, window, cx| {
-                        let inset = inset_title();
-                        if inset {
+                        if caption_resize {
                             window.on_mouse_event(
                                 move |event: &MouseDownEvent, phase, window, cx| {
                                     let viewport =
@@ -222,7 +218,7 @@ pub fn client_decorations_with_inset_title(
                             );
                         }
                         let mouse = window.mouse_position();
-                        let size = resize_size(window, inset);
+                        let size = resize_size(window, caption_resize);
                         let Some(edge) =
                             resize_edge(mouse, CLIENT_SIDE_DECORATION_SHADOW, size, tiling)
                         else {

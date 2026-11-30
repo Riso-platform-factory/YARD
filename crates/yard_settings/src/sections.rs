@@ -1,4 +1,4 @@
-use gpui::{App, Global, Subscription};
+use gpui::{App, Global, Subscription, Task};
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
@@ -26,7 +26,7 @@ struct Store {
     entries: Vec<Entry>,
     check: Option<(PathBuf, FileCheck)>,
     path: Option<PathBuf>,
-    watching: bool,
+    watcher: Option<Task<()>>,
     content: Map<String, Value>,
     loaded: bool,
 }
@@ -40,7 +40,7 @@ pub fn init(cx: &mut App) {
         entries: Vec::new(),
         check: None,
         path: None,
-        watching: false,
+        watcher: None,
         content: Map::new(),
         loaded: false,
     });
@@ -268,7 +268,7 @@ pub fn watch(cx: &mut App) {
     let span = tracing::info_span!("settings-watch");
     let _group = span.enter();
     let store = cx.global_mut::<Store>();
-    if store.watching {
+    if store.watcher.is_some() {
         tracing::debug!("already watching");
         return;
     }
@@ -276,10 +276,9 @@ pub fn watch(cx: &mut App) {
         tracing::debug!("no settings file to watch");
         return;
     };
-    store.watching = true;
     tracing::debug!("started");
     let task_span = span.clone();
-    cx.spawn(async move |cx| {
+    let watcher = cx.spawn(async move |cx| {
         async move {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -290,8 +289,8 @@ pub fn watch(cx: &mut App) {
         }
         .instrument(task_span)
         .await
-    })
-    .detach();
+    });
+    cx.global_mut::<Store>().watcher = Some(watcher);
 }
 
 #[cfg(test)]

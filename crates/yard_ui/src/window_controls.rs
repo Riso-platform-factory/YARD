@@ -344,7 +344,7 @@ impl Kind {
 pub struct WindowButtons {
     id: ElementId,
     fixed_width: bool,
-    caption_overlay: bool,
+    caption_hit_areas: bool,
     buttons: ButtonSide,
     maximized: Option<bool>,
     supported: Option<WindowControls>,
@@ -357,8 +357,8 @@ impl WindowButtons {
         self
     }
 
-    pub(crate) fn caption_overlay(mut self) -> Self {
-        self.caption_overlay = true;
+    pub(crate) fn caption_hit_areas(mut self) -> Self {
+        self.caption_hit_areas = true;
         self
     }
 
@@ -366,7 +366,7 @@ impl WindowButtons {
         Self {
             id: id.into(),
             fixed_width: false,
-            caption_overlay: false,
+            caption_hit_areas: false,
             buttons,
             maximized: None,
             supported: None,
@@ -463,7 +463,7 @@ impl RenderOnce for WindowButtons {
                             .hover(|this| this.bg(background_hover))
                             .active(|this| this.bg(background_hover))
                     })
-                    .when(self.caption_overlay, |button| {
+                    .when(self.caption_hit_areas, |button| {
                         window_menu_area(
                             button
                                 .occlude()
@@ -495,7 +495,7 @@ impl RenderOnce for WindowButtons {
             .when(!elements.is_empty(), |this| {
                 this.gap(LINUX_BUTTON_SPACING)
                     .px(LINUX_BUTTON_SPACING)
-                    .when(!self.caption_overlay, |cluster| {
+                    .when(!self.caption_hit_areas, |cluster| {
                         cluster.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     })
                     .children(elements)

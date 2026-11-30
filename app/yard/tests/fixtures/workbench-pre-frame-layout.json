@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "operations": [
-    { "op": "props", "node": "app-root", "props": { "shares": { "document": 2 } } },
-    { "op": "hide", "node": "other-document" },
-    { "op": "move", "node": "app-root", "parent": "body", "slot": "children", "index": 0 }
-  ]
-}

@@ -1,5 +1,5 @@
 [package]
-name = "arrangement_tour"
+name = "window_bars_tour"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true

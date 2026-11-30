@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "operations": [
+    { "op": "hide", "node": "yard-workbench" },
+    { "op": "hide", "node": "yard-workbench-center" },
+    { "op": "hide", "node": "yard-editor-area" },
+    { "op": "hide", "node": "yard-panel" },
+    { "op": "hide", "node": "yard-primary-side-bar" },
+    { "op": "hide", "node": "yard-secondary-side-bar" },
+    { "op": "hide", "node": "yard-activity-bar" },
+    { "op": "add", "node": "dock", "component": "yard.column", "extension": "probe", "parent": "yard-primary-side-bar", "slot": "children" },
+    { "op": "add", "node": "child", "component": "probe.surface", "extension": "probe", "parent": "dock", "slot": "children" },
+    { "op": "props", "node": "child", "props": { "legacy": true } },
+    { "op": "hide", "node": "child" },
+    { "op": "move", "node": "child", "parent": "document", "slot": "children", "index": 0 },
+    { "op": "props", "node": "document", "props": { "probe": true } }
+  ]
+}
+

@@ -8245,7 +8245,6 @@ version = "0.1.0"
 dependencies = [
  "command_palette",
  "gpui",
- "icons_tour",
  "log",
  "serde_json",
  "settings_editor",

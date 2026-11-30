@@ -1,14 +1,12 @@
 # workbench-frame: anchors in the window body that extensions contribute to
 
+> **Replaced by [#54 `window-bars`](./window-bars.md)** (the user, 2026-11-30): YARD drops the workbench layer. The window's regions take typed contributions from extensions instead. This contract describes what is in production until #54 lands.
+
 Today an application fills each window's body with one root node (`place_root`) and builds what it wants inside it. Extensions have no shared places to put their content beside each other. This slice adds those places, **anchors**, built on `yard_layout`: an Activity Bar, a side bar on each side, an editor area, and a panel at the bottom. Each is shown, hidden, resized, and focused the same way in every application.
 
 The mechanism follows VS Code: extensions contribute into named anchors, and the user toggles and resizes them. The look does not copy VS Code. An anchor nothing contributes to takes no space and draws nothing. An application opts in; one that does not keeps working as it does today.
 
-It is the frame only. What goes in it comes in later rows:
-- view containers and views in the Activity Bar, side bars, and panel (#45);
-- editor tabs (#46);
-- the settings editor as a tab (#47);
-- status bar items (#48), the title bar's layout controls (#49), and quick pick (#50).
+It is the frame only.
 
 ## Design
 
@@ -52,7 +50,7 @@ The shell places these nodes before any extension's `init` runs. Their ids are r
 | Node | Component | Holds |
 |---|---|---|
 | `yard-workbench` | `yard.row` | the whole frame, as the body's root |
-| `yard-activity-bar` | the Activity Bar | nothing yet (#45 adds a button per view container) |
+| `yard-activity-bar` | the Activity Bar | nothing yet |
 | `yard-primary-side-bar` | `yard.tabs` | nodes extensions place in it |
 | `yard-workbench-center` | `yard.column` | the editor area over the panel |
 | `yard-editor-area` | the editor area | the application's root |
@@ -60,11 +58,11 @@ The shell places these nodes before any extension's `init` runs. Their ids are r
 | `yard-secondary-side-bar` | `yard.tabs` | nodes extensions place in it |
 
 - **The application's root:** with the frame, `place_root` puts its node in the editor area instead of the body. Everything the application builds under its root works as before. The editor area holds one root, as the body did.
-- **Placing in a side bar or the panel:** in this slice, with the existing `place(node, component, parent, "children")`, as in any `yard.tabs`. #45 replaces this with view containers and views.
+- **Placing in a side bar or the panel:** in this slice, with the existing `place(node, component, parent, "children")`, as in any `yard.tabs`.
 - **An empty anchor draws nothing:** an anchor nothing has been placed in takes no space. It has no rail, no tab bar, no placeholder text, and no sash next to it.
   - It appears as soon as something is placed in it, and goes away when its last node is removed.
   - Being empty is not hiding it: its shown or hidden state and its size are kept for when it has content again.
-  - The Activity Bar has nothing to hold until #45, so it is never drawn in this slice.
+  - The Activity Bar has nothing to hold in this slice, so it is never drawn.
   - An empty editor area is drawn as plain background, with no text.
   - An empty anchor cannot be zoomed. A zoomed anchor that loses its last node ends the zoom in the same frame, so it is never drawn empty. Whether an anchor is empty is judged from the last drawn frame: a zoom request in the same update as a change to the anchor's content is judged on the frame before it. Such a request may replace the current zoom with one that the next frame ends, and it is still never drawn empty.
 - **Protected:** the frame's nodes cannot be removed, moved, or dragged, and a dropped tab cannot wrap one of them in a new split. Tabs can still be dropped into a side bar's or the panel's tab bar, and moved among them. The frame's nodes are not `required`: the shell can hide and show them.
@@ -196,7 +194,7 @@ The slice is built in two parts:
 
 ## Not in this slice
 
-- View containers and views (#45), editor tabs (#46), the settings tab (#47), status bar items (#48), the title bar's layout controls (#49), quick pick (#50).
+- What goes into the anchors: views, items, and pages (#54).
 - Moving the side bars to the other side, the Activity Bar's position, the panel's position, alignment, and maximizing.
 - Hiding the editor area.
 - Resizing a part from the keyboard.

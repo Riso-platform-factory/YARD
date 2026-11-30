@@ -96,6 +96,8 @@ Layout files use version `1` JSON with an `"operations"` array:
 
 ## The Workbench
 
+> **Being replaced by [#54 `window-bars`](./development/window-bars.md):** YARD drops the workbench layer for the window's regions, which take typed contributions from extensions. This section describes what is in production until #54 lands.
+
 An application can turn on the workbench: places in every window's body that extensions put their content in, beside each other.
 
 ```rust
@@ -154,7 +156,7 @@ pub fn application() -> yard_app::Application {
 
 - **`Span::Full`** on a side: the bar spans the window there, and the side bars stop at it. **`Span::Inset`**: the bar sits between the side bars, which run past it. `BarSpan::new(left, right)` sets each side.
 - **The default** (`.workbench()`): the title bar and the status bar span the window, and the panel sits between the side bars. No bar runs over another.
-- **An inset title bar:** a side bar running to the top keeps a strip as tall as the title bar. The strip drags the window and holds the window controls (the traffic lights on macOS).
+- **An inset title bar:** a side bar running to the top has its tab bar at the top of the window, in line with the title bar. The window controls (the traffic lights on macOS) have their room in it, and its blank space drags the window.
 - **Refused at startup** with an `ERROR`, the default used instead:
   - a panel spanning a side the status bar does not;
   - crossed corners, which cannot be cut into bands and side bars.

@@ -1,5 +1,7 @@
 # workbench-arrangement: the developer arranges the workbench's bars
 
+> **Replaced by [#54 `window-bars`](./window-bars.md)** (the user, 2026-11-30): YARD drops the workbench layer. The window's regions take typed contributions from extensions instead. This contract describes what is in production until #54 lands.
+
 The workbench (#44) has one shape. The title bar and the status bar span the window, the side bars sit between them, and the panel sits between the side bars. Some applications want another: a status bar across the whole window with the side bars stopping above it, or side bars running to the top beside a title bar, as many macOS applications do. This slice lets the **developer** choose, in the application's code.
 
 - **It is layout, not theme.** It decides which bar runs past which, not the colors.
@@ -70,7 +72,7 @@ When a flank runs to the top, its content runs to the top too: the space beside 
 
   A flank on a side without controls reserves nothing: its first tab starts at the edge.
 - **Blank space in that tab bar is title area:** a press and drag there moves the window, and a double-click maximizes or restores it, as in the title bar. A tab is still a tab: clicking selects it, dragging it moves it, and dropping a dragged tab on the blank space appends it, as in [Layout](../layout.md).
-- **Colors:** the tab bar keeps the flank's colors, and the flank's border runs from the top of the window, so the flank can be seen running past the title bar. Until the Activity Bar can hold contributions (`sidebar-views`, #45), the Activity Bar takes no space and the side bar's tab bar is the left flank's top row.
+- **Colors:** the tab bar keeps the flank's colors, and the flank's border runs from the top of the window, so the flank can be seen running past the title bar. Until the Activity Bar can hold contributions (#54 `window-bars`), the Activity Bar takes no space and the side bar's tab bar is the left flank's top row.
 
 When that flank is hidden or empty, it takes no space, and the title bar reaches the edge of the window again with its controls. The window controls are never lost and never covered.
 
@@ -137,5 +139,5 @@ When the slice is done, the wiki gets a page as the first, optional step under *
 
 - Users changing the arrangement.
 - Moving the side bars to the other side, or the Activity Bar's position.
-- Status bar items with priorities (#48), and the title bar's menus, Command Center, and layout controls (#49).
+- Items contributed by extensions to the bars (#54).
 - Arrangements that cannot be cut into bands and flanks.

@@ -1,0 +1,294 @@
+# window-bars: the window's regions take typed contributions from extensions
+
+The user, on 2026-11-30, set the direction in four points:
+1. **The regions are always there.** A window has a title bar, an Activity Bar, a left side bar, a body, a right side bar, and a status bar. A region shows only when an extension contributes to it.
+2. **Contributions are typed.** An extension contributes only what YARD provides a component for, and each region takes its own kinds. A tree in the title bar is not possible.
+3. **Controls follow from contributions.** A side bar that has a view gets its toggle in the title bar. While the toggle is on, the view's icon and the view's body show. While it is off, both are hidden.
+4. **The page open in the body may take the middle of the title bar and of the status bar,** pushing the other items to the two sides, as Orca puts its tab navigation in the title bar.
+
+This belongs to the window and the layout. The workbench (#44) is a layer above them that is not needed, so this slice takes it apart. It replaces #45 `sidebar-views`, #48 `status-bar-items`, and #53 `workbench-arrangement`.
+
+## The regions
+
+```text
+┌────────────────────────────────────────────────────────────────────┐
+│ ●●● [items] ◧ │      the page's zone (tabs…)      │ ▣ ▢ [items] ◨ │  title bar
+├───┬───────────┼───────────────────────────────────┼───────────────┤
+│ ▣ │ left      │ body                              │ right         │
+│ ▢ │ side bar  │ (the open page)                   │ side bar      │
+│   │           │                                   │               │
+├───┴───────────┴───────────────────────────────────┴───────────────┤
+│ [items]              the page's zone                      [items] │  status bar
+└────────────────────────────────────────────────────────────────────┘
+  ▣ ▢ view icons    ◧ ◨ side bar toggles    the narrow column on the left is the Activity Bar
+```
+
+- **The regions belong to the shell,** as `window`, `title_bar`, `body`, and `status_bar` do today. An extension cannot place, move, or remove them, or place nodes in them with `ext.place`.
+- **A region nothing contributes to draws nothing** and takes no space: no Activity Bar, no side bar, no status bar.
+- **The title bar is the exception:** it is always drawn, because it holds the window controls, the area that drags the window, and the window's title.
+- **`Application::workbench()` and its anchors go away.** The body holds the application's root again (`place_root`).
+
+## What an extension can contribute
+
+| Region | Contribution | What it is made of |
+|---|---|---|
+| Title bar, status bar | **Item** | an icon, a short text, a tooltip, and a click that runs an action or opens a popup |
+| Activity Bar | **Item** | an icon and a tooltip, with the same click |
+| Left side bar, right side bar | **View** | an icon, a title, and a body view, which is the extension's own |
+| Body | **Page** | a title and a body view, which is the extension's own |
+| The middle of the title bar and status bar, by the open page | **Tabs**, **Item** | YARD's bar components |
+
+- **The API's types enforce this.** The function that registers into a bar takes an `Item`. There is no way to pass it a view.
+- **Free content has two homes:**
+  - the body view of a side bar view or of a page;
+  - a popup opened from an item.
+- **More bar components** (a search field, breadcrumbs, a progress mark) are added as YARD components when an application needs them, not drawn by extensions.
+
+## What the shell derives
+
+The extension draws none of these.
+
+- **A toggle for each side bar** that has at least one view. It sits in the title bar on that side bar's side. With no view, there is no toggle.
+- **The view icons of the right side bar** show in the title bar above it, only while it is open. Clicking one selects that view.
+- **The view icons of the left side bar** show in the Activity Bar. The Activity Bar stays while the left side bar is closed: clicking an icon opens the side bar on that view, and clicking the icon of the shown view closes it.
+- **One view shows at a time** in each side bar.
+  - A view's entity is created the first time it shows.
+  - It is kept while the window lives, so its state survives switching and closing.
+
+## The title bar's three groups
+
+- **Left group:** the window controls on macOS, then the items placed on the left, then the left side bar's toggle.
+- **Middle:** the page's zone (see below). Without a claim, it holds the items placed in the center, or the window's title when there is none.
+- **Right group:** the right side bar's view icons while it is open, then the items placed on the right, then its toggle, then the window controls on Windows and Linux.
+- **Blank space** anywhere in the bar drags the window, and a double-click maximizes or restores it.
+
+The status bar has the same three groups, without toggles, view icons, or window controls.
+
+## The body's page and the middle of the bars
+
+```rust
+ext.register_page(cx, Page::new("workspace").title("Workspace"),
+    |window, cx| cx.new(|cx| Workspace::new(window, cx)).into());
+
+ext.open_page(cx, "workspace");
+
+// From the page, while it is open:
+ext.set_page_bars(cx, "workspace", PageBars::new()
+    .title_bar(Tabs::new(tabs).on_select(..).on_close(..))
+    .status_bar([Item::new("branch").icon(..).text("main")]));
+```
+
+- **One page shows at a time.**
+  - The application's root (`place_root`) is the first page.
+  - `open_page` shows an extension's page in its place.
+  - `close_page` returns to the page shown before.
+- **The open page may claim the middle** of the title bar, of the status bar, or of both.
+  - It gives YARD bar components: `Tabs`, a tab navigation the shell draws, with select and close callbacks, and `Item`s.
+  - It cannot give a view.
+- **While the middle is claimed:**
+  - it takes all the room between the two groups;
+  - items placed in the center move to the end of the left group;
+  - when room runs short, the tabs scroll first, then the groups clip as they do today.
+- **The claim ends** when the page closes or another page opens. The middle returns to what it held.
+- **The page changes its claim** by calling `set_page_bars` again, for example when its tabs change.
+
+## Items and popups
+
+```rust
+ext.register_item(cx, Item::new("sync")
+    .at(Bar::Status, Side::Right)
+    .icon(IconId::parse("sync.cloud")?)
+    .text("Synced")
+    .tooltip("All changes are saved")
+    .order(10)
+    .on_click(Click::popup(|window, cx| cx.new(|cx| SyncDetails::new(window, cx)).into())));
+
+ext.update_item(cx, "sync", |item| item.text("Syncing…"));
+ext.set_item_hidden(cx, "sync", true);
+```
+
+- **Placement:** `Bar::Title`, `Bar::Status`, or `Bar::Activity`, and `Side::Left`, `Side::Center`, or `Side::Right`. The Activity Bar has a top and a bottom. A lower order is drawn first; ties go by id.
+- **At least an icon or a text.** In the Activity Bar, an icon. An item with neither is refused with an `ERROR`.
+- **The shell draws every item the same way,** with its tooltip, a focus stop, and an accessible name.
+- **A popup:**
+  - **Placement:** it opens toward the inside of the window, attached to its item. It flips or moves to stay inside, as Zed's `PopoverMenu` does.
+  - **One at a time per window.**
+  - **Closing:** `escape`, a click outside, a click on its item, or the view's `DismissEvent`.
+  - **Focus:** it goes into the popup and back to the item.
+- **An extension turned off** (#21) takes its items, views, and pages with it.
+
+## Side bar views
+
+```rust
+ext.register_view(cx, View::new("explorer")
+    .at(SideBar::Right)
+    .icon(IconId::parse("explorer.files")?)
+    .title("Explorer")
+    .order(10),
+    |window, cx| cx.new(|cx| Explorer::new(window, cx)).into());
+
+ext.set_view_badge(cx, "explorer", Some(3));
+```
+
+- **A fresh window:** each side bar that has views starts closed, with its first view selected. The application can open one at first with `.open_at_first(SideBar::Left)`.
+- **Remembered per window, in the session:** for each side bar, the selected view, whether it is open, and its width in rems. A remembered view that no longer exists falls back to the first.
+- **Sizes:**
+  - the Activity Bar is `3rem` wide;
+  - a side bar starts at `16rem`, at least `10rem`;
+  - dragging its sash resizes it, and double-clicking resets it;
+  - dragging it shut closes it.
+- **Keys:**
+
+  | Action | macOS | Windows and Linux |
+  |---|---|---|
+  | `yard::ToggleLeftSideBar` | `cmd-b` | `ctrl-b` |
+  | `yard::ToggleRightSideBar` | `cmd-alt-b` | `ctrl-alt-b` |
+
+## Arranging (optional, the developer's choice)
+
+A developer who writes nothing gets the default. Users cannot change any of this.
+
+- **How a bar meets the side bars:**
+  - **`Plain`,** the default for both bars: one surface across the window. No bar runs over another.
+  - **`Joined`:** the group above (or below) an open side bar is as wide as that side bar and takes its color, and the side bar's border runs through the bar. The side bar and its part of the bar read as one column, as in Orca. This replaces #53's `Span::Inset`.
+
+  ```rust
+  yard_app::application!().bars(Bars::default().title_bar(Meet::Joined))
+  ```
+- **Where a side bar's view icons show:** the Activity Bar or the title bar. The default is the Activity Bar for the left and the title bar for the right.
+- **Leaving a region out** of the application, whatever extensions contribute: `.without(Region::RightSideBar)`. Contributions to it are logged at `INFO` and not shown.
+
+## Focus and accessibility
+
+- **`f6` and `shift-f6`** move through the regions that show and hold something focusable, wrapping around: title bar, Activity Bar, left side bar, body, right side bar, status bar.
+- **Each region is named,** and the names are translated:
+
+  | Region | Role | Name |
+  |---|---|---|
+  | Title bar | group | "Title Bar" |
+  | Activity Bar | toolbar | "Activity Bar" |
+  | Side bar | group | the shown view's title |
+  | Body | main | the open page's title |
+  | Status bar | toolbar | "Status Bar" |
+
+- **Derived controls:**
+  - a toggle says which side bar it controls and whether that side bar is open;
+  - a view icon says whether it is selected;
+  - the tabs in the page's zone are a tab list.
+- **A click on blank space** in a bar does not take the focus.
+
+## Colors
+
+`yard.activity-bar-background`, `yard.activity-bar-border`, `yard.side-bar-background`, and `yard.side-bar-border` stay. `yard.panel-background` and `yard.panel-border` go away, with their VS Code mappings.
+
+## Saved files
+
+- **The layout format does not change.** Operations a saved layout holds on the removed anchors (`yard-workbench`, `yard-workbench-center`, `yard-editor-area`, `yard-panel`, `yard-primary-side-bar`, `yard-secondary-side-bar`, `yard-activity-bar`) are skipped with an `INFO` when replayed, and drop out at the next save. Nothing is converted.
+- **The side bars' state and the open page** are new entries in the window's session. A session without them gives the fresh-window defaults. If the session file's version must change, #31 `data-migrations` handles it.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `item-register{extension, id, bar, side}` | registering an item; a refused one is an `ERROR` |
+| `item-update{extension, id}` | updating or hiding an item |
+| `item-popup{extension, id, open}` | opening or closing a popup |
+| `view-register{extension, id, side_bar}` | registering a view |
+| `side-bar-show{side_bar, view, open}` | opening, switching, or closing a side bar |
+| `page-register{extension, id}` | registering a page |
+| `page-open{page}`, `page-close{page}` | opening or closing a page |
+| `page-bars{page, title_bar, status_bar}` | a page claiming or releasing the middle of a bar |
+| `window-focus-region{region}` | `f6` moving the focus |
+
+Drawing logs only at `trace`.
+
+## Tests
+
+Written first, by a worker who does not write the code. Each part's tests come before its code.
+
+- **Regions:**
+  - with no contribution, the window is a title bar over the body;
+  - each region appears with its first contribution and goes with its last;
+  - `ext.place` into a region is refused;
+  - the old workbench APIs are gone.
+- **Typed contributions:** a compile-fail test, or the absence of any such API, shows that a view cannot go into a bar.
+- **Derived controls:**
+  - no toggle without a view;
+  - the toggle appears with the first view;
+  - the right side bar's view icons show only while it is open;
+  - the Activity Bar's icons stay while the left side bar is closed;
+  - a click on an icon opens, switches, or closes as specified.
+- **The page's zone:**
+  - a claim takes the middle, and center items move to the left group;
+  - tabs select, close, and scroll;
+  - releasing, closing the page, and opening another page give the middle back;
+  - a view cannot be claimed.
+- **Items and popups:**
+  - order, update, and hide;
+  - icon only, text only, both, and neither (refused);
+  - an action click;
+  - a popup's placement, flipping, one at a time, each way of closing, and focus.
+- **Side bars:**
+  - the fresh-window defaults;
+  - remembered per window, with the fallback for a missing view;
+  - sizes, reset, and snap-close;
+  - the view entity kept.
+- **Arranging:**
+  - `Plain` and `Joined`, for each bar and each side bar open or closed;
+  - the view icons' place;
+  - a region left out.
+- **Window chrome:**
+  - the window controls keep their room in the title bar;
+  - blank space drags the window;
+  - the narrow-window behavior.
+- **Focus and accessibility:**
+  - the `f6` order with each region present and absent;
+  - the names and states.
+- **Saved files:** a saved layout and session with operations on every removed anchor.
+- **Logging:** each group, in a file of its own, run 20 times.
+
+### The test extension
+
+`examples/window_bars_tour` replaces `workbench_tour` and `arrangement_tour`. Without `WINDOW_BARS_TOUR` it does nothing. With a value it registers:
+- **an "Explorer" view** in the right side bar and a second view beside it;
+- **two views** in the left side bar, one with a badge;
+- **items** on each side of the title bar and the status bar: one opens a popup with a list in it, and one updates its text every second;
+- **an Activity Bar item** that opens a page;
+- **that page,** which claims the title bar's middle with tabs and the status bar's middle with an item.
+
+The value names the arrangement: `plain` or `joined`.
+
+## Stages
+
+- **Production parts changed,** stamped after review by the standing approval: `yard_shell/shell`, `yard_app/startup`, `yard/startup`, and `yard_test/harness`. Also, where they change: `yard_ui/colors`, `yard_ui/theme_catalog`, `yard_ui/title_bar`, `yard_ui/status_bar`, `yard_ui/tabs`, `yard_ui/client_decorations`, and `yard_ui/window_controls`.
+- **New parts** (the popup and the bar tabs in `yard_ui`, and the items, views, and pages in `yard_shell` if they are parts of their own) are written in `dev/` and promoted after review.
+- **The template's startup** (`tooling/xtask/templates/new-app`) drops `.workbench()`.
+
+The slice is built in three parts:
+- **Part A, the regions:**
+  - the workbench taken apart;
+  - the side bars with views, toggles, and view icons;
+  - the Activity Bar;
+  - the title bar's groups, `Plain` and `Joined`;
+  - focus, accessibility, and colors;
+  - saved files.
+- **Part B, items and popups** in the title bar, the status bar, and the Activity Bar.
+- **Part C, pages** in the body, and the page's zone with `Tabs` and `Item`s.
+
+## Documentation
+
+When done:
+- `docs/src/layout.md` and `docs/src/windows.md` describe the regions and what each takes;
+- `docs/src/key-bindings.md` lists the actions;
+- the contracts of #44 and #53 say what replaced them.
+
+On the wiki:
+- the Workbench page becomes a page about the window's regions and contributions;
+- Arrange the Layout keeps its place as the first, optional step under Develop, with `Plain` and `Joined`.
+
+## Not in this slice
+
+- A bottom panel.
+- Users moving items or hiding them from a menu.
+- Bar components other than `Item` and `Tabs`.
+- Badges other than numbers.

@@ -6,7 +6,7 @@ YARD saves six kinds of JSON files for the user: `layout.json`, `layouts/<name>.
 - `state.json` on quit;
 - the others on their next save.
 
-The workbench rows (#41–#51) will change these formats. This slice makes every such change safe: an old file is migrated, with a backup, and a file YARD cannot read is never overwritten.
+The rows that change the window's frame (#44, #53, #54) can change these formats. This slice makes every such change safe: an old file is migrated, with a backup, and a file YARD cannot read is never overwritten.
 
 ## Design
 
@@ -138,7 +138,7 @@ For each file, through `yard_test`'s `TestApp` where a window is needed:
 
 ## Not in this slice
 
-- **Migrating `settings.json` and `keymap.json`**, keeping the user's comments and formatting (the MIT `jsonc-parser`, already named by `TODO(settings-ui)`). It comes with the first real rename of a setting or key, or with #47 `settings-tab`.
+- **Migrating `settings.json` and `keymap.json`**, keeping the user's comments and formatting (the MIT `jsonc-parser`, already named by `TODO(settings-ui)`). It comes with the first real rename of a setting or key.
 - **A "Backup and Update" banner** in the settings editor, as Zed's.
 - **Migrations of an extension's own keys** in `store/<extension>.json` (`Extension::migrate_store`).
 - **`data.sqlite`,** which already migrates per extension.

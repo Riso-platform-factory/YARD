@@ -79,7 +79,7 @@ The lead closes the window, checks the process, clicks the Dock icon, and checks
 
 - **The text input's edit actions become public** in `yard_ui::text_input` (`Undo`, `Redo`, `Cut`, `Copy`, `Paste`, `SelectAll`), keeping their action names, so existing bindings and palette names do not change.
 - **New window actions in `yard_shell`:**
-  - `Minimize` (`cmd-m` on macOS), `Zoom`, and `CloseWindow` (`cmd-shift-w`, or `ctrl-shift-w` elsewhere; `cmd-w` is left for closing a tab, #46);
+  - `Minimize` (`cmd-m` on macOS), `Zoom`, and `CloseWindow` (`cmd-shift-w`, or `ctrl-shift-w` elsewhere; `cmd-w` is left for closing a tab);
   - on macOS, `HideApp` (`cmd-h`), `HideOthers` (`alt-cmd-h`), and `ShowAll`.
 - **The menus of the sample app and the `new-app` template:**
   - the app menu: on macOS, `Hide <Name>`, `Hide Others`, `Show All`, and a separator; then `Quit <Name>`;
@@ -88,7 +88,7 @@ The lead closes the window, checks the process, clicks the Dock icon, and checks
   - View: as today;
   - Window: Minimize, Zoom. On macOS its name stays the literal `"Window"`, so macOS keeps it as the Window menu, as #21 does.
 - **Strings:** every new menu item has English and Vietnamese strings in the catalogs of the app that builds the menus (the sample app's, and the `new-app` template's `en.json` and `vi.json`), and every new action a name in the palette's catalogs. `yard_shell`'s catalogs keep only what the shell itself shows, such as the macOS Window menu's title.
-- **Linux and Windows draw no menu bar until #49.** The actions still work from their keys and the palette.
+- **Linux and Windows draw no menu bar.** The actions still work from their keys and the palette.
 
 ### Tests
 
@@ -115,4 +115,4 @@ They are stamped again after each part's review, by the standing approval.
 
 - **The Services submenu** (`SystemMenuType::Services`). GPUI at the pinned revision passes a menu item where AppKit expects a menu (`gpui_macos/src/platform.rs`), which needs checking or a GPUI fix. `TODO(app-lifecycle)`.
 - **Bring All to Front.** Zed does not have it either.
-- **A drawn menu bar on Linux and Windows** (#49).
+- **A drawn menu bar on Linux and Windows.** No row plans one since #49 was removed (2026-11-30).

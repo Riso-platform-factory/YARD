@@ -1,6 +1,6 @@
 # icon-registry: icons extensions own, and product icon themes
 
-YARD has twelve built-in icons (`yard_ui::IconName`), and an extension cannot add its own: it can draw raw SVG bytes with GPUI's `svg()`, but nothing names them, nothing tints them the way `yard_ui::Icon` does, and nothing lets a user swap them. The side bar (#45) needs one icon per view container, registered by the extension that owns it. This slice adds an icon registry beside `yard_ui`'s built-in icons, and product icon themes that replace icons by id, as VS Code's `productIconThemes` do.
+YARD has twelve built-in icons (`yard_ui::IconName`), and an extension cannot add its own: it can draw raw SVG bytes with GPUI's `svg()`, but nothing names them, nothing tints them the way `yard_ui::Icon` does, and nothing lets a user swap them. The side bar (#54) needs one icon per view container, registered by the extension that owns it. This slice adds an icon registry beside `yard_ui`'s built-in icons, and product icon themes that replace icons by id, as VS Code's `productIconThemes` do.
 
 ## Design
 

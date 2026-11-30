@@ -58,5 +58,6 @@
   - [Icon Registry](./development/icon-registry.md)
   - [Workbench Frame](./development/workbench-frame.md)
   - [Workbench Arrangement](./development/workbench-arrangement.md)
+  - [Window Bars](./development/window-bars.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

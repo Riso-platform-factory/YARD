@@ -7,7 +7,7 @@ Today, almost nothing in YARD is reachable with `Tab`:
 - buttons are not focusable;
 - a modal does not keep the focus.
 
-The workbench rows (#45 side bar views, #48 status bar items, #49 menu bar, #50 quick pick) all need keyboard navigation, so this slice comes first.
+The window's bars and side bar views (#54) need keyboard navigation, so this slice comes first.
 
 ## Design
 
@@ -139,4 +139,4 @@ The lead drives it from the keyboard and checks the rings, the order, and VoiceO
 
 - Following macOS's "Keyboard navigation" setting.
 - A Windows and GNOME style `Ctrl+Tab`/`F6` to jump between major regions; the workbench frame (#44) adds it.
-- Keyboard navigation of the drawn menu bar (#49) and of side bar views (#45). They use part B's patterns.
+- Keyboard navigation of side bar views and bar items (#54). They use part B's patterns.

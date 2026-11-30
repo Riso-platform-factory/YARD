@@ -6,6 +6,10 @@ pub(crate) const UNDER_REVIEW: &[&str] = &[
     "yard_shell/shell",
     "yard_test/harness",
     "yard_ui/axis",
+    "yard_ui/client_decorations",
+    "yard_ui/status_bar",
+    "yard_ui/title_bar",
+    "yard_ui/window_controls",
 ];
 
 pub fn run() -> bool {
@@ -19,6 +23,11 @@ pub fn run() -> bool {
         Ok("status-inset") => Some(arrangement.status_bar(BarSpan::both(Span::Inset))),
         Ok("panel-justify") => Some(arrangement.panel(BarSpan::both(Span::Full))),
         Ok("panel-left") => Some(arrangement.panel(BarSpan::new(Span::Full, Span::Inset))),
+        Ok("orca") => Some(
+            arrangement
+                .title_bar(BarSpan::both(Span::Inset))
+                .status_bar(BarSpan::both(Span::Full)),
+        ),
         Ok("refused") => Some(
             arrangement
                 .status_bar(BarSpan::new(Span::Inset, Span::Full))

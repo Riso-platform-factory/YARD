@@ -558,6 +558,10 @@ pub fn window_options(app: Application, cx: &App) -> WindowOptions {
     tracing::debug!(app_id = product.identifier, background = ?window_background, "window options");
     WindowOptions {
         titlebar: Some(yard_ui::titlebar_options(product.name)),
+        #[cfg(target_os = "macos")]
+        app_owns_titlebar_drag: app
+            .workbench
+            .is_some_and(yard_shell::Arrangement::has_inset_title),
         window_background,
         app_id: Some(product.identifier.to_owned()),
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]

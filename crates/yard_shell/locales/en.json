@@ -16,6 +16,8 @@
   "workbench.focus_previous_part": "yard: focus previous part",
   "workbench.activity_bar": "Activity Bar",
   "workbench.primary_side_bar": "Primary Side Bar",
+  "workbench.title_bar": "Title Bar",
+  "workbench.status_bar": "Status Bar",
   "workbench.editor": "Editor",
   "workbench.panel": "Panel",
   "workbench.secondary_side_bar": "Secondary Side Bar"

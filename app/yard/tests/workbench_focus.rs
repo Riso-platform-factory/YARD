@@ -7,6 +7,7 @@ use gpui::{
 };
 use serde_json::json;
 use workbench_support::*;
+use yard_app::{Arrangement, BarSpan, Span};
 use yard_shell::{Extension, has_modal, is_hidden, node_bounds, node_focus_handle, selected_tab};
 use yard_test::{TestApp, capture_trace, press_key};
 use yard_ui::{Button, Modal, ModalView, Toolbar};
@@ -368,6 +369,220 @@ fn f6_cycles_in_both_directions_and_skips_hidden_and_empty_parts(cx: &mut TestAp
             assert_focus(&mut visual, node);
         }
     }
+}
+
+struct BarTabStop(String);
+
+impl Render for BarTabStop {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let handle = yard_shell::focus_handle(cx, &self.0)
+            .expect("bar item focus handle")
+            .tab_index(0)
+            .tab_stop(true);
+        div()
+            .id("workbench-bar-tab-stop")
+            .role(Role::Button)
+            .track_focus(&handle)
+            .w(px(60.))
+            .h(px(20.))
+            .child(self.0.clone())
+    }
+}
+
+fn bars_with_tab_stops(cx: &mut App, ext: &Extension) {
+    with_bars(cx, ext);
+    ext.register(cx, "probe.bar-tab-stop", &[], |node, _, _, cx| {
+        cx.new(|_| BarTabStop(node.to_string())).into()
+    });
+    ext.place(cx, "title-stop", "probe.bar-tab-stop", TITLE, "left");
+    ext.place(cx, "status-stop", "probe.bar-tab-stop", STATUS, "right");
+}
+
+fn assert_f6_ring(
+    cx: &mut TestAppContext,
+    app: &TestApp,
+    visual: &mut VisualTestContext,
+    order: &[&str],
+) {
+    focus(visual, order[0]);
+    app.draw(cx);
+    for (key, step) in [("f6", 1), ("shift-f6", order.len() - 1)] {
+        let mut index = 0;
+        for _ in order {
+            index = (index + step) % order.len();
+            let expected = order[index];
+            press_key(visual, key);
+            app.draw(cx);
+            assert_focus(visual, expected);
+        }
+    }
+}
+
+fn assert_f6_order_with_keyboard_reachable_bars(cx: &mut TestAppContext, arrangement: Arrangement) {
+    let app = builder(bars_with_tab_stops)
+        .application(yard::startup::application().workbench_with(arrangement))
+        .boot(cx);
+    resize(app.window().into(), cx, 1200., 900.);
+    let mut visual = app.visual(cx);
+    show_panel_and_secondary(&mut visual);
+    app.draw(cx);
+    // #45 owns Activity Bar content. #44 reserves the stop and skips it while empty.
+    visual.update(|_, cx| assert!(node_bounds(cx, ACTIVITY).is_none()));
+    assert_f6_ring(
+        cx,
+        &app,
+        &mut visual,
+        &[
+            EDITOR,
+            PANEL,
+            SECONDARY,
+            "status-stop",
+            "title-stop",
+            PRIMARY,
+        ],
+    );
+}
+
+#[gpui::test]
+fn f6_includes_keyboard_reachable_bars_in_the_default_arrangement(cx: &mut TestAppContext) {
+    assert_f6_order_with_keyboard_reachable_bars(cx, Arrangement::default());
+}
+
+#[gpui::test]
+fn f6_keeps_the_same_order_with_an_inset_title(cx: &mut TestAppContext) {
+    assert_f6_order_with_keyboard_reachable_bars(
+        cx,
+        Arrangement::default().title_bar(BarSpan::both(Span::Inset)),
+    );
+}
+
+#[gpui::test]
+fn blank_chrome_leaves_keyboard_focus_in_the_editor(cx: &mut TestAppContext) {
+    let mut focus_changes = Vec::new();
+    for arrangement in [
+        Arrangement::default(),
+        Arrangement::default().title_bar(BarSpan::both(Span::Inset)),
+    ] {
+        let mut cx = cx.new_app();
+        let app = builder(bars_with_tab_stops)
+            .application(yard::startup::application().workbench_with(arrangement))
+            .boot(&mut cx);
+        resize(app.window().into(), &mut cx, 1200., 900.);
+        let mut visual = app.visual(&cx);
+        show_panel_and_secondary(&mut visual);
+        app.draw(&mut cx);
+        for (bar, offset, items) in [
+            (TITLE, px(-100.), &["title-item", "title-stop"][..]),
+            (
+                STATUS,
+                px(0.),
+                &["status-left", "status-right", "status-stop"][..],
+            ),
+        ] {
+            focus(&mut visual, EDITOR);
+            app.draw(&mut cx);
+            assert_focus(&mut visual, EDITOR);
+            let band = bounds(&mut visual, bar);
+            let blank = point(band.center().x + offset, band.center().y);
+            assert!(band.contains(&blank));
+            for item in items {
+                assert!(!bounds(&mut visual, item).contains(&blank), "{item}");
+            }
+            visual.simulate_click(blank, Default::default());
+            app.draw(&mut cx);
+            visual.update(|window, cx| {
+                if !node_focus_handle(cx, EDITOR).unwrap().is_focused(window) {
+                    focus_changes.push((arrangement, bar, yard_shell::focused_node(window, cx)));
+                }
+            });
+        }
+    }
+    assert!(
+        focus_changes.is_empty(),
+        "blank chrome moved editor focus: {focus_changes:?}"
+    );
+}
+
+fn assert_blank_press_focuses_shell_without_workbench(cx: &mut TestAppContext, bar: &str) {
+    let app = TestApp::builder()
+        .extension("probe", |cx, ext| {
+            root(cx, ext);
+            ext.register(cx, "probe.bar-tab-stop", &[], |node, _, _, cx| {
+                cx.new(|_| BarTabStop(node.to_string())).into()
+            });
+            ext.place(cx, "title-item", "probe.bar-tab-stop", TITLE, "center");
+            ext.place(cx, "status-item", "probe.bar-tab-stop", STATUS, "right");
+        })
+        .boot(cx);
+    resize(app.window().into(), cx, 1200., 900.);
+    let mut visual = app.visual(cx);
+    let shell = visual.update(|window, cx| {
+        assert!(node_bounds(cx, FRAME).is_none());
+        assert!(yard_shell::focused_node(window, cx).is_none());
+        window.focused(cx).expect("the shell initially owns focus")
+    });
+    focus(&mut visual, "document");
+    app.draw(cx);
+    assert_focus(&mut visual, "document");
+
+    let band = bounds(&mut visual, bar);
+    let (offset, item) = if bar == TITLE {
+        (px(-100.), "title-item")
+    } else {
+        (px(0.), "status-item")
+    };
+    let blank = point(band.center().x + offset, band.center().y);
+    assert!(band.contains(&blank) && !bounds(&mut visual, item).contains(&blank));
+    visual.simulate_mouse_down(blank, MouseButton::Left, Default::default());
+    visual.update(|window, cx| {
+        assert_eq!(
+            window.focused(cx),
+            Some(shell),
+            "blank {bar} press should focus the shell, focused node is {:?}",
+            yard_shell::focused_node(window, cx)
+        );
+    });
+}
+
+#[gpui::test]
+fn blank_title_press_focuses_the_shell_without_workbench(cx: &mut TestAppContext) {
+    assert_blank_press_focuses_shell_without_workbench(cx, TITLE);
+}
+
+#[gpui::test]
+fn blank_status_press_focuses_the_shell_without_workbench(cx: &mut TestAppContext) {
+    assert_blank_press_focuses_shell_without_workbench(cx, STATUS);
+}
+
+#[gpui::test]
+fn f6_skips_bars_with_only_display_content_and_bars_without_contributions(cx: &mut TestAppContext) {
+    let app = builder(with_bars)
+        .application(
+            yard::startup::application()
+                .workbench_with(Arrangement::default().title_bar(BarSpan::both(Span::Inset))),
+        )
+        .boot(cx);
+    resize(app.window().into(), cx, 1200., 900.);
+    let mut visual = app.visual(cx);
+    show_panel_and_secondary(&mut visual);
+    app.draw(cx);
+    let parts = [EDITOR, PANEL, SECONDARY, PRIMARY];
+    assert!(bounds(&mut visual, TITLE).size.height > px(0.));
+    assert!(bounds(&mut visual, STATUS).size.height > px(0.));
+    assert_f6_ring(cx, &app, &mut visual, &parts);
+
+    visual.update(|_, cx| {
+        let probe = cx.global::<Probe>().0.clone();
+        for id in ["title-item", "status-left", "status-right"] {
+            probe.remove(cx, id);
+        }
+    });
+    app.draw(cx);
+    assert!(bounds(&mut visual, TITLE).size.height > px(0.));
+    visual.update(|_, cx| {
+        assert!(node_bounds(cx, STATUS).is_none_or(|bar| bar.size.height == px(0.)));
+    });
+    assert_f6_ring(cx, &app, &mut visual, &parts);
 }
 
 struct Trap(FocusHandle);

@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "5cac12f078cf81cf"
+      "crates/yard_app/src/startup.rs": "e9a59ca557f0add7"
     },
     "promoted": "2026-11-30"
   },
@@ -307,9 +307,9 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "05e82f16187e88b4",
-      "crates/yard_shell/src/shell/workbench.rs": "f8a2e408b5754b49",
-      "crates/yard_shell/src/shell/workbench/arrangement.rs": "0c1788c467e41b51"
+      "crates/yard_shell/src/shell.rs": "952071c3fc6b5947",
+      "crates/yard_shell/src/shell/workbench.rs": "19ec56565e0f12d6",
+      "crates/yard_shell/src/shell/workbench/arrangement.rs": "4272131b8759b95f"
     },
     "promoted": "2026-11-30"
   },
@@ -364,7 +364,7 @@
   },
   "yard_ui/axis": {
     "files": {
-      "crates/yard_ui/src/axis.rs": "da64df7cf3220afa"
+      "crates/yard_ui/src/axis.rs": "15cfa294f8935a12"
     },
     "promoted": "2026-11-30"
   },
@@ -376,9 +376,9 @@
   },
   "yard_ui/client_decorations": {
     "files": {
-      "crates/yard_ui/src/client_decorations.rs": "4eeb1a9f79da80b9"
+      "crates/yard_ui/src/client_decorations.rs": "383b32ec12102e0e"
     },
-    "promoted": "2026-11-20"
+    "promoted": "2026-11-30"
   },
   "yard_ui/colors": {
     "files": {
@@ -458,9 +458,9 @@
   },
   "yard_ui/status_bar": {
     "files": {
-      "crates/yard_ui/src/status_bar.rs": "800a127ce213f039"
+      "crates/yard_ui/src/status_bar.rs": "006d6e5c9da0f7c4"
     },
-    "promoted": "2026-11-29"
+    "promoted": "2026-11-30"
   },
   "yard_ui/switch": {
     "files": {
@@ -523,7 +523,7 @@
   },
   "yard_ui/title_bar": {
     "files": {
-      "crates/yard_ui/src/title_bar.rs": "f9dd9cb4d42e1de1"
+      "crates/yard_ui/src/title_bar.rs": "c4f0b8ee4e9b1118"
     },
     "promoted": "2026-11-30"
   },
@@ -555,7 +555,7 @@
   },
   "yard_ui/window_controls": {
     "files": {
-      "crates/yard_ui/src/window_controls.rs": "0c9c65b6ef484193"
+      "crates/yard_ui/src/window_controls.rs": "c32fc700c19c24f1"
     },
     "promoted": "2026-11-30"
   },

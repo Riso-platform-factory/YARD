@@ -69,6 +69,16 @@ When a flank runs to the top, its top strip, as tall as the title bar, belongs t
 
 When that flank is hidden or empty, it takes no space, and the title bar reaches the edge of the window again with its controls. The window controls are never lost and never covered.
 
+- **A window too narrow for an inset title bar:** the room the window controls need is reserved first. When the flanks' minimums leave no room for the controls in a strip or in the title bar, the window lays the title bar out `Full` on that side until it is wide enough again. Nothing is saved by this.
+- **Who drags the window:** what moves the window stays as it was before this slice, except where an inset title bar needs the strips.
+  - **macOS:** AppKit drags the window, unless the application's arrangement has an inset title bar. Then YARD drags it from the title bar and the strips, also while a narrow window lays the title bar out `Full`, because GPUI sets this when it creates the window.
+  - **Linux:** YARD's own move handlers, as before, now also in the strips.
+  - **Windows:** the system's caption hit testing, as before, now also in the strips.
+- **Only the strips change:** the full-width title bar, the client decorations on Linux, and how presses reach them stay as they were, unless the title bar is inset.
+- **Accessibility:** the controls in the strips belong to the "Title Bar" group.
+- **Focus:** with the workbench, clicking blank space in the title bar or the status bar does not take the focus, and `f6` lands on a control that a contribution placed there. Without the workbench, such a click behaves as before this slice.
+- **A window narrower than its controls:** at a very large UI font, the window controls can be wider than the window itself, and they are clipped as a full-width title bar clipped them before this slice. This slice does not change that.
+
 ## Zoom, focus, and accessibility
 
 - **Zoom** fills the area between the title bar and the status bar, as in #44, whatever the arrangement. Both bars stay visible.
@@ -106,7 +116,7 @@ Without `ARRANGEMENT_TOUR` it does nothing. With a value, it places content in e
 
 ## Stages
 
-- **Production parts changed in place,** stamped after each part's review by the standing approval: `yard_app/startup`, `yard_shell/shell`, and the `yard_ui` parts that draw the title bar (`title_bar`, `window_controls`, `client_decorations`) for part B.
+- **Production parts changed in place,** stamped after each part's review by the standing approval: `yard_app/startup`, `yard_shell/shell`, `yard_ui/axis`, and, for part B, the `yard_ui` parts that draw the bars (`title_bar`, `window_controls`, `client_decorations`, `status_bar`).
 - **The test extension** is listed in `review.rs` while under review.
 - **The template's tests** change only if the `Application` field's type forces them to.
 

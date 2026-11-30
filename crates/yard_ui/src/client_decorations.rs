@@ -5,10 +5,11 @@
 use crate::{Platform, WindowControlAction};
 use gpui::{
     App, Bounds, Corners, CursorStyle, Decorations, Div, Global, HitboxBehavior, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, ResizeEdge,
-    Stateful, Styled, Tiling, Window, WindowBackgroundAppearance, canvas, div, point,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    ResizeEdge, Stateful, Styled, Tiling, Window, WindowBackgroundAppearance, canvas, div, point,
     prelude::FluentBuilder, px, size, transparent_black,
 };
+use std::rc::Rc;
 use theme::{
     ActiveTheme, CLIENT_SIDE_DECORATION_BORDER, CLIENT_SIDE_DECORATION_ROUNDING,
     CLIENT_SIDE_DECORATION_SHADOW, ClientDecorationsExt,
@@ -42,6 +43,20 @@ pub fn client_decorations(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
+    client_decorations_with_inset_title(element, window, cx, || false)
+}
+
+/// Uses capture-phase resize handling while the title area has caption strips.
+pub fn client_decorations_with_inset_title(
+    element: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+    inset_title: impl Fn() -> bool + 'static,
+) -> Stateful<Div> {
+    let inset_title = Rc::new(inset_title);
+    let inset_for_bubble = inset_title.clone();
+    let inset_for_cursor = inset_title.clone();
+    let inset_for_hitbox = inset_title.clone();
     let decorations = window.window_decorations();
     let is_resizable = window.is_resizable();
     let tiling = match decorations {
@@ -86,7 +101,7 @@ pub fn client_decorations(
                 .when(!tiling.right, |div| div.pr(CLIENT_SIDE_DECORATION_SHADOW))
                 .when(is_resizable, |div| {
                     div.on_mouse_move(move |event, window, cx| {
-                        let size = window.window_bounds().get_bounds().size;
+                        let size = resize_size(window, inset_for_cursor());
                         let edge = resize_edge(
                             event.position,
                             CLIENT_SIDE_DECORATION_SHADOW,
@@ -101,6 +116,9 @@ pub fn client_decorations(
                     .on_mouse_down(
                         MouseButton::Left,
                         move |event, window, _| {
+                            if inset_for_bubble() {
+                                return;
+                            }
                             let size = window.window_bounds().get_bounds().size;
                             if let Some(edge) = resize_edge(
                                 event.position,
@@ -159,18 +177,40 @@ pub fn client_decorations(
         .map(|div| match decorations {
             Decorations::Client { tiling } if is_resizable => div.child(
                 canvas(
-                    |_, window, _| {
+                    move |_, window, _| {
                         window.insert_hitbox(
                             Bounds::new(
                                 point(px(0.0), px(0.0)),
-                                window.window_bounds().get_bounds().size,
+                                resize_size(window, inset_for_hitbox()),
                             ),
                             HitboxBehavior::Normal,
                         )
                     },
                     move |_, hitbox, window, cx| {
+                        let inset = inset_title();
+                        if inset {
+                            window.on_mouse_event(
+                                move |event: &MouseDownEvent, phase, window, cx| {
+                                    let viewport =
+                                        Bounds::new(Point::default(), window.viewport_size());
+                                    if phase.capture()
+                                        && event.button == MouseButton::Left
+                                        && viewport.contains(&event.position)
+                                        && let Some(edge) = resize_edge(
+                                            event.position,
+                                            CLIENT_SIDE_DECORATION_SHADOW,
+                                            viewport.size,
+                                            tiling,
+                                        )
+                                    {
+                                        cx.stop_propagation();
+                                        WindowControlAction::Resize(edge).perform(window);
+                                    }
+                                },
+                            );
+                        }
                         let mouse = window.mouse_position();
-                        let size = window.window_bounds().get_bounds().size;
+                        let size = resize_size(window, inset);
                         let Some(edge) =
                             resize_edge(mouse, CLIENT_SIDE_DECORATION_SHADOW, size, tiling)
                         else {
@@ -200,6 +240,14 @@ pub fn client_decorations(
             ),
             _ => div,
         })
+}
+
+fn resize_size(window: &Window, inset: bool) -> gpui::Size<Pixels> {
+    if inset {
+        window.viewport_size()
+    } else {
+        window.window_bounds().get_bounds().size
+    }
 }
 
 /// The edge or corner a point at `pos` resizes, in a window of `window_size`

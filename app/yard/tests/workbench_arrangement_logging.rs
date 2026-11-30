@@ -35,10 +35,8 @@ fn about_arrangement(value: &str) -> bool {
 #[gpui::test]
 fn placement_records_its_arrangement_and_redrawing_is_silent(cx: &mut TestAppContext) {
     capture_logs(|trace| {
-        let app = boot(
-            cx,
-            Arrangement::default().status_bar(BarSpan::new(Full, Inset)),
-        );
+        let chosen = Arrangement::default().title_bar(BarSpan::new(Inset, Full));
+        let app = boot(cx, chosen);
         let placements: Vec<_> = trace
             .groups()
             .into_iter()
@@ -76,8 +74,6 @@ fn placement_records_its_arrangement_and_redrawing_is_silent(cx: &mut TestAppCon
             assert!(!logged.contains(value), "repeated arrangement {value:?}");
             logged.push(value.clone());
         }
-        trace.assert_no_errors();
-
         let lines = trace.lines().len();
         let groups = trace.groups().len();
         let records = trace.records().len();
@@ -107,6 +103,8 @@ fn placement_records_its_arrangement_and_redrawing_is_silent(cx: &mut TestAppCon
                 "arrangement diagnostic during redraw: {record:?}"
             );
         }
+        assert_eq!(arrangement, &format!("{chosen:?}"));
+        trace.assert_no_errors();
     });
 }
 
@@ -121,18 +119,25 @@ fn each_refused_arrangement_logs_one_error_and_uses_default_bounds(cx: &mut Test
             &["panel", "status", "left"][..],
         ),
         (
-            "crossed corners",
+            "crossed panel and status bar",
             Arrangement::default()
                 .status_bar(BarSpan::new(Full, Inset))
                 .panel(BarSpan::new(Inset, Full)),
             &["status", "panel", "left", "right"][..],
         ),
         (
-            "inset title",
+            "crossed title and status bar",
             Arrangement::default()
                 .title_bar(BarSpan::new(Inset, Full))
-                .status_bar(BarSpan::both(Inset)),
-            &["title", "left"][..],
+                .status_bar(BarSpan::new(Full, Inset)),
+            &["title", "status", "left", "right"][..],
+        ),
+        (
+            "crossed title and panel",
+            Arrangement::default()
+                .title_bar(BarSpan::new(Inset, Full))
+                .panel(BarSpan::new(Full, Inset)),
+            &["title", "panel", "left", "right"][..],
         ),
     ] {
         capture_trace(|trace| {
@@ -157,10 +162,10 @@ fn each_refused_arrangement_logs_one_error_and_uses_default_bounds(cx: &mut Test
 }
 
 #[gpui::test]
-fn part_a_accepts_nine_of_the_sixty_four_span_combinations(cx: &mut TestAppContext) {
+fn part_b_accepts_thirty_of_the_sixty_four_span_combinations(cx: &mut TestAppContext) {
     const SPANS: [(Span, Span); 4] = [(Full, Full), (Full, Inset), (Inset, Full), (Inset, Inset)];
     // Rows are status spans and columns are panel spans, in SPANS order.
-    const FULL_TITLE: [[bool; 4]; 4] = [
+    const PANEL_WITHIN_STATUS: [[bool; 4]; 4] = [
         [true, true, true, true],
         [false, true, false, true],
         [false, false, true, true],
@@ -170,13 +175,15 @@ fn part_a_accepts_nine_of_the_sixty_four_span_combinations(cx: &mut TestAppConte
     let mut refused = 0;
     let mut mismatches = Vec::new();
     for title in SPANS {
-        for (status, choices) in SPANS.into_iter().zip(FULL_TITLE) {
+        let crosses_title = |bar| title.0 != title.1 && bar == (title.1, title.0);
+        for (status, choices) in SPANS.into_iter().zip(PANEL_WITHIN_STATUS) {
             for (panel, valid_panel) in SPANS.into_iter().zip(choices) {
                 let arrangement = Arrangement::default()
                     .title_bar(BarSpan::new(title.0, title.1))
                     .status_bar(BarSpan::new(status.0, status.1))
                     .panel(BarSpan::new(panel.0, panel.1));
-                let expected_errors = usize::from(title != (Full, Full) || !valid_panel);
+                let expected_errors =
+                    usize::from(!valid_panel || crosses_title(status) || crosses_title(panel));
                 capture_trace(|trace| {
                     let mut context = cx.new_app();
                     TestApp::builder()
@@ -205,5 +212,5 @@ fn part_a_accepts_nine_of_the_sixty_four_span_combinations(cx: &mut TestAppConte
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
-    assert_eq!((accepted, refused), (9, 55));
+    assert_eq!((accepted, refused), (30, 34));
 }

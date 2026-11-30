@@ -376,7 +376,14 @@ impl Element for Axis {
             if self.part_sashes.is_some() && fixed_part.is_none() {
                 continue;
             }
-            let cross_bounds = layout.children[fixed_part.unwrap_or(index)].bounds;
+            let mut cross_bounds = layout.children[fixed_part.unwrap_or(index)].bounds;
+            // A flank can extend up into the title area. The sash starts at
+            // the body, leaving that strip to the window's caption hit test.
+            if arranged.is_some() && self.axis == Direction::Horizontal {
+                let header = (bounds.top() - cross_bounds.top()).max(px(0.));
+                cross_bounds.origin.y += header;
+                cross_bounds.size.height -= header;
+            }
             let child = &mut layout.children[index];
             let forward = collapsed[index + 1..].iter().any(|collapsed| !collapsed)
                 || collapsed[..index].iter().all(|collapsed| *collapsed);

@@ -16,6 +16,8 @@
   "workbench.focus_previous_part": "yard: đưa tiêu điểm đến vùng trước",
   "workbench.activity_bar": "Thanh hoạt động",
   "workbench.primary_side_bar": "Thanh bên chính",
+  "workbench.title_bar": "Thanh tiêu đề",
+  "workbench.status_bar": "Thanh trạng thái",
   "workbench.editor": "Trình soạn thảo",
   "workbench.panel": "Bảng",
   "workbench.secondary_side_bar": "Thanh bên phụ"

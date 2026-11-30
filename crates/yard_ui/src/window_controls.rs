@@ -11,7 +11,7 @@
 use crate::{IconId, IconName, h_flex, icon::resolved_svg, icon_registry::replacement};
 use gpui::{
     AccessibleAction, App, ClickEvent, Decorations, ElementId, Hsla, InteractiveElement,
-    IntoElement, MAX_BUTTONS_PER_SIDE, MouseButton, ParentElement, Pixels, Point, RenderOnce,
+    IntoElement, MAX_BUTTONS_PER_SIDE, MouseButton, ParentElement, Pixels, Point, Rems, RenderOnce,
     ResizeEdge, Rgba, Role, StatefulInteractiveElement, Styled, Window, WindowButton,
     WindowButtonLayout, WindowControlArea, WindowControls, div, prelude::FluentBuilder, px,
 };
@@ -175,6 +175,21 @@ fn shown_button_slots(
     })
 }
 
+const LINUX_BUTTON_SIZE: Rems = Rems(1.25);
+const LINUX_BUTTON_SPACING: Rems = Rems(0.75);
+
+pub(crate) fn linux_button_width(
+    side: &ButtonSide,
+    supported: WindowControls,
+    rem: Pixels,
+) -> Pixels {
+    let count = shown_button_slots(side, supported).count() as f32;
+    if count == 0. {
+        return Pixels::ZERO;
+    }
+    rem * (LINUX_BUTTON_SIZE.0 * count + LINUX_BUTTON_SPACING.0 * (count + 1.))
+}
+
 /// What the title bar asks of the window. Each one runs in its own
 /// `window-control{action}` group.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -328,6 +343,7 @@ impl Kind {
 #[derive(IntoElement)]
 pub struct WindowButtons {
     id: ElementId,
+    fixed_width: bool,
     buttons: ButtonSide,
     maximized: Option<bool>,
     supported: Option<WindowControls>,
@@ -335,9 +351,15 @@ pub struct WindowButtons {
 }
 
 impl WindowButtons {
+    pub(crate) fn fixed_width(mut self, fixed_width: bool) -> Self {
+        self.fixed_width = fixed_width;
+        self
+    }
+
     pub fn new(id: impl Into<ElementId>, buttons: ButtonSide) -> Self {
         Self {
             id: id.into(),
+            fixed_width: false,
             buttons,
             maximized: None,
             supported: None,
@@ -410,8 +432,8 @@ impl RenderOnce for WindowButtons {
                     .justify_center()
                     .content_center()
                     .rounded_2xl()
-                    .w_5()
-                    .h_5()
+                    .w(LINUX_BUTTON_SIZE)
+                    .h(LINUX_BUTTON_SIZE)
                     .when(hovered, |this| this.bg(background_hover))
                     .when(enabled, |this| {
                         this.cursor_pointer()
@@ -434,12 +456,15 @@ impl RenderOnce for WindowButtons {
             maximized,
             "rendering window buttons"
         );
-        h_flex().id(self.id).when(!elements.is_empty(), |this| {
-            this.gap_3()
-                .px_3()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(elements)
-        })
+        h_flex()
+            .id(self.id)
+            .when(self.fixed_width, |buttons| buttons.flex_shrink_0())
+            .when(!elements.is_empty(), |this| {
+                this.gap(LINUX_BUTTON_SPACING)
+                    .px(LINUX_BUTTON_SPACING)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(elements)
+            })
     }
 }
 
@@ -459,6 +484,8 @@ fn windows_buttons(maximized: bool) -> [Kind; 3] {
 
 /// The height of Zed's title bar on Windows, which the caption buttons fill.
 const WINDOWS_CAPTION_HEIGHT: Pixels = px(32.);
+const WINDOWS_BUTTON_WIDTH: f32 = 36.;
+pub(crate) const WINDOWS_BUTTONS_WIDTH: Pixels = px(3. * WINDOWS_BUTTON_WIDTH);
 
 const FLUENT_ICONS: &str = "Segoe Fluent Icons";
 #[cfg(any(target_os = "windows", test))]
@@ -533,15 +560,22 @@ fn windows_acts_on(event: &ClickEvent) -> bool {
 #[derive(IntoElement)]
 pub struct WindowsWindowButtons {
     id: ElementId,
+    fixed_width: bool,
     maximized: Option<bool>,
     hovered: Option<WindowButton>,
     preview: bool,
 }
 
 impl WindowsWindowButtons {
+    pub(crate) fn fixed_width(mut self, fixed_width: bool) -> Self {
+        self.fixed_width = fixed_width;
+        self
+    }
+
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            fixed_width: false,
             maximized: None,
             hovered: None,
             preview: false,
@@ -634,7 +668,7 @@ impl RenderOnce for WindowsWindowButtons {
                     .justify_center()
                     .content_center()
                     .occlude()
-                    .w(px(36.))
+                    .w(px(WINDOWS_BUTTON_WIDTH))
                     .h_full()
                     .text_size(px(10.0))
                     .when(!enabled, |style| style.text_color(text_disabled))
@@ -668,6 +702,7 @@ impl RenderOnce for WindowsWindowButtons {
 
         div()
             .id(self.id)
+            .when(self.fixed_width, |buttons| buttons.flex_shrink_0())
             .font_family(caption_font())
             .flex()
             .flex_row()

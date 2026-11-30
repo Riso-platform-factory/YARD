@@ -31,6 +31,206 @@ fn show_all(app: &TestApp, cx: &mut TestAppContext) -> VisualTestContext {
 }
 
 #[gpui::test]
+fn each_title_span_meets_the_flanks_and_their_tab_bars(cx: &mut TestAppContext) {
+    for (left, right) in [(Full, Full), (Inset, Full), (Full, Inset), (Inset, Inset)] {
+        let mut context = cx.new_app();
+        let app = boot(
+            &mut context,
+            Arrangement::default().title_bar(BarSpan::new(left, right)),
+        );
+        let mut visual = show_all(&app, &mut context);
+        let font = context.read(yard_ui::ui_font_size);
+        let (x0, y0, x1, y1) = (px(0.), px(0.), px(1200.), px(900.));
+        let title_bottom = px(if cfg!(windows) { 32. } else { 34. });
+        let status_top = y1 - px(28.);
+        let panel_top = status_top - font * 12.;
+        let primary_end = font * 16.;
+        let secondary_start = x1 - font * 16.;
+        let (title_left, primary_top) = match left {
+            Full => (x0, title_bottom),
+            Inset => (primary_end, y0),
+        };
+        let (title_right, secondary_top) = match right {
+            Full => (x1, title_bottom),
+            Inset => (secondary_start, y0),
+        };
+        for (id, expected) in [
+            (TITLE, frame_rect(title_left, y0, title_right, title_bottom)),
+            (
+                PRIMARY,
+                frame_rect(x0, primary_top, primary_end, status_top),
+            ),
+            (
+                SECONDARY,
+                frame_rect(secondary_start, secondary_top, x1, status_top),
+            ),
+            (
+                CENTER,
+                frame_rect(primary_end, title_bottom, secondary_start, status_top),
+            ),
+            (
+                EDITOR,
+                frame_rect(primary_end, title_bottom, secondary_start, panel_top),
+            ),
+            (
+                PANEL,
+                frame_rect(primary_end, panel_top, secondary_start, status_top),
+            ),
+            (STATUS, frame_rect(x0, status_top, x1, y1)),
+        ] {
+            assert_eq!(
+                bounds(&mut visual, id),
+                expected,
+                "{id} with {left:?}/{right:?}"
+            );
+        }
+        for (flank, selector) in [
+            (PRIMARY, "TABBAR-yard-primary-side-bar"),
+            (SECONDARY, "TABBAR-yard-secondary-side-bar"),
+        ] {
+            let flank = bounds(&mut visual, flank);
+            let tabs = visual.debug_bounds(selector).expect(selector);
+            assert_eq!(
+                tabs.top(),
+                title_bottom,
+                "{selector} with {left:?}/{right:?}"
+            );
+            if flank.top() == y0 {
+                assert_eq!(
+                    tabs.top() - flank.top(),
+                    bounds(&mut visual, TITLE).size.height
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn an_inset_title_reaches_each_hidden_or_empty_flank_edge(cx: &mut TestAppContext) {
+    for (flank, toggle, contribution) in [
+        (PRIMARY, "yard::TogglePrimarySideBar", "files"),
+        (SECONDARY, "yard::ToggleSecondarySideBar", "outline"),
+    ] {
+        let mut cx = cx.new_app();
+        let app = boot(
+            &mut cx,
+            Arrangement::default().title_bar(BarSpan::both(Inset)),
+        );
+        let mut visual = show_all(&app, &mut cx);
+        let primary = bounds(&mut visual, PRIMARY);
+        let secondary = bounds(&mut visual, SECONDARY);
+        let title = bounds(&mut visual, TITLE);
+        assert_eq!(
+            (title.left(), title.right()),
+            (primary.right(), secondary.left())
+        );
+        let (left, right) = if flank == PRIMARY {
+            (primary.left(), secondary.left())
+        } else {
+            (primary.right(), secondary.right())
+        };
+
+        dispatch(&mut visual, toggle);
+        app.draw(&mut cx);
+        visual.update(|_, cx| assert!(is_hidden(cx, flank)));
+        let hidden = bounds(&mut visual, TITLE);
+        assert_eq!(
+            (hidden.left(), hidden.right()),
+            (left, right),
+            "hidden {flank}"
+        );
+
+        dispatch(&mut visual, toggle);
+        visual.update(|_, cx| cx.global::<Probe>().0.clone().remove(cx, contribution));
+        app.draw(&mut cx);
+        visual.update(|_, cx| {
+            assert!(!is_hidden(cx, flank));
+            assert!(node_bounds(cx, flank).is_none());
+        });
+        let empty = bounds(&mut visual, TITLE);
+        assert_eq!(
+            (empty.left(), empty.right()),
+            (left, right),
+            "empty {flank}"
+        );
+    }
+}
+
+#[gpui::test]
+fn clicking_the_top_strip_does_not_click_the_flank_content(cx: &mut TestAppContext) {
+    let app = TestApp::builder()
+        .application(
+            yard::startup::application()
+                .workbench_with(Arrangement::default().title_bar(BarSpan::new(Full, Inset))),
+        )
+        .extension("probe", status_overflow)
+        .boot(cx);
+    resize(app.window().into(), cx, 1200., 900.);
+    let mut visual = app.visual(cx);
+    dispatch(&mut visual, "yard::ToggleSecondarySideBar");
+    app.draw(cx);
+    let flank = bounds(&mut visual, SECONDARY);
+    let title = bounds(&mut visual, TITLE);
+    let content = bounds(&mut visual, "flank-content");
+    let strip = point(flank.center().x, title.center().y);
+    assert!(flank.contains(&strip) && !title.contains(&strip));
+    let clicks = |visual: &mut VisualTestContext| {
+        visual.update(|_, cx| cx.global::<StatusOverflowProbe>().flank_clicks.get())
+    };
+    visual.simulate_click(strip, Default::default());
+    assert_eq!(clicks(&mut visual), 0);
+    visual.simulate_click(content.center(), Default::default());
+    assert_eq!(clicks(&mut visual), 1);
+}
+
+#[gpui::test]
+fn the_first_tab_row_and_sash_below_the_title_strip_receive_pointer_input(cx: &mut TestAppContext) {
+    let app = TestApp::builder()
+        .application(
+            yard::startup::application()
+                .workbench_with(Arrangement::default().title_bar(BarSpan::new(Inset, Full))),
+        )
+        .extension("probe", |cx, ext| {
+            with_bars(cx, ext);
+            ext.place(cx, "changes", "probe.card", PRIMARY, "children");
+        })
+        .boot(cx);
+    resize(app.window().into(), cx, 1200., 900.);
+    let mut visual = app.visual(cx);
+    let cut = bounds(&mut visual, TITLE).bottom();
+    let primary = bounds(&mut visual, PRIMARY);
+    let tab = visual
+        .debug_bounds("TAB-changes")
+        .expect("second primary tab");
+    let near_top = point(tab.center().x, cut + px(1.));
+    assert!(tab.contains(&near_top), "tab {tab:?} below the cut {cut:?}");
+    assert_ne!(
+        visual
+            .update(|_, cx| yard_shell::selected_tab(cx, PRIMARY))
+            .unwrap()
+            .as_str(),
+        "changes"
+    );
+    visual.simulate_click(near_top, Default::default());
+    app.draw(cx);
+    assert_eq!(
+        visual
+            .update(|_, cx| yard_shell::selected_tab(cx, PRIMARY))
+            .unwrap()
+            .as_str(),
+        "changes"
+    );
+
+    let from = point(primary.right(), cut + px(1.));
+    drag(&mut visual, from, point(from.x + px(40.), from.y));
+    app.draw(cx);
+    assert_eq!(
+        bounds(&mut visual, PRIMARY).right(),
+        primary.right() + px(40.)
+    );
+}
+
+#[gpui::test]
 fn explicit_default_keeps_the_original_anchor_bounds(cx: &mut TestAppContext) {
     let application = yard::startup::application().workbench_with(Arrangement::default());
     let _: &Option<Arrangement> = &application.workbench;
@@ -530,6 +730,52 @@ fn zoom_fills_between_the_bars_with_inset_status(cx: &mut TestAppContext) {
     visual.update(|_, cx| cx.global::<Probe>().0.clone().zoom_out(cx));
     app.draw(cx);
     assert_eq!(bounds(&mut visual, STATUS), status);
+}
+
+#[gpui::test]
+fn zoom_fills_between_both_bars_with_an_inset_title(cx: &mut TestAppContext) {
+    let app = boot(
+        cx,
+        Arrangement::default()
+            .title_bar(BarSpan::both(Inset))
+            .status_bar(BarSpan::both(Inset)),
+    );
+    let mut visual = show_all(&app, cx);
+    let (title, status) = (bounds(&mut visual, TITLE), bounds(&mut visual, STATUS));
+    visual.update(|_, cx| cx.global::<Probe>().0.clone().set_zoomed(cx, PRIMARY));
+    app.draw(cx);
+    let zoom_title = bounds(&mut visual, TITLE);
+    let zoom_status = bounds(&mut visual, STATUS);
+    assert_eq!(
+        zoom_title,
+        frame_rect(px(0.), title.top(), px(1200.), title.bottom())
+    );
+    assert_eq!(
+        zoom_status,
+        frame_rect(px(0.), status.top(), px(1200.), status.bottom())
+    );
+    assert_eq!(
+        bounds(&mut visual, PRIMARY),
+        frame_rect(px(0.), zoom_title.bottom(), px(1200.), zoom_status.top())
+    );
+    assert!(zoom_title.contains(&bounds(&mut visual, "title-item").center()));
+    for item in ["status-left", "status-right"] {
+        assert!(
+            zoom_status.contains(&bounds(&mut visual, item).center()),
+            "{item}"
+        );
+    }
+    visual.update(|_, cx| {
+        assert_eq!(yard_shell::zoomed(cx).as_deref(), Some(PRIMARY));
+        for id in [EDITOR, PANEL, SECONDARY] {
+            assert!(node_bounds(cx, id).is_none(), "{id} is covered");
+        }
+        cx.global::<Probe>().0.clone().zoom_out(cx);
+    });
+    app.draw(cx);
+    assert_eq!(bounds(&mut visual, TITLE), title);
+    assert_eq!(bounds(&mut visual, STATUS), status);
+    assert!(title.left() > px(0.) && title.right() < px(1200.));
 }
 
 #[gpui::test]

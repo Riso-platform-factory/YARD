@@ -5,7 +5,8 @@
 use crate::{Toolbar, h_flex};
 use gpui::{
     AnyElement, App, Decorations, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Styled, Window, prelude::FluentBuilder, px,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder,
+    px,
 };
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_ROUNDING};
 use ui::DynamicSpacing;
@@ -14,6 +15,8 @@ use ui::DynamicSpacing;
 #[derive(IntoElement)]
 pub struct StatusBar {
     id: ElementId,
+    label: Option<SharedString>,
+    window_edges: [bool; 2],
     left: Vec<AnyElement>,
     right: Vec<AnyElement>,
 }
@@ -22,6 +25,8 @@ impl StatusBar {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            label: None,
+            window_edges: [true; 2],
             left: Vec::new(),
             right: Vec::new(),
         }
@@ -36,13 +41,25 @@ impl StatusBar {
         self.right.push(child.into_any_element());
         self
     }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn window_edges(mut self, edges: [bool; 2]) -> Self {
+        self.window_edges = edges;
+        self
+    }
 }
 
 impl RenderOnce for StatusBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let background = cx.theme().colors().status_bar_background;
+        let [left_edge, right_edge] = self.window_edges;
         let bar = h_flex()
             .id(self.id)
+            .when_some(self.label, |bar, label| bar.aria_label(label))
             .w_full()
             .flex_none()
             .justify_between()
@@ -52,10 +69,10 @@ impl RenderOnce for StatusBar {
             .map(|bar| match window.window_decorations() {
                 Decorations::Server => bar,
                 Decorations::Client { tiling } => bar
-                    .when(!(tiling.bottom || tiling.right), |bar| {
+                    .when(right_edge && !(tiling.bottom || tiling.right), |bar| {
                         bar.rounded_br(CLIENT_SIDE_DECORATION_ROUNDING)
                     })
-                    .when(!(tiling.bottom || tiling.left), |bar| {
+                    .when(left_edge && !(tiling.bottom || tiling.left), |bar| {
                         bar.rounded_bl(CLIENT_SIDE_DECORATION_ROUNDING)
                     })
                     // The bar covers the frame's border, so that the rounded

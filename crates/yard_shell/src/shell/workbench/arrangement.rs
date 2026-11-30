@@ -65,17 +65,18 @@ impl Arrangement {
         self
     }
 
+    /// Whether this is a valid arrangement that requests an inset title bar.
+    pub fn has_inset_title(self) -> bool {
+        self.title_bar != BarSpan::both(Span::Full) && self.refusal().is_none()
+    }
+
     pub(super) fn refusal(self) -> Option<&'static str> {
         use Span::{Full, Inset};
         if self.title_bar.crosses(self.status_bar) {
             return Some("title bar and status bar cross on the left and right sides");
         }
-        // TODO(workbench-arrangement): support inset titles with native chrome in part B.
-        match (self.title_bar.left, self.title_bar.right) {
-            (Inset, Inset) => return Some("title bar is inset on the left and right sides"),
-            (Inset, Full) => return Some("title bar is inset on the left side"),
-            (Full, Inset) => return Some("title bar is inset on the right side"),
-            (Full, Full) => {}
+        if self.title_bar.crosses(self.panel) {
+            return Some("title bar and panel cross on the left and right sides");
         }
         if self.panel.crosses(self.status_bar) {
             return Some("panel and status bar cross on the left and right sides");
@@ -109,6 +110,9 @@ pub(in crate::shell) fn custom_arrangement(cx: &App) -> Option<Arrangement> {
 
 #[derive(Clone, Copy)]
 pub(in crate::shell) struct ArrangementBounds {
+    pub(in crate::shell) title_strips: [Pixels; 2],
+    pub(in crate::shell) status_edges: [bool; 2],
+    title_height: Pixels,
     left_end: Pixels,
     right_end: Pixels,
     panel_left: Pixels,
@@ -116,26 +120,44 @@ pub(in crate::shell) struct ArrangementBounds {
 }
 
 impl ArrangementBounds {
+    pub(in crate::shell) fn flank_header(self, node: &NodeId) -> Pixels {
+        let width = match node.as_str() {
+            ACTIVITY | PRIMARY => self.title_strips[0],
+            SECONDARY => self.title_strips[1],
+            _ => Pixels::ZERO,
+        };
+        if width > Pixels::ZERO {
+            self.title_height
+        } else {
+            Pixels::ZERO
+        }
+    }
+
     pub(in crate::shell) fn cross_insets(self, node: &NodeId) -> (Pixels, Pixels) {
         let zero = Pixels::ZERO;
         match node.as_str() {
-            ACTIVITY | PRIMARY => (zero, self.left_end),
-            SECONDARY => (zero, self.right_end),
+            ACTIVITY | PRIMARY => (-self.flank_header(node), self.left_end),
+            SECONDARY => (-self.flank_header(node), self.right_end),
             PANEL => (-self.panel_left, -self.panel_right),
             _ => (zero, zero),
         }
     }
 }
 
-/// Measures the status bar, then draws the logical body with adjusted cross-axis
+/// Measures the title and status bars, then draws the body with adjusted cross-axis
 /// bounds for the flanks and panel. The splits still own their sizes and sashes.
-pub(in crate::shell) struct ArrangedBody {
+pub(in crate::shell) struct ArrangedFrame {
     pub(in crate::shell) arrangement: Arrangement,
+    pub(in crate::shell) title: AnyElement,
     pub(in crate::shell) body: AnyElement,
     pub(in crate::shell) status: AnyElement,
 }
 
-impl IntoElement for ArrangedBody {
+pub(in crate::shell) struct ArrangedChrome {
+    status_mask: Option<ContentMask<Pixels>>,
+}
+
+impl IntoElement for ArrangedFrame {
     type Element = Self;
 
     fn into_element(self) -> Self {
@@ -143,9 +165,9 @@ impl IntoElement for ArrangedBody {
     }
 }
 
-impl Element for ArrangedBody {
+impl Element for ArrangedFrame {
     type RequestLayoutState = ();
-    type PrepaintState = Option<ContentMask<Pixels>>;
+    type PrepaintState = ArrangedChrome;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -204,24 +226,76 @@ impl Element for ArrangedBody {
                     })
             })
         });
-        let status_left = match self.arrangement.status_bar.left {
-            Span::Full => zero,
-            Span::Inset => left.min(width),
+        let cuts = |span: BarSpan| {
+            let start = if span.left == Span::Inset {
+                left.min(width)
+            } else {
+                zero
+            };
+            let end = if span.right == Span::Inset {
+                center_end.min(width)
+            } else {
+                width
+            };
+            (start, end)
         };
-        let status_right = match self.arrangement.status_bar.right {
-            Span::Full => width,
-            Span::Inset => center_end.min(width),
-        };
+        let footprint = yard_ui::caption_footprint(window, cx);
+        let requested_left =
+            self.arrangement.title_bar.left == Span::Inset && left > zero && left >= footprint[0];
+        let right_width = width - center_end;
+        let requested_right = self.arrangement.title_bar.right == Span::Inset
+            && right_width > zero
+            && right_width >= footprint[1];
+        // Try retaining both strips first. Each caption must fit either wholly
+        // in its strip or wholly in the remaining title band.
+        let title_strips = [
+            [requested_left, requested_right],
+            [requested_left, false],
+            [false, requested_right],
+        ]
+        .into_iter()
+        .find_map(|[left_strip, right_strip]| {
+            let strips = [
+                if left_strip { left } else { zero },
+                if right_strip { right_width } else { zero },
+            ];
+            let title_width = width - strips[0] - strips[1];
+            let reserved = if left_strip { zero } else { footprint[0] }
+                + if right_strip { zero } else { footprint[1] };
+            (title_width > zero && title_width >= reserved).then_some(strips)
+        })
+        .unwrap_or([zero; 2]);
+        let [title_left, title_right_strip] = title_strips;
+        let (status_left, status_right) = cuts(self.arrangement.status_bar);
+        let title_width = width - title_left - title_right_strip;
         let status_width = status_right - status_left;
-        let status_size = self.status.layout_as_root(
-            size(
-                AvailableSpace::Definite(status_width),
-                AvailableSpace::MaxContent,
-            ),
-            window,
-            cx,
-        );
-        let height = (bounds.size.height - status_size.height).max(zero);
+        state.borrow().inset_title.set(title_strips != [zero; 2]);
+        let status_edges = if title_strips == [zero; 2] {
+            [true; 2]
+        } else {
+            [status_left == zero, status_right == width]
+        };
+        let mut arrangement_bounds = ArrangementBounds {
+            title_strips,
+            status_edges,
+            title_height: zero,
+            left_end: zero,
+            right_end: zero,
+            panel_left: zero,
+            panel_right: zero,
+        };
+        let previous = state
+            .borrow()
+            .arrangement_bounds
+            .replace(Some(arrangement_bounds));
+        let bar_space = |width| size(AvailableSpace::Definite(width), AvailableSpace::MaxContent);
+        let title_size = self
+            .title
+            .layout_as_root(bar_space(title_width), window, cx);
+        let status_size = self
+            .status
+            .layout_as_root(bar_space(status_width), window, cx);
+        let height = (bounds.size.height - title_size.height - status_size.height).max(zero);
         let panel_top = split(CENTER, cx).map_or(height, |split| {
             split.update(cx, |split, cx| {
                 split.prepare(window, cx);
@@ -240,7 +314,8 @@ impl Element for ArrangedBody {
             (Span::Full, Span::Full) => height - panel_top,
             (Span::Full, Span::Inset) => zero,
         };
-        let arrangement_bounds = ArrangementBounds {
+        arrangement_bounds = ArrangementBounds {
+            title_height: title_size.height,
             left_end: flank_end(
                 self.arrangement.status_bar.left,
                 self.arrangement.panel.left,
@@ -259,26 +334,33 @@ impl Element for ArrangedBody {
             } else {
                 zero
             },
+            ..arrangement_bounds
         };
-        let previous = state
+        state
             .borrow()
             .arrangement_bounds
-            .replace(Some(arrangement_bounds));
-        self.body
-            .prepaint_as_root(bounds.origin, size(width, height).into(), window, cx);
+            .set(Some(arrangement_bounds));
+        self.body.prepaint_as_root(
+            bounds.origin + gpui::point(zero, title_size.height),
+            size(width, height).into(),
+            window,
+            cx,
+        );
+        let title_origin = bounds.origin + gpui::point(title_left, zero);
+        self.title.prepaint_at(title_origin, window, cx);
         state.borrow().arrangement_bounds.set(previous);
-        let status_origin = bounds.origin + gpui::point(status_left, height);
-        let mask =
+        let status_origin = bounds.origin + gpui::point(status_left, title_size.height + height);
+        let status_mask =
             (self.arrangement.status_bar != BarSpan::both(Span::Full)).then_some(ContentMask {
                 bounds: Bounds {
                     origin: status_origin,
                     size: size(status_width, status_size.height),
                 },
             });
-        window.with_content_mask(mask, |window| {
+        window.with_content_mask(status_mask, |window| {
             self.status.prepaint_at(status_origin, window, cx);
         });
-        mask
+        ArrangedChrome { status_mask }
     }
 
     fn paint(
@@ -287,11 +369,12 @@ impl Element for ArrangedBody {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        mask: &mut Self::PrepaintState,
+        chrome: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         self.body.paint(window, cx);
-        window.with_content_mask(*mask, |window| self.status.paint(window, cx));
+        self.title.paint(window, cx);
+        window.with_content_mask(chrome.status_mask, |window| self.status.paint(window, cx));
     }
 }

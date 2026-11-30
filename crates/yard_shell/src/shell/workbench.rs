@@ -1,7 +1,7 @@
 use super::*;
 
 mod arrangement;
-pub(super) use arrangement::{ArrangedBody, ArrangementBounds, custom_arrangement};
+pub(super) use arrangement::{ArrangedFrame, ArrangementBounds, custom_arrangement};
 pub use arrangement::{Arrangement, BarSpan, Span};
 
 gpui::actions!(
@@ -29,7 +29,35 @@ pub(super) const EDITOR: &str = "yard-editor-area";
 pub(super) const PANEL: &str = "yard-panel";
 pub(super) const SECONDARY: &str = "yard-secondary-side-bar";
 
-const FOCUS_ORDER: [&str; 5] = [ACTIVITY, PRIMARY, EDITOR, PANEL, SECONDARY];
+const FOCUS_ORDER: [&str; 7] = [
+    "title_bar",
+    ACTIVITY,
+    PRIMARY,
+    EDITOR,
+    PANEL,
+    SECONDARY,
+    "status_bar",
+];
+
+pub(super) fn is_chrome_bar(node: &NodeId) -> bool {
+    matches!(node.as_str(), "title_bar" | "status_bar")
+}
+
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = yard, no_json, no_register)]
+pub(super) struct TitleFocusScope;
+
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = yard, no_json, no_register)]
+pub(super) struct StatusFocusScope;
+
+fn in_bar(part: &str, target: &FocusHandle, window: &Window) -> bool {
+    match part {
+        "title_bar" => window.is_action_available_in(&TitleFocusScope, target),
+        "status_bar" => window.is_action_available_in(&StatusFocusScope, target),
+        _ => false,
+    }
+}
 
 pub(super) fn region(node: &NodeId) -> Option<(Role, &'static str)> {
     Some(match node.as_str() {
@@ -170,30 +198,71 @@ fn cycle_parts(forward: bool, window: &mut Window, cx: &mut App) {
         return;
     }
     let state_handle = window_state(cx);
+    let current_focus = window.focused(cx);
+    let bar_focus = |part: &str| {
+        let node = NodeId::parse(part).unwrap();
+        is_chrome_bar(&node)
+            .then(|| {
+                state_handle
+                    .borrow()
+                    .focus_handles
+                    .get(&node)
+                    .map(|focus| focus.handle.clone())
+            })
+            .flatten()
+    };
     let current = focused_node(window, cx);
     let state = state_handle.borrow();
-    let index = current
-        .and_then(|node| part_of(&state, &node))
-        .and_then(|part| FOCUS_ORDER.iter().position(|name| *name == part.as_str()));
+    let current_part = current.and_then(|node| part_of(&state, &node)).or_else(|| {
+        ["title_bar", "status_bar"]
+            .into_iter()
+            .find(|part| {
+                current_focus
+                    .as_ref()
+                    .is_some_and(|target| in_bar(part, target, window))
+            })
+            .and_then(|part| NodeId::parse(part).ok())
+    });
+    drop(state);
+    let index =
+        current_part.and_then(|part| FOCUS_ORDER.iter().position(|name| *name == part.as_str()));
     let len = FOCUS_ORDER.len();
     let start = index.unwrap_or(if forward { len - 1 } else { 0 });
     let count = if index.is_some() { len - 1 } else { len };
-    let target = (1..=count)
-        .map(|step| {
-            let index = if forward {
-                start + step
+    for step in 1..=count {
+        let index = if forward {
+            start + step
+        } else {
+            start + len - step
+        };
+        let part = FOCUS_ORDER[index % len];
+        let node = NodeId::parse(part).unwrap();
+        if is_chrome_bar(&node) {
+            let Some(bar) = bar_focus(part) else { continue };
+            let _group = tracing::info_span!("workbench-focus", part).entered();
+            // The bar marks the start of its tab group. Use GPUI's drawn tab
+            // order so a control can own its focus handle inside any contribution.
+            bar.focus(window, cx);
+            window.focus_next(cx);
+            if window
+                .focused(cx)
+                .is_some_and(|target| target != bar && in_bar(part, &target, window))
+            {
+                tracing::debug!("part focused");
+                return;
+            }
+            tracing::info!(reason = "the bar has no tab stop", "focus refused");
+            if let Some(previous) = &current_focus {
+                previous.focus(window, cx);
             } else {
-                start + len - step
-            };
-            FOCUS_ORDER[index % len]
-        })
-        .find(|part| {
-            !is_hidden(cx, part)
-                && !anchor_is_empty(&state, &NodeId::parse(part).unwrap(), Emptiness::Ask, cx)
-        });
-    drop(state);
-    if let Some(part) = target {
-        focus_part(part, window, cx);
+                window.blur(cx);
+            }
+        } else if !is_hidden(cx, part)
+            && !anchor_is_empty(&state_handle.borrow(), &node, Emptiness::Ask, cx)
+        {
+            focus_part(part, window, cx);
+            return;
+        }
     }
 }
 

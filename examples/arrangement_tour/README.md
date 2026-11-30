@@ -13,6 +13,7 @@ With a value, it places content in the side bars, the editor area, the panel, an
 | `panel-justify` | the panel `Full` on both sides: it spans under the side bars, above the status bar |
 | `panel-left` | the panel `Full` on the left only |
 | `refused` | the panel `Full` on a side where the status bar is `Inset`: refused, and the default is used |
+| `orca` | the title bar `Inset` on both sides and the status bar `Full`: the side bars run to the top beside the title bar, and the status bar spans the window |
 
 The Activity Bar stays empty: it holds nothing until `sidebar-views` (#45).
 
@@ -50,3 +51,20 @@ With `panel-justify`:
 - zoom a tab with `shift-escape`: it fills the area between the title bar and the status bar.
 
 Quit and start again with `default`: the same sizes and visibility come back. The saved files are not changed by the arrangement.
+
+### 6. `orca`: side bars to the top
+
+Look for:
+- both side bars running to the top of the window, the title bar only between them, and the status bar across the whole window;
+- on macOS, the traffic lights in the left side bar's top strip, with the side bar's tab bar starting below the strip;
+- on Windows, the window controls in the right side bar's top strip; on Linux with drawn controls, in the strip on the side the desktop puts them;
+- double-click the strip: the window maximizes; double-click again: it restores;
+- drag the strip: the window moves;
+- hide a side bar (`cmd-b`, `cmd-alt-b`): the title bar reaches that edge again, with the controls on it;
+- make the window very narrow: the controls stay usable, and the title bar spans that side until the window is wide enough again.
+
+### 7. Focus and the accessibility tree under `orca`
+
+- `f6` goes Title Bar, Primary Side Bar, editor area, Panel, Secondary Side Bar, Status Bar, and wraps; the empty Activity Bar is skipped. The tour puts a button in the title bar and one in the status bar, so both take part.
+- Clicking blank space in the title bar or the status bar leaves the focus where it was.
+- With VoiceOver or Accessibility Inspector on, press `cmd-shift-f12` (`ctrl-shift-f12` on Windows and Linux): the tree is printed between `ARRANGEMENT_A11Y_BEGIN` and `ARRANGEMENT_A11Y_END`. Save it as `en-inset-bars.json`, switch `"language": {"locale": "vi"}`, and save the second as `vi-inset-bars.json`. Run `WORKBENCH_A11Y_DUMPS=<that directory> cargo test -p yard --test workbench_accessibility inset_title_and_status_bars_have_translated_accessibility_names -- --ignored`. On Windows, or on Linux with drawn controls, also capture `en-inset-strip-controls.json` with the window not maximized and the three window controls in a strip, and run the same command with the filter `strip_caption_buttons_are_descendants_of_the_title_bar_group`. Look for "Title Bar" (a group holding the strip controls) and "Status Bar" (a toolbar), and their Vietnamese names.

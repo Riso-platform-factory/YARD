@@ -1,5 +1,11 @@
+mod workbench_support;
+
+use gpui::TestAppContext;
 use serde_json::{Map, Value};
 use std::{fs, path::Path};
+use workbench_support::{builder, with_bars};
+use yard_app::{Arrangement, BarSpan, Span};
+use yard_test::capture_trace;
 
 const REGIONS: [(&str, &str); 4] = [
     ("Primary Side Bar", "Group"),
@@ -7,6 +13,7 @@ const REGIONS: [(&str, &str); 4] = [
     ("Panel", "Group"),
     ("Secondary Side Bar", "Group"),
 ];
+const BAR_REGIONS: [(&str, &str); 2] = [("Title Bar", "Group"), ("Status Bar", "Toolbar")];
 
 fn nodes(directory: &Path, filename: &str) -> Map<String, Value> {
     let path = directory.join(filename);
@@ -93,4 +100,128 @@ fn shown_workbench_parts_are_named_regions_and_hidden_or_empty_anchors_are_absen
             "empty Activity Bar is absent"
         );
     }
+}
+
+// Capture en-inset-bars.json and vi-inset-bars.json from the same native
+// window with an inset title and a populated status bar. Change only the locale.
+#[test]
+#[ignore = "requires native AccessKit dumps with accessibility active"]
+fn inset_title_and_status_bars_have_translated_accessibility_names() {
+    let directory = std::env::var_os("WORKBENCH_A11Y_DUMPS").expect("set WORKBENCH_A11Y_DUMPS");
+    let directory = Path::new(&directory);
+    let english = nodes(directory, "en-inset-bars.json");
+    let vietnamese = nodes(directory, "vi-inset-bars.json");
+
+    for (label, role) in BAR_REGIONS {
+        let matches = named(&english, label);
+        assert_eq!(matches.len(), 1, "{label} appears once in the English tree");
+        let region = matches[0];
+        assert_eq!(region["aria"]["role"], role, "{label}");
+        let id = region["accesskit_id"]
+            .as_str()
+            .expect("stable AccessKit ID");
+        let translated = vietnamese
+            .values()
+            .find(|node| node["accesskit_id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("{label} missing after changing locale"));
+        assert_eq!(translated["aria"]["role"], role, "{label}");
+        let vi = translated["aria"]["label"]
+            .as_str()
+            .expect("Vietnamese label");
+        assert!(!vi.trim().is_empty(), "{label}");
+        assert_ne!(vi, label, "{label} falls back to English");
+        assert_eq!(named(&vietnamese, vi).len(), 1, "{vi}");
+    }
+}
+
+// Capture en-inset-strip-controls.json on Windows or client-decorated Linux
+// with all three caption buttons drawn in a populated flank's top strip.
+#[test]
+#[ignore = "requires a native AccessKit dump with drawn caption buttons in an inset strip"]
+fn strip_caption_buttons_are_descendants_of_the_title_bar_group() {
+    let directory = std::env::var_os("WORKBENCH_A11Y_DUMPS").expect("set WORKBENCH_A11Y_DUMPS");
+    let snapshot = nodes(Path::new(&directory), "en-inset-strip-controls.json");
+    let title = named(&snapshot, "Title Bar");
+    assert_eq!(title.len(), 1);
+    assert_eq!(title[0]["aria"]["role"], "Group");
+
+    fn collect_children<'a>(
+        nodes: &'a Map<String, Value>,
+        node: &'a Value,
+        children: &mut Vec<&'a Value>,
+    ) {
+        if let Some(ids) = node["children"].as_array() {
+            for id in ids {
+                let child = &nodes[id.as_str().expect("child ID")];
+                children.push(child);
+                collect_children(nodes, child, children);
+            }
+        }
+    }
+
+    let mut children = Vec::new();
+    collect_children(&snapshot, title[0], &mut children);
+    for label in ["Minimize", "Maximize", "Close"] {
+        assert_eq!(
+            children
+                .iter()
+                .filter(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label)
+                .count(),
+            1,
+            "{label} belongs to the Title Bar group"
+        );
+    }
+}
+
+#[gpui::test]
+fn drawing_the_bars_looks_up_their_names_in_both_locales(cx: &mut TestAppContext) {
+    capture_trace(|trace| {
+        let app = builder(with_bars)
+            .application(
+                yard::startup::application()
+                    .workbench_with(Arrangement::default().title_bar(BarSpan::both(Span::Inset))),
+            )
+            .settings(serde_json::json!({"language": {"locale": "en"}}))
+            .boot(cx);
+        app.draw(cx);
+
+        let keys_for = |locale: &str| -> Vec<String> {
+            trace
+                .lines()
+                .into_iter()
+                .filter(|line| {
+                    line.message == "translated"
+                        && line.fields.get("locale").map(String::as_str) == Some(locale)
+                })
+                .filter_map(|line| line.fields.get("key").cloned())
+                .collect()
+        };
+        let english_keys = keys_for("en");
+        let keys = cx.read(|cx| {
+            BAR_REGIONS.map(|(label, _)| {
+                english_keys
+                    .iter()
+                    .find(|key| yard_i18n::t(cx, key).as_ref() == label)
+                    .unwrap_or_else(|| panic!("drawing did not translate {label}"))
+                    .clone()
+            })
+        });
+
+        app.write_settings(cx, serde_json::json!({"language": {"locale": "vi"}}));
+        app.draw(cx);
+        let vietnamese_keys = keys_for("vi");
+        cx.read(|cx| {
+            assert_eq!(yard_i18n::locale(cx).as_ref(), "vi");
+            for (key, (english, _)) in keys.iter().zip(BAR_REGIONS) {
+                assert!(
+                    vietnamese_keys.contains(key),
+                    "drawing did not translate {key}"
+                );
+                let label = yard_i18n::t(cx, key);
+                assert!(!label.trim().is_empty(), "{key}");
+                assert_ne!(label.as_ref(), english, "{key} falls back to English");
+                assert_ne!(label.as_ref(), key, "{key} is untranslated");
+            }
+        });
+    });
 }

@@ -585,17 +585,18 @@ impl Render for WindowFrame {
         .children(self.slots.views("body"));
         let status =
             tab_region(2, yard_ui::v_flex().flex_none()).children(self.slots.views("status_bar"));
-        let frame = yard_ui::v_flex().size_full().child(
-            tab_region(0, yard_ui::v_flex().flex_none()).children(self.slots.views("title_bar")),
-        );
+        let title = tab_region(0, yard_ui::v_flex().flex_none().w_full())
+            .children(self.slots.views("title_bar"));
+        let frame = yard_ui::v_flex().size_full();
         if let Some(arrangement) = workbench::custom_arrangement(cx) {
-            return frame.child(workbench::ArrangedBody {
+            return frame.child(workbench::ArrangedFrame {
                 arrangement,
+                title: title.into_any_element(),
                 body: body.size_full().into_any_element(),
                 status: status.w_full().into_any_element(),
             });
         }
-        frame.child(body).child(status)
+        frame.child(title).child(body).child(status)
     }
 }
 
@@ -622,7 +623,19 @@ impl Render for TitleBarFrame {
             .try_global::<Registry>()
             .and_then(|registry| registry.window_title.clone())
             .unwrap_or_default();
-        let mut bar = yard_ui::TitleBar::new(SharedString::from(self.node.to_string()));
+        let state = window_state(cx);
+        let state = state.borrow();
+        let [left_strip, right_strip] = state
+            .arrangement_bounds
+            .get()
+            .map_or([Pixels::ZERO; 2], |bounds| bounds.title_strips);
+        let inset_arrangement = state.workbench.is_some_and(Arrangement::has_inset_title);
+        drop(state);
+        let mut bar = yard_ui::TitleBar::new(SharedString::from(self.node.to_string()))
+            .title_strips([left_strip, right_strip]);
+        if inset_arrangement {
+            bar = bar.inset_arrangement();
+        }
         if title_shown {
             let selector_title = window_title.clone();
             bar = bar.left(
@@ -645,7 +658,35 @@ impl Render for TitleBarFrame {
         for view in right {
             bar = bar.right(view);
         }
-        bar
+        div()
+            .id("title-area")
+            .relative()
+            .w_full()
+            .role(Role::Group)
+            .aria_label(yard_i18n::t(cx, "yard_shell.workbench.title_bar"))
+            .child(bar)
+            .when(left_strip > Pixels::ZERO, |area| {
+                area.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(-left_strip)
+                        .w(left_strip)
+                        .h_full()
+                        .child(yard_ui::TitleBar::new("left-title-strip").flank_strip(true)),
+                )
+            })
+            .when(right_strip > Pixels::ZERO, |area| {
+                area.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right(-right_strip)
+                        .w(right_strip)
+                        .h_full()
+                        .child(yard_ui::TitleBar::new("right-title-strip").flank_strip(false)),
+                )
+            })
     }
 }
 
@@ -655,7 +696,8 @@ struct StatusBarFrame {
 }
 
 impl Render for StatusBarFrame {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _window_scope = window_context(window, cx);
         let left = self.slots.views("left");
         let right = self.slots.views("right");
         if left.is_empty() && right.is_empty() {
@@ -666,7 +708,14 @@ impl Render for StatusBarFrame {
             right = right.len(),
             "rendering status bar"
         );
-        let mut bar = yard_ui::StatusBar::new(SharedString::from(self.node.to_string()));
+        let edges = window_state(cx)
+            .borrow()
+            .arrangement_bounds
+            .get()
+            .map_or([true; 2], |bounds| bounds.status_edges);
+        let mut bar = yard_ui::StatusBar::new(SharedString::from(self.node.to_string()))
+            .window_edges(edges)
+            .aria_label(yard_i18n::t(cx, "yard_shell.workbench.status_bar"));
         for view in left {
             bar = bar.left(view);
         }
@@ -981,7 +1030,7 @@ impl Render for NodeView {
                 .grid_rows(1)
         }
         .id(SharedString::from(format!("drop:{}", self.node)));
-        let container = if self.focus.is_some() {
+        let container = if self.focus.is_some() && !is_frame_node(&self.node) {
             container
                 .when(content_tab_group, |container| container.tab_group())
                 .on_action(cx.listener(|view, _: &ToggleZoom, window, cx| {
@@ -1049,7 +1098,13 @@ impl Render for NodeView {
                 },
             ));
         }
+        let header = window_state(cx)
+            .borrow()
+            .arrangement_bounds
+            .get()
+            .map_or(Pixels::ZERO, |bounds| bounds.flank_header(&self.node));
         let container = container
+            .pt(header)
             .child(self.view.clone())
             .child(
                 canvas(
@@ -1071,6 +1126,30 @@ impl Render for NodeView {
                 self.zone
                     .map(|zone| zone_overlay(zone, yard_ui::palette(cx).drop_target)),
             );
+        if workbench::is_chrome_bar(&self.node) {
+            return container
+                .when_some(self.focus.as_ref(), |container, focus| {
+                    container
+                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.prevent_default()
+                        })
+                        .when(self.node.as_str() == "title_bar", |container| {
+                            container.on_action(|_: &workbench::TitleFocusScope, _, _| {})
+                        })
+                        .when(self.node.as_str() == "status_bar", |container| {
+                            container.on_action(|_: &workbench::StatusFocusScope, _, _| {})
+                        })
+                        // The marker is in the tab order without covering the bar.
+                        .child(
+                            div()
+                                .id("bar-focus-start")
+                                .absolute()
+                                .size(Pixels::ZERO)
+                                .track_focus(&focus.handle),
+                        )
+                })
+                .into_any_element();
+        }
         if let Some(focus) = &self.focus
             && let Some((role, label)) = workbench::region(&self.node)
             && window_state(cx).borrow().workbench.is_some()
@@ -1385,6 +1464,7 @@ struct WindowState {
     extension_root: Option<NodeId>,
     workbench: Option<Arrangement>,
     arrangement_bounds: Cell<Option<workbench::ArrangementBounds>>,
+    inset_title: Cell<bool>,
     workbench_focus: BTreeMap<NodeId, NodeId>,
     workbench_preview_focus: Option<(FocusHandle, NodeId)>,
     zoomed: Option<NodeId>,
@@ -1742,6 +1822,7 @@ impl WindowState {
             extension_root: None,
             workbench: None,
             arrangement_bounds: Cell::default(),
+            inset_title: Cell::default(),
             workbench_focus: BTreeMap::new(),
             workbench_preview_focus: None,
             zoomed: None,
@@ -9404,9 +9485,15 @@ fn create_view(
     };
     let created = kept.is_none();
     let view = kept.unwrap_or_else(|| {
-        let focus = (!is_frame_node(&node.id)).then(|| {
+        let chrome_bar =
+            workbench::is_chrome_bar(&node.id) && window_state(cx).borrow().workbench.is_some();
+        let focus = (!is_frame_node(&node.id) || chrome_bar).then(|| {
             let focus = Rc::new(NodeFocus {
-                handle: cx.focus_handle(),
+                handle: if chrome_bar {
+                    cx.focus_handle().tab_index(isize::MIN)
+                } else {
+                    cx.focus_handle()
+                },
                 taken: Cell::new(false),
             });
             window_state(cx)
@@ -9482,6 +9569,7 @@ fn create_view(
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
+        self.state.borrow().inset_title.set(false);
         tracing::trace!("rendering shell");
         let zoomed = try_window_state(cx).and_then(|state_handle| {
             let layout_state = state_handle.borrow();
@@ -9613,7 +9701,10 @@ impl Render for Shell {
                     .child(self.modal_layer.clone()),
             );
         // The window's frame, drawn by YARD on Linux, and its background.
-        yard_ui::client_decorations(root, window, cx)
+        let state = self.state.clone();
+        yard_ui::client_decorations_with_inset_title(root, window, cx, move || {
+            state.borrow().inset_title.get()
+        })
     }
 }
 

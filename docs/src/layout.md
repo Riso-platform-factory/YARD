@@ -136,6 +136,16 @@ pub fn application() -> yard_app::Application {
 - **Sizes:** the side bars start at `16rem` wide (at least `10rem`), the Panel at `12rem` tall (at least `6rem`). Dragging a sash resizes them; double-clicking it resets that one; dragging one shut hides it, with no grab line left. Sizes are remembered in rems, so they follow the UI font size.
 - **Remembered** per window and per named layout, like any layout change.
 
+### Focus
+
+- **`f6` and `shift-f6`** move the focus through the anchors with content: Activity Bar, Primary Side Bar, editor area, Panel, Secondary Side Bar, wrapping around. Nothing happens while a modal or the command palette is open.
+- **`tab` and `shift-tab`** move within an anchor and wrap around inside it.
+- **Focusing an anchor** from the command palette shows it if hidden and returns to the node that last had the focus there.
+- **Hiding the anchor that has the focus** moves the focus to the editor area.
+- **Accessibility:** each anchor with content is a named region: the side bars and the Panel are groups, and the editor area is the main region.
+
+See [Key Bindings](./key-bindings.md#the-workbench) for every action.
+
 ### Colors
 
 `yard.activity-bar-background`, `yard.activity-bar-border`, `yard.side-bar-background`, `yard.side-bar-border`, `yard.panel-background`, and `yard.panel-border` are registered colors (see [Themes](./themes.md)). VS Code themes set them from `activityBar.*`, `sideBar.*`, and `panel.*`.

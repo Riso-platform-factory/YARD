@@ -34,6 +34,20 @@ fn named<'a>(nodes: &'a Map<String, Value>, name: &str) -> Vec<&'a Value> {
         .collect()
 }
 
+fn collect_children<'a>(
+    nodes: &'a Map<String, Value>,
+    node: &'a Value,
+    children: &mut Vec<&'a Value>,
+) {
+    if let Some(ids) = node["children"].as_array() {
+        for id in ids {
+            let child = &nodes[id.as_str().expect("child ID")];
+            children.push(child);
+            collect_children(nodes, child, children);
+        }
+    }
+}
+
 // The pinned GPUI test platform cannot activate AccessKit. Capture the dumps
 // with Window::debug_a11y_tree_json(), as in the #19 accessibility tour:
 // - en-shown.json and vi-shown.json: all four populated parts shown in the
@@ -145,20 +159,6 @@ fn strip_caption_buttons_are_descendants_of_the_title_bar_group() {
     assert_eq!(title.len(), 1);
     assert_eq!(title[0]["aria"]["role"], "Group");
 
-    fn collect_children<'a>(
-        nodes: &'a Map<String, Value>,
-        node: &'a Value,
-        children: &mut Vec<&'a Value>,
-    ) {
-        if let Some(ids) = node["children"].as_array() {
-            for id in ids {
-                let child = &nodes[id.as_str().expect("child ID")];
-                children.push(child);
-                collect_children(nodes, child, children);
-            }
-        }
-    }
-
     let mut children = Vec::new();
     collect_children(&snapshot, title[0], &mut children);
     for label in ["Minimize", "Maximize", "Close"] {
@@ -171,6 +171,31 @@ fn strip_caption_buttons_are_descendants_of_the_title_bar_group() {
             "{label} belongs to the Title Bar group"
         );
     }
+}
+
+// Capture en-status-center.json with a focusable button labeled "Status center"
+// contributed to status_bar/center. The GPUI test platform cannot activate AccessKit.
+#[test]
+#[ignore = "requires a native AccessKit dump with a status center contribution"]
+fn status_center_button_is_a_descendant_of_the_status_bar_toolbar() {
+    let directory = std::env::var_os("WORKBENCH_A11Y_DUMPS").expect("set WORKBENCH_A11Y_DUMPS");
+    let snapshot = nodes(Path::new(&directory), "en-status-center.json");
+    let status = named(&snapshot, "Status Bar");
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0]["aria"]["role"], "Toolbar");
+
+    let mut children = Vec::new();
+    collect_children(&snapshot, status[0], &mut children);
+    assert_eq!(
+        children
+            .iter()
+            .filter(
+                |node| node["aria"]["role"] == "Button" && node["aria"]["label"] == "Status center"
+            )
+            .count(),
+        1,
+        "the center button belongs to the Status Bar toolbar"
+    );
 }
 
 #[gpui::test]

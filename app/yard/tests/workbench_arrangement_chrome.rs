@@ -2,13 +2,191 @@
 
 mod workbench_support;
 
-use gpui::point;
-use gpui::{TestAppContext, px};
+use gpui::{Hsla, Pixels, Point, TestAppContext, VisualTestContext, point, px, rgb};
+use serde_json::json;
 use workbench_support::*;
 use yard_app::{Arrangement, BarSpan, Span};
+use yard_shell::Extension;
+use yard_test::TestApp;
+use yard_ui::{ThemeAppearance, ThemeAsset};
 
 fn inset_title() -> Arrangement {
     Arrangement::default().title_bar(BarSpan::both(Span::Inset))
+}
+
+const TITLE_BACKGROUND: u32 = 0x123456;
+const SIDE_BAR_BACKGROUND: u32 = 0x345678;
+const SIDE_BAR_BORDER: u32 = 0x456789;
+
+fn chrome_theme(cx: &mut gpui::App, ext: &Extension) {
+    ext.register_theme(
+        cx,
+        ThemeAsset::vscode(
+            "Chrome Colors",
+            br##"{
+                "colors": {
+                    "titleBar.activeBackground": "#123456",
+                    "activityBar.background": "#234567",
+                    "sideBar.background": "#345678",
+                    "sideBar.border": "#456789"
+                }
+            }"##,
+        )
+        .appearance(ThemeAppearance::Dark),
+    );
+}
+
+fn app_with_chrome_colors(cx: &mut TestAppContext, arrangement: Arrangement) -> TestApp {
+    // The Activity Bar is still a reserved, empty anchor in this workbench.
+    let app = builder(populated)
+        .application(yard::startup::application().workbench_with(arrangement))
+        .extension("chrome_colors", chrome_theme)
+        .settings(json!({"theme": {"mode": "dark", "dark": "Chrome Colors"}}))
+        .boot(cx);
+    resize(app.window().into(), cx, 1200., 900.);
+    dispatch(&mut app.visual(cx), "yard::ToggleSecondarySideBar");
+    app.draw(cx);
+    app
+}
+
+fn painted_colors(
+    visual: &mut VisualTestContext,
+    samples: impl IntoIterator<Item = Point<Pixels>>,
+) -> Vec<Option<Hsla>> {
+    visual.update(|window, _| {
+        let quads = window.painted_quads();
+        let scale = window.scale_factor();
+        samples
+            .into_iter()
+            .map(|sample| {
+                let sample = sample.scale(scale);
+                // Scene quads are in draw order. Honor clipping and skip
+                // transparent fills to find the visible surface.
+                quads.iter().rev().find_map(|quad| {
+                    let bounds = quad.bounds;
+                    if !bounds.contains(&sample) || !quad.content_mask.bounds.contains(&sample) {
+                        return None;
+                    }
+                    let border = quad.border_widths;
+                    let on_border = sample.x < bounds.left() + border.left
+                        || sample.x > bounds.right() - border.right
+                        || sample.y < bounds.top() + border.top
+                        || sample.y > bounds.bottom() - border.bottom;
+                    if on_border && !quad.border_color.is_transparent() {
+                        return Some(quad.border_color);
+                    }
+                    quad.background
+                        .as_solid()
+                        .filter(|color| !color.is_transparent())
+                })
+            })
+            .collect()
+    })
+}
+
+fn solid(color: u32) -> Option<Hsla> {
+    Some(rgb(color).into())
+}
+
+#[gpui::test]
+fn inset_title_strips_show_the_side_bar_backgrounds(cx: &mut TestAppContext) {
+    let app = app_with_chrome_colors(cx, inset_title());
+    let mut visual = app.visual(cx);
+    let title = bounds(&mut visual, TITLE);
+    let left = bounds(&mut visual, PRIMARY);
+    let right = bounds(&mut visual, SECONDARY);
+    let y = title.center().y;
+    assert!(left.center().x < title.left() && title.right() < right.center().x);
+    assert_eq!(
+        painted_colors(
+            &mut visual,
+            [left.center().x, title.center().x, right.center().x].map(|x| point(x, y)),
+        ),
+        [
+            solid(SIDE_BAR_BACKGROUND),
+            solid(TITLE_BACKGROUND),
+            solid(SIDE_BAR_BACKGROUND),
+        ],
+        "left strip, center title, right strip"
+    );
+}
+
+#[gpui::test]
+fn inset_title_flank_borders_run_from_the_top_down_past_the_strips(cx: &mut TestAppContext) {
+    let app = app_with_chrome_colors(cx, inset_title());
+    let mut visual = app.visual(cx);
+    let title = bounds(&mut visual, TITLE);
+    let left = bounds(&mut visual, PRIMARY);
+    let right = bounds(&mut visual, SECONDARY);
+    let sidebar_border = solid(SIDE_BAR_BORDER);
+    let sash_border = Some(cx.read(|cx| yard_ui::palette(cx).border));
+
+    let mut gaps = Vec::new();
+    for (side, x) in [
+        ("left", left.right() - px(0.5)),
+        ("right", right.left() + px(0.5)),
+    ] {
+        let samples: Vec<_> = (0..)
+            .map(|row| point(x, title.top() + px(row as f32 + 0.5)))
+            .take_while(|sample| sample.y < title.bottom() + px(8.))
+            .collect();
+        let colors = painted_colors(&mut visual, samples.iter().copied());
+        if let Some((sample, color)) = samples.into_iter().zip(colors).find(|(sample, color)| {
+            // The resize divider can cover the side bar's border below the title.
+            *color != sidebar_border && (sample.y < title.bottom() || *color != sash_border)
+        }) {
+            gaps.push((side, sample, color));
+        }
+    }
+    assert!(
+        gaps.is_empty(),
+        "first gap in each flank border from the top of the content area: {gaps:?}"
+    );
+}
+
+#[gpui::test]
+fn default_arrangement_paints_the_title_background_across_the_top(cx: &mut TestAppContext) {
+    let app = app_with_chrome_colors(cx, Arrangement::default());
+    let mut visual = app.visual(cx);
+    let title = bounds(&mut visual, TITLE);
+    let left = bounds(&mut visual, PRIMARY);
+    let right = bounds(&mut visual, SECONDARY);
+    assert_eq!(
+        painted_colors(
+            &mut visual,
+            [
+                left.left() + px(0.5),
+                left.center().x,
+                title.center().x,
+                right.center().x,
+                right.right() - px(0.5),
+            ]
+            .map(|x| point(x, title.center().y)),
+        ),
+        [solid(TITLE_BACKGROUND); 5],
+        "both edges, above both flanks, and the center of the full title"
+    );
+}
+
+#[gpui::test]
+fn inset_title_background_reaches_the_left_edge_when_the_left_flank_is_hidden(
+    cx: &mut TestAppContext,
+) {
+    let app = app_with_chrome_colors(cx, inset_title());
+    let mut visual = app.visual(cx);
+    let left = bounds(&mut visual, PRIMARY);
+    dispatch(&mut visual, "yard::TogglePrimarySideBar");
+    app.draw(cx);
+    let title = bounds(&mut visual, TITLE);
+    assert_eq!(title.left(), left.left());
+    assert_eq!(
+        painted_colors(
+            &mut visual,
+            [left.left() + px(0.5), left.center().x].map(|x| point(x, title.center().y)),
+        ),
+        [solid(TITLE_BACKGROUND); 2],
+        "the left edge and the former strip"
+    );
 }
 
 #[cfg(target_os = "macos")]

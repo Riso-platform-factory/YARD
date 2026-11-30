@@ -4,7 +4,7 @@ The test extension for [`workbench-arrangement`](../../docs/src/development/work
 
 Without `ARRANGEMENT_TOUR` it does nothing, and `app/yard` starts with the default arrangement.
 
-With a value, it places content in the side bars, the editor area, the panel, and both status bar slots. While the tour is under review, `app/yard` also reads the value to choose its arrangement. A real application writes the arrangement in its own code.
+With a value, it places content in the side bars, the editor area, and the panel, and a bordered label in each of the three slots of the title bar and of the status bar: "Title left", "Title center", "Title right", "Status left", "Status center", "Status right". Where the labels start and end shows where each bar starts and ends. While the tour is under review, `app/yard` also reads the value to choose its arrangement. A real application writes the arrangement in its own code.
 
 | Value | Arrangement |
 |---|---|
@@ -33,7 +33,7 @@ The same window as without the tour. Look for `workbench-place{arrangement=…}`
 
 ### 2. `status-inset`
 
-The side bars run to the bottom of the window. The status bar sits between them, under the editor area and the panel.
+The side bars run to the bottom of the window. The status bar sits between them, under the editor area and the panel: "Status left" starts after the left side bar, "Status right" ends before the right one, and "Status center" is in the middle of that band.
 
 ### 3. `panel-justify` and `panel-left`
 
@@ -55,7 +55,7 @@ Quit and start again with `default`: the same sizes and visibility come back. Th
 ### 6. `orca`: side bars to the top
 
 Look for:
-- both side bars running to the top of the window, the title bar only between them, and the status bar across the whole window;
+- both side bars running to the top of the window, in their own color, with their borders running from the top; the title bar only between them ("Title left" starts after the left side bar, "Dump accessibility tree" ends before the right one); and the status bar across the whole window;
 - on macOS, the traffic lights in the left side bar's top strip, with the side bar's tab bar starting below the strip;
 - on Windows, the window controls in the right side bar's top strip; on Linux with drawn controls, in the strip on the side the desktop puts them;
 - double-click the strip: the window maximizes; double-click again: it restores;
@@ -65,6 +65,6 @@ Look for:
 
 ### 7. Focus and the accessibility tree under `orca`
 
-- `f6` goes Title Bar, Primary Side Bar, editor area, Panel, Secondary Side Bar, Status Bar, and wraps; the empty Activity Bar is skipped. The tour puts a button in the title bar and one in the status bar, so both take part.
+- `f6` goes Title Bar, Primary Side Bar, editor area, Panel, Secondary Side Bar, Status Bar, and wraps; the empty Activity Bar is skipped. The tour puts a button after the labels in the title bar's right slot and one in the status bar's right slot, so both take part.
 - Clicking blank space in the title bar or the status bar leaves the focus where it was.
 - With VoiceOver or Accessibility Inspector on, press `cmd-shift-f12` (`ctrl-shift-f12` on Windows and Linux): the tree is printed between `ARRANGEMENT_A11Y_BEGIN` and `ARRANGEMENT_A11Y_END`. Save it as `en-inset-bars.json`, switch `"language": {"locale": "vi"}`, and save the second as `vi-inset-bars.json`. Run `WORKBENCH_A11Y_DUMPS=<that directory> cargo test -p yard --test workbench_accessibility inset_title_and_status_bars_have_translated_accessibility_names -- --ignored`. On Windows, or on Linux with drawn controls, also capture `en-inset-strip-controls.json` with the window not maximized and the three window controls in a strip, and run the same command with the filter `strip_caption_buttons_are_descendants_of_the_title_bar_group`. Look for "Title Bar" (a group holding the strip controls) and "Status Bar" (a toolbar), and their Vietnamese names.

@@ -544,29 +544,73 @@ impl Render for WorkbenchSurface {
     }
 }
 
-pub(super) fn surface(node: &NodeId, element: Div, cx: &App) -> Div {
-    let (background, border) = match node.as_str() {
-        PRIMARY | SECONDARY => ("yard.side-bar-background", "yard.side-bar-border"),
-        PANEL => ("yard.panel-background", "yard.panel-border"),
-        EDITOR => ("editor_background", ""),
-        _ => return element,
+fn surface_background(color: &str, fallback: &str, cx: &App) -> gpui::Hsla {
+    yard_ui::color(color, cx)
+        .or_else(|| yard_ui::color(fallback, cx))
+        .unwrap_or_else(|| yard_ui::palette(cx).background)
+}
+
+fn surface_border(color: &str, cx: &App) -> gpui::Hsla {
+    yard_ui::color(color, cx).unwrap_or_else(|| yard_ui::palette(cx).border)
+}
+
+fn side_bar_surface(cx: &App) -> (gpui::Hsla, gpui::Hsla) {
+    (
+        surface_background("yard.side-bar-background", "panel_background", cx),
+        surface_border("yard.side-bar-border", cx),
+    )
+}
+
+pub(super) fn title_strip(width: Pixels, left: bool, cx: &App) -> Div {
+    // TODO(sidebar-views): the left strip uses the side bar's background across the Activity Bar too.
+    // Paint the Activity Bar's own background above it once #45 lets the Activity Bar hold contributions.
+    let (background, border) = side_bar_surface(cx);
+    let id = if left {
+        "left-title-strip"
+    } else {
+        "right-title-strip"
     };
-    let element = element.bg(yard_ui::color(background, cx).unwrap_or_else(|| {
-        let fallback = match node.as_str() {
-            EDITOR => "editor_background",
-            _ => "panel_background",
-        };
-        yard_ui::color(fallback, cx).unwrap_or_else(|| yard_ui::palette(cx).background)
-    }));
-    if border.is_empty() {
-        return element;
-    }
-    let element = element
-        .border_color(yard_ui::color(border, cx).unwrap_or_else(|| yard_ui::palette(cx).border));
+    div()
+        .absolute()
+        .top_0()
+        .w(width)
+        .h_full()
+        .map(|strip| {
+            if left {
+                strip.left(-width)
+            } else {
+                strip.right(-width)
+            }
+        })
+        .child(
+            yard_ui::TitleBar::new(id)
+                .flank_strip(left)
+                .flank_surface(background, border),
+        )
+}
+
+pub(super) fn surface(node: &NodeId, element: Div, cx: &App) -> Div {
     match node.as_str() {
-        SECONDARY => element.border_l_1(),
-        PANEL => element.border_t_1(),
-        _ => element.border_r_1(),
+        PRIMARY | SECONDARY => {
+            let (background, border) = side_bar_surface(cx);
+            let element = element.bg(background).border_color(border);
+            if node.as_str() == PRIMARY {
+                element.border_r_1()
+            } else {
+                element.border_l_1()
+            }
+        }
+        PANEL => element
+            .bg(surface_background(
+                "yard.panel-background",
+                "panel_background",
+                cx,
+            ))
+            .border_color(surface_border("yard.panel-border", cx))
+            .border_t_1(),
+        EDITOR => element.bg(yard_ui::color("editor_background", cx)
+            .unwrap_or_else(|| yard_ui::palette(cx).background)),
+        _ => element,
     }
 }
 

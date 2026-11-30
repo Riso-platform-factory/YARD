@@ -1,9 +1,9 @@
 mod workbench_support;
 
 use gpui::{
-    App, AppContext, Bounds, Global, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext, canvas, div,
-    point, px,
+    App, AppContext, Background, Bounds, Global, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, Role, StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext,
+    canvas, div, point, px, rgb,
 };
 use std::{cell::Cell, rc::Rc};
 use workbench_support::*;
@@ -11,8 +11,8 @@ use yard_app::{
     Application, Arrangement, BarSpan,
     Span::{Full, Inset},
 };
-use yard_shell::{Extension, inspect, is_hidden, node_bounds};
-use yard_test::TestApp;
+use yard_shell::{Extension, inspect, is_hidden, node_bounds, node_focus_handle};
+use yard_test::{TestApp, press_key};
 
 fn boot(cx: &mut TestAppContext, arrangement: Arrangement) -> TestApp {
     let app = TestApp::builder()
@@ -562,6 +562,279 @@ fn an_empty_status_bar_leaves_no_band_in_an_asymmetric_arrangement(cx: &mut Test
     for id in [PRIMARY, PANEL, SECONDARY] {
         assert_eq!(bounds(&mut visual, id).bottom(), px(900.), "{id}");
     }
+}
+
+const STATUS_CENTER: &str = "status-center";
+const STATUS_ITEMS: [(&str, &str, f32, u32); 3] = [
+    ("status-left", "left", 280., 0xf87043),
+    (STATUS_CENTER, "center", 250., 0x679ef8),
+    ("status-right", "right", 140., 0x6cd34f),
+];
+const WIDE_STATUS_LEFT: (&str, &str, f32, u32) = ("wide-status-left", "left", 760., 0xf87043);
+
+struct StatusSlotItem(&'static str, f32, u32);
+
+impl Render for StatusSlotItem {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let handle = yard_shell::focus_handle(cx, self.0)
+            .expect("status item focus handle")
+            .tab_index(0)
+            .tab_stop(true);
+        div()
+            .id(self.0)
+            .role(Role::Button)
+            .aria_label(if self.0 == STATUS_CENTER {
+                "Status center"
+            } else {
+                self.0
+            })
+            .track_focus(&handle)
+            .w(px(self.1))
+            .h(px(20.))
+            .flex_shrink_0()
+            .bg(rgb(self.2))
+    }
+}
+
+fn register_status_items(cx: &mut App, ext: &Extension) {
+    ext.register(cx, "probe.status-slot-item", &[], |node, _, _, cx| {
+        let (id, _, width, color) = STATUS_ITEMS
+            .into_iter()
+            .chain([WIDE_STATUS_LEFT])
+            .find(|(id, _, _, _)| node.as_str() == *id)
+            .expect("registered status fixture item");
+        cx.new(|_| StatusSlotItem(id, width, color)).into()
+    });
+}
+
+fn all_status_items(cx: &mut App, ext: &Extension) {
+    populated(cx, ext);
+    register_status_items(cx, ext);
+    for (id, slot, _, _) in STATUS_ITEMS {
+        ext.place(cx, id, "probe.status-slot-item", STATUS, slot);
+    }
+}
+
+fn status_items_with_wide_left(cx: &mut App, ext: &Extension) {
+    populated(cx, ext);
+    register_status_items(cx, ext);
+    for (id, slot, _, _) in [WIDE_STATUS_LEFT, STATUS_ITEMS[1], STATUS_ITEMS[2]] {
+        ext.place(cx, id, "probe.status-slot-item", STATUS, slot);
+    }
+}
+
+fn center_status_item(cx: &mut App, ext: &Extension) {
+    populated(cx, ext);
+    register_status_items(cx, ext);
+    ext.place(
+        cx,
+        STATUS_CENTER,
+        "probe.status-slot-item",
+        STATUS,
+        "center",
+    );
+}
+
+fn boot_status_items(
+    cx: &mut TestAppContext,
+    arrangement: Arrangement,
+    init: yard_app::Init,
+) -> TestApp {
+    let app = builder(init)
+        .application(yard::startup::application().workbench_with(arrangement))
+        .boot(cx);
+    resize(app.window().into(), cx, 1400., 900.);
+    app
+}
+
+fn assert_status_item_centered(item: Bounds<Pixels>, band: Bounds<Pixels>) {
+    assert_eq!(
+        band.intersect(&item),
+        item,
+        "item {item:?}, status bar {band:?}"
+    );
+    assert!(
+        (item.center().x - band.center().x).abs() <= px(1.),
+        "item {item:?} should be centered in status bar {band:?}"
+    );
+}
+
+#[gpui::test]
+fn status_center_item_is_centered_in_the_bar_with_unequal_side_items(cx: &mut TestAppContext) {
+    let app = boot_status_items(cx, Arrangement::default(), all_status_items);
+    let mut visual = app.visual(cx);
+    let bar = bounds(&mut visual, STATUS);
+    let left = bounds(&mut visual, "status-left");
+    let center = bounds(&mut visual, STATUS_CENTER);
+    let right = bounds(&mut visual, "status-right");
+    assert!(left.right() <= center.left() && center.right() <= right.left());
+    assert_status_item_centered(center, bar);
+}
+
+#[gpui::test]
+fn a_center_only_status_bar_takes_space_until_the_center_item_is_removed(cx: &mut TestAppContext) {
+    let app = boot_status_items(cx, Arrangement::default(), center_status_item);
+    let mut visual = app.visual(cx);
+    let center = bounds(&mut visual, STATUS_CENTER);
+    let bar = bounds(&mut visual, STATUS);
+    assert!(bar.size.height > px(0.));
+    assert_eq!(bar.intersect(&center), center);
+    assert_eq!(bounds(&mut visual, EDITOR).bottom(), bar.top());
+
+    visual.update(|_, cx| cx.global::<Probe>().0.clone().remove(cx, STATUS_CENTER));
+    app.draw(cx);
+    visual.update(|_, cx| {
+        assert!(node_bounds(cx, STATUS).is_none_or(|bounds| bounds.size.height == px(0.)));
+    });
+    assert_eq!(bounds(&mut visual, EDITOR).bottom(), bar.bottom());
+}
+
+#[gpui::test]
+fn status_center_item_is_centered_in_the_inset_band(cx: &mut TestAppContext) {
+    let app = boot_status_items(
+        cx,
+        Arrangement::default().status_bar(BarSpan::both(Inset)),
+        all_status_items,
+    );
+    let mut visual = app.visual(cx);
+    dispatch(&mut visual, "yard::ToggleSecondarySideBar");
+    app.draw(cx);
+    let primary = bounds(&mut visual, PRIMARY);
+    let sash = point(primary.right(), primary.center().y);
+    drag(&mut visual, sash, point(sash.x + px(48.), sash.y));
+    app.draw(cx);
+
+    let center = bounds(&mut visual, STATUS_CENTER);
+    let bar = bounds(&mut visual, STATUS);
+    assert_eq!(bar.left(), bounds(&mut visual, PRIMARY).right());
+    assert_eq!(bar.right(), bounds(&mut visual, SECONDARY).left());
+    assert!((bar.center().x - bounds(&mut visual, TITLE).center().x).abs() > px(1.));
+    assert_status_item_centered(center, bar);
+}
+
+#[gpui::test]
+fn a_left_status_item_wider_than_half_the_bar_pushes_the_center_aside(cx: &mut TestAppContext) {
+    let app = boot_status_items(cx, Arrangement::default(), status_items_with_wide_left);
+    let mut visual = app.visual(cx);
+    let bar = bounds(&mut visual, STATUS);
+    let left = bounds(&mut visual, WIDE_STATUS_LEFT.0);
+    let center = bounds(&mut visual, STATUS_CENTER);
+    let right = bounds(&mut visual, "status-right");
+    assert!(left.size.width > bar.size.width / 2.);
+    let gap = center.left() - left.right();
+    assert!(
+        gap >= px(0.) && gap <= px(9.),
+        "center follows the wide left item within the default slot gap, got {gap:?}"
+    );
+    assert!(center.right() <= right.left());
+    assert_eq!(
+        status_item_painted_widths(&mut visual, bar),
+        [760., 250., 140.],
+        "all items fit after the center moves aside"
+    );
+}
+
+#[gpui::test]
+fn empty_status_center_preserves_the_existing_side_item_bounds(cx: &mut TestAppContext) {
+    let app = boot_status_items(cx, Arrangement::default(), all_status_items);
+    let mut visual = app.visual(cx);
+    visual.update(|_, cx| cx.global::<Probe>().0.clone().remove(cx, STATUS_CENTER));
+    app.draw(cx);
+    visual.update(|_, cx| assert!(node_bounds(cx, STATUS_CENTER).is_none()));
+
+    // The original two-slot bar places both items against its 4 px padding.
+    let bar = bounds(&mut visual, STATUS);
+    assert_eq!(bar, frame_rect(px(0.), px(872.), px(1400.), px(900.)));
+    let left = bar.left() + px(4.);
+    let right = bar.right() - px(4.);
+    let top = bar.top() + px(4.);
+    let bottom = top + px(20.);
+    assert_eq!(
+        bounds(&mut visual, "status-left"),
+        frame_rect(left, top, left + px(280.), bottom)
+    );
+    assert_eq!(
+        bounds(&mut visual, "status-right"),
+        frame_rect(right - px(140.), top, right, bottom)
+    );
+}
+
+fn status_item_painted_widths(visual: &mut VisualTestContext, band: Bounds<Pixels>) -> [f32; 3] {
+    visual.update(|window, _| {
+        let quads = window.painted_quads();
+        let band = band.scale(window.scale_factor());
+        STATUS_ITEMS.map(|(id, _, _, color)| {
+            let mut width = 0.;
+            for quad in quads
+                .iter()
+                .filter(|quad| quad.background == Background::from(rgb(color)))
+            {
+                let painted = quad.bounds.intersect(&quad.content_mask.bounds);
+                if painted.size.width.as_f32() > 0. && painted.size.height.as_f32() > 0. {
+                    assert_eq!(
+                        band.intersect(&painted),
+                        painted,
+                        "{id} paints outside {band:?}: {painted:?}"
+                    );
+                    width += painted.size.width.as_f32() / window.scale_factor();
+                }
+            }
+            width
+        })
+    })
+}
+
+#[gpui::test]
+fn a_narrow_inset_status_bar_clips_left_and_center_and_keeps_right_item_width(
+    cx: &mut TestAppContext,
+) {
+    let app = boot_status_items(
+        cx,
+        Arrangement::default().status_bar(BarSpan::both(Inset)),
+        all_status_items,
+    );
+    let mut visual = app.visual(cx);
+    dispatch(&mut visual, "yard::ToggleSecondarySideBar");
+    app.draw(cx);
+    let band = bounds(&mut visual, STATUS);
+    let wide = status_item_painted_widths(&mut visual, band);
+    assert_eq!(
+        wide,
+        STATUS_ITEMS.map(|(_, _, width, _)| width),
+        "unclipped items"
+    );
+    resize(app.window().into(), cx, 900., 900.);
+    let band = bounds(&mut visual, STATUS);
+    let narrow = status_item_painted_widths(&mut visual, band);
+    assert_eq!(narrow[2], wide[2], "right item retains its full width");
+    for index in [0, 1] {
+        assert!(
+            narrow[index] < wide[index],
+            "{} clips from {wide:?} to {narrow:?}",
+            STATUS_ITEMS[index].0
+        );
+    }
+}
+
+#[gpui::test]
+fn f6_reaches_a_focusable_status_center_item(cx: &mut TestAppContext) {
+    let app = boot_status_items(cx, Arrangement::default(), center_status_item);
+    let mut visual = app.visual(cx);
+    visual.update(|window, cx| {
+        node_focus_handle(cx, EDITOR)
+            .expect("editor focus handle")
+            .focus(window, cx);
+    });
+    app.draw(cx);
+    press_key(&mut visual, "f6");
+    app.draw(cx);
+    visual.update(|window, cx| {
+        assert!(
+            node_focus_handle(cx, STATUS_CENTER).is_some_and(|handle| handle.is_focused(window)),
+            "expected focus on {STATUS_CENTER}, got {:?}",
+            yard_shell::focused_node(window, cx)
+        );
+    });
 }
 
 #[derive(Clone, Copy)]

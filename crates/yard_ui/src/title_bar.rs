@@ -8,9 +8,9 @@ use crate::{
     draws_windows_buttons, h_flex,
 };
 use gpui::{
-    AnyElement, App, Decorations, ElementId, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, Decorations, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    TitlebarOptions, Window, WindowControlArea, point, prelude::FluentBuilder, px,
+    TitlebarOptions, Window, WindowControlArea, div, point, prelude::FluentBuilder, px,
 };
 use std::sync::Arc;
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_BORDER, CLIENT_SIDE_DECORATION_ROUNDING};
@@ -57,6 +57,7 @@ pub struct TitleBar {
     protect_caption: bool,
     title_strips: [Pixels; 2],
     strip_on_left: Option<bool>,
+    strip_surface: Option<(Hsla, Hsla)>,
     left: Vec<AnyElement>,
     center: Vec<AnyElement>,
     right: Vec<AnyElement>,
@@ -73,6 +74,7 @@ impl TitleBar {
             protect_caption: false,
             title_strips: [Pixels::ZERO; 2],
             strip_on_left: None,
+            strip_surface: None,
             left: Vec::new(),
             center: Vec::new(),
             right: Vec::new(),
@@ -128,6 +130,12 @@ impl TitleBar {
         self.protect_caption = true;
         self
     }
+
+    /// Continues the flank's background and inner border through its title strip.
+    pub fn flank_surface(mut self, background: Hsla, border: Hsla) -> Self {
+        self.strip_surface = Some((background, border));
+        self
+    }
 }
 
 impl RenderOnce for TitleBar {
@@ -148,7 +156,11 @@ impl RenderOnce for TitleBar {
         );
         let decorations = window.window_decorations();
         let supported = window.window_controls();
-        let color = cx.theme().colors().title_bar_background;
+        let surface = self.strip_on_left.zip(self.strip_surface);
+        let color = surface.map_or_else(
+            || cx.theme().colors().title_bar_background,
+            |(_, (background, _))| background,
+        );
         let (platform, button_decorations, layout) = self.host(decorations, cx);
         let DrawnSides { left, right } = if fullscreen {
             DrawnSides::default()
@@ -277,7 +289,23 @@ impl RenderOnce for TitleBar {
                     .when(right_edge, |bar| {
                         bar.border_r(CLIENT_SIDE_DECORATION_BORDER)
                     })
-                    .border_color(color),
+                    .when(surface.is_none(), |bar| bar.border_color(color)),
+            })
+            .when_some(surface, |bar, (left, (_, border))| {
+                let inset = match decorations {
+                    Decorations::Server => Pixels::ZERO,
+                    Decorations::Client { .. } => CLIENT_SIDE_DECORATION_BORDER,
+                };
+                // Paint after the background and before the caption buttons.
+                bar.child(
+                    div()
+                        .absolute()
+                        .top(-inset)
+                        .bottom(-inset)
+                        .w(px(1.))
+                        .map(|edge| if left { edge.right_0() } else { edge.left_0() })
+                        .bg(border),
+                )
             })
             // Reserve the caption buttons before sharing the remaining width
             // between the slots. Long contributions can shrink and clip.

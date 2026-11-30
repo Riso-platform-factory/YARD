@@ -54,9 +54,9 @@ A refused arrangement is a mistake in the application's code. At startup it logs
 
 ## The title bar and the status bar
 
-They already hold contributions in their slots: the title bar on the left, in the center, and on the right; the status bar on the left and on the right. Those slots, their ids, and what extensions place in them do not change.
+They hold contributions in their slots, on the left, in the center, and on the right. The title bar already had all three. The status bar had `left` and `right`, and gains `center`, as in the title bar: its items sit in the middle of the bar when they fit there without reaching a side's items, otherwise they move aside, staying between the two sides; it shrinks and clips as the left side does. The existing slots, their ids, and what extensions place in them do not change.
 
-- **The status bar** draws nothing when nothing is placed in it, as today.
+- **The status bar** draws nothing when nothing is placed in any of its three slots, as today.
 - **The title bar is always drawn:** it carries the window's title, the window controls, and the area that drags the window. With no contributions it shows the title, as today.
 
 ### A flank beside an inset title bar
@@ -65,7 +65,8 @@ When a flank runs to the top, its top strip, as tall as the title bar, belongs t
 - it drags the window, and a double-click maximizes or restores it as the title bar does;
 - on macOS it holds the traffic lights when it is the left flank;
 - on Windows, and on Linux where the window controls are drawn, it holds the window controls on their side;
-- the flank's own content, such as its tab bar, starts below the strip.
+- the flank's own content, such as its tab bar, starts below the strip;
+- the strip shows the background of the bar below it (the Activity Bar, a side bar), not the title bar's, and the flank's border runs to the top of the window, so the flank can be seen running past the title bar. Until the Activity Bar can hold contributions (`sidebar-views`, #45), the left strip uses the side bar's background across the whole flank.
 
 When that flank is hidden or empty, it takes no space, and the title bar reaches the edge of the window again with its controls. The window controls are never lost and never covered.
 
@@ -112,7 +113,7 @@ Written first, by a worker who does not write the code.
 
 ### The test extension, `examples/arrangement_tour`
 
-Without `ARRANGEMENT_TOUR` it does nothing. With a value, it places content in every anchor, the title bar and the status bar included. The value names a preset arrangement. Part A: `default`, `status-inset` (the side bars run down beside the status bar), `panel-justify` (the panel spans both sides), `panel-left` (the panel spans the left side only), and `refused` (an arrangement that is refused). Part B adds `orca` (the side bars run to the top beside the title bar; the status bar spans the window). `app/yard` reads the value at startup, while under review only, to pick the arrangement.
+Without `ARRANGEMENT_TOUR` it does nothing. With a value, it places content in every anchor, and a label in each of the three slots of the title bar and of the status bar ("Title left", "Title center", "Title right", "Status left", "Status center", "Status right"), so where each bar starts and ends is visible. The value names a preset arrangement. Part A: `default`, `status-inset` (the side bars run down beside the status bar), `panel-justify` (the panel spans both sides), `panel-left` (the panel spans the left side only), and `refused` (an arrangement that is refused). Part B adds `orca` (the side bars run to the top beside the title bar; the status bar spans the window). `app/yard` reads the value at startup, while under review only, to pick the arrangement.
 
 ## Stages
 

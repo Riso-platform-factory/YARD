@@ -666,26 +666,10 @@ impl Render for TitleBarFrame {
             .aria_label(yard_i18n::t(cx, "yard_shell.workbench.title_bar"))
             .child(bar)
             .when(left_strip > Pixels::ZERO, |area| {
-                area.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(-left_strip)
-                        .w(left_strip)
-                        .h_full()
-                        .child(yard_ui::TitleBar::new("left-title-strip").flank_strip(true)),
-                )
+                area.child(workbench::title_strip(left_strip, true, cx))
             })
             .when(right_strip > Pixels::ZERO, |area| {
-                area.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right(-right_strip)
-                        .w(right_strip)
-                        .h_full()
-                        .child(yard_ui::TitleBar::new("right-title-strip").flank_strip(false)),
-                )
+                area.child(workbench::title_strip(right_strip, false, cx))
             })
     }
 }
@@ -699,12 +683,14 @@ impl Render for StatusBarFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
         let left = self.slots.views("left");
+        let center = self.slots.views("center");
         let right = self.slots.views("right");
-        if left.is_empty() && right.is_empty() {
+        if left.is_empty() && center.is_empty() && right.is_empty() {
             return div().into_any_element();
         }
         tracing::trace!(
             left = left.len(),
+            center = center.len(),
             right = right.len(),
             "rendering status bar"
         );
@@ -718,6 +704,9 @@ impl Render for StatusBarFrame {
             .aria_label(yard_i18n::t(cx, "yard_shell.workbench.status_bar"));
         for view in left {
             bar = bar.left(view);
+        }
+        for view in center {
+            bar = bar.center(view);
         }
         for view in right {
             bar = bar.right(view);
@@ -1601,6 +1590,7 @@ impl Default for Registry {
             Component {
                 slots: vec![
                     SlotName::parse("left").unwrap(),
+                    SlotName::parse("center").unwrap(),
                     SlotName::parse("right").unwrap(),
                 ],
                 create: Rc::new(|node, slots, _, cx| {

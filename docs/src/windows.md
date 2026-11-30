@@ -16,9 +16,9 @@ Window controls and interactions follow the operating system:
 
 ## Status Bar
 
-The status bar sits across the bottom of the window below the body, with two horizontal slots: `left` and `right`. Items are drawn in slot order from left to right. The left side shrinks and clips if space runs short; the right side never shrinks. Padding and spacing follow the active [UI density](./themes.md#ui-density).
+The status bar sits across the bottom of the window below the body, with three horizontal slots: `left`, `center`, and `right`, as in the title bar. Items are drawn in slot order from left to right. As in the title bar, the `center` items sit in the middle of the bar when they fit there without reaching a side's items; otherwise they move aside, staying between the two sides. The left side and the center shrink and clip if space runs short; the right side never shrinks. Padding and spacing follow the active [UI density](./themes.md#ui-density).
 
-When neither slot has any visible item, the status bar is not drawn and takes no space, so the body extends to the bottom of the window.
+When no slot has any visible item, the status bar is not drawn and takes no space, so the body extends to the bottom of the window.
 
 ## Menu Bar
 

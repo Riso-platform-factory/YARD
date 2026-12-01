@@ -4,6 +4,8 @@
 
 The eight steps of [the roadmap](./roadmap.md) are done: an application made from YARD is configurable, drawn with Zed's components, used from the keyboard, framed, laid out, remembered, bundled for macOS, opened by URL, and updated. The release system is designed as a whole in [release-system.md](./release-system.md); its slices are the first rows below. This roadmap lists what a desktop platform is commonly expected to give and YARD does not yet, found while writing the wiki by comparing YARD with Tauri, Electron, Flutter desktop, Wails, and Dioxus, and checked against YARD's code.
 
+This is phase 2: the platform's features. Phase 3, the [stability roadmap](./stability-roadmap.md), makes YARD a base others can build on (a stable API, the shell split, versions, and checks on three systems).
+
 ## How this roadmap is followed
 
 As every roadmap: features one at a time, in the order of the table and skipping the deferred ones, except that after #24 `data-store` come #25 `close-guard`, #26 `http-client`, #27 `external-open`, and #28 `extension-test-kit`, the gaps an application meets first, before #15 and the rest (rows 25–40 were found by a second comparison, of what a desktop platform must give, in November 2026), each with a short contract in this folder (`docs/src/development/<slug>.md`) approved before any code, and the workflow of `AGENTS.md`. A feature that needs an outside account or a decision of the user (an Apple Developer account, a hosting choice, a licence question) stops at that decision.

@@ -1,4 +1,9 @@
-use crate::{load_user_keymap, user_keymap::DefaultBindings};
+mod bindings;
+pub use bindings::*;
+mod layout;
+pub use layout::*;
+
+use crate::load_user_keymap;
 use gpui::App;
 use std::{path::PathBuf, time::Duration};
 use tracing::Instrument;
@@ -8,7 +13,6 @@ use yard_paths::FileCheck;
 pub fn watch_user_keymap(cx: &mut App, path: PathBuf) {
     let span = tracing::info_span!("keymap-watch", path = %path.display());
     let _group = span.enter();
-    let defaults = cx.global::<DefaultBindings>().0.clone();
     let mut check = FileCheck::new(path.clone());
     check.check();
     tracing::debug!("started");
@@ -21,10 +25,13 @@ pub fn watch_user_keymap(cx: &mut App, path: PathBuf) {
                     cx.update(|cx| {
                         let _group =
                             tracing::info_span!("keymap-reload", path = %path.display()).entered();
-                        cx.clear_key_bindings();
-                        cx.bind_keys(defaults.clone());
-                        tracing::debug!(count = defaults.len(), "defaults bound");
+                        let cleared = bindings::clear_keeping_foreign(cx);
+                        let defaults = bindings::bind_defaults(cx, None);
+                        tracing::debug!(count = defaults, "defaults bound");
+                        let foreign = cleared.foreign.len();
+                        cx.bind_keys(cleared.foreign);
                         load_user_keymap(cx, &path);
+                        bindings::finish_rebuild(cx, cleared.before, foreign);
                     });
                 }
             }

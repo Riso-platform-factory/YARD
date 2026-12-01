@@ -7,7 +7,15 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use yard_keymap::{load_user_keymap, watch_user_keymap};
+use yard_keymap::{
+    BindingSource, BindingSpec, load_user_keymap, register_bindings, watch_user_keymap,
+};
+
+/// A default binding of the shell, kept by the keymap so that a reload builds
+/// it again.
+fn default_key(keys: &str, action: impl gpui::Action, context: Option<&str>) -> BindingSpec {
+    BindingSpec::new(keys, Box::new(action), context, BindingSource::Shell)
+}
 
 struct TempDir(PathBuf);
 
@@ -38,6 +46,55 @@ impl Drop for TempDir {
 }
 
 gpui::actions!(keymap_test, [Ping, Pong]);
+
+#[derive(Clone, PartialEq, Debug, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+#[action(namespace = keymap_test)]
+struct WithPayload {
+    value: String,
+}
+
+#[gpui::test]
+fn reload_distinguishes_foreign_and_user_bindings_by_action_payload(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context":"Shell","bindings":{"ctrl-k":["keymap_test::WithPayload",{"value":"user"}]}}]"#,
+    )
+    .unwrap();
+
+    let payloads = |cx: &gpui::App| {
+        cx.key_bindings()
+            .borrow()
+            .bindings()
+            .filter_map(|binding| {
+                let action = binding.action().as_any().downcast_ref::<WithPayload>()?;
+                let expected = gpui::KeyBinding::new("ctrl-k", action.clone(), Some("Shell"));
+                assert_eq!(binding.keystrokes(), expected.keystrokes());
+                assert_eq!(binding.predicate(), expected.predicate());
+                Some(action.value.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    cx.update(|cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "ctrl-k",
+            WithPayload {
+                value: "foreign".into(),
+            },
+            Some("Shell"),
+        )]);
+        assert_eq!(load_user_keymap(cx, &path), 1);
+        watch_user_keymap(cx, path.clone());
+        assert_eq!(payloads(cx), ["foreign", "user"]);
+    });
+    cx.run_until_parked();
+
+    fs::write(&path, "[]").unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(payloads(cx), ["foreign"]));
+}
 
 /// Counts of each test action's handler calls.
 #[derive(Clone)]
@@ -82,11 +139,11 @@ impl gpui::Render for TestView {
 fn watch_user_keys<'a>(
     cx: &'a mut TestAppContext,
     counts: &Counts,
-    defaults: Vec<gpui::KeyBinding>,
+    defaults: Vec<BindingSpec>,
     path: &Path,
 ) -> (&'a mut gpui::VisualTestContext, usize) {
     let bound = cx.update(|cx| {
-        cx.bind_keys(defaults);
+        register_bindings(cx, defaults);
         let bound = load_user_keymap(cx, path);
         watch_user_keymap(cx, path.to_path_buf());
         bound
@@ -128,7 +185,7 @@ fn a_binding_the_file_gains_runs_its_action_a_second_later(cx: &mut TestAppConte
     let (visual, bound) = watch_user_keys(
         cx,
         &counts,
-        vec![gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell"))],
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
         &path,
     );
     assert_eq!(bound, 0);
@@ -178,7 +235,7 @@ fn a_binding_the_file_loses_runs_nothing_and_the_default_keys_still_work(cx: &mu
     let (visual, bound) = watch_user_keys(
         cx,
         &counts,
-        vec![gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell"))],
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
         &path,
     );
     assert_eq!(bound, 2);
@@ -215,7 +272,7 @@ fn a_file_that_is_not_valid_json_leaves_the_defaults_until_a_good_edit_binds_aga
     let (visual, bound) = watch_user_keys(
         cx,
         &counts,
-        vec![gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell"))],
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
         &path,
     );
     assert_eq!(bound, 1);
@@ -256,7 +313,7 @@ fn deleting_the_file_leaves_the_defaults_alone(cx: &mut TestAppContext) {
     let (visual, bound) = watch_user_keys(
         cx,
         &counts,
-        vec![gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell"))],
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
         &path,
     );
     assert_eq!(bound, 2);
@@ -289,8 +346,8 @@ fn a_check_that_finds_nothing_new_binds_nothing_again(cx: &mut TestAppContext) {
         cx,
         &counts,
         vec![
-            gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell")),
-            gpui::KeyBinding::new("ctrl-b", Pong, Some("Shell")),
+            default_key("ctrl-a", Ping, Some("Shell")),
+            default_key("ctrl-b", Pong, Some("Shell")),
         ],
         &path,
     );

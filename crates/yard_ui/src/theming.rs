@@ -7,10 +7,8 @@
 
 pub(crate) mod themes;
 
-use gpui::{
-    App, Font, Global, Hsla, KeyBinding, KeyBindingContextPredicate, Pixels, SharedString, font, px,
-};
-use std::{borrow::Cow, rc::Rc};
+use gpui::{App, Font, Global, Hsla, Pixels, SharedString, font, px};
+use std::borrow::Cow;
 use theme::ActiveTheme;
 
 pub(crate) const DEFAULT_UI_FONT_FAMILY: &str = "IBM Plex Sans";
@@ -100,8 +98,7 @@ pub fn init(cx: &mut App) {
 }
 
 fn bind_menu_keys(cx: &mut App) {
-    let context = Rc::new(KeyBindingContextPredicate::parse("menu").expect("menu context"));
-    let bindings = [
+    let specs: Vec<_> = [
         ("escape", "menu::Cancel"),
         ("down", "menu::SelectNext"),
         ("up", "menu::SelectPrevious"),
@@ -110,14 +107,15 @@ fn bind_menu_keys(cx: &mut App) {
         ("home", "menu::SelectFirst"),
         ("end", "menu::SelectLast"),
     ]
+    .into_iter()
     .map(|(key, name)| {
         let action = cx
             .build_action(name, None)
             .expect("Zed context menu action");
-        KeyBinding::load(key, action, Some(context.clone()), false, None, cx)
-            .expect("valid context menu key")
-    });
-    cx.bind_keys(bindings);
+        yard_keymap::BindingSpec::new(key, action, Some("menu"), yard_keymap::BindingSource::Ui)
+    })
+    .collect();
+    yard_keymap::register_bindings(cx, specs);
 }
 
 pub(crate) fn set_ui_font(cx: &mut App, family: impl Into<SharedString>, size: Pixels) {

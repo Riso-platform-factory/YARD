@@ -58,6 +58,7 @@ impl tracing::Subscriber for Trace {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
         if !event.metadata().target().starts_with("yard_shell")
+            && !event.metadata().target().starts_with("yard_keymap")
             && event.metadata().target() != PROBE
             || *event.metadata().level() == tracing::Level::TRACE
         {
@@ -270,12 +271,12 @@ fn binding_and_handling_actions_log_their_groups_lines_and_refusals(cx: &mut Tes
             .iter()
             .filter(|line| {
                 group_of(line) == keys_bind
-                    && event_of(line).starts_with("ERROR")
+                    && event_of(line).starts_with("INFO")
                     && event_of(line).contains("ctrl-alt-")
             })
             .count(),
         1,
-        "the unreadable `ctrl-alt-` errors inside `{keys_bind}` in {lines:#?}"
+        "the unreadable `ctrl-alt-` is refused at INFO inside `{keys_bind}` in {lines:#?}"
     );
     assert_eq!(
         lines
@@ -318,8 +319,8 @@ fn binding_and_handling_actions_log_their_groups_lines_and_refusals(cx: &mut Tes
             .iter()
             .filter(|line| event_of(line).starts_with("ERROR"))
             .count(),
-        2,
-        "exactly the unreadable binding and the foreign action error in {lines:#?}"
+        1,
+        "only the foreign action error in {lines:#?}"
     );
     // A window-wide action runs inside `extension-action{extension, action}`.
     let extension_action = {

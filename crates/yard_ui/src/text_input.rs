@@ -12,7 +12,7 @@ use failure::Failure;
 use gpui::{
     AccessibleAction, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, Font, GlobalElementId, Hsla, InspectorElementId, KeyBinding, LayoutId, MouseButton,
+    Focusable, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, SharedString,
     Style, Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
     WrappedLine, accesskit::ActionData, div, fill, point, prelude::*, px, relative, size,
@@ -59,124 +59,69 @@ pub use actions::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 /// Binds the platform's single-line editing keys.
 pub fn bind_text_input_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    let mut bindings = vec![
-        (
-            "backspace",
-            KeyBinding::new("backspace", Backspace, context),
-        ),
-        ("delete", KeyBinding::new("delete", Delete, context)),
-        ("left", KeyBinding::new("left", Left, context)),
-        ("right", KeyBinding::new("right", Right, context)),
-        ("home", KeyBinding::new("home", LineStart, context)),
-        ("end", KeyBinding::new("end", LineEnd, context)),
-        (
-            "shift-left",
-            KeyBinding::new("shift-left", SelectLeft, context),
-        ),
-        (
-            "shift-right",
-            KeyBinding::new("shift-right", SelectRight, context),
-        ),
-        (
-            "shift-home",
-            KeyBinding::new("shift-home", SelectLineStart, context),
-        ),
-        (
-            "shift-end",
-            KeyBinding::new("shift-end", SelectLineEnd, context),
-        ),
-        ("enter", KeyBinding::new("enter", Enter, context)),
+    let mut bindings: Vec<(&str, Box<dyn gpui::Action>)> = vec![
+        ("backspace", Box::new(Backspace)),
+        ("delete", Box::new(Delete)),
+        ("left", Box::new(Left)),
+        ("right", Box::new(Right)),
+        ("home", Box::new(LineStart)),
+        ("end", Box::new(LineEnd)),
+        ("shift-left", Box::new(SelectLeft)),
+        ("shift-right", Box::new(SelectRight)),
+        ("shift-home", Box::new(SelectLineStart)),
+        ("shift-end", Box::new(SelectLineEnd)),
+        ("enter", Box::new(Enter)),
     ];
     #[cfg(target_os = "macos")]
-    bindings.extend([
-        (
-            "alt-backspace",
-            KeyBinding::new("alt-backspace", DeleteWordBackward, context),
-        ),
-        (
-            "cmd-backspace",
-            KeyBinding::new("cmd-backspace", DeleteToLineStart, context),
-        ),
-        ("alt-left", KeyBinding::new("alt-left", WordLeft, context)),
-        (
-            "alt-right",
-            KeyBinding::new("alt-right", WordRight, context),
-        ),
-        ("cmd-left", KeyBinding::new("cmd-left", LineStart, context)),
-        ("cmd-right", KeyBinding::new("cmd-right", LineEnd, context)),
-        ("ctrl-a", KeyBinding::new("ctrl-a", LineStart, context)),
-        ("ctrl-e", KeyBinding::new("ctrl-e", LineEnd, context)),
-        (
-            "alt-shift-left",
-            KeyBinding::new("alt-shift-left", SelectWordLeft, context),
-        ),
-        (
-            "alt-shift-right",
-            KeyBinding::new("alt-shift-right", SelectWordRight, context),
-        ),
-        (
-            "cmd-shift-left",
-            KeyBinding::new("cmd-shift-left", SelectLineStart, context),
-        ),
-        (
-            "cmd-shift-right",
-            KeyBinding::new("cmd-shift-right", SelectLineEnd, context),
-        ),
-        (
-            "ctrl-shift-a",
-            KeyBinding::new("ctrl-shift-a", SelectLineStart, context),
-        ),
-        (
-            "ctrl-shift-e",
-            KeyBinding::new("ctrl-shift-e", SelectLineEnd, context),
-        ),
-        ("cmd-a", KeyBinding::new("cmd-a", SelectAll, context)),
-        ("cmd-c", KeyBinding::new("cmd-c", Copy, context)),
-        ("cmd-x", KeyBinding::new("cmd-x", Cut, context)),
-        ("cmd-v", KeyBinding::new("cmd-v", Paste, context)),
-        ("cmd-z", KeyBinding::new("cmd-z", Undo, context)),
-        ("cmd-shift-z", KeyBinding::new("cmd-shift-z", Redo, context)),
+    bindings.extend::<[(&str, Box<dyn gpui::Action>); _]>([
+        ("alt-backspace", Box::new(DeleteWordBackward)),
+        ("cmd-backspace", Box::new(DeleteToLineStart)),
+        ("alt-left", Box::new(WordLeft)),
+        ("alt-right", Box::new(WordRight)),
+        ("cmd-left", Box::new(LineStart)),
+        ("cmd-right", Box::new(LineEnd)),
+        ("ctrl-a", Box::new(LineStart)),
+        ("ctrl-e", Box::new(LineEnd)),
+        ("alt-shift-left", Box::new(SelectWordLeft)),
+        ("alt-shift-right", Box::new(SelectWordRight)),
+        ("cmd-shift-left", Box::new(SelectLineStart)),
+        ("cmd-shift-right", Box::new(SelectLineEnd)),
+        ("ctrl-shift-a", Box::new(SelectLineStart)),
+        ("ctrl-shift-e", Box::new(SelectLineEnd)),
+        ("cmd-a", Box::new(SelectAll)),
+        ("cmd-c", Box::new(Copy)),
+        ("cmd-x", Box::new(Cut)),
+        ("cmd-v", Box::new(Paste)),
+        ("cmd-z", Box::new(Undo)),
+        ("cmd-shift-z", Box::new(Redo)),
     ]);
     #[cfg(not(target_os = "macos"))]
-    bindings.extend([
-        (
-            "ctrl-backspace",
-            KeyBinding::new("ctrl-backspace", DeleteWordBackward, context),
-        ),
-        ("ctrl-left", KeyBinding::new("ctrl-left", WordLeft, context)),
-        (
-            "ctrl-right",
-            KeyBinding::new("ctrl-right", WordRight, context),
-        ),
-        (
-            "ctrl-shift-left",
-            KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
-        ),
-        (
-            "ctrl-shift-right",
-            KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
-        ),
-        ("ctrl-a", KeyBinding::new("ctrl-a", SelectAll, context)),
-        ("ctrl-c", KeyBinding::new("ctrl-c", Copy, context)),
-        ("ctrl-x", KeyBinding::new("ctrl-x", Cut, context)),
-        ("ctrl-v", KeyBinding::new("ctrl-v", Paste, context)),
-        ("ctrl-z", KeyBinding::new("ctrl-z", Undo, context)),
-        (
-            "ctrl-shift-z",
-            KeyBinding::new("ctrl-shift-z", Redo, context),
-        ),
-        ("ctrl-y", KeyBinding::new("ctrl-y", Redo, context)),
+    bindings.extend::<[(&str, Box<dyn gpui::Action>); _]>([
+        ("ctrl-backspace", Box::new(DeleteWordBackward)),
+        ("ctrl-left", Box::new(WordLeft)),
+        ("ctrl-right", Box::new(WordRight)),
+        ("ctrl-shift-left", Box::new(SelectWordLeft)),
+        ("ctrl-shift-right", Box::new(SelectWordRight)),
+        ("ctrl-a", Box::new(SelectAll)),
+        ("ctrl-c", Box::new(Copy)),
+        ("ctrl-x", Box::new(Cut)),
+        ("ctrl-v", Box::new(Paste)),
+        ("ctrl-z", Box::new(Undo)),
+        ("ctrl-shift-z", Box::new(Redo)),
+        ("ctrl-y", Box::new(Redo)),
     ]);
     let _group = tracing::info_span!("text-input-keys", count = bindings.len()).entered();
-    for (keys, binding) in bindings {
-        tracing::debug!(
+    let mut specs = Vec::with_capacity(bindings.len());
+    for (keys, action) in bindings {
+        tracing::debug!(keys, action = action.name(), "binding text input key");
+        specs.push(yard_keymap::BindingSpec::new(
             keys,
-            action = binding.action().name(),
-            "binding text input key"
-        );
-        cx.bind_keys([binding]);
+            action,
+            Some(KEY_CONTEXT),
+            yard_keymap::BindingSource::Ui,
+        ));
     }
+    yard_keymap::register_bindings(cx, specs);
 }
 
 /// What a [`TextInput`] tells its owner.

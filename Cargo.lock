@@ -3276,6 +3276,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyboard_layout_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "keyboard_nav_tour"
 version = "0.1.0"
 dependencies = [
@@ -8266,6 +8276,7 @@ version = "0.1.0"
 dependencies = [
  "command_palette",
  "gpui",
+ "keyboard_layout_tour",
  "log",
  "serde_json",
  "settings_editor",
@@ -8468,6 +8479,7 @@ dependencies = [
  "yard_data",
  "yard_http",
  "yard_i18n",
+ "yard_keymap",
  "yard_layout",
  "yard_migrate",
  "yard_paths",
@@ -8529,6 +8541,7 @@ dependencies = [
  "unicode-segmentation",
  "windows 0.62.2",
  "yard_i18n",
+ "yard_keymap",
  "yard_settings",
 ]
 

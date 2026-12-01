@@ -9,7 +9,15 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use yard_keymap::{load_user_keymap, watch_user_keymap};
+use yard_keymap::{
+    BindingSource, BindingSpec, load_user_keymap, register_bindings, watch_user_keymap,
+};
+
+/// A default binding of the shell, kept by the keymap so that a reload builds
+/// it again.
+fn default_key(keys: &str, action: impl gpui::Action, context: Option<&str>) -> BindingSpec {
+    BindingSpec::new(keys, Box::new(action), context, BindingSource::Shell)
+}
 
 gpui::actions!(keymap_test, [Ping, Pong]);
 
@@ -449,10 +457,13 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
         )
         .unwrap();
         cx.update(|cx| {
-            cx.bind_keys(vec![
-                gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell")),
-                gpui::KeyBinding::new("ctrl-b", Pong, Some("Shell")),
-            ]);
+            register_bindings(
+                cx,
+                vec![
+                    default_key("ctrl-a", Ping, Some("Shell")),
+                    default_key("ctrl-b", Pong, Some("Shell")),
+                ],
+            );
             load_user_keymap(cx, &path);
             watch_user_keymap(cx, path.clone());
         });
@@ -496,9 +507,32 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
             );
         }
 
+        // A reload with changed bytes and identical bindings still reports
+        // changed=false for a standalone watcher with no rebuild hook.
+        let same_keymap = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{same_keymap}\n")).unwrap();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        {
+            let captured = CAPTURED.lock().unwrap();
+            let reload = reload_since(&captured, groups_cursor, &path, watch_id);
+            let events = events_since(&captured, events_cursor, 4);
+            assert_debug_event(
+                events[3],
+                reload,
+                "bindings rebuilt",
+                &[("count", "3"), ("foreign", "0"), ("changed", "false")],
+            );
+            diagnostics_since(&captured, diagnostics_cursor, 0);
+            groups_cursor = captured.groups.len();
+            events_cursor = captured.events.len();
+            diagnostics_cursor = captured.diagnostics.len();
+        }
+
         // The file changed: inside `keymap-watch`, `keymap-reload{path}` logs
         // `defaults bound` with `count`, then the lines of `user-keymap` for
-        // the file: `bound`, each `WARN`, and `user keys bound`.
+        // the file: `bound`, each `WARN`, and `user keys bound`. The shared
+        // rebuild summary follows.
         fs::write(
             &path,
             r#"[
@@ -512,7 +546,7 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
         {
             let captured = CAPTURED.lock().unwrap();
             let reload = reload_since(&captured, groups_cursor, &path, watch_id);
-            let events = events_since(&captured, events_cursor, 3);
+            let events = events_since(&captured, events_cursor, 4);
             assert_debug_event(events[0], reload, "defaults bound", &[("count", "2")]);
             assert_debug_event_inside(
                 &captured,
@@ -531,6 +565,12 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
                 reload,
                 "user keys bound",
                 &[("count", "1"), ("skipped", "1")],
+            );
+            assert_debug_event(
+                events[3],
+                reload,
+                "bindings rebuilt",
+                &[("count", "3"), ("foreign", "0"), ("changed", "true")],
             );
             let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 1);
             assert_warn_inside(
@@ -559,16 +599,22 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
             );
         }
 
-        // The file deleted: `defaults bound`, then `no keymap file`.
+        // The file deleted: `defaults bound`, `no keymap file`, then the rebuild summary.
         fs::remove_file(&path).unwrap();
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         {
             let captured = CAPTURED.lock().unwrap();
             let reload = reload_since(&captured, groups_cursor, &path, watch_id);
-            let events = events_since(&captured, events_cursor, 2);
+            let events = events_since(&captured, events_cursor, 3);
             assert_debug_event(events[0], reload, "defaults bound", &[("count", "2")]);
             assert_debug_event_inside(&captured, events[1], reload, "no keymap file", &[]);
+            assert_debug_event(
+                events[2],
+                reload,
+                "bindings rebuilt",
+                &[("count", "2"), ("foreign", "0"), ("changed", "true")],
+            );
             diagnostics_since(&captured, diagnostics_cursor, 0);
             groups_cursor = captured.groups.len();
             events_cursor = captured.events.len();
@@ -597,7 +643,7 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
         {
             let captured = CAPTURED.lock().unwrap();
             let reload = reload_since(&captured, groups_cursor, &path, watch_id);
-            let events = events_since(&captured, events_cursor, 3);
+            let events = events_since(&captured, events_cursor, 4);
             assert_debug_event(events[0], reload, "defaults bound", &[("count", "2")]);
             assert_debug_event_inside(
                 &captured,
@@ -616,6 +662,12 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
                 reload,
                 "user keys bound",
                 &[("count", "1"), ("skipped", "0")],
+            );
+            assert_debug_event(
+                events[3],
+                reload,
+                "bindings rebuilt",
+                &[("count", "3"), ("foreign", "0"), ("changed", "true")],
             );
             diagnostics_since(&captured, diagnostics_cursor, 0);
             groups_cursor = captured.groups.len();
@@ -638,11 +690,12 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
                 .filter(|event| event.level != tracing::Level::TRACE)
                 .collect();
             assert!(
-                events.len() == 1 || events.len() == 2,
-                "expected `defaults bound` and at most `user keys bound`, got {events:#?}"
+                events.len() == 2 || events.len() == 3,
+                "expected `defaults bound`, optional `user keys bound`, and `bindings rebuilt`, got {events:#?}"
             );
             assert_debug_event(events[0], reload, "defaults bound", &[("count", "2")]);
-            if let Some(summary) = events.get(1) {
+            if events.len() == 3 {
+                let summary = events[1];
                 assert!(
                     is_inside(&captured, summary.group, reload),
                     "event outside `keymap-reload`: {summary:#?}"
@@ -661,6 +714,12 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
                 );
                 assert_eq!(summary.fields["count"], "0");
             }
+            assert_debug_event(
+                events[events.len() - 1],
+                reload,
+                "bindings rebuilt",
+                &[("count", "2"), ("foreign", "0"), ("changed", "true")],
+            );
             let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 1);
             assert_warn_inside(&captured, &diagnostics[0], reload, "keymap.json:");
             groups_cursor = captured.groups.len();

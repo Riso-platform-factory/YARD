@@ -3,8 +3,8 @@
 use crate::{Icon, IconName, IconSize, TextColor, button::button_content};
 use gpui::{
     Anchor, App, Bounds, DismissEvent, ElementId, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, RenderOnce,
-    Role, SharedString, Styled, Subscription, Window, anchored, deferred, div, point, px,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Role,
+    SharedString, Styled, Subscription, Window, anchored, deferred, div, point, px,
 };
 use std::{cell::RefCell, rc::Rc};
 use ui::{ButtonCommon, Clickable, Disableable};
@@ -12,11 +12,17 @@ use ui::{ButtonCommon, Clickable, Disableable};
 gpui::actions!(yard_ui, [DismissDropdownOnTab, DismissOpeningDropdown]);
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", DismissDropdownOnTab, Some("Dropdown")),
-        KeyBinding::new("shift-tab", DismissDropdownOnTab, Some("Dropdown")),
-        KeyBinding::new("escape", DismissOpeningDropdown, Some("Dropdown")),
-    ]);
+    use yard_keymap::{BindingSource, BindingSpec};
+    let keys: [(&str, Box<dyn gpui::Action>); 3] = [
+        ("tab", Box::new(DismissDropdownOnTab)),
+        ("shift-tab", Box::new(DismissDropdownOnTab)),
+        ("escape", Box::new(DismissOpeningDropdown)),
+    ];
+    let specs = keys
+        .into_iter()
+        .map(|(keys, action)| BindingSpec::new(keys, action, Some("Dropdown"), BindingSource::Ui))
+        .collect();
+    yard_keymap::register_bindings(cx, specs);
 }
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;

@@ -238,13 +238,17 @@ pub fn configure_bars(cx: &mut App, mut bars: Bars) {
         ["ctrl-b", "ctrl-alt-b"]
     };
     yard_ui::register_window_bar_colors(cx);
-    cx.bind_keys([
-        gpui::KeyBinding::new("f6", FocusNextRegion, None),
-        gpui::KeyBinding::new("shift-f6", FocusPreviousRegion, None),
-        gpui::KeyBinding::new(left, ToggleLeftSideBar, None),
-        gpui::KeyBinding::new(right, ToggleRightSideBar, None),
-        gpui::KeyBinding::new("escape", items::CloseItemPopup, Some("ItemPopup")),
-    ]);
+    let _group = tracing::info_span!("keys-bind", count = 5).entered();
+    super::register_shell_keys(
+        cx,
+        vec![
+            ("f6", Box::new(FocusNextRegion), None),
+            ("shift-f6", Box::new(FocusPreviousRegion), None),
+            (left, Box::new(ToggleLeftSideBar), None),
+            (right, Box::new(ToggleRightSideBar), None),
+            ("escape", Box::new(items::CloseItemPopup), Some("ItemPopup")),
+        ],
+    );
 }
 
 impl Extension {

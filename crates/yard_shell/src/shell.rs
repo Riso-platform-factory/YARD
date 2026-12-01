@@ -33,7 +33,7 @@ gpui::actions!(yard, [HideApp, HideOthers, ShowAll]);
 use gpui::{
     A11ySubtreeBuilder, AccessibleAction, Action, Along, AnyEntity, AnyView, App, AppContext, Axis,
     Bounds, Context, DefiniteLength, Div, Element, ElementId, Entity, FocusHandle, Global,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyBinding,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
     KeyBindingContextPredicate, LayoutId, ParentElement, Pixels, Point, Rems, Render, Role,
     ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled,
     Subscription, WeakEntity, Window, canvas, div, prelude::FluentBuilder,
@@ -3718,77 +3718,69 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl-k ctrl-down", LayoutAction::FocusDown),
     ];
     #[cfg(target_os = "macos")]
-    let standard_menu_keys = [
-        (
-            "cmd-shift-w",
-            KeyBinding::new("cmd-shift-w", CloseWindow, Some("Shell")),
-        ),
-        ("cmd-m", KeyBinding::new("cmd-m", Minimize, Some("Shell"))),
-        ("cmd-h", KeyBinding::new("cmd-h", HideApp, None)),
-        ("alt-cmd-h", KeyBinding::new("alt-cmd-h", HideOthers, None)),
+    let standard_menu_keys: [(&str, Box<dyn Action>, Option<&str>); 4] = [
+        ("cmd-shift-w", Box::new(CloseWindow), Some("Shell")),
+        ("cmd-m", Box::new(Minimize), Some("Shell")),
+        ("cmd-h", Box::new(HideApp), None),
+        ("alt-cmd-h", Box::new(HideOthers), None),
     ];
     #[cfg(not(target_os = "macos"))]
-    let standard_menu_keys = [(
-        "ctrl-shift-w",
-        KeyBinding::new("ctrl-shift-w", CloseWindow, Some("Shell")),
-    )];
+    let standard_menu_keys: [(&str, Box<dyn Action>, Option<&str>); 1] =
+        [("ctrl-shift-w", Box::new(CloseWindow), Some("Shell"))];
     let count = DEFAULT_KEYS.len() + 5 + standard_menu_keys.len();
     let _group = tracing::info_span!("keys-bind", count).entered();
-    let mut logged = Vec::with_capacity(count);
-    let mut bindings: Vec<KeyBinding> = DEFAULT_KEYS
+    let mut keys: Vec<(&str, Box<dyn Action>, Option<&str>)> = DEFAULT_KEYS
         .iter()
         .map(|&(keys, action)| {
-            let binding = match action {
-                LayoutAction::ToggleZoom => KeyBinding::new(keys, ToggleZoom, Some("Shell")),
-                LayoutAction::Hide => KeyBinding::new(keys, Hide, Some("Shell")),
-                LayoutAction::FocusLeft => KeyBinding::new(keys, FocusLeft, Some("Shell")),
-                LayoutAction::FocusRight => KeyBinding::new(keys, FocusRight, Some("Shell")),
-                LayoutAction::FocusUp => KeyBinding::new(keys, FocusUp, Some("Shell")),
-                LayoutAction::FocusDown => KeyBinding::new(keys, FocusDown, Some("Shell")),
-                LayoutAction::SelectNextTab => KeyBinding::new(keys, SelectNextTab, Some("Shell")),
-                LayoutAction::SelectPreviousTab => {
-                    KeyBinding::new(keys, SelectPreviousTab, Some("Shell"))
-                }
+            let action: Box<dyn Action> = match action {
+                LayoutAction::ToggleZoom => Box::new(ToggleZoom),
+                LayoutAction::Hide => Box::new(Hide),
+                LayoutAction::FocusLeft => Box::new(FocusLeft),
+                LayoutAction::FocusRight => Box::new(FocusRight),
+                LayoutAction::FocusUp => Box::new(FocusUp),
+                LayoutAction::FocusDown => Box::new(FocusDown),
+                LayoutAction::SelectNextTab => Box::new(SelectNextTab),
+                LayoutAction::SelectPreviousTab => Box::new(SelectPreviousTab),
             };
-            logged.push((keys, binding.action().name(), "Shell"));
-            binding
+            (keys, action, Some("Shell"))
         })
         .collect();
-    for (keys, binding) in [
-        ("tab", KeyBinding::new("tab", FocusNext, Some("Shell"))),
-        (
-            "shift-tab",
-            KeyBinding::new("shift-tab", FocusPrevious, Some("Shell")),
-        ),
-    ] {
-        logged.push((keys, binding.action().name(), "Shell"));
-        bindings.push(binding);
-    }
-    let dismiss = KeyBinding::new("escape", Dismiss, Some("ModalLayer"));
-    logged.push(("escape", dismiss.action().name(), "ModalLayer"));
-    bindings.push(dismiss);
+    keys.push(("tab", Box::new(FocusNext), Some("Shell")));
+    keys.push(("shift-tab", Box::new(FocusPrevious), Some("Shell")));
+    keys.push(("escape", Box::new(Dismiss), Some("ModalLayer")));
     #[cfg(target_os = "macos")]
     let quit_key = "cmd-q";
     #[cfg(not(target_os = "macos"))]
     let quit_key = "ctrl-q";
-    let quit = KeyBinding::new(quit_key, Quit, None);
-    logged.push((quit_key, quit.action().name(), ""));
-    bindings.push(quit);
+    keys.push((quit_key, Box::new(Quit), None));
     #[cfg(target_os = "macos")]
     let new_window_key = "cmd-shift-n";
     #[cfg(not(target_os = "macos"))]
     let new_window_key = "ctrl-shift-n";
-    let new_window = KeyBinding::new(new_window_key, NewWindow, Some("Shell"));
-    logged.push((new_window_key, new_window.action().name(), "Shell"));
-    bindings.push(new_window);
-    for (keys, binding) in standard_menu_keys {
-        let context = binding.predicate().map_or("", |_| "Shell");
-        logged.push((keys, binding.action().name(), context));
-        bindings.push(binding);
-    }
-    cx.bind_keys(bindings);
-    for (keys, action, context) in logged {
-        tracing::debug!(keys, action, context, "bound");
+    keys.push((new_window_key, Box::new(NewWindow), Some("Shell")));
+    keys.extend(standard_menu_keys);
+    register_shell_keys(cx, keys);
+}
+
+/// Registers the shell's default bindings with the keymap, which keeps them
+/// to build them again for another keyboard layout, and logs each one bound.
+pub(crate) fn register_shell_keys(cx: &mut App, keys: Vec<(&str, Box<dyn Action>, Option<&str>)>) {
+    let specs: Vec<_> = keys
+        .into_iter()
+        .map(|(keys, action, context)| {
+            yard_keymap::BindingSpec::new(keys, action, context, yard_keymap::BindingSource::Shell)
+        })
+        .collect();
+    let bound = yard_keymap::register_bindings(cx, specs.clone());
+    for (spec, bound) in specs.iter().zip(bound) {
+        if bound {
+            tracing::debug!(
+                keys = spec.keystrokes.as_str(),
+                action = spec.action_name,
+                context = spec.context.as_deref().unwrap_or(""),
+                "bound"
+            );
+        }
     }
 }
 
@@ -7964,7 +7956,9 @@ impl Extension {
             );
     }
 
-    /// Binds default keys for actions in the given key contexts.
+    /// Binds default keys for actions in the given key contexts. The keymap
+    /// keeps them as written and builds them again when the keyboard layout
+    /// changes; a binding it cannot build is skipped with an `INFO`.
     pub fn bind_keys(&self, cx: &mut App, bindings: &[(&str, Box<dyn Action>, &str)]) {
         let _group = tracing::info_span!(
             "keys-bind",
@@ -7972,51 +7966,31 @@ impl Extension {
             count = bindings.len(),
         )
         .entered();
-        let mut valid = Vec::with_capacity(bindings.len());
-        let mut logged = Vec::with_capacity(bindings.len());
+        let mut specs = Vec::with_capacity(bindings.len());
         for (keys, action, context) in bindings {
-            let predicate = match KeyBindingContextPredicate::parse(context) {
-                Ok(predicate) => Rc::new(predicate),
-                Err(error) => {
-                    log::error!("invalid key context {context:?} for keys {keys:?}: {error}");
-                    continue;
-                }
-            };
-            if keys.split_whitespace().next().is_none() {
-                log::error!("invalid key binding {keys:?}: empty key sequence");
+            if let Err(error) = KeyBindingContextPredicate::parse(context) {
+                log::error!("invalid key context {context:?} for keys {keys:?}: {error}");
                 continue;
             }
-            let action_name = action.name();
-            let binding = match KeyBinding::load(
-                keys,
+            specs.push(yard_keymap::BindingSpec::new(
+                *keys,
                 action.boxed_clone(),
-                Some(predicate),
-                false,
-                None,
-                cx,
-            ) {
-                Ok(binding) => binding,
-                Err(error) => {
-                    log::error!("invalid key binding {keys:?}: {error}");
-                    continue;
-                }
-            };
-            if binding
-                .keystrokes()
-                .iter()
-                .any(|keystroke| keystroke.key().is_empty())
-            {
-                log::error!("invalid key binding {keys:?}: missing key after `-`");
-                continue;
+                Some(context),
+                yard_keymap::BindingSource::Extension(self.name.clone()),
+            ));
+        }
+        // The keymap keeps them, to build them again for another keyboard
+        // layout; one it cannot build is refused at INFO.
+        let bound = yard_keymap::register_bindings(cx, specs.clone());
+        for (spec, bound) in specs.iter().zip(bound) {
+            if bound {
+                tracing::debug!(
+                    keys = spec.keystrokes.as_str(),
+                    action = spec.action_name,
+                    context = spec.context.as_deref().unwrap_or(""),
+                    "bound"
+                );
             }
-            logged.push((*keys, action_name, *context));
-            valid.push(binding);
-        }
-        if !valid.is_empty() {
-            cx.bind_keys(valid);
-        }
-        for (keys, action, context) in logged {
-            tracing::debug!(keys, action, context, "bound");
         }
     }
 

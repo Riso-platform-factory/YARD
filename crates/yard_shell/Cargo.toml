@@ -14,6 +14,7 @@ dev = [
     "yard_data/dev",
     "yard_http/dev",
     "yard_i18n/dev",
+    "yard_keymap/dev",
     "yard_layout/dev",
     "yard_migrate/dev",
     "yard_paths/dev",
@@ -29,6 +30,7 @@ gpui.workspace = true
 yard_data = { workspace = true, default-features = false }
 yard_http = { workspace = true, default-features = false }
 yard_i18n = { workspace = true, default-features = false }
+yard_keymap = { workspace = true, default-features = false }
 yard_layout = { workspace = true, default-features = false }
 yard_paths = { workspace = true, default-features = false }
 yard_product = { workspace = true, default-features = false }

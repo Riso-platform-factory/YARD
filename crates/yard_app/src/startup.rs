@@ -288,6 +288,13 @@ pub fn init_with_backends(
     init_app(cx, app, paths, extensions, menus, open_urls, backends);
 }
 
+/// Installs the native menus and records the bindings they were made with,
+/// so that a rebuild sets them again only when the bindings differ.
+fn install_menus(cx: &mut App, product: &Product, menus: fn(&Product, &App) -> Vec<gpui::Menu>) {
+    yard_shell::set_menus(cx, menus(product, cx));
+    yard_keymap::menus_installed(cx);
+}
+
 fn init_app(
     cx: &mut App,
     app: Application,
@@ -466,10 +473,12 @@ fn init_app(
     yard_keymap::load_user_keymap(cx, &paths.keymap_file());
     yard_keymap::watch_user_keymap(cx, paths.keymap_file());
     let product = app.product;
-    yard_shell::set_menus(cx, menus(&product, cx));
-    yard_i18n::on_locale_change(cx, move |cx| {
-        yard_shell::set_menus(cx, menus(&product, cx));
-    });
+    install_menus(cx, &product, menus);
+    yard_i18n::on_locale_change(cx, move |cx| install_menus(cx, &product, menus));
+    // A layout change or a keymap.json reload rebuilds every binding; the
+    // menus are set again so that their key labels follow.
+    yard_keymap::on_bindings_rebuilt(cx, move |cx| install_menus(cx, &product, menus));
+    yard_keymap::watch_keyboard_layout(cx);
     let reopen_paths = paths.clone();
     yard_shell::set_reopen_handler(cx, move |cx| {
         if let Some(saved) = yard_shell::kept_session_window(cx) {

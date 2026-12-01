@@ -355,6 +355,7 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
         .map(|shell| shell.read(cx).handle.clone());
     let focused = window.focused(cx);
     // The shell's fallback after the old body went away is not a choice.
+    // TODO(window-bars): an explicit blur in the same update as a page operation is treated like the shell's fallback and the page transition still runs. Tell them apart once GPUI reports why the focus was lost.
     if focused.is_some() && focused != transition.recorded && focused != fallback {
         tracing::debug!("the focus was moved on purpose");
         return;

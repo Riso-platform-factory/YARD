@@ -309,7 +309,7 @@
     "files": {
       "crates/yard_shell/src/shell.rs": "b194eda0760b4570",
       "crates/yard_shell/src/shell/items.rs": "92b8f26b693452ac",
-      "crates/yard_shell/src/shell/pages.rs": "c5d336b02230214e",
+      "crates/yard_shell/src/shell/pages.rs": "c66fc2805479fd95",
       "crates/yard_shell/src/shell/side_bars.rs": "649652303c2a8edf"
     },
     "promoted": "2026-12-01"

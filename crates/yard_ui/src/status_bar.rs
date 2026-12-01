@@ -22,6 +22,7 @@ pub struct StatusBar {
     left: Vec<AnyElement>,
     center: Vec<AnyElement>,
     right: Vec<AnyElement>,
+    zone: Option<AnyElement>,
 }
 
 impl StatusBar {
@@ -33,6 +34,7 @@ impl StatusBar {
             left: Vec::new(),
             center: Vec::new(),
             right: Vec::new(),
+            zone: None,
         }
     }
 
@@ -53,6 +55,12 @@ impl StatusBar {
 
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Fills the middle with `zone`, in place of the center children.
+    pub fn zone(mut self, zone: impl IntoElement) -> Self {
+        self.zone = Some(zone.into_any_element());
         self
     }
 
@@ -117,7 +125,10 @@ impl RenderOnce for StatusBar {
                         .flex_1()
                         .py(padding)
                         .justify_center()
-                        .child(items(self.center)),
+                        .map(|group| match self.zone {
+                            Some(zone) => group.child(zone),
+                            None => group.child(items(self.center)),
+                        }),
                 )
                 .child(
                     window_bar_group("yard-status-right", right, false, cx)
@@ -138,14 +149,16 @@ impl RenderOnce for StatusBar {
             .gap_1()
             .overflow_x_hidden()
             .children(self.right);
-        let bar = if self.center.is_empty() {
+        let mut center = self.center;
+        center.extend(self.zone);
+        let bar = if center.is_empty() {
             bar.child(left).child(right)
         } else {
             let center = h_flex()
                 .gap_1()
                 .min_w_0()
                 .overflow_x_hidden()
-                .children(self.center);
+                .children(center);
             bar.child(CenteredSlots {
                 gap,
                 slots: [left, center, right].map(IntoElement::into_any_element),

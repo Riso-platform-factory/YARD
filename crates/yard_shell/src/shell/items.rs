@@ -257,7 +257,11 @@ impl Item {
         self
     }
 
-    fn problem(&self) -> Option<&'static str> {
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(super) fn problem(&self) -> Option<&'static str> {
         if matches!(self.bar, Bar::Activity(_)) && self.icon.is_none() {
             Some("an Activity Bar item needs an icon")
         } else if self.icon.is_none() && self.text.is_none() {
@@ -283,7 +287,9 @@ struct RegisteredItem {
 }
 
 struct OpenPopup {
-    id: String,
+    id: ItemKey,
+    /// The item's id, for the logs.
+    name: String,
     owner: String,
     view: ShownPopup,
     /// Tracked on the popup's surface: its subtree is everything the popup draws.
@@ -303,7 +309,7 @@ impl OpenPopup {
 #[derive(Default)]
 struct ItemWindow {
     popup: Option<OpenPopup>,
-    bounds: BTreeMap<String, Bounds<Pixels>>,
+    bounds: BTreeMap<ItemKey, Bounds<Pixels>>,
 }
 
 #[derive(Default)]
@@ -431,7 +437,9 @@ fn close_everywhere(cx: &mut App, id: String, reason: &'static str) {
     cx.defer(move |cx| {
         for window in cx.windows() {
             let _ = window.update(cx, |_, window, cx| {
-                if open_popup(cx, window).is_some_and(|(open, _)| open == id) {
+                if open_popup(cx, window)
+                    .is_some_and(|(open, _)| open == ItemKey::Registered(id.clone()))
+                {
                     close_popup(window, cx, reason, Refocus::Item);
                 }
             });
@@ -470,11 +478,73 @@ fn shown(cx: &App, bar: Bar) -> Vec<(String, Item)> {
     items
 }
 
-fn shown_item(cx: &App, id: &str) -> Option<(String, Item)> {
-    let entry = cx.try_global::<ItemRegistry>()?.items.get(id)?;
-    shown(cx, entry.item.bar)
-        .into_iter()
-        .find(|(_, item)| item.id == id)
+fn shown_item(cx: &App, id: &ItemKey) -> Option<(String, Item)> {
+    shown_item_in(cx, selected_window(cx), id)
+}
+
+/// What an item is known by: a registered bar item by its id, a page's item
+/// by its page, its claim, its bar, and its id. Ids are opaque.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum ItemKey {
+    Registered(String),
+    Page {
+        page: String,
+        claim: u64,
+        title: bool,
+        id: String,
+    },
+}
+
+impl ItemKey {
+    /// The key of the item's control focus among the window's bar controls.
+    fn control(&self) -> String {
+        match self {
+            Self::Registered(id) => control_id(id),
+            Self::Page {
+                page,
+                claim,
+                title,
+                id,
+            } => format!("{}{claim}:{title}:{id}", page_control_prefix(page)),
+        }
+    }
+}
+
+/// The prefix of a page's item controls, unambiguous for any page id.
+fn page_control_prefix(page: &str) -> String {
+    format!("yard-page-item:{}:{page}:", page.len())
+}
+
+/// The item shown under `key`: a registered bar item, or an item of the
+/// current claim of the page showing in `window`.
+fn shown_item_in(cx: &App, window: Option<WindowId>, key: &ItemKey) -> Option<(String, Item)> {
+    match key {
+        ItemKey::Page {
+            page,
+            claim,
+            title,
+            id,
+        } => pages::claimed_item(cx, window?, page, *claim, *title, id),
+        ItemKey::Registered(id) => cx
+            .try_global::<ItemRegistry>()
+            .and_then(|registry| registry.items.get(id))
+            .and_then(|entry| {
+                shown(cx, entry.item.bar)
+                    .into_iter()
+                    .find(|(_, item)| &item.id == id)
+            }),
+    }
+}
+
+/// Forgets the bounds and focus handles of every item of `page`'s claims in
+/// the window.
+pub(super) fn forget_page_items(cx: &mut App, window: WindowId, page: &str) {
+    if let Some(items) = cx.default_global::<ItemRegistry>().windows.get_mut(&window) {
+        items
+            .bounds
+            .retain(|key, _| !matches!(key, ItemKey::Page { page: owner, .. } if owner == page));
+    }
+    side_bars::forget_controls(cx, window, &page_control_prefix(page));
 }
 
 fn control_id(id: &str) -> String {
@@ -482,9 +552,9 @@ fn control_id(id: &str) -> String {
 }
 
 /// Whether the item can take the focus in the window: shown and not fully clipped.
-fn focusable(cx: &App, window: WindowId, id: &str) -> bool {
-    shown_item(cx, id).is_some()
-        && side_bars::control_clipped(cx, window, &control_id(id)) == Some(false)
+fn focusable(cx: &App, window: WindowId, id: &ItemKey) -> bool {
+    shown_item_in(cx, Some(window), id).is_some()
+        && side_bars::control_clipped(cx, window, &id.control()) == Some(false)
 }
 
 /// Whether `handle` can take the focus: it is not the handle of an item that cannot.
@@ -497,7 +567,7 @@ fn may_focus(cx: &App, window: WindowId, handle: &FocusHandle) -> bool {
     };
     registry.items.keys().all(|id| {
         side_bars::control_handle(cx, window, &control_id(id)).as_ref() != Some(handle)
-            || focusable(cx, window, id)
+            || focusable(cx, window, &ItemKey::Registered(id.clone()))
     })
 }
 
@@ -511,7 +581,7 @@ pub(super) fn forget(cx: &mut App, id: WindowId) {
     cx.default_global::<ItemRegistry>().windows.remove(&id);
 }
 
-fn open_popup(cx: &App, window: &Window) -> Option<(String, String)> {
+fn open_popup(cx: &App, window: &Window) -> Option<(ItemKey, String)> {
     let open = cx
         .try_global::<ItemRegistry>()?
         .windows
@@ -528,30 +598,55 @@ fn item_window(cx: &mut App, window: WindowId) -> &mut ItemWindow {
         .or_default()
 }
 
+/// The elements of a page's items, in their order, keyed under `prefix`.
+pub(super) fn zone_elements(
+    cx: &mut App,
+    page: &str,
+    claim: u64,
+    title: bool,
+    items: Vec<Item>,
+) -> Vec<yard_ui::BarItem> {
+    items
+        .into_iter()
+        .map(|item| {
+            let key = ItemKey::Page {
+                page: page.into(),
+                claim,
+                title,
+                id: item.id.clone(),
+            };
+            element(item, key, cx)
+        })
+        .collect()
+}
+
 /// The elements of the items shown in `bar`, for the current window.
 pub(super) fn elements(cx: &mut App, bar: Bar) -> Vec<yard_ui::BarItem> {
     shown(cx, bar)
         .into_iter()
-        .map(|(_, item)| element(item, cx))
+        .map(|(_, item)| {
+            let key = ItemKey::Registered(item.id.clone());
+            element(item, key, cx)
+        })
         .collect()
 }
 
-fn element(item: Item, cx: &mut App) -> yard_ui::BarItem {
+fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
     let window_id = selected_window(cx).expect("items are rendered in a shell window");
     let selector = control_id(&item.id);
     tracing::trace!(id = item.id, "rendering item");
-    let focus = side_bars::control_focus(cx, &selector);
+    let focus = side_bars::control_focus(cx, &key.control());
     let open = cx
         .try_global::<ItemRegistry>()
         .and_then(|registry| registry.windows.get(&window_id))
         .and_then(|items| items.popup.as_ref())
-        .is_some_and(|popup| popup.id == item.id);
+        .is_some_and(|popup| popup.id == key);
     let activity = matches!(item.bar, Bar::Activity(_));
     let text = item.text.clone().filter(|_| !activity);
     let popup = matches!(item.click, Some(Click(ClickKind::Popup(_))));
     // A fully clipped item leaves the tab order until it shows again.
     let enabled = !focus.clipped.get();
-    let id = item.id.clone();
+    let id = key;
     let measured = focus.clone();
     let element = yard_ui::h_flex()
         .id(selector.clone())
@@ -642,7 +737,7 @@ fn element(item: Item, cx: &mut App) -> yard_ui::BarItem {
     yard_ui::BarItem::new(element, focus.handle.clone()).enabled(enabled)
 }
 
-fn click(id: &str, window: &mut Window, cx: &mut App) {
+fn click(id: &ItemKey, window: &mut Window, cx: &mut App) {
     let _scope = window_scope(window, cx);
     let Some((owner, item)) = shown_item(cx, id) else {
         return;
@@ -651,33 +746,42 @@ fn click(id: &str, window: &mut Window, cx: &mut App) {
     if !focusable(cx, window.window_handle().window_id(), id) {
         return;
     }
+    let name = item.id.clone();
     match item.click.map(|click| click.0) {
         Some(ClickKind::Action(action)) => {
-            let _group = tracing::info_span!("item-click", extension = owner, id).entered();
+            let _group = tracing::info_span!("item-click", extension = owner, id = name).entered();
             tracing::debug!(action = action.name(), "dispatching");
             let focus =
-                side_bars::control_handle(cx, window.window_handle().window_id(), &control_id(id));
+                side_bars::control_handle(cx, window.window_handle().window_id(), &id.control());
             match focus {
                 Some(focus) => focus.dispatch_action(action.as_ref(), window, cx),
                 None => window.dispatch_action(action.boxed_clone(), cx),
             }
         }
-        Some(ClickKind::Popup(factory)) => toggle_popup(id, owner, factory, window, cx),
+        Some(ClickKind::Popup(factory)) => toggle_popup(id, name, owner, factory, window, cx),
         None => {}
     }
 }
 
-fn toggle_popup(id: &str, owner: String, factory: PopupFactory, window: &mut Window, cx: &mut App) {
+fn toggle_popup(
+    id: &ItemKey,
+    name: String,
+    owner: String,
+    factory: PopupFactory,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let open = open_popup(cx, window).map(|(open, _)| open);
-    if open.as_deref() == Some(id) {
+    if open.as_ref() == Some(id) {
         close_popup(window, cx, "item clicked", Refocus::Item);
         return;
     }
     if open.is_some() {
         close_popup(window, cx, "another popup opened", Refocus::Stay);
     }
-    let _group = tracing::info_span!("item-popup", extension = owner, id, open = true).entered();
-    let target = id.to_string();
+    let _group =
+        tracing::info_span!("item-popup", extension = owner, id = name, open = true).entered();
+    let target = id.clone();
     let on_dismiss: OnDismiss = Rc::new(move |window, cx| {
         if open_popup(cx, window).is_some_and(|(open, _)| open == target) {
             close_popup(window, cx, "dismissed by its view", Refocus::Item);
@@ -690,7 +794,8 @@ fn toggle_popup(id: &str, owner: String, factory: PopupFactory, window: &mut Win
         view.focus.focus(window, cx);
     }
     item_window(cx, window.window_handle().window_id()).popup = Some(OpenPopup {
-        id: id.into(),
+        id: id.clone(),
+        name,
         owner,
         view,
         surface: cx.focus_handle(),
@@ -722,13 +827,13 @@ pub(super) fn close_popup(
     let _group = tracing::info_span!(
         "item-popup",
         extension = popup.owner,
-        id = popup.id,
+        id = popup.name,
         open = false
     )
     .entered();
     // The focus comes back only from inside the popup or from its own item,
     // never under a modal. A fully clipped item counts as gone.
-    let item = side_bars::control_handle(cx, window_id, &control_id(&popup.id));
+    let item = side_bars::control_handle(cx, window_id, &popup.id.control());
     let on_item = item.as_ref().is_some_and(|item| item.is_focused(window));
     let target = (refocus == Refocus::Item
         && (popup.has_focus(window, cx) || on_item)
@@ -795,7 +900,7 @@ pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let registry = cx.global::<ItemRegistry>();
     let items = registry.windows.get(&window_id)?;
     let open = items.popup.as_ref()?;
-    let item_handle = side_bars::control_handle(cx, window_id, &control_id(&id));
+    let item_handle = side_bars::control_handle(cx, window_id, &id.control());
     let kept = open.has_focus(window, cx)
         || window
             .focused(cx)
@@ -810,8 +915,8 @@ pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     item_window(cx, window_id).popup.as_mut()?.drawn = true;
     let viewport = window.viewport_size();
     let margin = window.rem_size() / 2.;
-    let selector = format!("yard-popup-{id}");
-    tracing::trace!(id, "rendering popup");
+    let selector = format!("yard-popup-{}", item.id);
+    tracing::trace!(id = item.id, "rendering popup");
     let surface = div()
         .id(selector.clone())
         .debug_selector(move || selector.clone())
@@ -850,7 +955,7 @@ pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     )
 }
 
-fn item_bounds(cx: &App, window: WindowId, id: &str) -> Option<Bounds<Pixels>> {
+fn item_bounds(cx: &App, window: WindowId, id: &ItemKey) -> Option<Bounds<Pixels>> {
     let items = cx.try_global::<ItemRegistry>()?.windows.get(&window)?;
     items.bounds.get(id).copied()
 }
@@ -858,7 +963,7 @@ fn item_bounds(cx: &App, window: WindowId, id: &str) -> Option<Bounds<Pixels>> {
 /// Places its child next to an item, inside the window less a margin. It reads
 /// the item's bounds in its own prepaint, after the item wrote them this frame.
 struct PopupPlacement {
-    id: String,
+    id: ItemKey,
     window: WindowId,
     bar: Bar,
     margin: Pixels,
@@ -935,13 +1040,13 @@ impl Element for PopupPlacement {
     }
 }
 
-fn direction(action: LayoutAction, id: &str, window: &mut Window, cx: &mut App) {
+fn direction(action: LayoutAction, id: &ItemKey, window: &mut Window, cx: &mut App) {
     let _scope = window_scope(window, cx);
     let _group = tracing::info_span!(
         "layout-action",
         action = action.name(),
         node = "none",
-        item = id
+        item = ?id
     )
     .entered();
     let bounds = cx
@@ -952,6 +1057,9 @@ fn direction(action: LayoutAction, id: &str, window: &mut Window, cx: &mut App) 
         tracing::info!(reason = "no bounds for the focused item", "refused");
         return;
     };
+    if pages::refuses_layout_actions(window, cx) {
+        return;
+    }
     focus_from_bounds(action, bounds, window, cx);
 }
 
@@ -965,5 +1073,5 @@ pub(super) fn item_at(cx: &App, window: &Window, point: Point<Pixels>) -> Option
         .filter(|(_, bounds)| bounds.contains(&point))
         .map(|(id, _)| id)
         .find(|id| focusable(cx, window_id, id))?;
-    side_bars::control_handle(cx, window_id, &control_id(id))
+    side_bars::control_handle(cx, window_id, &id.control())
 }

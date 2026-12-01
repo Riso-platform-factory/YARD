@@ -540,6 +540,18 @@ pub(super) fn control_focus(cx: &mut App, id: &str) -> Rc<BarControlFocus> {
     })
 }
 
+/// Drops the window's bar controls whose id starts with `prefix`.
+pub(super) fn forget_controls(cx: &mut App, window: WindowId, prefix: &str) {
+    if let Some(bars) = cx
+        .try_global::<BarRegistry>()
+        .is_some()
+        .then(|| cx.global_mut::<BarRegistry>().windows.get_mut(&window))
+        .flatten()
+    {
+        bars.controls.retain(|id, _| !id.starts_with(prefix));
+    }
+}
+
 /// Whether `handle` is a bar control that was fully clipped when last drawn.
 pub(super) fn handle_clipped(cx: &App, window: WindowId, handle: &FocusHandle) -> bool {
     cx.try_global::<BarRegistry>()
@@ -1085,6 +1097,18 @@ pub(super) fn cycle(
         sync_focus(window, cx);
         tracing::debug!("region focused");
     }
+}
+
+/// The focus handle of the window's region `index` (0 title bar, 1 Activity
+/// Bar, 2 left side bar, 3 body, 4 right side bar, 5 status bar).
+pub(super) fn region_focus(cx: &App, window: WindowId, index: usize) -> Option<FocusHandle> {
+    let focus = cx
+        .try_global::<BarRegistry>()?
+        .windows
+        .get(&window)?
+        .focus
+        .as_ref()?;
+    focus.get(index).cloned()
 }
 
 pub(super) fn prepare_window(window: &Window, cx: &mut App, focus: [FocusHandle; 6]) {

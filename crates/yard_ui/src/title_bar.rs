@@ -62,6 +62,7 @@ pub struct TitleBar {
     left: Vec<AnyElement>,
     center: Vec<AnyElement>,
     right: Vec<AnyElement>,
+    zone: Option<AnyElement>,
     /// The platform, decorations, and button layout a test draws the bar's
     /// window buttons for, in place of the host's.
     #[cfg(test)]
@@ -77,6 +78,7 @@ impl TitleBar {
             left: Vec::new(),
             center: Vec::new(),
             right: Vec::new(),
+            zone: None,
             #[cfg(test)]
             host: None,
         }
@@ -111,6 +113,13 @@ impl TitleBar {
         self
     }
 
+    /// Fills the middle with `zone`, in place of the center children. The side
+    /// groups then keep only their own width, and the zone takes the rest.
+    pub fn zone(mut self, zone: impl IntoElement) -> Self {
+        self.zone = Some(zone.into_any_element());
+        self
+    }
+
     /// Draws the three window-bar groups with the given joined segment widths.
     pub fn window_groups(mut self, widths: [Pixels; 2], joined: bool) -> Self {
         self.joined_groups = Some(widths);
@@ -131,6 +140,8 @@ impl RenderOnce for TitleBar {
         let supported = window.window_controls();
         let color = cx.theme().colors().title_bar_background;
         let (platform, button_decorations, layout) = self.host(decorations, cx);
+        let zone = self.zone;
+        let claimed = zone.is_some();
         let DrawnSides { left, right } = if fullscreen {
             DrawnSides::default()
         } else {
@@ -244,7 +255,7 @@ impl RenderOnce for TitleBar {
                 .child(
                     window_bar_group("yard-title-left", left_width, true, cx)
                         .h_full()
-                        .when(plain, |group| group.flex_1())
+                        .when(plain && !claimed, |group| group.flex_1())
                         .min_w(left_min)
                         .children(left.map(left_controls))
                         .child(left_items),
@@ -252,14 +263,17 @@ impl RenderOnce for TitleBar {
                 .child(
                     window_bar_group("yard-title-middle", Pixels::ZERO, true, cx)
                         .h_full()
-                        .when(!plain, |group| group.flex_1())
+                        .when(!plain || claimed, |group| group.flex_1())
                         .justify_center()
-                        .child(items(self.center)),
+                        .map(|group| match zone {
+                            Some(zone) => group.child(zone),
+                            None => group.child(items(self.center)),
+                        }),
                 )
                 .child(
                     window_bar_group("yard-title-right", right_width, false, cx)
                         .h_full()
-                        .when(plain, |group| group.flex_1())
+                        .when(plain && !claimed, |group| group.flex_1())
                         .min_w(right_min)
                         .justify_end()
                         .child(right_items)
@@ -301,7 +315,7 @@ impl RenderOnce for TitleBar {
                             }),
                     ),
             )
-            .when(!self.center.is_empty(), |bar| {
+            .when(!self.center.is_empty() || zone.is_some(), |bar| {
                 bar.child(
                     h_flex()
                         .h_full()
@@ -310,7 +324,8 @@ impl RenderOnce for TitleBar {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
-                        .children(self.center),
+                        .children(self.center)
+                        .children(zone),
                 )
             })
             .child(

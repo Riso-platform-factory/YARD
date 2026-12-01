@@ -1,6 +1,6 @@
 # Window bars tour
 
-This tour exercises parts A and B of `window-bars` (#54): the window's regions, side bar views, toggles, view icons, how the bars meet the side bars, and items with popups.
+This tour exercises `window-bars` (#54): the window's regions, side bar views, toggles, view icons, how the bars meet the side bars, items with popups, and a page that claims the middle of the bars.
 
 Without `WINDOW_BARS_TOUR` it registers nothing, so plain `cargo run -p yard dev` shows only what the application itself contributes.
 
@@ -14,9 +14,11 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 - **A ticking item:** "Status Bar · Right" counts seconds through `update_item`, so you can see that the window keeps redrawing.
 - **Popups:**
   - "Status Bar · Left" opens a "Recent Files" list. Choosing a row closes it.
-  - An Activity Bar item at the top (`+`, tooltip "New") opens a list of File, Folder, and Window.
-
-Pages come in part C.
+- **A page:** the Activity Bar item at the top (`+`, tooltip "Workspace") opens the page "Workspace" through the action `window_bars_tour::OpenWorkspace`.
+  - The page shows a "Workspace" heading, "Tab: <selected>", and a "Close page" button.
+  - It claims the title bar's middle with the tabs `a.rs`, `b.rs`, and `c.rs`; `c.rs` can be closed.
+  - It claims the status bar's middle with one item, "Workspace · <tab>".
+  - The tabs and the selection are shared by every window.
 
 ## Cases
 
@@ -72,12 +74,22 @@ Pages come in part C.
 | Action | What to look for |
 |---|---|
 | Click "Status Bar · Left" | "Recent Files" opens above the item, its left edge in line with the item's, at least `0.5rem` from the window's edge. `item-popup{extension=window_bars_tour, id=tour-status-left, open=true}`. |
-| Click the `+` item in the Activity Bar | The first popup closes and "New" opens to the right of `+`, tops in line. |
-| Press `escape` | The popup closes (`reason=escape`) and the focus is back on `+`. |
+| Open "Recent Files", then press `escape` | The popup closes (`reason=escape`) and the focus is back on the item. |
 | Open a popup, then click the body | The popup closes (`reason=click outside`) and the body takes the focus. |
 | Open a popup, then press `f6` | The popup closes and the focus moves to the next region. |
 | Watch "Status Bar · Right" | Its count goes up every second, also while the window is in the background. |
 | Tab to an item and press `enter` or `space` | It acts as a click. |
+
+### The page
+
+| Action | What to look for |
+|---|---|
+| Click `+` in the Activity Bar | "Workspace" fills the body. The title bar's middle holds the tabs `a.rs`, `b.rs`, `c.rs` instead of "Title Bar · Middle", which moves to the end of the left group, before the left toggle. The status bar's middle holds "Workspace · a.rs". `page-open{page=workspace}` and `page-bars{page=workspace, title_bar=tabs, status_bar=items}`. |
+| Click `b.rs` | The tab is selected, the page shows "Tab: b.rs", and the status item reads "Workspace · b.rs" (`window-bars-tour-select{tab=b.rs}`). |
+| Hover `c.rs` and click its close button | `c.rs` leaves the tabs (`window-bars-tour-close-tab{tab=c.rs}`). |
+| Click "Close page" | The root's body comes back, and both bars' middles show what they held before. `page-close{page=workspace}`. |
+| Open the page, quit, and start again with the same `YARD_HOME` | The page is open again. `session.json` holds it under `windows[n].pages`. |
+| Open the page, then press `shift-escape` (`yard::ToggleZoom`) | Nothing zooms. An `INFO` says layout actions are refused under a page. |
 
 ### Remembered
 

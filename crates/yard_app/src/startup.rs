@@ -3,8 +3,8 @@ use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc
 use yard_shell::yard_http::{self, HttpClient, NetworkSettings};
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
 pub use yard_shell::{
-    Bar, Bars, Click, End, Item, Meet, PopupView, Region, Side, SideBar, SideBarState, View,
-    ViewIcons, side_bar_state,
+    Bar, Bars, Click, End, Item, Meet, Page, PageBars, PopupView, Region, Side, SideBar,
+    SideBarState, Tab, Tabs, View, ViewIcons, Zone, open_pages, side_bar_state,
 };
 
 /// What an extension registers when the application starts.

@@ -3,8 +3,14 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, rems,
 };
 use std::time::Duration;
-use yard_shell::{Bar, Click, End, Extension, Item, Side, SideBar, View};
-use yard_ui::{IconName, Label, List, ListHeader, ListItem};
+use yard_shell::{
+    Bar, Click, End, Extension, Item, Page, PageBars, Side, SideBar, Tab, Tabs, View,
+};
+use yard_ui::{Button, IconName, Label, LabelSize, List, ListHeader, ListItem};
+
+gpui::actions!(window_bars_tour, [OpenWorkspace]);
+
+const WORKSPACE: &str = "workspace";
 
 const ITEMS: [(&str, Bar, &str); 6] = [
     (
@@ -86,12 +92,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
         Item::new("tour-activity")
             .at(Bar::Activity(End::Top))
             .icon(IconName::Plus.into())
-            .tooltip("New")
-            .on_click(Click::popup(|_, cx| {
-                cx.new(|cx| TourPopup::new("New", &["File", "Folder", "Window"], cx))
-                    .into()
-            })),
+            .tooltip("Workspace")
+            .on_click(Click::action(OpenWorkspace)),
     );
+    register_workspace(cx, ext);
     let ext = ext.clone();
     cx.spawn(async move |cx| {
         let mut seconds = 0u64;
@@ -175,6 +179,127 @@ impl Render for TourPopup {
                 List::new()
                     .header(ListHeader::new(self.title))
                     .children(rows),
+            )
+    }
+}
+
+/// The tabs of the "Workspace" page, shared by every window.
+struct Workspace {
+    tabs: Vec<(&'static str, bool)>,
+    selected: &'static str,
+}
+
+impl gpui::Global for Workspace {}
+
+fn register_workspace(cx: &mut App, ext: &Extension) {
+    cx.set_global(Workspace {
+        tabs: vec![("a.rs", false), ("b.rs", false), ("c.rs", true)],
+        selected: "a.rs",
+    });
+    let page_ext = ext.clone();
+    ext.register_page(
+        cx,
+        Page::new(WORKSPACE).title("Workspace"),
+        move |window, cx| {
+            let ext = page_ext.clone();
+            let view = cx.new(|_| WorkspacePage { ext: ext.clone() });
+            // The page claims the bars as its view is built, also when the
+            // session restores it.
+            claim_bars(&ext, window, cx);
+            view.into()
+        },
+    );
+    let open_ext = ext.clone();
+    ext.on_action(cx, move |_: &OpenWorkspace, window, cx| {
+        open_ext.open_page(window, cx, WORKSPACE);
+    });
+}
+
+/// Claims the bars from the shared tabs in this window, then in every other
+/// window, so that a change in one shows in all.
+fn claim_everywhere(ext: &Extension, window: &mut Window, cx: &mut App) {
+    claim_bars(ext, window, cx);
+    let current = window.window_handle().window_id();
+    let ext = ext.clone();
+    cx.defer(move |cx| {
+        for handle in cx.windows() {
+            if handle.window_id() != current
+                && let Some(shell) = handle.downcast::<yard_shell::Shell>()
+            {
+                let _ = shell.update(cx, |_, window, cx| claim_bars(&ext, window, cx));
+            }
+        }
+    });
+}
+
+/// The page claims the title bar's middle with its tabs, and the status bar's
+/// middle with an item naming the selected tab.
+fn claim_bars(ext: &Extension, window: &mut Window, cx: &mut App) {
+    let workspace = cx.global::<Workspace>();
+    let selected = workspace.selected;
+    let tabs = workspace.tabs.iter().map(|&(id, closable)| {
+        let tab = Tab::new(id, id);
+        if closable { tab.closable() } else { tab }
+    });
+    let select_ext = ext.clone();
+    let close_ext = ext.clone();
+    let tabs = Tabs::new(tabs)
+        .selected(selected)
+        .on_select(move |id, window, cx| {
+            let _group = tracing::info_span!("window-bars-tour-select", tab = id).entered();
+            let workspace = cx.global_mut::<Workspace>();
+            if let Some(&(tab, _)) = workspace.tabs.iter().find(|(tab, _)| *tab == id) {
+                workspace.selected = tab;
+            }
+            tracing::debug!("selected");
+            claim_everywhere(&select_ext, window, cx);
+        })
+        .on_close(move |id, window, cx| {
+            let _group = tracing::info_span!("window-bars-tour-close-tab", tab = id).entered();
+            let workspace = cx.global_mut::<Workspace>();
+            workspace.tabs.retain(|(tab, _)| *tab != id);
+            if workspace.selected == id {
+                workspace.selected = workspace.tabs.first().map_or("", |(tab, _)| *tab);
+            }
+            tracing::debug!("closed");
+            claim_everywhere(&close_ext, window, cx);
+        });
+    ext.set_page_bars(
+        window,
+        cx,
+        WORKSPACE,
+        PageBars::new()
+            .title_bar(tabs)
+            .status_bar([Item::new("tour-workspace-tab")
+                .text(format!("Workspace · {selected}"))
+                .tooltip("The selected tab")]),
+    );
+}
+
+/// The "Workspace" page: its title, the selected tab, and a button that closes it.
+struct WorkspacePage {
+    ext: Extension,
+}
+
+impl Render for WorkspacePage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = cx.global::<Workspace>().selected;
+        let ext = self.ext.clone();
+        yard_ui::v_flex()
+            .size_full()
+            .p_4()
+            .gap_2()
+            .child(Label::new("Workspace").size(LabelSize::Large))
+            .child(Label::new(if selected.is_empty() {
+                "No tab".to_owned()
+            } else {
+                format!("Tab: {selected}")
+            }))
+            .child(
+                div().child(
+                    Button::new("close-workspace", "Close page")
+                        .on_click(move |window, cx| ext.close_page(window, cx, WORKSPACE)),
+                ),
             )
     }
 }

@@ -101,6 +101,36 @@ fn probe(cx: &mut App, ext: &Extension) {
     .detach();
 }
 
+fn synthetic_click(window: &mut Window, cx: &mut App, client: Point<Pixels>) {
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: client,
+            pressed_button: None,
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: client,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Default::default(),
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: client,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
+}
+
 fn check(window: &mut Window, cx: &mut App) {
     let geometry = catch_unwind(AssertUnwindSafe(|| {
         window.refresh();
@@ -116,33 +146,7 @@ fn check(window: &mut Window, cx: &mut App) {
         );
         assert!(title.contains(&client));
         let before = ITEM_CLICKS.get();
-        window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position: client,
-                pressed_button: None,
-                modifiers: Default::default(),
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                position: client,
-                button: MouseButton::Left,
-                click_count: 1,
-                modifiers: Default::default(),
-                first_mouse: false,
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                position: client,
-                button: MouseButton::Left,
-                click_count: 1,
-                modifiers: Default::default(),
-            }),
-            cx,
-        );
+        synthetic_click(window, cx, client);
         assert_eq!(
             ITEM_CLICKS.get(),
             before + 1,
@@ -191,12 +195,24 @@ fn check(window: &mut Window, cx: &mut App) {
 #[test]
 #[ignore = "requires a Windows desktop and a fresh test product home"]
 fn windows_hit_test_distinguishes_buttons_blank_space_and_title_content() {
-    // Window controls and title area: native hit testing sees the buttons and
-    // blank caption space while the title contribution remains client input.
+    run_probe(
+        "Yard Caption Test",
+        "test.yard.caption",
+        "yard-caption-test",
+        probe,
+    );
+}
+
+fn run_probe(
+    name: &'static str,
+    identifier: &'static str,
+    scheme: &'static str,
+    init: yard_app::Init,
+) {
     let mut app = yard::startup::application().bars(both_open().title_bar(Meet::Joined));
-    app.product.name = "Yard Caption Test";
-    app.product.identifier = "test.yard.caption";
-    app.url_scheme = "yard-caption-test";
+    app.product.name = name;
+    app.product.identifier = identifier;
+    app.url_scheme = scheme;
     let variable = app.product.home_variable();
     let home = PathBuf::from(
         std::env::var_os(&variable)
@@ -209,8 +225,261 @@ fn windows_hit_test_distinguishes_buttons_blank_space_and_title_content() {
 
     // The shared fixture places an interactive right title contribution.
     // GPUI's Windows quit posts WM_QUIT and returns to libtest.
-    yard_app::run(app, &[("probe", probe)], |_, _| Vec::new());
+    yard_app::run(app, &[("probe", init)], |_, _| Vec::new());
     if let Err(error) = RESULT.take().expect("ran the native caption probe") {
         std::panic::resume_unwind(error);
     }
+}
+
+#[test]
+#[ignore = "requires a Windows desktop and a fresh test product home"]
+fn a_native_title_tab_hit_is_client_input() {
+    run_probe(
+        "Yard Page Caption Test",
+        "test.yard.page-caption",
+        "yard-page-caption-test",
+        |cx, ext| page_probe(cx, ext, true),
+    );
+}
+
+#[test]
+#[ignore = "requires a Windows desktop and a fresh test product home"]
+fn a_title_claim_with_items_leaves_its_blank_space_as_caption() {
+    run_probe(
+        "Yard Item Caption Test",
+        "test.yard.item-caption",
+        "yard-item-caption-test",
+        |cx, ext| page_probe(cx, ext, false),
+    );
+}
+
+fn page_probe(cx: &mut App, ext: &Extension, with_tabs: bool) {
+    use gpui::AppContext;
+    use yard_app::{Page, PageBars, Tab, Tabs};
+
+    root(cx, ext);
+    ext.register_page(cx, Page::new("caption").title("Caption"), |_, cx| {
+        cx.new(|_| gpui::Empty).into()
+    });
+    ext.on_action(cx, |_: &CaptionItem, _, _| {
+        ITEM_CLICKS.set(ITEM_CLICKS.get() + 1)
+    });
+    let ext = ext.clone();
+    cx.observe_new::<Shell>(move |_, _, cx| {
+        let ext = ext.clone();
+        cx.defer(move |cx| {
+            cx.windows()[0]
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    ext.open_page(window, cx, "caption");
+                    let bars = if with_tabs {
+                        PageBars::new().title_bar(
+                            Tabs::new([
+                                Tab::new("native", "Interactive tab"),
+                                Tab::new("next", "Next"),
+                                Tab::new("last", "Last"),
+                            ])
+                            .on_select(|_, _, _| ITEM_CLICKS.set(ITEM_CLICKS.get() + 1)),
+                        )
+                    } else {
+                        PageBars::new().title_bar([Item::new("native")
+                            .text("Interactive item")
+                            .on_click(Click::action(CaptionItem))])
+                    };
+                    ext.set_page_bars(window, cx, "caption", bars);
+                    window.on_next_frame(check_page_control);
+                })
+                .expect("native shell window");
+        });
+    })
+    .detach();
+}
+
+fn check_page_control(window: &mut Window, cx: &mut App) {
+    let geometry = catch_unwind(AssertUnwindSafe(|| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let title = node_bounds(cx, "title_bar").expect("title bar");
+        let start = title.left();
+        let y = title.center().y;
+        let before = ITEM_CLICKS.get();
+        // Verify that the sampled point activates the control through GPUI before
+        // asking Win32 whether a real click would be sent there.
+        let client = (1..=(title.size.width.as_f32() / 24.) as i32)
+            .map(|step| point(start + px(step as f32 * 12.), y))
+            .find(|&cursor| {
+                synthetic_click(window, cx, cursor);
+                ITEM_CLICKS.get() > before
+            })
+            .expect("a sampled point activates the title control");
+        // This fixture has no side items or side bars. Well beyond the short
+        // controls and left of the caption buttons is blank in the same title zone.
+        let blank = point(start + title.size.width * 0.65, y);
+        assert!(blank.x - client.x > px(150.));
+        let before_blank = ITEM_CLICKS.get();
+        synthetic_click(window, cx, blank);
+        assert_eq!(ITEM_CLICKS.get(), before_blank);
+        let native_window = unsafe { GetActiveWindow() };
+        assert_ne!(native_window, 0, "active native shell window");
+        (native_window, window.scale_factor(), client, blank)
+    }));
+    let (native_window, scale, client, blank) = match geometry {
+        Ok(geometry) => geometry,
+        Err(error) => {
+            RESULT.set(Some(Err(error)));
+            cx.quit();
+            return;
+        }
+    };
+    let result = cx.background_executor().spawn(async move {
+        catch_unwind(|| {
+            assert_eq!(
+                hit_test(native_window, client, scale),
+                1,
+                "HTCLIENT over the title control"
+            );
+            assert_eq!(
+                hit_test(native_window, blank, scale),
+                2,
+                "HTCAPTION over blank space in the claimed zone"
+            );
+        })
+    });
+    cx.spawn(async move |cx| {
+        RESULT.set(Some(result.await));
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+#[test]
+#[ignore = "requires a Windows desktop and a fresh test product home"]
+fn a_horizontal_wheel_over_a_title_tab_scrolls_the_overflowing_strip() {
+    run_probe(
+        "Yard Title Tab Wheel Test",
+        "test.yard.title-tab-wheel",
+        "yard-title-tab-wheel-test",
+        wheel_probe,
+    );
+}
+
+thread_local! {
+    static SELECTED_TAB: Cell<Option<String>> = const { Cell::new(None) };
+}
+
+fn wheel_probe(cx: &mut App, ext: &Extension) {
+    use gpui::AppContext;
+    use yard_app::{Page, PageBars, Tab, Tabs};
+
+    root(cx, ext);
+    ext.register_page(cx, Page::new("caption").title("Caption"), |_, cx| {
+        cx.new(|_| gpui::Empty).into()
+    });
+    let ext = ext.clone();
+    cx.observe_new::<Shell>(move |_, _, cx| {
+        let ext = ext.clone();
+        cx.defer(move |cx| {
+            cx.windows()[0]
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    ext.open_page(window, cx, "caption");
+                    let tabs = Tabs::new((0..64).map(|index| {
+                        Tab::new(format!("tab-{index}"), format!("Long document {index}"))
+                    }))
+                    .on_select(|id, _, _| SELECTED_TAB.set(Some(id.to_owned())));
+                    ext.set_page_bars(window, cx, "caption", PageBars::new().title_bar(tabs));
+                    window.on_next_frame(check_tab_wheel);
+                })
+                .expect("native shell window");
+        });
+    })
+    .detach();
+}
+
+fn check_tab_wheel(window: &mut Window, cx: &mut App) {
+    let geometry = catch_unwind(AssertUnwindSafe(|| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let title = node_bounds(cx, "title_bar").expect("title bar");
+        SELECTED_TAB.take();
+        let (position, before) = (1..=(title.size.width.as_f32() / 24.) as i32)
+            .map(|step| point(title.left() + px(step as f32 * 12.), title.center().y))
+            .find_map(|position| {
+                synthetic_click(window, cx, position);
+                SELECTED_TAB.take().map(|id| (position, id))
+            })
+            .expect("the sampled point is over a title tab");
+        assert_eq!(before, "tab-0");
+        let native_window = unsafe { GetActiveWindow() };
+        assert_ne!(native_window, 0, "active native shell window");
+        (native_window, window.scale_factor(), position, before)
+    }));
+    let (native_window, scale, position, before) = match geometry {
+        Ok(geometry) => geometry,
+        Err(error) => {
+            RESULT.set(Some(Err(error)));
+            cx.quit();
+            return;
+        }
+    };
+    let handle = window.window_handle();
+    let wheel = cx.background_executor().spawn(async move {
+        catch_unwind(|| {
+            assert_eq!(
+                hit_test(native_window, position, scale),
+                1,
+                "HTCLIENT on the tab"
+            );
+            send_tab_wheel(native_window, position, scale);
+        })
+    });
+    cx.spawn(async move |cx| {
+        let result = wheel.await.and_then(|()| {
+            catch_unwind(AssertUnwindSafe(|| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        assert!(
+                            SELECTED_TAB.take().is_none(),
+                            "the wheel did not select a tab"
+                        );
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        synthetic_click(window, cx, position);
+                        let after = SELECTED_TAB
+                            .take()
+                            .expect("a tab remains at the same point");
+                        assert_ne!(after, before, "the horizontal wheel moved the strip");
+                    })
+                    .expect("native shell window");
+            }))
+        });
+        RESULT.set(Some(result));
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+fn send_tab_wheel(window: isize, position: Point<Pixels>, scale: f32) {
+    const WM_MOUSEHWHEEL: u32 = 0x020E;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    const WHEEL_DELTA: usize = 120;
+
+    let mut point = NativePoint {
+        x: (f32::from(position.x) * scale).round() as i32,
+        y: (f32::from(position.y) * scale).round() as i32,
+    };
+    assert_ne!(unsafe { ClientToScreen(window, &mut point) }, 0);
+    let mut result = 0;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            window,
+            WM_MOUSEHWHEEL,
+            (20 * WHEEL_DELTA) << 16,
+            pack(&point),
+            SMTO_ABORTIFHUNG,
+            2000,
+            &mut result,
+        )
+    };
+    assert_ne!(sent, 0, "Win32 horizontal wheel message");
 }

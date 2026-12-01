@@ -4,6 +4,8 @@ use super::session::SessionWindow;
 
 pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
+pub(super) mod pages;
+pub use pages::{Page, PageBars, Tab, Tabs, Zone, open_pages};
 pub(super) mod side_bars;
 pub use side_bars::*;
 gpui::actions!(
@@ -679,10 +681,16 @@ impl Render for WindowFrame {
         .id("yard-body")
         .debug_selector(|| "yard-body".into())
         .role(Role::Main)
-        .when_some(
-            window_state(cx).borrow().extension_root.clone(),
-            |body, root| body.aria_label(tab_title(&root, cx).0),
-        )
+        .map(|body| {
+            // The body is named by the page it shows, the root's title for the root.
+            let page = pages::top(cx, window.window_handle().window_id())
+                .and_then(|_| pages::title(cx, window.window_handle().window_id()));
+            match (page, window_state(cx).borrow().extension_root.clone()) {
+                (Some(title), _) => body.aria_label(title),
+                (None, Some(root)) => body.aria_label(tab_title(&root, cx).0),
+                (None, None) => body,
+            }
+        })
         .children(self.slots.views("body"));
         let title = region(0, yard_ui::v_flex().w_full().flex_none())
             .child(keep_focus(yard_ui::v_flex().w_full()).children(self.slots.views("title_bar")));
@@ -739,16 +747,21 @@ struct TitleBarFrame {
 impl Render for TitleBarFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        let left = items::elements(cx, Bar::Title(Side::Left));
-        let center = items::elements(cx, Bar::Title(Side::Center));
+        let mut left = items::elements(cx, Bar::Title(Side::Left));
+        let mut center = items::elements(cx, Bar::Title(Side::Center));
         let right = items::elements(cx, Bar::Title(Side::Right));
+        let claim = pages::claim(cx, window.window_handle().window_id(), true);
         tracing::trace!(
             left = left.len(),
             center = center.len(),
             right = right.len(),
-            title = center.is_empty(),
+            title = center.is_empty() && claim.is_none(),
             "rendering title bar",
         );
+        // A page's claim takes the middle: the center items join the left group.
+        if claim.is_some() {
+            left.append(&mut center);
+        }
         let config = side_bars::config(cx);
         let mut bar = yard_ui::TitleBar::new(SharedString::from(self.node.to_string()))
             .window_groups(
@@ -764,7 +777,9 @@ impl Render for TitleBarFrame {
         for icon in side_bars::icons(cx, SideBar::Left, ViewIcons::TitleBar) {
             bar = bar.left(icon);
         }
-        if center.is_empty() {
+        if let Some(zone) = claim {
+            bar = bar.zone(pages::zone_element(window, cx, zone, true));
+        } else if center.is_empty() {
             let title = cx
                 .global::<Registry>()
                 .window_title
@@ -809,11 +824,16 @@ struct StatusBarFrame {
 impl Render for StatusBarFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        let left = items::elements(cx, Bar::Status(Side::Left));
-        let center = items::elements(cx, Bar::Status(Side::Center));
+        let mut left = items::elements(cx, Bar::Status(Side::Left));
+        let mut center = items::elements(cx, Bar::Status(Side::Center));
         let right = items::elements(cx, Bar::Status(Side::Right));
-        if left.is_empty() && center.is_empty() && right.is_empty() {
+        let claim = pages::claim(cx, window.window_handle().window_id(), false);
+        if left.is_empty() && center.is_empty() && right.is_empty() && claim.is_none() {
             return div().into_any_element();
+        }
+        // A page's claim takes the middle: the center items join the left group.
+        if claim.is_some() {
+            left.append(&mut center);
         }
         tracing::trace!(
             left = left.len(),
@@ -828,6 +848,9 @@ impl Render for StatusBarFrame {
                 window,
             ))
             .aria_label(yard_i18n::t(cx, "yard_shell.window_bars.status_bar"));
+        if let Some(zone) = claim {
+            bar = bar.zone(pages::zone_element(window, cx, zone, false));
+        }
         for item in left {
             bar = bar.left(item);
         }
@@ -851,6 +874,41 @@ struct BodyFrame {
 impl Render for BodyFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
+        // A page above the root shows in its place; the root stays alive.
+        let window_id = window.window_handle().window_id();
+        // The focus moves after the draw that shows the body's change.
+        let transition = pages::transition_due(cx, window_id).then(|| {
+            canvas(
+                |_, _, _| {},
+                |_, (), window, cx| {
+                    let handle = window.window_handle();
+                    cx.defer(move |cx| {
+                        let _ =
+                            handle.update(cx, |_, window, cx| pages::run_transition(window, cx));
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+        if let Some((page, _)) = pages::body(window, cx) {
+            let container = pages::container(cx, window_id);
+            return div()
+                .id("yard-page")
+                .size_full()
+                .grid()
+                .grid_cols(1)
+                .grid_rows(1)
+                // Tracked only to find the page's first control: a press on
+                // the page's blank space, of any button, never focuses the wrapper.
+                .track_focus(&container)
+                .tab_index(0)
+                .tab_group()
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .child(page)
+                .children(transition)
+                .into_any_element();
+        }
         let zoomed_view = try_window_state(cx).and_then(|state_handle| {
             let state = state_handle.borrow();
             let node = state.zoomed.as_ref()?;
@@ -866,6 +924,8 @@ impl Render for BodyFrame {
             .grid_cols(1)
             .grid_rows(1)
             .children(views)
+            .children(transition)
+            .into_any_element()
     }
 }
 
@@ -1551,7 +1611,7 @@ struct WindowState {
     bounds: BTreeMap<NodeId, Bounds<Pixels>>,
     root_focus_handle: Option<FocusHandle>,
     splits: Vec<WeakEntity<Split>>,
-    tabs: Vec<WeakEntity<Tabs>>,
+    tabs: Vec<WeakEntity<TabsView>>,
     extension_root: Option<NodeId>,
     zoomed: Option<NodeId>,
     shown_layout: SharedString,
@@ -1630,7 +1690,7 @@ impl Default for Registry {
             Component {
                 slots: vec![SlotName::parse("children").unwrap()],
                 create: Rc::new(|node, slots, _, cx| {
-                    let tabs = cx.new(|_| Tabs {
+                    let tabs = cx.new(|_| TabsView {
                         node: node.id.clone(),
                         slots,
                         selected: None,
@@ -2903,7 +2963,7 @@ impl Render for Split {
     }
 }
 
-struct Tabs {
+struct TabsView {
     node: NodeId,
     slots: Slots,
     selected: Option<NodeId>,
@@ -2923,7 +2983,7 @@ struct Tabs {
     pending: Option<String>,
 }
 
-impl Tabs {
+impl TabsView {
     /// The children that have a tab: shown and not empty.
     fn shown(&self, cx: &App, mode: Emptiness<'_>) -> Vec<NodeId> {
         self.slots
@@ -2997,7 +3057,7 @@ impl Tabs {
     }
 }
 
-impl Render for Tabs {
+impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
         let nodes = self.shown(cx, Emptiness::Layout);
@@ -3797,6 +3857,10 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
         node = node.map_or("none", NodeId::as_str),
     )
     .entered();
+    // The root's layout is hidden under a page: it takes no layout action.
+    if pages::refuses_layout_actions(window, cx) {
+        return;
+    }
     let Some(node) = node else {
         tracing::info!(reason = "no node has the focus", "refused");
         return;
@@ -4161,6 +4225,8 @@ fn find_in_drawn<T>(
         .zoomed
         .as_ref()
         .filter(|node| views.contains_key(*node));
+    // A page shows in the body over the root: the root's tree is not shown.
+    let covered = selected_window(cx).is_some_and(|window| pages::top(cx, window).is_some());
     let is_empty = |node: &NodeId| {
         node_emptiness(
             registry,
@@ -4181,11 +4247,15 @@ fn find_in_drawn<T>(
         is_empty: &dyn Fn(&NodeId) -> bool,
         tabs_selected: &BTreeMap<NodeId, Option<NodeId>>,
         zoomed: Option<&NodeId>,
+        covered: bool,
         current: &NodeId,
         visit: &mut impl FnMut(&NodeId) -> Option<T>,
     ) -> Option<T> {
         if hidden(tree, current) || !views.contains_key(current) || is_empty(current) {
             return None;
+        }
+        if covered && current.as_str() == "body" {
+            return visit(current);
         }
         let from_child = if current.as_str() == "body"
             && let Some(zoomed_node) = zoomed
@@ -4197,6 +4267,7 @@ fn find_in_drawn<T>(
                 is_empty,
                 tabs_selected,
                 None,
+                covered,
                 zoomed_node,
                 visit,
             )
@@ -4209,6 +4280,7 @@ fn find_in_drawn<T>(
                     is_empty,
                     tabs_selected,
                     zoomed,
+                    covered,
                     child,
                     visit,
                 )
@@ -4225,6 +4297,7 @@ fn find_in_drawn<T>(
                             is_empty,
                             tabs_selected,
                             zoomed,
+                            covered,
                             child,
                             visit,
                         )
@@ -4240,6 +4313,7 @@ fn find_in_drawn<T>(
         &is_empty,
         &tabs_selected,
         zoomed,
+        covered,
         drawn_root,
         &mut visit,
     )
@@ -8210,6 +8284,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     let _window = window_scope(window, cx);
     if let Some(saved) = saved {
         side_bars::restore_state(cx, id, saved.side_bars.clone());
+        pages::restore(cx, id, saved.pages.clone());
     }
     let item_subscriptions = Rc::new(RefCell::new(BTreeMap::new()));
     owned_state.borrow_mut().item_window =
@@ -8306,6 +8381,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
                 cx.default_global::<Registry>().windows.remove(&id);
                 side_bars::forget(cx, id);
                 items::forget(cx, id);
+                pages::forget(cx, id);
                 cx.global::<Registry>()
                     .active_history
                     .borrow_mut()
@@ -9165,11 +9241,11 @@ fn register_shell_states(cx: &mut App) {
         (
             "yard.tabs",
             StateRegistration {
-                view_type: TypeId::of::<Tabs>(),
+                view_type: TypeId::of::<TabsView>(),
                 save: |view, cx| {
                     let tabs = view
                         .clone()
-                        .downcast::<Tabs>()
+                        .downcast::<TabsView>()
                         .expect("checked state view type");
                     let tabs = tabs.read(cx);
                     let selected = tabs
@@ -9181,7 +9257,7 @@ fn register_shell_states(cx: &mut App) {
                 restore: |view, state, _, cx| {
                     let tabs = view
                         .clone()
-                        .downcast::<Tabs>()
+                        .downcast::<TabsView>()
                         .expect("checked state view type");
                     tabs.update(cx, |tabs, _| {
                         if let Some(saved) = read_view_state(&tabs.node, &state, "selected") {

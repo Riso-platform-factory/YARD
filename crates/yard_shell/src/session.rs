@@ -20,7 +20,8 @@ use yard_migrate::{Format, LoadStatus};
 use yard_paths::write_atomic;
 
 use super::shell::{
-    SavedFiles, SideBarState, record_saved_file, saved_file_checked, side_bars, skip_saved_file,
+    SavedFiles, SideBarState, pages, record_saved_file, saved_file_checked, side_bars,
+    skip_saved_file,
 };
 
 /// Moves with `yard_layout::SAVED_FORMAT`; each step migrates every embedded layer.
@@ -48,6 +49,8 @@ pub struct SessionWindow {
     /// The session file the window was read from.
     pub(super) file: PathBuf,
     pub(super) side_bars: [Option<SideBarState>; 2],
+    /// The pages open above the root, bottom to top.
+    pub(super) pages: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -64,6 +67,8 @@ struct SavedWindow {
     layers: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     side_bars: [Option<SideBarState>; 2],
+    #[serde(default)]
+    pages: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,6 +144,7 @@ pub fn saved_session(cx: &App, file: &Path) -> Option<Vec<SessionWindow>> {
                 layers,
                 file: file.to_path_buf(),
                 side_bars: window.side_bars,
+                pages: window.pages,
             }
         })
         .collect::<Vec<_>>();
@@ -208,6 +214,7 @@ struct KeptWindow {
     layout: String,
     layers: BTreeMap<String, Vec<Operation>>,
     side_bars: [Option<SideBarState>; 2],
+    pages: Vec<String>,
 }
 
 #[derive(Default)]
@@ -330,6 +337,7 @@ pub(super) fn window_closed(cx: &mut App, id: WindowId) {
             layout,
             layers,
             side_bars: side_bars::stored(cx, id),
+            pages: pages::stored(cx, id),
         });
     }
     queue_save(cx);
@@ -347,6 +355,7 @@ pub fn kept_session_window(cx: &App) -> Option<SessionWindow> {
         layers: kept.layers.clone(),
         file: state.file.clone()?,
         side_bars: kept.side_bars.clone(),
+        pages: kept.pages.clone(),
     })
 }
 
@@ -356,9 +365,11 @@ fn saved_window(
     layout: String,
     layers: &BTreeMap<String, Vec<Operation>>,
     side_bars: [Option<SideBarState>; 2],
+    pages: Vec<String>,
 ) -> SavedWindow {
     SavedWindow {
         side_bars,
+        pages,
         bounds: bounds.into(),
         display,
         layout,
@@ -435,6 +446,7 @@ fn write(cx: &mut App) -> Option<Task<()>> {
                 kept.layout.clone(),
                 &kept.layers,
                 kept.side_bars.clone(),
+                kept.pages.clone(),
             )
         });
         (state.windows.clone(), kept)
@@ -446,7 +458,14 @@ fn write(cx: &mut App) -> Option<Task<()>> {
             let (bounds, display) = placement(window, cx);
             super::shell::session_layers(cx, id)
                 .map(|(layout, layers)| {
-                    saved_window(bounds, display, layout, &layers, side_bars::stored(cx, id))
+                    saved_window(
+                        bounds,
+                        display,
+                        layout,
+                        &layers,
+                        side_bars::stored(cx, id),
+                        pages::stored(cx, id),
+                    )
                 })
                 .ok_or("the window has no shell layout")
         });

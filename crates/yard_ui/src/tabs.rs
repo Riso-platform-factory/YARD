@@ -46,6 +46,10 @@ pub struct Tab {
     icon: Option<IconId>,
     on_click: Option<OnClick>,
     on_close: Option<OnClose>,
+    selectors: Option<(SharedString, SharedString)>,
+    caption_control: bool,
+    /// The strip a caption control scrolls with the wheel, on Windows.
+    caption_scroll: Option<ScrollHandle>,
     modifiers: Vec<TabModifier>,
 }
 
@@ -58,6 +62,9 @@ impl Tab {
             icon: None,
             on_click: None,
             on_close: None,
+            selectors: None,
+            caption_control: false,
+            caption_scroll: None,
             modifiers: Vec::new(),
         }
     }
@@ -79,6 +86,23 @@ impl Tab {
 
     pub fn on_close(mut self, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(on_close));
+        self
+    }
+
+    /// Debug selectors for the tab and its close button, in place of the defaults.
+    pub fn debug_selectors(
+        mut self,
+        tab: impl Into<SharedString>,
+        close: impl Into<SharedString>,
+    ) -> Self {
+        self.selectors = Some((tab.into(), close.into()));
+        self
+    }
+
+    /// Makes the tab a control in a window's title bar: a press on it does not
+    /// move or maximize the window, and on Windows it masks the native caption.
+    pub fn caption_control(mut self) -> Self {
+        self.caption_control = true;
         self
     }
 
@@ -135,7 +159,11 @@ impl Tab {
                         ui::Color::Muted
                     }),
             );
-        let close_id = self.id.clone();
+        let close_selector = self.selectors.as_ref().map_or_else(
+            || format!("CLOSE-{}", self.id),
+            |(_, close)| close.to_string(),
+        );
+        let tab_selector = self.selectors.map(|(tab, _)| tab);
         let tab = ui::Tab::new(self.id)
             .role(Role::Tab)
             .aria_label(self.label.clone())
@@ -144,6 +172,38 @@ impl Tab {
             .position(position)
             .toggle_state(self.selected)
             .child(content);
+        let tab = match tab_selector {
+            Some(selector) => tab.debug_selector(move || selector.to_string()),
+            None => tab,
+        };
+        let tab = if self.caption_control {
+            let scroll = self.caption_scroll.clone();
+            tab.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // On Windows the tab masks the native caption for clicks. Its
+                // mask also hides the strip behind it from the wheel, so the
+                // tab scrolls the strip itself.
+                .when(cfg!(target_os = "windows"), |tab| {
+                    tab.occlude().when_some(scroll, |tab, scroll| {
+                        tab.on_scroll(move |event, window, cx| {
+                            let delta = event.delta.pixel_delta(window.line_height());
+                            let step = if delta.x == gpui::Pixels::ZERO {
+                                delta.y
+                            } else {
+                                delta.x
+                            };
+                            if step != gpui::Pixels::ZERO {
+                                let mut offset = scroll.offset();
+                                offset.x += step;
+                                scroll.set_offset(offset);
+                                window.refresh();
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+                })
+        } else {
+            tab
+        };
         let mut tab = match self.on_click {
             Some(on_click) => tab.on_click(move |_, window, cx| on_click(window, cx)),
             None => tab,
@@ -169,11 +229,7 @@ impl Tab {
                 button.visible_on_hover()
             };
             tab = tab
-                .end_slot(
-                    div()
-                        .debug_selector(move || format!("CLOSE-{close_id}"))
-                        .child(button),
-                )
+                .end_slot(div().debug_selector(move || close_selector).child(button))
                 .on_aux_click(move |event, window, cx| {
                     if event.is_middle_click() {
                         cx.stop_propagation();
@@ -306,6 +362,10 @@ impl TabBar {
             } else {
                 ui::TabPosition::Middle(index.cmp(&selected_index))
             };
+            let mut tab = tab;
+            if tab.caption_control {
+                tab.caption_scroll = self.scroll_handle.clone();
+            }
             BarTab {
                 tab,
                 position,

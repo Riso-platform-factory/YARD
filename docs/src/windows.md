@@ -6,7 +6,7 @@ An application built on YARD draws each window around a fixed shell frame: a tit
 
 Every window draws its own title bar using the active theme's title bar background. Its height is `1.75rem` with a minimum of `34px`, scaling with the UI font size (not UI density).
 
-The title bar has three groups laid out horizontally: `left`, `center`, and `right`. The left group ends with the left side bar's toggle. The right group starts with the right side bar's view icons and ends with its toggle (see [The Window's Regions](./layout.md#the-windows-regions)). When nothing is shown in `center`, the middle of the title bar displays the window title (by default, the product name; applications can override it with `yard_shell::set_window_title(cx, title)`).
+The title bar has three groups laid out horizontally: `left`, `center`, and `right`. Extensions add [items](./layout.md#bar-items) to them. The left group ends with the left side bar's toggle. The right group starts with the right side bar's view icons and ends with its toggle (see [The Window's Regions](./layout.md#the-windows-regions)). When nothing is shown in `center`, the middle of the title bar displays the window title (by default, the product name; applications can override it with `yard_shell::set_window_title(cx, title)`).
 
 Window controls and interactions follow the operating system:
 
@@ -16,7 +16,7 @@ Window controls and interactions follow the operating system:
 
 ## Status Bar
 
-The status bar sits across the bottom of the window below the body, with three horizontal slots: `left`, `center`, and `right`, as in the title bar. Items are drawn in slot order from left to right. As in the title bar, the `center` items sit in the middle of the bar when they fit there without reaching a side's items; otherwise they move aside, staying between the two sides. The left side and the center shrink and clip if space runs short; the right side never shrinks. Padding and spacing follow the active [UI density](./themes.md#ui-density).
+The status bar sits across the bottom of the window below the body, with three horizontal groups: `left`, `center`, and `right`, as in the title bar. Extensions add [items](./layout.md#bar-items) to them; a lower order is drawn first. As in the title bar, the `center` items sit in the middle of the bar when they fit there without reaching a side's items; otherwise they move aside, staying between the two sides. The left side and the center shrink and clip if space runs short; the right side never shrinks. Padding and spacing follow the active [UI density](./themes.md#ui-density).
 
 When no slot has any visible item, the status bar is not drawn and takes no space, so the body extends to the bottom of the window.
 

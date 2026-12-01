@@ -106,7 +106,7 @@ Every window has the same regions:
 
 The regions belong to the shell. Each one shows only when something is contributed to it. The title bar is the exception: it is always drawn, because it holds the window controls. With no contribution, a window is a title bar over the body, and the body holds the application's root (`place_root`).
 
-See [window-bars](./development/window-bars.md) for every rule. Items and popups in the bars, and pages in the body, come with its parts B and C.
+See [window-bars](./development/window-bars.md) for every rule. Side bars take views, and the bars take items. Pages in the body come with its part C.
 
 ### Side Bar Views
 
@@ -148,6 +148,50 @@ ext.set_view_badge(cx, "explorer", Some(3));
 |---|---|---|
 | `yard::ToggleLeftSideBar` | `cmd-b` | `ctrl-b` |
 | `yard::ToggleRightSideBar` | `cmd-alt-b` | `ctrl-alt-b` |
+
+### Bar Items
+
+The title bar, the status bar, and the Activity Bar take **items**: an icon, a short text, a tooltip, and a click. The shell draws every item the same way. Nodes cannot be placed in the bars: `ext.place` into `title_bar` or `status_bar` is refused with an `INFO`, and such operations in a saved layout are skipped and drop out at the next save.
+
+```rust
+ext.register_item(cx, Item::new("sync")
+    .at(Bar::Status(Side::Right))
+    .icon(IconId::parse("sync.cloud")?)
+    .text("Synced")
+    .tooltip("All changes are saved")
+    .on_click(Click::popup(|window, cx| cx.new(|cx| SyncDetails::new(window, cx)).into())));
+
+ext.register_item(cx, Item::new("new-file")
+    .at(Bar::Activity(End::Top))
+    .icon(IconId::parse("files.new")?)
+    .tooltip("New File")
+    .on_click(Click::action(NewFile)));
+
+ext.update_item(cx, "sync", |item| item.text("Syncing…"));
+ext.set_item_hidden(cx, "sync", true);
+```
+
+**Placement and content:**
+- **Where:** `Bar::Title(Side)` and `Bar::Status(Side)` take `Side::Left`, `Center`, or `Right`; `Bar::Activity(End)` takes `End::Top` or `Bottom`. A lower `order` comes first; ties go by id.
+- **Required content:** an item needs an icon or a non-empty text. An Activity Bar item needs an icon.
+- **Refusals:** an item without the content it needs, or with an id another extension has taken, is refused with an `ERROR`.
+- **Names and keys:** each item is a button named by its text, else its tooltip, else its id. `enter` and `space` activate it.
+
+**Clicks:**
+- **`Click::action`** dispatches an action from the item.
+- **`Click::popup`** opens the item's popup.
+
+**Popups:**
+- **Position:** a popup opens toward the inside of the window and stays at least `0.5rem` inside its edges. Content that does not fit scrolls.
+- **One per window.**
+- **Closing:**
+  - `escape`;
+  - a click outside or on its item;
+  - the focus leaving it;
+  - the view's `DismissEvent`;
+  - a change to its item;
+  - a modal opening.
+- **The view** is a `Focusable` entity that emits `DismissEvent`, given with `.into()`.
 
 ### Arranging the Bars
 

@@ -13,9 +13,9 @@ Before any extension runs, the shell creates the protected window frame:
 | Node ID | Component | Slots | Role |
 |---|---|---|---|
 | `window` | `yard.window` | `title_bar`, `body`, `status_bar` | Tree root |
-| `title_bar` | `yard.title_bar` | `left`, `center`, `right` | Top window bar |
+| `title_bar` | `yard.title_bar` | `left`, `center`, `right` | Top window bar; takes only [items](../../layout.md#bar-items), not nodes |
 | `body` | `yard.body` | `children` | Main window content |
-| `status_bar` | `yard.status_bar` | `left`, `right` | Bottom bar (hidden when empty) |
+| `status_bar` | `yard.status_bar` | `left`, `center`, `right` | Bottom bar, hidden when empty; takes only [items](../../layout.md#bar-items), not nodes |
 
 Extensions cannot remove, move, hide, show, set props on, or zoom frame nodes, nor place nodes directly into `window.*` or `body.children` (use `place_root` for the body root). The body root placed via `place_root` also cannot be removed, moved, hidden, shown, or zoomed.
 
@@ -24,7 +24,7 @@ The shell also registers four built-in components that extensions can place:
 - `yard.row` (slot: `children`): horizontal split container. Props: `shares` (`{ "<child>": <positive number> }`) and `sizes` (`{ "<child>": <positive pixels> }`).
 - `yard.column` (slot: `children`): vertical split container. Same props as `yard.row`.
 - `yard.tabs` (slot: `children`): tabbed container.
-- `yard.toggle` (no slots): a status-bar or toolbar icon button that toggles another node's visibility. Props:
+- `yard.toggle` (no slots): an icon button in the body that toggles another node's visibility. Props:
   - `node` (required): target node ID;
   - `icon` (required): name of a bundled `yard_ui::IconName` (such as `"info"`, `"plus"`, `"warning"`);
   - `tooltip` (optional): tooltip text (defaults to the target node's title or ID);
@@ -96,7 +96,7 @@ These declarations can be called before or after `register` and must target a co
 During startup (`init`), build the default layout with placement methods:
 
 - `ext.place_root(cx, node, component)` and `place_root_with_props(...)`: places the single root inside `body.children`. A second `place_root` call is an expected refusal (`INFO`) that leaves the first root in place.
-- `ext.place(cx, node, component, parent, slot)`: appends a node to a parent's slot (including `title_bar` and `status_bar` slots, or another extension's slot). Placing a duplicate node ID is an expected refusal (`INFO`) that leaves the existing node in place.
+- `ext.place(cx, node, component, parent, slot)`: appends a node to a parent's slot (including another extension's slot). Placing into `title_bar` or `status_bar` is refused with an `INFO`; the bars take [items](../../layout.md#bar-items). Placing a duplicate node ID is an expected refusal (`INFO`) that leaves the existing node in place.
 - `ext.place_at(..., at: Position)`, `place_with_props(...)`, and `place_with(..., Placement { props, at })`: place at a specific `yard_layout::Position` (`Last`, `First`, `Index(n)`, `Before(NodeId)`, `After(NodeId)`):
   - `Before(anchor)` and `After(anchor)` require `anchor` to be in the target slot and refuse moving a node beside itself.
   - `Index(n)` past the end of the slot places the node last.

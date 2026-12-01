@@ -96,26 +96,73 @@ ext.set_page_bars(cx, "workspace", PageBars::new()
 
 ```rust
 ext.register_item(cx, Item::new("sync")
-    .at(Bar::Status, Side::Right)
+    .at(Bar::Status(Side::Right))
     .icon(IconId::parse("sync.cloud")?)
     .text("Synced")
     .tooltip("All changes are saved")
     .order(10)
     .on_click(Click::popup(|window, cx| cx.new(|cx| SyncDetails::new(window, cx)).into())));
 
+ext.register_item(cx, Item::new("new-file")
+    .at(Bar::Activity(End::Top))
+    .icon(IconId::parse("files.new")?)
+    .tooltip("New File")
+    .on_click(Click::action(NewFile)));
+
 ext.update_item(cx, "sync", |item| item.text("Syncing…"));
 ext.set_item_hidden(cx, "sync", true);
 ```
 
-- **Placement:** `Bar::Title`, `Bar::Status`, or `Bar::Activity`, and `Side::Left`, `Side::Center`, or `Side::Right`. The Activity Bar has a top and a bottom. A lower order is drawn first; ties go by id.
-- **At least an icon or a text.** In the Activity Bar, an icon. An item with neither is refused with an `ERROR`.
-- **The shell draws every item the same way,** with its tooltip, a focus stop, and an accessible name.
-- **A popup:**
-  - **Placement:** it opens toward the inside of the window, attached to its item. It flips or moves to stay inside, as Zed's `PopoverMenu` does.
-  - **One at a time per window.**
-  - **Closing:** `escape`, a click outside, a click on its item, or the view's `DismissEvent`.
-  - **Focus:** it goes into the popup and back to the item.
-- **An extension turned off** (#21) takes its items, views, and pages with it.
+**Placement:**
+- `Bar::Title(Side)` or `Bar::Status(Side)`, with `Side::Left`, `Side::Center`, or `Side::Right`. `Bar::Activity(End)` takes `End::Top` or `End::Bottom`.
+- A wrong pairing cannot be written.
+- A lower order is drawn first; ties go by id.
+- In the Activity Bar, items come after the view icons at the top, or sit at the bottom.
+
+**What an item must have:**
+- At least an icon or a text; a text that is empty or only spaces counts as none. In the Activity Bar, an icon.
+- An item without them is refused with an `ERROR` in its `item-register` group.
+- An item id is unique in the application: a second extension registering a taken id is refused the same way, and the first stays. Refusals are also written to the diagnostic log. The same extension registering its id again replaces the item and keeps its hidden state.
+
+**How items are drawn and used:**
+- **The shell draws every item the same way:**
+  - with its tooltip;
+  - as a focus stop that `enter` and `space` activate;
+  - with an accessible name: its text, else its tooltip, else its id.
+- **Hidden items** are not drawn and take no focus.
+- **A bar** shows while it holds a visible item. The title bar always shows.
+- **Updates** reach every window.
+- **A click:**
+  - `Click::action` dispatches the action from the item;
+  - `Click::popup` opens or closes the item's popup.
+
+**A popup:**
+- **Placement:** it opens toward the inside of the window, attached to its item:
+  - below an item in the title bar;
+  - above an item in the status bar;
+  - to the right of an item in the Activity Bar.
+  - Its edge lines up with the item's edge on the item's side, or its center with the item's center for a center item.
+  - It flips or moves to stay inside the window, as Zed's `PopoverMenu` does.
+- **Its size** is at most the window less `0.5rem` on each side; content beyond that scrolls inside it.
+- **One at a time per window:** opening another closes the first.
+- **Closing:**
+  - `escape`, a click on its item, the view's `DismissEvent`, or the focus leaving it for anything but its item;
+  - a click outside;
+  - a change to its item (update, register again, hide, or no longer shown);
+  - a modal opening in its window. A popup never draws over a modal.
+- **Focus:**
+  - It goes into the popup when it opens.
+  - It comes back to the item when the popup closes by `escape`, by its item, or by `DismissEvent`. If the item is hidden or clipped, it goes to what had the focus before the popup opened.
+  - A click outside acts as it would without the popup, so what was clicked takes the focus.
+- **The view** is an entity that is `Focusable` and emits `DismissEvent` (Zed's `ManagedView`), given with `.into()`.
+- **The view is created each time the popup opens,** and dropped when it closes.
+
+**Free nodes in the bars:**
+- With part B, `ext.place` into `title_bar` and `status_bar` is refused with an `INFO`. The bars take only items.
+- **Saved layouts:** operations that add or move a node into those slots are skipped with an `INFO` when replayed, and drop out at the next save.
+- `yard.toggle` stays a component for the body.
+
+**Extensions turned off:** an extension turned off (#21) takes its items, views, and pages with it.
 
 ## Side bar views
 
@@ -179,7 +226,7 @@ A developer who writes nothing gets the default. Users cannot change any of this
   - a toggle says which side bar it controls and whether that side bar is open;
   - a view icon says whether it is selected;
   - the tabs in the page's zone are a tab list.
-- **A click on blank space** in a bar does not take the focus.
+- **A click on blank space** in a bar does not take the focus. A click on an item, a toggle, or a view icon moves the focus to it, and a fully clipped one takes no focus and does nothing.
 
 ## Colors
 
@@ -198,6 +245,7 @@ A developer who writes nothing gets the default. Users cannot change any of this
 | `item-register{extension, id, bar, side}` | registering an item; a refused one is an `ERROR` |
 | `item-update{extension, id}` | updating or hiding an item |
 | `item-popup{extension, id, open}` | opening or closing a popup |
+| `item-click{extension, id}` | an item's action dispatched |
 | `view-register{extension, id, side_bar}` | registering a view |
 | `side-bar-show{side_bar, view, open}` | opening, switching, or closing a side bar |
 | `page-register{extension, id}` | registering a page |

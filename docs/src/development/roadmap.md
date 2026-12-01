@@ -35,16 +35,7 @@ Features marked "by need" wait for their first real user before being designed a
 
 ### UI Kit
 
-| Slug | What it adds | Reference |
-|---|---|---|
-| `context-menu` | Right-click and popover menus | Zed `ContextMenu`, `PopoverMenu` |
-| `toggle` | Checkbox and switch controls | Zed `Checkbox`, `Switch` |
-| `callout` | Inline severity message inside a view | Zed `Callout`, `Banner` |
-| `tree-item` | Collapsible tree row with indent guides | Zed `TreeViewItem`, `Disclosure`, `IndentGuides` |
-| `code-text` | Read-only text rendered in the code font (first user of `code-font`) | YARD on GPUI text |
-| `text-area` | Multi-line text input with wrapping, scrolling, and undo | `gpui/examples/input.rs` |
-| `markdown` | Rendered Markdown text | YARD |
-| `data-table`, `progress` | Row/column data table and progress bar | Zed data table and progress components |
+The UI kit entries that were here (`context-menu`, `toggle`, `callout`, `tree-item`, `code-text`, `text-area`, `markdown`, `data-table`, `progress`) are now numbered rows 55–79 of the [platform roadmap](./platform-roadmap.md), with an order and a size.
 
 ### State Engine
 

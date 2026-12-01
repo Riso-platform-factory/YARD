@@ -106,7 +106,7 @@ Every window has the same regions:
 
 The regions belong to the shell. Each one shows only when something is contributed to it. The title bar is the exception: it is always drawn, because it holds the window controls. With no contribution, a window is a title bar over the body, and the body holds the application's root (`place_root`).
 
-See [window-bars](./development/window-bars.md) for every rule. Side bars take views, and the bars take items. Pages in the body come with its part C.
+See [window-bars](./development/window-bars.md) for every rule. Side bars take views, the bars take items, and the body shows pages.
 
 ### Side Bar Views
 
@@ -192,6 +192,42 @@ ext.set_item_hidden(cx, "sync", true);
   - a change to its item;
   - a modal opening.
 - **The view** is a `Focusable` entity that emits `DismissEvent`, given with `.into()`.
+
+### Pages
+
+The body shows one **page** at a time in each window. The application's root (`place_root`, with its layout tree) is the first page. An extension can register its own pages and show them over it:
+
+```rust
+ext.register_page(cx, Page::new("workspace").title("Workspace"),
+    |window, cx| cx.new(|cx| Workspace::new(window, cx)).into());
+
+ext.open_page(window, cx, "workspace");
+ext.set_page_bars(window, cx, "workspace", PageBars::new()
+    .title_bar(Tabs::new([Tab::new("a.rs", "a.rs"), Tab::new("b.rs", "b.rs").closable()])
+        .selected("a.rs")
+        .on_select(|id, window, cx| ..)
+        .on_close(|id, window, cx| ..))
+    .status_bar([Item::new("branch").text("main")]));
+ext.close_page(window, cx, "workspace");
+```
+
+**The stack:**
+- `open_page` puts the page on top. Opening an open page moves it to the top.
+- `close_page` shows the page below. The root cannot be closed.
+- A page's view is created when it first opens in a window, and kept while the window lives.
+- The root's tree stays alive under a page, but counts as hidden. Zoom and layout actions are refused while a page shows.
+- The pages open in each window are remembered in the session.
+
+**The middle of the bars:**
+- The open page may claim the middle of the title bar, of the status bar, or of both, with `Tabs` (a tab list the shell draws) or with items.
+- While a middle is claimed, it takes all the room between the two groups. Items placed in the center move to the end of the left group, and the window's title is not shown.
+- The claim ends when the page closes or another page shows over it, and comes back when the page shows again.
+- Tabs and items in a claimed middle are controls. The middle's blank space still drags the window.
+
+**Focus:**
+- **Opening a page:** if the focus was in the root, or nowhere, it moves to the page's first focusable control. The exact control that had it is remembered.
+- **Closing the last page:** the remembered control takes the focus back, if the focus was inside the closed page.
+- **Focus elsewhere** (a bar, a side bar, a modal) is left alone.
 
 ### Arranging the Bars
 

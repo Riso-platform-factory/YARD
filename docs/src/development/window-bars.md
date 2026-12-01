@@ -70,27 +70,50 @@ The status bar has the same three groups, without toggles, view icons, or window
 ext.register_page(cx, Page::new("workspace").title("Workspace"),
     |window, cx| cx.new(|cx| Workspace::new(window, cx)).into());
 
-ext.open_page(cx, "workspace");
+ext.open_page(window, cx, "workspace");
 
-// From the page, while it is open:
-ext.set_page_bars(cx, "workspace", PageBars::new()
-    .title_bar(Tabs::new(tabs).on_select(..).on_close(..))
-    .status_bar([Item::new("branch").icon(..).text("main")]));
+// From the page, while it is open in that window:
+ext.set_page_bars(window, cx, "workspace", PageBars::new()
+    .title_bar(Tabs::new([Tab::new("a.rs", "a.rs"), Tab::new("b.rs", "b.rs").closable()])
+        .selected("a.rs")
+        .on_select(|id, window, cx| ..)
+        .on_close(|id, window, cx| ..))
+    .status_bar([Item::new("branch").text("main")]));
+
+ext.close_page(window, cx, "workspace");
 ```
 
-- **One page shows at a time.**
-  - The application's root (`place_root`) is the first page.
-  - `open_page` shows an extension's page in its place.
-  - `close_page` returns to the page shown before.
-- **The open page may claim the middle** of the title bar, of the status bar, or of both.
-  - It gives YARD bar components: `Tabs`, a tab navigation the shell draws, with select and close callbacks, and `Item`s.
-  - It cannot give a view.
-- **While the middle is claimed:**
-  - it takes all the room between the two groups;
-  - items placed in the center move to the end of the left group;
-  - when room runs short, the tabs scroll first, then the groups clip as they do today.
-- **The claim ends** when the page closes or another page opens. The middle returns to what it held.
-- **The page changes its claim** by calling `set_page_bars` again, for example when its tabs change.
+**A page's id is unique in the application:** a second extension registering a taken id is refused with an `ERROR` (also in the diagnostic log), and the first stays. The same extension registering it again replaces it.
+
+**One page shows at a time in each window:**
+- The application's root (`place_root`, with its layout tree) is the first page, at the bottom. It cannot be closed.
+- `open_page` shows an extension's page in the body and puts it on top of the window's pages. Opening a page that is already open moves it to the top.
+- `close_page` removes the page; the page below it shows again.
+- A page's view is created the first time it opens in a window, and kept while the window lives, so its state survives closing and opening.
+- The root's layout tree stays alive under a page. Zoom and layout actions refuse with an `INFO` while another page shows.
+
+**The open page may claim the middle** of the title bar, of the status bar, or of both:
+- A bar's middle takes a `Tabs` or a list of `Item`s.
+- `Tabs` is a tab navigation the shell draws, with a selected tab, closable tabs, and select and close callbacks. A page's items work as bar items do (clicks, popups), and belong to the page; their placement is ignored.
+- It cannot give a view.
+
+**While the middle is claimed:**
+- It takes all the room between the two groups.
+- Items placed in the center move to the end of the left group's items, before the left side bar's toggle, and the window's title is not shown.
+- When room runs short, the tabs scroll first, then the groups clip as they do today.
+
+**Releasing:**
+- The claim ends when the page closes, when another page shows over it, or when it calls `set_page_bars` with `PageBars::new()`. The middle returns to what it held.
+- The page changes its claim by calling `set_page_bars` again, for example when its tabs change. A page that shows again gets its last claim back.
+
+**Focus across pages:**
+- **When a page opens:** the focus moves to the page's first focusable control, or leaves the body if the page has none. This happens when the focus was in the root, or nowhere. The exact focused control is remembered for the root.
+- **Focus elsewhere is left alone:** a focus in a bar or a side bar stays where it is, and nothing moves while a modal is open.
+- **When the root shows again:** the remembered control takes the focus back if the focus was inside the closed page, or nowhere.
+- **A deliberate focus change wins:** focusing another control in the same update as a page operation keeps that focus. A blur in the same update is not told apart from the shell's own fallback, so the page transition still runs; to keep the focus out of the page, focus something else. `TODO(window-bars)`: tell an explicit blur apart once GPUI reports why the focus was lost.
+- **Tabs and items in a claimed middle** are controls: pressing them does not drag the window. The middle's blank space still does.
+
+**Remembered per window, in the session:** the pages open above the root, in order. A remembered page that is no longer registered is skipped.
 
 ## Items and popups
 

@@ -1,5 +1,10 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &["yard_app/startup", "yard_shell/shell"];
+pub(crate) const UNDER_REVIEW: &[&str] = &[
+    "yard_app/startup",
+    "yard_shell/shell",
+    "yard_ui/text_area",
+    "yard_ui/text_input",
+];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
@@ -21,8 +26,12 @@ pub fn run() -> bool {
     }
     let mut extensions: Vec<(&'static str, yard_app::Init)> = vec![
         ("review", announce),
+        // The text area's keys, which `yard_app/startup` binds once the part
+        // is promoted.
+        ("text_area_keys", text_area_tour::keys),
         ("toggle_host", toggle_tour::host),
         ("toggle_tour", toggle_tour::init),
+        ("text_area_tour", text_area_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
     yard_app::run_with_catalogs(

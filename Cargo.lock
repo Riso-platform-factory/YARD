@@ -6372,6 +6372,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "text_area_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "theme"
 version = "0.1.0"
 source = "git+https://github.com/zed-industries/zed?rev=ddb90e5e89d346f21847281727e1644b8bb2cc37#ddb90e5e89d346f21847281727e1644b8bb2cc37"
@@ -8279,6 +8289,7 @@ dependencies = [
  "log",
  "serde_json",
  "settings_editor",
+ "text_area_tour",
  "toggle_tour",
  "tracing",
  "yard_app",

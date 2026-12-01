@@ -491,11 +491,11 @@
   },
   "yard_ui/text_input": {
     "files": {
-      "crates/yard_ui/src/text_input.rs": "9e6a0743b71f18f6",
-      "crates/yard_ui/src/text_input/editing.rs": "e2b5311acf788493",
+      "crates/yard_ui/src/text_input.rs": "0096e081aad4c115",
+      "crates/yard_ui/src/text_input/editing.rs": "0782e7f7b84e8dbc",
       "crates/yard_ui/src/text_input/failure.rs": "ac76ae1ac650aa0d"
     },
-    "promoted": "2026-12-01"
+    "promoted": "2026-12-02"
   },
   "yard_ui/theme_catalog": {
     "files": {

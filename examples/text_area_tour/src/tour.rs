@@ -1,0 +1,158 @@
+//! The text-area tour, loaded as `text_area_tour` in `cargo run -p yard dev`.
+//! Without `TEXT_AREA_TOUR` it contributes nothing. With `TEXT_AREA_TOUR=1`
+//! it shows a card with an editable `TextArea`, the counts of its events, a
+//! read-only `TextArea`, and buttons that load 100 KB samples or clear it.
+//!
+//! `keys` registers `TextArea`'s default keys. It is its own extension so that
+//! the dev build binds them, as `yard_app/startup` will once the part is
+//! promoted.
+
+use gpui::{
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
+    Window, div,
+};
+use yard_shell::Extension;
+use yard_ui::{Button, Label, LabelSize, TextArea, TextInputEvent, h_flex, palette, v_flex};
+
+/// The size of each sample, in bytes.
+const SAMPLE_BYTES: usize = 100 * 1024;
+
+const READ_ONLY_SAMPLE: &str = "This area is read-only.\n\
+You can select, copy, and scroll this text,\n\
+but typing, pasting, and cutting change nothing.\n\
+\n\
+A long line wraps at the area's width instead of scrolling sideways, so all of it stays readable however narrow the window is.";
+
+/// Registers the `TextArea` keys in the dev build.
+pub fn keys(cx: &mut App, _: &Extension) {
+    yard_ui::bind_text_area_keys(cx);
+}
+
+pub fn init(cx: &mut App, ext: &Extension) {
+    if std::env::var("TEXT_AREA_TOUR").as_deref() != Ok("1") {
+        return;
+    }
+    let _group = tracing::info_span!("text-area-tour-init").entered();
+    ext.register(cx, "text_area_tour.card", &[], |_, _, window, cx| {
+        cx.new(|cx| Card::new(window, cx)).into()
+    });
+    ext.place_root(cx, "text-area-tour-card", "text_area_tour.card");
+    tracing::debug!("placed the text area tour card");
+}
+
+/// Many short lines, about 100 KB.
+fn lines_sample() -> String {
+    let mut text = String::with_capacity(SAMPLE_BYTES + 64);
+    let mut line = 1;
+    while text.len() < SAMPLE_BYTES {
+        text.push_str(&format!(
+            "Line {line}: the quick brown fox jumps over the lazy dog.\n"
+        ));
+        line += 1;
+    }
+    text
+}
+
+/// One paragraph without a line break, about 100 KB.
+fn paragraph_sample() -> String {
+    let sentence = "The quick brown fox jumps over the lazy dog, then runs on. ";
+    sentence.repeat(SAMPLE_BYTES / sentence.len() + 1)
+}
+
+struct Card {
+    notes: Entity<TextArea>,
+    reader: Entity<TextArea>,
+    changed: usize,
+    confirmed: usize,
+    _events: Subscription,
+}
+
+impl Card {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let notes = cx.new(|cx| {
+            TextArea::new(window, cx)
+                .label("Notes")
+                .placeholder("Write something…")
+                .rows(6)
+        });
+        let reader = cx.new(|cx| {
+            let mut reader = TextArea::new(window, cx)
+                .label("Read-only sample")
+                .rows(4)
+                .read_only(true);
+            reader.set_text(READ_ONLY_SAMPLE, cx);
+            reader
+        });
+        let events = cx.subscribe(&notes, |card, _, event: &TextInputEvent, cx| {
+            match event {
+                TextInputEvent::Changed => card.changed += 1,
+                TextInputEvent::Confirmed => {
+                    card.confirmed += 1;
+                    let _group = tracing::info_span!("text-area-tour-confirmed").entered();
+                    tracing::debug!(count = card.confirmed, "confirmed");
+                }
+            }
+            cx.notify();
+        });
+        Self {
+            notes,
+            reader,
+            changed: 0,
+            confirmed: 0,
+            _events: events,
+        }
+    }
+}
+
+/// Puts `text` into the notes area, logging only its size.
+fn load(notes: &Entity<TextArea>, sample: &'static str, text: String, cx: &mut App) {
+    let _group = tracing::info_span!("text-area-tour-load", sample).entered();
+    tracing::debug!(text_len = text.len(), "loading");
+    notes.update(cx, |notes, cx| notes.set_text(text, cx));
+}
+
+impl Render for Card {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = palette(cx).border;
+        let framed = |area: Entity<TextArea>| {
+            div()
+                .w_full()
+                .border_1()
+                .border_color(border)
+                .rounded_sm()
+                .child(area)
+        };
+        let (lines, paragraph, clear) =
+            (self.notes.clone(), self.notes.clone(), self.notes.clone());
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_2()
+            .child(Label::new("Notes").size(LabelSize::Large))
+            .child(framed(self.notes.clone()))
+            .child(Label::new(format!(
+                "Changed: {} · Confirmed: {}",
+                self.changed, self.confirmed
+            )))
+            .child(Label::new("Read-only sample").size(LabelSize::Large))
+            .child(framed(self.reader.clone()))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("load-lines", "Load 100 KB (lines)")
+                            .on_click(move |_, cx| load(&lines, "lines", lines_sample(), cx)),
+                    )
+                    .child(
+                        Button::new("load-paragraph", "Load 100 KB (paragraph)").on_click(
+                            move |_, cx| load(&paragraph, "paragraph", paragraph_sample(), cx),
+                        ),
+                    )
+                    .child(Button::new("clear", "Clear").on_click(move |_, cx| {
+                        let _group = tracing::info_span!("text-area-tour-clear").entered();
+                        clear.update(cx, |notes, cx| notes.set_text("", cx));
+                        tracing::debug!("cleared");
+                    })),
+            )
+    }
+}

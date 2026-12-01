@@ -15,6 +15,8 @@ dev = [
     "yard_build_config/dev",
     "settings_editor/dev",
     "dep:toggle_tour",
+    "dep:text_area_tour",
+    "text_area_tour/dev",
     "yard_i18n/dev",
     "yard_test/dev",
     "yard_ui/dev",
@@ -33,6 +35,7 @@ command_palette = { workspace = true, default-features = false }
 settings_editor = { workspace = true, default-features = false }
 
 toggle_tour = { path = "../../examples/toggle_tour", optional = true }
+text_area_tour = { path = "../../examples/text_area_tour", optional = true, default-features = false }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

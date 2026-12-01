@@ -2,10 +2,11 @@
 //! Pure state: nothing here knows about windows or layout.
 
 use std::{
+    cell::Cell,
     ops::Range,
     time::{Duration, Instant},
 };
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// Typing pauses longer than this start a new undo entry.
 const TYPING_PAUSE: Duration = Duration::from_secs(1);
@@ -16,8 +17,24 @@ pub(crate) enum Edit {
     /// One typed character. Characters typed one after another without a
     /// pause are undone together.
     Typing,
+    #[allow(
+        dead_code,
+        reason = "used by the dev part text_area until it is promoted"
+    )]
+    /// Typed text that starts a new undo entry, which the typing after it
+    /// joins: a space after a word, so that undo removes a word at a time.
+    TypingStart,
     /// Anything else: a paste, a cut, or a deletion.
     Other,
+}
+
+/// How much undo history to keep. The oldest entries are dropped first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HistoryLimit {
+    /// The most entries kept.
+    pub(crate) entries: usize,
+    /// The most text kept in all entries together, in bytes.
+    pub(crate) bytes: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +42,7 @@ struct Snapshot {
     text: String,
     selection: Range<usize>,
     reversed: bool,
+    upstream: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +62,18 @@ fn class(grapheme: &str) -> Class {
     }
 }
 
+/// The byte offset of the UTF-16 offset `offset` in `text`, clamped to its end.
+fn utf16_to_byte(text: &str, offset: usize) -> usize {
+    let mut utf16 = 0;
+    for (index, c) in text.char_indices() {
+        if utf16 >= offset {
+            return index;
+        }
+        utf16 += c.len_utf16();
+    }
+    text.len()
+}
+
 /// Ranges and offsets are bytes. Native input methods may place their
 /// selection inside a grapheme; keyboard and mouse movement use its boundaries.
 pub(crate) struct Editing {
@@ -51,6 +81,9 @@ pub(crate) struct Editing {
     selection: Range<usize>,
     /// The cursor is at the start of the selection instead of its end.
     reversed: bool,
+    /// A layout hint kept with the cursor and restored by undo and redo: at a
+    /// soft line break, the cursor belongs to the earlier row.
+    upstream: bool,
     /// Text the IME is still composing.
     marked: Option<Range<usize>>,
     undo: Vec<Snapshot>,
@@ -61,6 +94,13 @@ pub(crate) struct Editing {
     /// The state before the IME composition began. It becomes the undo entry
     /// when the composition is committed.
     composition: Option<Snapshot>,
+    /// The bound on the history, if any.
+    limit: Option<HistoryLimit>,
+    /// The text kept by the undo and redo entries together, in bytes.
+    history_bytes: usize,
+    /// The bytes grapheme boundary work has examined, for the text area's
+    /// work counters.
+    grapheme_scanned: Cell<usize>,
 }
 
 impl Editing {
@@ -69,12 +109,62 @@ impl Editing {
             text: String::new(),
             selection: 0..0,
             reversed: false,
+            upstream: false,
             marked: None,
             undo: Vec::new(),
             redo: Vec::new(),
             typing: None,
             composition: None,
+            limit: None,
+            history_bytes: 0,
+            grapheme_scanned: Cell::new(0),
         }
+    }
+
+    #[allow(
+        dead_code,
+        reason = "used by the dev part text_area until it is promoted"
+    )]
+    /// An editing state whose undo history is bounded by `limit`.
+    pub(crate) fn with_history_limit(limit: HistoryLimit) -> Self {
+        Self {
+            limit: Some(limit),
+            ..Self::new()
+        }
+    }
+
+    #[allow(
+        dead_code,
+        reason = "used by the dev part text_area until it is promoted"
+    )]
+    /// How many undo entries are kept.
+    pub(crate) fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    #[allow(
+        dead_code,
+        reason = "used by the dev part text_area until it is promoted"
+    )]
+    /// The text kept by the undo and redo entries together, in bytes. The
+    /// current value is not counted.
+    pub(crate) fn history_bytes(&self) -> usize {
+        self.history_bytes
+    }
+
+    #[allow(
+        dead_code,
+        reason = "used by the dev part text_area until it is promoted"
+    )]
+    pub(crate) fn upstream(&self) -> bool {
+        self.upstream
+    }
+    #[allow(
+        dead_code,
+        reason = "used by the dev part text_area until it is promoted"
+    )]
+    pub(crate) fn set_upstream(&mut self, upstream: bool) {
+        self.upstream = upstream;
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -100,7 +190,11 @@ impl Editing {
     /// Replaces everything and forgets the undo history.
     pub(crate) fn set_text(&mut self, text: String) {
         let end = text.len();
-        *self = Self::new();
+        *self = Self {
+            limit: self.limit,
+            grapheme_scanned: Cell::new(self.grapheme_scanned.get()),
+            ..Self::new()
+        };
         self.text = text;
         self.selection = end..end;
     }
@@ -110,37 +204,88 @@ impl Editing {
             text: self.text.clone(),
             selection: self.selection.clone(),
             reversed: self.reversed,
+            upstream: self.upstream,
         }
+    }
+
+    // Boundaries. A cursor over the whole text looks back only as far as the
+    // segmentation rules need, never from the start of the text.
+    // TODO(text-area): inside one long run of flags or combining characters, Unicode's rules look back over the run, so a move there costs the run's length. Index grapheme boundaries per revision if this matters in practice.
+
+    /// The character boundary at or before `offset`.
+    fn char_floor(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.text.len());
+        while !self.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
+
+    /// Counts the bytes between `from` and `to`, plus the characters on either
+    /// side that the rules read. This is an estimate: the cursor does not
+    /// report what it reads.
+    fn scanned(&self, from: usize, to: usize) {
+        self.grapheme_scanned
+            .set(self.grapheme_scanned.get() + from.abs_diff(to) + 8);
+    }
+
+    /// The bytes grapheme boundary work has examined, in total, as estimated
+    /// by `scanned`.
+    #[allow(
+        dead_code,
+        reason = "used by the dev part text_area until it is promoted"
+    )]
+    pub(crate) fn grapheme_bytes_scanned(&self) -> usize {
+        self.grapheme_scanned.get()
     }
 
     pub(crate) fn grapheme_boundary(&self, offset: usize) -> usize {
         if offset >= self.text.len() {
             return self.text.len();
         }
-        self.text
-            .grapheme_indices(true)
-            .map(|(index, _)| index)
-            .take_while(|index| *index <= offset)
-            .last()
-            .unwrap_or(0)
+        let at = self.char_floor(offset);
+        let mut cursor = GraphemeCursor::new(at, self.text.len(), true);
+        let boundary = match cursor.is_boundary(&self.text, 0) {
+            Ok(true) => at,
+            _ => cursor
+                .prev_boundary(&self.text, 0)
+                .ok()
+                .flatten()
+                .unwrap_or(0),
+        };
+        self.scanned(offset, boundary);
+        boundary
     }
-
-    // Boundaries
 
     pub(crate) fn previous_grapheme(&self, offset: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .map(|(index, _)| index)
-            .take_while(|index| *index < offset)
-            .last()
-            .unwrap_or(0)
+        // Past the end, the last grapheme start is the previous one.
+        let offset = offset.min(self.text.len());
+        let at = self.char_floor(offset);
+        if at < offset && self.grapheme_boundary(at) == at {
+            return at;
+        }
+        let mut cursor = GraphemeCursor::new(at, self.text.len(), true);
+        let previous = cursor
+            .prev_boundary(&self.text, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        self.scanned(offset, previous);
+        previous
     }
     pub(crate) fn next_grapheme(&self, offset: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .map(|(index, _)| index)
-            .find(|index| *index > offset)
-            .unwrap_or(self.text.len())
+        if offset >= self.text.len() {
+            return self.text.len();
+        }
+        let at = self.char_floor(offset);
+        let mut cursor = GraphemeCursor::new(at, self.text.len(), true);
+        let next = cursor
+            .next_boundary(&self.text, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(self.text.len());
+        self.scanned(offset, next);
+        next
     }
     /// The start of the word before `offset`, skipping spaces first.
     pub(crate) fn previous_word(&self, offset: usize) -> usize {
@@ -256,9 +401,46 @@ impl Editing {
 
     fn push_undo(&mut self, before: Snapshot) {
         if before.text != self.text {
-            self.undo.push(before);
-            self.redo.clear();
+            self.record(before);
         }
+    }
+
+    /// Makes `before` the newest undo entry and forgets what could be redone.
+    fn record(&mut self, before: Snapshot) {
+        self.history_bytes += before.text.len();
+        self.undo.push(before);
+        self.clear_redo();
+        self.trim_history();
+    }
+
+    fn clear_redo(&mut self) {
+        self.history_bytes -= self.redo.iter().map(|s| s.text.len()).sum::<usize>();
+        self.redo.clear();
+    }
+
+    /// Drops the oldest entries beyond the limit: undo entries first, then
+    /// the redo entries furthest from the current state. What is left can
+    /// still be undone and redone in order.
+    fn trim_history(&mut self) {
+        let Some(limit) = self.limit else {
+            return;
+        };
+        let mut dropped = 0;
+        while dropped < self.undo.len()
+            && (self.undo.len() - dropped > limit.entries || self.history_bytes > limit.bytes)
+        {
+            self.history_bytes -= self.undo[dropped].text.len();
+            dropped += 1;
+        }
+        self.undo.drain(..dropped);
+        let mut dropped = 0;
+        while dropped < self.redo.len()
+            && (self.redo.len() - dropped > limit.entries || self.history_bytes > limit.bytes)
+        {
+            self.history_bytes -= self.redo[dropped].text.len();
+            dropped += 1;
+        }
+        self.redo.drain(..dropped);
     }
 
     /// Ends an IME composition, making it one undo entry.
@@ -287,8 +469,7 @@ impl Editing {
             }
             return false;
         }
-        let before = self.snapshot();
-        let changed = before.text[range.clone()] != *new_text;
+        let changed = self.text[range.clone()] != *new_text;
         let now = Instant::now();
         let joins_typing = !composing
             && edit == Edit::Typing
@@ -296,20 +477,25 @@ impl Editing {
             && self.typing.is_some_and(|(end, at)| {
                 end == range.start && now.duration_since(at) < TYPING_PAUSE
             });
+        // Joining the typing before it needs no copy of the value.
+        let before = (!composing && !joins_typing && changed).then(|| self.snapshot());
         self.text.replace_range(range.clone(), new_text);
         let cursor = range.start + new_text.len();
         self.selection = cursor..cursor;
         self.reversed = false;
         if composing {
             self.end_composition();
-        } else if !joins_typing {
-            self.push_undo(before);
-        } else {
-            self.redo.clear();
+        } else if let Some(before) = before {
+            self.record(before);
+        } else if changed {
+            self.clear_redo();
         }
-        self.typing =
-            (edit == Edit::Typing && !composing && new_text.chars().all(|c| !c.is_whitespace()))
-                .then_some((cursor, now));
+        let typed = match edit {
+            Edit::Typing => new_text.chars().all(|c| !c.is_whitespace()),
+            Edit::TypingStart => true,
+            Edit::Other => false,
+        };
+        self.typing = (typed && !composing).then_some((cursor, now));
         changed
     }
 
@@ -317,6 +503,19 @@ impl Editing {
     /// with text the IME is still composing. `selected` is the selection inside
     /// the new text, in UTF-16 units.
     pub(crate) fn compose(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        selected: Option<Range<usize>>,
+    ) {
+        let selected = selected.map(|selected| {
+            utf16_to_byte(new_text, selected.start)..utf16_to_byte(new_text, selected.end)
+        });
+        self.compose_bytes(range, new_text, selected);
+    }
+
+    /// [`Self::compose`] with the selection inside the new text in bytes.
+    pub(crate) fn compose_bytes(
         &mut self,
         range: Option<Range<usize>>,
         new_text: &str,
@@ -332,12 +531,8 @@ impl Editing {
         let end = range.start + new_text.len();
         self.selection = match selected {
             Some(selected) => {
-                let start_utf16 = self.offset_to_utf16(range.start);
-                let length_utf16 = new_text.encode_utf16().count();
-                self.range_from_utf16(
-                    &(start_utf16 + selected.start.min(length_utf16)
-                        ..start_utf16 + selected.end.min(length_utf16)),
-                )
+                let start = range.start + selected.start.min(new_text.len());
+                start..(range.start + selected.end.min(new_text.len())).max(start)
             }
             None => end..end,
         };
@@ -373,12 +568,16 @@ impl Editing {
         let Some(target) = from.pop() else {
             return false;
         };
-        to.push(Snapshot {
+        let current = Snapshot {
             text: std::mem::replace(&mut self.text, target.text),
             selection: std::mem::replace(&mut self.selection, target.selection),
             reversed: std::mem::replace(&mut self.reversed, target.reversed),
-        });
+            upstream: std::mem::replace(&mut self.upstream, target.upstream),
+        };
+        self.history_bytes = self.history_bytes - self.text.len() + current.text.len();
+        to.push(current);
         self.typing = None;
+        self.trim_history();
         true
     }
 }
@@ -393,6 +592,65 @@ mod tests {
             editing.replace(None, grapheme, Edit::Typing);
         }
         editing
+    }
+
+    #[test]
+    fn grapheme_cursor_matches_the_original_scans_at_every_byte_offset() {
+        let cases = [
+            ("ASCII", "abc"),
+            ("empty", ""),
+            ("combining marks", "ae\u{0302}\u{0323}o\u{0301}"),
+            ("emoji with ZWJ and skin tones", "a👩🏽‍💻👨🏻‍👩🏾‍👦🏿b"),
+            ("even regional indicator run", "🇻🇳🇯🇵"),
+            ("odd regional indicator run", "🇻🇳🇯"),
+            ("Hangul", "\u{1100}\u{1161}\u{11a8}\u{1102}\u{1161}한"),
+            ("CRLF", "a\r\nb\r\n"),
+            ("Devanagari conjuncts", "क्षत्रज्ञ"),
+        ];
+        let mut mismatches = Vec::new();
+        for (case, text) in cases {
+            let mut editing = Editing::new();
+            editing.set_text(text.to_owned());
+
+            for offset in 0..=text.len() + 2 {
+                let starts = || text.grapheme_indices(true).map(|(start, _)| start);
+                let boundary = if offset >= text.len() {
+                    text.len()
+                } else {
+                    starts()
+                        .take_while(|start| *start <= offset)
+                        .last()
+                        .unwrap_or(0)
+                };
+                let previous = starts()
+                    .take_while(|start| *start < offset)
+                    .last()
+                    .unwrap_or(0);
+                let next = starts().find(|start| *start > offset).unwrap_or(text.len());
+
+                for (operation, actual, expected) in [
+                    (
+                        "grapheme_boundary",
+                        editing.grapheme_boundary(offset),
+                        boundary,
+                    ),
+                    (
+                        "previous_grapheme",
+                        editing.previous_grapheme(offset),
+                        previous,
+                    ),
+                    ("next_grapheme", editing.next_grapheme(offset), next),
+                ] {
+                    if actual != expected {
+                        mismatches.push(format!(
+                            "{case}: {operation}({offset}) returned {actual}, expected {expected}"
+                        ));
+                    }
+                }
+            }
+        }
+
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 
     #[test]
@@ -563,6 +821,34 @@ mod tests {
         assert_eq!((editing.text(), editing.marked()), ("tiê", None));
         assert!(editing.undo());
         assert_eq!(editing.text(), "");
+    }
+
+    #[test]
+    fn a_bounded_history_drops_the_oldest_entries() {
+        let limit = HistoryLimit {
+            entries: 2,
+            bytes: 1024,
+        };
+        let mut editing = Editing::with_history_limit(limit);
+        for text in ["a", "b", "c"] {
+            editing.replace(None, text, Edit::Other);
+        }
+        assert_eq!(editing.undo_len(), 2);
+        assert!(editing.undo() && editing.undo());
+        assert!(!editing.undo());
+        assert_eq!(editing.text(), "a");
+
+        let mut editing = Editing::with_history_limit(HistoryLimit {
+            entries: 100,
+            bytes: 10,
+        });
+        editing.set_text("x".repeat(6));
+        editing.replace(None, "y", Edit::Other);
+        editing.replace(None, "z", Edit::Other);
+        // Each entry keeps 6 or 7 bytes; only the newest fits in 10.
+        assert_eq!(editing.undo_len(), 1);
+        assert!(editing.undo());
+        assert_eq!(editing.text(), format!("{}y", "x".repeat(6)));
     }
 
     #[test]

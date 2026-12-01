@@ -4,7 +4,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed Apache-2.0. That example
 //! supplies the input handler and painting; editing and undo are ported from crew_ui.
 
-mod editing;
+pub(crate) mod editing;
 mod failure;
 
 use editing::{Edit, Editing};

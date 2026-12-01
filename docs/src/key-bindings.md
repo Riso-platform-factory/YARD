@@ -89,10 +89,30 @@ Binding values take three forms:
 
 ### Precedence and Validation
 
-- Bindings are loaded in order: shell defaults, extension defaults, then `keymap.json`. At the same context depth, later bindings win, so user bindings override defaults.
+- Bindings are loaded in order: shell defaults, the UI kit's, extension defaults, bindings installed directly through GPUI, then `keymap.json`. At the same context depth, later bindings win, so user bindings override defaults.
 - A more specific (deeper) key context takes precedence over a broader context such as `Shell`.
 - A missing `keymap.json` is normal and uses defaults only.
 - If the file is not valid JSON or not a JSON array, YARD logs a `WARN` and keeps the defaults. If an individual section, context predicate, keystroke, or action name is invalid, YARD logs a `WARN` and skips that entry while still loading the remaining valid bindings.
+
+## Keyboard Layouts
+
+Default shortcuts are written for the US layout and built with **key equivalents**, as Zed's default keymaps are, so they follow the current keyboard layout:
+
+- **macOS:** shortcuts follow the layout's key-equivalent table, the one Apple's menus use. The menus show them as the layout labels them.
+- **Windows:** shortcuts on digits and punctuation fire from the key at the US position. Shortcuts on letters follow the layout.
+- **Linux:** GPUI has no layout mapper yet. Shortcuts match the typed character.
+
+**Bindings in `keymap.json`** are taken exactly as written. A section can ask to be mapped like the defaults:
+
+```json
+[
+  { "context": "Shell", "use_key_equivalents": true, "bindings": { "cmd-[": "yard::SelectPreviousTab" } }
+]
+```
+
+**When the layout changes** while the application runs, every binding is rebuilt in the order above, and the menus are set again if their shortcuts changed. A binding that cannot be built for the current layout is skipped with an `INFO`.
+
+See [keyboard-layouts](./development/keyboard-layouts.md) for every rule.
 
 ## Live Reload
 

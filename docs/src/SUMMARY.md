@@ -61,5 +61,6 @@
   - [Workbench Arrangement](./development/workbench-arrangement.md)
   - [Window Bars](./development/window-bars.md)
   - [Cache Directory](./development/cache-dir.md)
+  - [Keyboard Layouts](./development/keyboard-layouts.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

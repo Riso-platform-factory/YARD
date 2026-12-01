@@ -49,6 +49,11 @@ cx.subscribe(&notes, |this, _, event: &TextInputEvent, cx| match event {
 - **The row index:** the component keeps a row index: logical lines with their byte start, and visual rows with their byte extents.
 - **Soft breaks:** a soft break takes no byte, so the caret has a row affinity at a shared offset. Code keeps the row that was clicked or moved to.
 - **Caching:** shaped rows are cached by text revision, width, and text style (including the font scale). A caret blink and scrolling do not reshape. Only visible rows are painted.
+- **Work per frame** scales with the visible rows, not with the size of the text: selection fragments, row lookups, x positions, the accessibility value, and UTF-16 offsets use per-revision indexes, not scans from the start of the text.
+- **Grapheme lookups** (a click, a move, a deletion) read the text only near the offset. One known limit: inside one long run of flags or combining characters, Unicode's rules look back over the run, so a move there costs the run's length (`TODO(text-area)`: index grapheme boundaries per revision if this matters in practice).
+- **The viewport** is the area the text area is actually given, clipped to its padding and to its parents, at the top as well as the bottom. Scrolling limits, page movement, and reveal use it, so every row can be scrolled into the visible part.
+- **After a deletion:** after Backspace, the caret stays on the visual row where the deleted text was. A forward delete keeps the caret on its row.
+- **Right-to-left text** is laid out by GPUI but not edited by direction (#40). A row whose glyphs run backwards never panics; it is treated as one span.
 - **The viewport** is `rows × line height` plus padding.
 - **Scrolling:**
   - Content taller than the viewport scrolls vertically: by the wheel, by a drag selection past the edge, and by revealing the caret.
@@ -57,7 +62,7 @@ cx.subscribe(&notes, |this, _, event: &TextInputEvent, cx| match event {
 - **The pointer:**
   - Click puts the caret; shift-click extends.
   - Double-click selects a word; it stops at a hard break.
-  - A drag selects, and scrolls past the edges.
+  - A drag selects, and scrolls past the edges, also while the pointer is held still outside.
 - **Selection** is painted as one fragment per visual row. A selected hard break shows a small filled space at the row's end.
 - **The placeholder** shows while the value is empty, also when focused. It is muted, wraps, and is clipped. It is not part of the value.
 
@@ -81,6 +86,7 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
 | Undo / redo | `cmd-z` / `cmd-shift-z` | `ctrl-z` / `ctrl-y`, `ctrl-shift-z` |
 | Focus | `tab` / `shift-tab` move the focus, as for every control | the same |
 
+- **At the first or last row:** on macOS, up moves to the start of the text and down to its end, as native text views do. On Windows and Linux the caret stays where it is.
 - **Movement keys:** movement goes by grapheme. Word movement follows `TextInput`'s classes and crosses lines. Up, down, and page keep the preferred x across short rows. A horizontal move, a click, or an edit resets it.
 - **On macOS, `home` and `end`** scroll to the start or end of the text without moving the caret, as native text views do.
 - **While composing,** keys go to the IME first.
@@ -93,12 +99,14 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
   - Cut copies and deletes.
   - Paste replaces the selection as one undo step, after normalization.
 - **Undo:**
-  - Typing within a second groups into one step.
+  - Typing within a second groups into one step. A typed space starts a new step that the next word joins, so undo removes a word at a time. `TextInput` keeps its own grouping.
   - A new line, a paste, a cut, a word deletion, or a selection move starts a new group.
   - A composition commit is one step.
   - Undo and redo are off while composing.
   - The history is bounded: at most 100 groups, and at most 4 MB of stored text in total. The oldest groups are dropped first.
-  - `set_text` clears the history and puts the caret at the end.
+  - `set_text` clears the history and puts the caret at the end. It scrolls to the top, so a loaded text shows its start; the next edit or movement reveals the caret.
+  - The bounds hold for undo and redo together.
+  - Undo restores the selection and the caret's row affinity from before the edit.
 - **Read-only:**
   - focus, movement, selection, copy, and scrolling work;
   - typing, paste, cut, IME, and accessibility writes do not, and `accepts_text_input` is false;

@@ -21,14 +21,14 @@ An application and its extensions need a place for files they can rebuild: downl
 ## For extensions
 
 ```rust
-let dir = ext.cache_dir(cx);          // <cache>/<extension name>/
+let dir = ext.cache_dir(cx)?;          // <cache>/<extension name>/
 std::fs::write(dir.join("thumbs.bin"), bytes)?;
 ```
 
-- **Each extension has its own subfolder,** `<cache>/<extension name>`. It is created on the first call.
+- **Each extension has its own subfolder,** `<cache>/<extension name>`. `cache_dir` returns `Result<PathBuf, CacheDirError>`.
 - **Every call** checks the folder inside a `cache-dir{extension}` group, so a folder deleted while the application runs comes back. The first successful call in a run logs the path at `debug`.
-- **If creating it fails,** the call still returns the path. It logs a `WARN` in that group and in the diagnostic log, and a later call tries again.
-- **Without a cache folder** (a shell started without `yard_app`), the call logs an `ERROR` once and uses `<temp>/yard-cache/<extension name>`, never a path relative to the working folder.
+- **If creating it fails,** the call returns `CacheDirError::Create` with the path and the I/O error. It logs one `WARN` to the diagnostic log, which the lifecycle trace shows in that group, and a later call tries again.
+- **Without a cache folder** (a shell started without `yard_app`), the call returns `CacheDirError::NotSet`. It logs one `ERROR` per run. It never invents a folder: a guessed temporary folder cannot be made safe for every user and system, and a caller that gets a path expects it to be the cache.
 - **The cache is disposable.** The user or the OS may delete it at any time. YARD itself never deletes it in this slice. An extension must rebuild what it finds missing.
 - **No size limit and no cleanup** in this slice.
 
@@ -37,7 +37,7 @@ std::fs::write(dir.join("thumbs.bin"), bytes)?;
 | Group | When |
 |---|---|
 | `paths-resolve` | at startup; a `cache` line at `debug` |
-| `cache-dir{extension}` | each call; `debug` with the path on the first success in a run, a `WARN` (also in the diagnostic log) when the folder cannot be created |
+| `cache-dir{extension}` | each call; `debug` with the path on the first success in a run, one `WARN` (diagnostic log, shown in the trace) when the folder cannot be created, one `ERROR` per run when no cache folder is set |
 
 ## Stages
 
@@ -54,16 +54,17 @@ std::fs::write(dir.join("thumbs.bin"), bytes)?;
   - `Paths::under`.
 - **`ext.cache_dir`:**
   - the per-extension subfolder;
-  - created on the first call;
+  - created on every call, so a deleted folder comes back;
   - two extensions kept apart;
-  - a failure to create logs one `WARN`, returns the path, and is tried again on the next call.
+  - a failure to create returns `Err(CacheDirError::Create { path, source })`, logs one `WARN`, and is tried again on the next call;
+  - with no cache folder set, `Err(CacheDirError::NotSet)`, one `ERROR` per run, and nothing created.
 - **Logging,** in a file of its own, run 20 times.
 
 ### The test extension
 
 `examples/cache_tour`. Without `CACHE_TOUR` it does nothing. With `CACHE_TOUR=1`, it:
 - writes `hello.txt` into its cache folder;
-- shows the path on a card;
+- shows the path on a card, or the error when there is no cache folder;
 - has a button that reveals the folder.
 
 ## Not in this slice

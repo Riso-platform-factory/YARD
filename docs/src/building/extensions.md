@@ -204,6 +204,22 @@ Each store file (`<data>/store/<extension>.json`) uses format version `1` and wr
 - The file is read lazily on first access, debounced with the same `300ms` / `2s` burst policy on writes, and flushed on quit.
 - A missing store file starts empty. A broken, unreadable, or unsupported-version file logs a `WARN` and starts empty, and the next save can replace it.
 
+### Cache Folder (`<cache>/<extension>/`)
+
+For files the extension can rebuild (thumbnails, indexes, downloaded responses), use its own cache folder instead of the data folder, which users back up:
+
+```rust
+match ext.cache_dir(cx) {
+    Ok(dir) => std::fs::write(dir.join("thumbs.bin"), bytes)?,
+    Err(error) => log::info!("no cache this time: {error}"),
+}
+```
+
+- **The folder is created on every call,** so one the user or the OS deleted comes back. Treat everything in it as disposable.
+- **`CacheDirError::Create`** means the folder could not be created. It is logged once as a `WARN`, and the next call tries again.
+- **`CacheDirError::NotSet`** means the shell was started without `yard_app`.
+- **Where the cache folder is** on each system: see [Product Configuration](./product-config.md).
+
 ## Opening URLs
 
 Extensions can handle custom-scheme URLs addressed to them with `ext.on_open_url(cx, handler)`. See [Opening URLs](./opening-urls.md).

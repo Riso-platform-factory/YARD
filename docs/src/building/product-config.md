@@ -77,6 +77,7 @@ When `<PREFIX>_HOME` is set and non-empty (relative paths are resolved against t
 - Config: `<home>/config`
 - Data: `<home>/data`
 - Logs: `<home>/logs`
+- Cache: `<home>/cache`
 
 Otherwise, platform defaults apply:
 
@@ -85,6 +86,9 @@ Otherwise, platform defaults apply:
 | Config | `$XDG_CONFIG_HOME/<Name>` (if absolute) or `~/.config/<Name>` | `$XDG_CONFIG_HOME/<name>` or `~/.config/<name>` | `%APPDATA%\<Name>` |
 | Data | `~/Library/Application Support/<Name>` | `$XDG_DATA_HOME/<name>` or `~/.local/share/<name>` | `%LOCALAPPDATA%\<Name>` |
 | Logs | `~/Library/Logs/<Name>` | `<data>/logs` | `%LOCALAPPDATA%\<Name>\logs` |
+| Cache | `~/Library/Caches/<Name>` | `$XDG_CACHE_HOME/<name>` (if absolute) or `~/.cache/<name>` | `%LOCALAPPDATA%\<Name>\Cache` |
+
+The cache folder holds files that can be rebuilt; backups skip it and the OS may clear it. YARD creates it only when an extension asks for its subfolder with `ext.cache_dir(cx)`, which returns `Result<PathBuf, CacheDirError>` (see [cache-dir](../development/cache-dir.md)).
 
 ### Files Owned by `yard_paths`
 

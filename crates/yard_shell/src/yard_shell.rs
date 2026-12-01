@@ -3,6 +3,9 @@
 mod autostart;
 pub use autostart::*;
 
+mod cache;
+pub use cache::*;
+
 mod close_guard;
 pub use close_guard::*;
 

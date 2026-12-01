@@ -314,6 +314,7 @@ fn init_app(
         yard_shell::set_layout_file(cx, paths.layout_file());
         yard_shell::set_state_file(cx, paths.state_file());
         yard_shell::set_store_dir(cx, paths.store_dir());
+        yard_shell::set_cache_dir(cx, paths.cache_dir().to_path_buf());
         yard_shell::set_data_file(cx, paths.data_file());
         let product = app.product;
         match backends.secret_store {

@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "7fbc43e27eb8d12e"
+      "crates/yard_app/src/startup.rs": "c3a4bec882751686"
     },
     "promoted": "2026-12-01"
   },
@@ -124,9 +124,9 @@
   },
   "yard_paths/directories": {
     "files": {
-      "crates/yard_paths/src/directories.rs": "4c253d15baadd4d1"
+      "crates/yard_paths/src/directories.rs": "3d0f7be2e8010258"
     },
-    "promoted": "2026-11-21"
+    "promoted": "2026-12-01"
   },
   "yard_paths/file_check": {
     "files": {
@@ -232,6 +232,12 @@
       "crates/yard_shell/src/autostart/windows.rs": "e80c57ed3e5d722c"
     },
     "promoted": "2026-11-28"
+  },
+  "yard_shell/cache": {
+    "files": {
+      "crates/yard_shell/src/cache.rs": "65d2fc7daf6dd8e3"
+    },
+    "promoted": "2026-12-01"
   },
   "yard_shell/close_guard": {
     "files": {

@@ -1,0 +1,13 @@
+[package]
+name = "cache_tour"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+log.workspace = true
+tracing.workspace = true
+yard_shell = { workspace = true, default-features = false }
+yard_ui = { workspace = true, default-features = false }

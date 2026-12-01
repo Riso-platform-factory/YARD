@@ -1,4 +1,4 @@
-//! The application's three directories, from its home variable or the platform.
+//! The application's directories, from its home variable or the platform.
 
 use std::{
     ffi::OsString,
@@ -11,6 +11,7 @@ pub struct Paths {
     config: PathBuf,
     data: PathBuf,
     logs: PathBuf,
+    cache: PathBuf,
     origin: Origin,
 }
 
@@ -38,14 +39,16 @@ impl Paths {
             &folder_name(product),
             std::env::var_os(&home_variable),
             std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("XDG_CACHE_HOME"),
         );
         tracing::debug!(origin = ?paths.origin, variable = %home_variable, "resolved");
         tracing::debug!(path = %paths.config.display(), "config");
         tracing::debug!(path = %paths.data.display(), "data");
         tracing::debug!(path = %paths.logs.display(), "logs");
+        tracing::debug!(path = %paths.cache.display(), "cache");
         paths
     }
-    /// `config/`, `data/`, and `logs/` under one directory.
+    /// `config/`, `data/`, `logs/`, and `cache/` under one directory.
     pub fn under(home: impl Into<PathBuf>) -> Self {
         Self::under_from(home.into(), Origin::Given)
     }
@@ -55,11 +58,17 @@ impl Paths {
             config: home.join("config"),
             data: home.join("data"),
             logs: home.join("logs"),
+            cache: home.join("cache"),
             origin,
         }
     }
 
-    fn resolve(name: &str, home: Option<OsString>, xdg_config: Option<OsString>) -> Self {
+    fn resolve(
+        name: &str,
+        home: Option<OsString>,
+        xdg_config: Option<OsString>,
+        xdg_cache: Option<OsString>,
+    ) -> Self {
         if let Some(home) = home.filter(|home| !home.is_empty()) {
             // Processes the application starts may run in other folders with this variable in
             // their environment, so the paths must not depend on the folder.
@@ -94,10 +103,28 @@ impl Paths {
                 .join(name)
                 .join("logs")
         };
+        // As Zed's `dirs::cache_dir()`, Electron's and Tauri's: a folder backups
+        // skip. On Windows, `Cache` beside the product's local data, as Chromium's.
+        let cache = if cfg!(target_os = "macos") {
+            home.join("Library/Caches").join(name)
+        } else if cfg!(target_os = "windows") {
+            dirs::data_local_dir()
+                .expect("local data directory is available")
+                .join(name)
+                .join("Cache")
+        } else {
+            xdg_cache
+                .map(PathBuf::from)
+                // As the XDG specification says, a relative path is ignored.
+                .filter(|dir| dir.is_absolute())
+                .unwrap_or_else(|| home.join(".cache"))
+                .join(name)
+        };
         Self {
             config,
             data,
             logs,
+            cache,
             origin: Origin::Platform,
         }
     }
@@ -114,6 +141,11 @@ impl Paths {
     }
     pub fn logs_dir(&self) -> &Path {
         &self.logs
+    }
+    /// Files that can be rebuilt. Not created here: the user or the system
+    /// may delete it at any time.
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache
     }
 }
 
@@ -148,42 +180,47 @@ mod tests {
 
     #[test]
     fn a_relative_home_is_made_absolute() {
-        let paths = Paths::resolve("testapp", Some("tmp/home".into()), None);
+        let paths = Paths::resolve("testapp", Some("tmp/home".into()), None, None);
         let home = std::env::current_dir().unwrap().join("tmp/home");
         assert_eq!(paths.origin(), Origin::Home);
         assert_eq!(paths.config_dir(), home.join("config"));
         assert_eq!(paths.data_dir(), home.join("data"));
         assert_eq!(paths.logs_dir(), home.join("logs"));
+        assert_eq!(paths.cache_dir(), home.join("cache"));
     }
 
     #[test]
-    fn home_holds_all_three_directories_and_wins_over_xdg() {
+    fn home_holds_all_directories_and_wins_over_xdg() {
         let home = tempfile::tempdir().unwrap();
+        let xdg = tempfile::tempdir().unwrap();
         let paths = Paths::resolve(
             "testapp",
             Some(home.path().into()),
-            Some("/elsewhere".into()),
+            Some(xdg.path().join("config").into_os_string()),
+            Some(xdg.path().join("cache").into_os_string()),
         );
         assert_eq!(paths.origin(), Origin::Home);
         assert_eq!(paths.config_dir(), home.path().join("config"));
         assert_eq!(paths.data_dir(), home.path().join("data"));
         assert_eq!(paths.logs_dir(), home.path().join("logs"));
+        assert_eq!(paths.cache_dir(), home.path().join("cache"));
     }
 
     #[test]
-    fn a_given_home_holds_all_three_directories() {
+    fn a_given_home_holds_all_directories() {
         let paths = Paths::under("given");
         assert_eq!(paths.origin(), Origin::Given);
         assert_eq!(paths.config_dir(), Path::new("given/config"));
         assert_eq!(paths.data_dir(), Path::new("given/data"));
         assert_eq!(paths.logs_dir(), Path::new("given/logs"));
+        assert_eq!(paths.cache_dir(), Path::new("given/cache"));
     }
 
     #[test]
     #[cfg(not(target_os = "windows"))]
     fn empty_home_is_ignored_and_xdg_config_is_used() {
         let xdg = tempfile::tempdir().unwrap();
-        let paths = Paths::resolve("testapp", Some("".into()), Some(xdg.path().into()));
+        let paths = Paths::resolve("testapp", Some("".into()), Some(xdg.path().into()), None);
         assert_eq!(paths.origin(), Origin::Platform);
         assert_eq!(paths.config_dir(), xdg.path().join("testapp"));
         assert!(paths.data_dir().ends_with("testapp"));
@@ -192,7 +229,7 @@ mod tests {
     #[test]
     #[cfg(not(target_os = "windows"))]
     fn relative_xdg_config_is_ignored() {
-        let paths = Paths::resolve("testapp", None, Some("relative".into()));
+        let paths = Paths::resolve("testapp", None, Some("relative".into()), None);
         assert_eq!(paths.origin(), Origin::Platform);
         assert_eq!(
             paths.config_dir(),
@@ -202,7 +239,7 @@ mod tests {
 
     #[test]
     fn platform_directories_use_the_product_name() {
-        let paths = Paths::resolve("my-app 2", None, Some("/elsewhere".into()));
+        let paths = Paths::resolve("my-app 2", None, Some("/elsewhere".into()), None);
         assert_eq!(paths.origin(), Origin::Platform);
         if cfg!(target_os = "windows") {
             assert_eq!(
@@ -222,7 +259,7 @@ mod tests {
             );
             return;
         }
-        let paths = Paths::resolve("my-app 2", None, None);
+        let paths = Paths::resolve("my-app 2", None, None, None);
         assert!(paths.config_dir().ends_with(".config/my-app 2"));
         if cfg!(target_os = "macos") {
             assert!(
@@ -237,6 +274,51 @@ mod tests {
                 paths.logs_dir(),
                 dirs::data_local_dir().unwrap().join("my-app 2/logs")
             );
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_cache_is_under_library_caches() {
+        let xdg = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve("Lab Notes Pro", None, None, Some(xdg.path().into()));
+        assert_eq!(
+            paths.cache_dir(),
+            dirs::home_dir()
+                .unwrap()
+                .join("Library/Caches/Lab Notes Pro")
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_cache_is_under_the_products_local_app_data() {
+        let xdg = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve("Lab Notes Pro", None, None, Some(xdg.path().into()));
+        assert_eq!(
+            paths.cache_dir(),
+            dirs::data_local_dir()
+                .unwrap()
+                .join("Lab Notes Pro")
+                .join("Cache")
+        );
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn absolute_xdg_cache_home_is_used() {
+        let xdg = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve("lab-notes-pro", None, None, Some(xdg.path().into()));
+        assert_eq!(paths.cache_dir(), xdg.path().join("lab-notes-pro"));
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn unset_empty_and_relative_xdg_cache_home_use_the_default() {
+        let expected = dirs::home_dir().unwrap().join(".cache/lab-notes-pro");
+        for xdg_cache in [None, Some("".into()), Some("relative/cache".into())] {
+            let paths = Paths::resolve("lab-notes-pro", None, None, xdg_cache.clone());
+            assert_eq!(paths.cache_dir(), expected, "XDG_CACHE_HOME={xdg_cache:?}");
         }
     }
 }

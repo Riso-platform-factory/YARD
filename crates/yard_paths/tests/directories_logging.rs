@@ -79,13 +79,28 @@ fn working_out_the_directories_runs_inside_its_group() {
         })
     });
     assert_eq!(paths.origin(), yard_paths::Origin::Home);
+    assert_eq!(paths.cache_dir(), home.path().join("home/cache"));
+    assert!(!paths.cache_dir().exists());
     assert!(
         trace.1.lock().unwrap().is_none(),
         "paths-resolve has exited"
     );
     let lines = trace.0.lock().unwrap();
+    let cache_line = "  DEBUG message=cache path=cache";
     assert_eq!(
-        *lines,
+        lines
+            .iter()
+            .filter(|line| line.as_str() == cache_line)
+            .count(),
+        1,
+        "{lines:#?}"
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| *line != cache_line)
+            .collect::<Vec<_>>(),
         [
             "INFO paths-resolve",
             "  DEBUG message=resolved origin=Home variable=TESTAPP_HOME",

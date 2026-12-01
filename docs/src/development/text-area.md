@@ -1,0 +1,203 @@
+# text-area: a multi-line text input in `yard_ui`
+
+Today `yard_ui::TextInput` is single-line, and an application cannot take a note, a chat message, or a query. `TextArea` is the multi-line input. It wraps, scrolls vertically, and has selection, clipboard, undo, and IME, with the same events as `TextInput`.
+
+The research behind this contract is kept by the lead. Its sources:
+- YARD's `text_input.rs` and `text_input/editing.rs`;
+- GPUI at the pin: `shape_text`, `WrappedLine`, `EntityInputHandler`, and the AccessKit integration;
+- Zed's editor, as architecture only;
+- Qt `QPlainTextEdit`, WinUI `TextBox`, HTML `textarea`, and Chromium's edit-key table.
+
+## The component
+
+```rust
+let notes = cx.new(|cx| {
+    yard_ui::TextArea::new(window, cx)
+        .label("Notes")
+        .placeholder("Write something…")
+        .rows(6)
+});
+cx.subscribe(&notes, |this, _, event: &TextInputEvent, cx| match event {
+    TextInputEvent::Changed => { /* notes.read(cx).text() */ }
+    TextInputEvent::Confirmed => { /* cmd-enter or ctrl-enter */ }
+});
+```
+
+**Builder and setters:**
+- `TextArea::new(window, cx)` makes an entity that is `Focusable` and an `EventEmitter<TextInputEvent>`. It uses the same event type as `TextInput`.
+- `.label(..)` and `set_label(.., cx)`; `.placeholder(..)` and `set_placeholder(.., cx)`.
+- `text() -> &str` and `set_text(.., cx)`.
+- `.rows(n)`, for the viewport height in lines. The default is 3, and the parent may constrain it further.
+- `.read_only(bool)` and `set_read_only(bool, cx)`.
+- `yard_ui::bind_text_area_keys(cx)` registers the default keys through `yard_keymap`, with source `Ui`, beside `bind_text_input_keys`.
+
+**Events:**
+- `Changed` is emitted when the value really changes: typing, paste, cut, undo, redo, IME preedit and commit, an accessibility write, and `set_text` with a new value.
+- `Confirmed` is emitted by the confirm key (`cmd-enter` on macOS, `ctrl-enter` elsewhere). It is not emitted while composing.
+
+**Text normalization:** one rule applies to `set_text`, typing, paste, IME commits, and accessibility writes.
+- `CRLF` and `CR` become `LF`.
+- `NEL`, `LS`, and `PS` become `LF`.
+- A tab becomes four spaces.
+- The value keeps its `LF`s.
+
+**Always wrapped:** the text wraps at the viewport's width. There is no horizontal scroll in this slice.
+
+## Layout, scrolling, and the pointer
+
+- **Wrapping:** each logical line (split at `LF`) is shaped with `shape_text` at the inner width into a `WrappedLine`, with one line height taken from the theme.
+- **The row index:** the component keeps a row index: logical lines with their byte start, and visual rows with their byte extents.
+- **Soft breaks:** a soft break takes no byte, so the caret has a row affinity at a shared offset. Code keeps the row that was clicked or moved to.
+- **Caching:** shaped rows are cached by text revision, width, and text style (including the font scale). A caret blink and scrolling do not reshape. Only visible rows are painted.
+- **The viewport** is `rows × line height` plus padding.
+- **Scrolling:**
+  - Content taller than the viewport scrolls vertically: by the wheel, by a drag selection past the edge, and by revealing the caret.
+  - A reveal moves just enough to show the caret's row.
+  - At the scroll limit, the wheel goes on to the parent view.
+- **The pointer:**
+  - Click puts the caret; shift-click extends.
+  - Double-click selects a word; it stops at a hard break.
+  - A drag selects, and scrolls past the edges.
+- **Selection** is painted as one fragment per visual row. A selected hard break shows a small filled space at the row's end.
+- **The placeholder** shows while the value is empty, also when focused. It is muted, wraps, and is clipped. It is not part of the value.
+
+## Keys
+
+All keys are bound in the `TextArea` context through `yard_keymap`. Shift with any movement key extends the selection.
+
+| Action | macOS | Windows and Linux |
+|---|---|---|
+| New line | `enter`, `shift-enter` | `enter`, `shift-enter` |
+| Confirm (`Confirmed`) | `cmd-enter` | `ctrl-enter` |
+| Character left / right | `left` / `right` (a selection collapses first) | `left` / `right` |
+| Word left / right | `alt-left` / `alt-right` | `ctrl-left` / `ctrl-right` |
+| Row up / down (keeps the preferred x) | `up` / `down` | `up` / `down` |
+| Page up / down (by the viewport's rows) | `pageup` / `pagedown` | `pageup` / `pagedown` |
+| Start / end of the visual row | `cmd-left` / `cmd-right`, `ctrl-a` / `ctrl-e` | `home` / `end` |
+| Start / end of the text | `cmd-up` / `cmd-down` | `ctrl-home` / `ctrl-end` |
+| Delete back / forward | `backspace` / `delete` | `backspace` / `delete` |
+| Delete word back | `alt-backspace` | `ctrl-backspace` |
+| Select all, copy, cut, paste | `cmd-a`, `cmd-c`, `cmd-x`, `cmd-v` | `ctrl-a`, `ctrl-c`, `ctrl-x`, `ctrl-v` |
+| Undo / redo | `cmd-z` / `cmd-shift-z` | `ctrl-z` / `ctrl-y`, `ctrl-shift-z` |
+| Focus | `tab` / `shift-tab` move the focus, as for every control | the same |
+
+- **Movement keys:** movement goes by grapheme. Word movement follows `TextInput`'s classes and crosses lines. Up, down, and page keep the preferred x across short rows. A horizontal move, a click, or an edit resets it.
+- **On macOS, `home` and `end`** scroll to the start or end of the text without moving the caret, as native text views do.
+- **While composing,** keys go to the IME first.
+
+## Editing, clipboard, and undo
+
+- **The core is reused.** The `TextInput` editing core (`text_input/editing.rs`) is shared or generalized: the UTF-8 value, the ordered selection with its direction, the marked range, and grapheme-safe edits. Wrapping and scrolling state stay outside it.
+- **Clipboard:** plain text.
+  - Copy takes the selection.
+  - Cut copies and deletes.
+  - Paste replaces the selection as one undo step, after normalization.
+- **Undo:**
+  - Typing within a second groups into one step.
+  - A new line, a paste, a cut, a word deletion, or a selection move starts a new group.
+  - A composition commit is one step.
+  - Undo and redo are off while composing.
+  - The history is bounded: at most 100 groups, and at most 4 MB of stored text in total. The oldest groups are dropped first.
+  - `set_text` clears the history and puts the caret at the end.
+- **Read-only:**
+  - focus, movement, selection, copy, and scrolling work;
+  - typing, paste, cut, IME, and accessibility writes do not, and `accepts_text_input` is false;
+  - `set_text` still works;
+  - the accessibility node is marked read-only.
+
+## IME
+
+- **The input handler:** it is installed on the focused text element, as `TextInput` does. Ranges convert between UTF-16 and UTF-8, and the selection direction is kept.
+- **`bounds_for_range`:** it returns the caret, or the first visual fragment of the range. The rectangle is in window coordinates, with the scroll applied.
+- **`selection_bounds_for_range`:** it returns one rectangle per visual row of the range.
+- **`character_index_for_point`:** it is row-aware. A point outside the viewport gives `None`.
+- **Committing a composition** never inserts an extra new line or confirms.
+
+## Accessibility
+
+**Part A:** one stable, focus-tracked node with `Role::MultilineTextInput`.
+- **Its value** is the full text, `aria_value`.
+- **Its name** is the label, and the placeholder is used as a fallback name.
+- **`SetValue`** goes through an ordinary undoable edit. An equal value does nothing, and a read-only area has no `SetValue`.
+- **Read-only** is marked on the node.
+
+**Part B:** text runs and selection.
+- **Runs:** synthetic `Role::TextRun` children, one per visual row, with stable ids. Each holds the row's text and its character lengths, plus the `LF` at the end of a hard line.
+- **Selection:** `TextSelection` on the parent, and `SetTextSelection` handled.
+- **Why:** macOS gets native selected-text ranges, Windows gets UIA `TextPattern`, and Linux gets the AT-SPI Text interface. Linux has no text readback without runs.
+- **What it does not do:** whole-value replacement through AT-SPI and UIA visible ranges are not promised. The pinned adapters lack them.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `text-area-edit{kind}` | an edit from the keyboard, clipboard, IME, or accessibility; `kind` is `type`, `newline`, `paste`, `cut`, `delete`, `undo`, `redo`, `ime`, or `a11y`; `debug` lines carry byte lengths, never the text |
+| `text-area-set` | `set_text` |
+| `text-area-confirm` | the confirm key |
+
+- **What is never logged:** the text itself, the clipboard, and composition contents. They may hold private data.
+- **Low levels:** layout, scrolling, painting, and caret blink log only at `trace`.
+
+## Tests
+
+- **Normalization:** each input path.
+- **Wrapping and rows:**
+  - empty and trailing lines;
+  - a long word;
+  - emoji and combining marks;
+  - a soft boundary reached from both directions.
+- **Movement keys:**
+  - every row of the key table on the current system;
+  - the preferred x;
+  - page movement;
+  - macOS `home` and `end` scrolling.
+- **Selection** across hard and soft rows, with shift-click, double-click at a hard break, and a drag past the edges that scrolls.
+- **Scrolling:**
+  - reveal;
+  - a wheel scroll away from the caret;
+  - a width change that reflows and keeps the caret.
+- **Clipboard, undo grouping,** and the history bounds.
+- **IME:**
+  - preedit and commit on a second visual row;
+  - the bounds functions;
+  - no extra new line or confirm.
+- **Read-only:** every refused path, and what still works.
+- **Events:** `Changed` only on real changes; `Confirmed` only from the confirm key and not while composing.
+- **Accessibility:**
+  - part A: the role, value, name, `SetValue`, and read-only;
+  - part B: runs and a selection round trip in the mapping;
+  - native dumps per system are ignored tests, as in earlier slices.
+- **Logging,** in a file of its own, run 20 times. The text never appears in it.
+- **Size:** three 100 KB cases (many short lines, one long paragraph, and a narrow width) stay responsive to scrolling, caret movement, and typing in a release build. The lead measures them in the tour.
+
+### The test extension
+
+`examples/text_area_tour`. With `TEXT_AREA_TOUR=1`, it shows a card with:
+- a labelled `TextArea` (6 rows) with a placeholder, and the count of `Changed` and `Confirmed` events under it;
+- a read-only `TextArea` with sample text;
+- buttons that load a 100 KB sample (many lines, one paragraph) and clear the area.
+
+## Stages
+
+- **The new part:** `yard_ui/text_area` is written in `crates/yard_ui/src/dev/` and promoted after review.
+- **Shared editing core:** if it moves out of `text_input`, that changes `yard_ui/text_input` (production), which is stamped after review.
+- **Key registration:** in `yard_app/startup`.
+
+## Parts
+
+- **A:** the component, with layout, scrolling, keys, editing, clipboard, undo, IME, placeholder, read-only, the accessibility value and role, logging, and the tour.
+- **B:** accessibility text runs and selection.
+
+## Not in this slice
+
+- A maximum length.
+- Opt-in Tab insertion.
+- No-wrap with horizontal scroll.
+- Auto-growing height.
+- Syntax styling.
+- Multiple cursors.
+- Indent commands.
+- Spell checking (#78).
+- Rich text (#60).
+- A rope or an editor display map.
+- Full mixed-direction visual editing (#40).

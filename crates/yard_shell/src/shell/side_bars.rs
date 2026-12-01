@@ -190,9 +190,9 @@ struct WindowBars {
     redraw_pending: bool,
 }
 
-struct BarControlFocus {
-    handle: FocusHandle,
-    clipped: Cell<bool>,
+pub(super) struct BarControlFocus {
+    pub(super) handle: FocusHandle,
+    pub(super) clipped: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -243,6 +243,7 @@ pub fn configure_bars(cx: &mut App, mut bars: Bars) {
         gpui::KeyBinding::new("shift-f6", FocusPreviousRegion, None),
         gpui::KeyBinding::new(left, ToggleLeftSideBar, None),
         gpui::KeyBinding::new(right, ToggleRightSideBar, None),
+        gpui::KeyBinding::new("escape", items::CloseItemPopup, Some("ItemPopup")),
     ]);
 }
 
@@ -444,9 +445,14 @@ fn change(
     }
 }
 
-fn redraw_bars(window: &Window, cx: &mut App) {
+pub(super) fn redraw_bars(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
-    let bars = cx.global_mut::<BarRegistry>().windows.get_mut(&id).unwrap();
+    if !cx.has_global::<BarRegistry>() {
+        return;
+    }
+    let Some(bars) = cx.global_mut::<BarRegistry>().windows.get_mut(&id) else {
+        return;
+    };
     if std::mem::replace(&mut bars.redraw_pending, true) {
         return;
     }
@@ -504,8 +510,72 @@ pub(super) fn toggle_control(cx: &mut App, side: SideBar) -> Option<gpui::Statef
             cx,
         )
         .aria_expanded(open)
-        .on_click(move |_, window, cx| toggle(cx, window, side)),
+        .on_click(move |_, window, cx| {
+            if !clipped_in(window, cx, id) {
+                toggle(cx, window, side)
+            }
+        }),
     )
+}
+
+/// The focus handle of a bar control in the current window, kept across frames.
+pub(super) fn control_focus(cx: &mut App, id: &str) -> Rc<BarControlFocus> {
+    let window = selected_window(cx).expect("bar controls are rendered in a shell window");
+    let existing = cx.global::<BarRegistry>().windows[&window]
+        .controls
+        .get(id)
+        .cloned();
+    existing.unwrap_or_else(|| {
+        let focus = Rc::new(BarControlFocus {
+            handle: cx.focus_handle().tab_stop(true),
+            clipped: Cell::new(false),
+        });
+        cx.global_mut::<BarRegistry>()
+            .windows
+            .get_mut(&window)
+            .unwrap()
+            .controls
+            .insert(id.into(), focus.clone());
+        focus
+    })
+}
+
+/// Whether `handle` is a bar control that was fully clipped when last drawn.
+pub(super) fn handle_clipped(cx: &App, window: WindowId, handle: &FocusHandle) -> bool {
+    cx.try_global::<BarRegistry>()
+        .and_then(|registry| registry.windows.get(&window))
+        .is_some_and(|bars| {
+            bars.controls
+                .values()
+                .any(|control| &control.handle == handle && control.clipped.get())
+        })
+}
+
+/// Whether the window's bar control `id` was fully clipped when last drawn: a
+/// fully clipped control ignores clicks, `enter`, and `space`.
+fn clipped_in(window: &Window, cx: &App, id: &str) -> bool {
+    control_clipped(cx, window.window_handle().window_id(), id) == Some(true)
+}
+
+/// Whether a bar control was fully clipped when last drawn.
+pub(super) fn control_clipped(cx: &App, window: WindowId, id: &str) -> Option<bool> {
+    let control = cx
+        .try_global::<BarRegistry>()?
+        .windows
+        .get(&window)?
+        .controls
+        .get(id)?;
+    Some(control.clipped.get())
+}
+
+pub(super) fn control_handle(cx: &App, window: WindowId, id: &str) -> Option<FocusHandle> {
+    let control = cx
+        .try_global::<BarRegistry>()?
+        .windows
+        .get(&window)?
+        .controls
+        .get(id)?;
+    Some(control.handle.clone())
 }
 
 fn control(
@@ -516,24 +586,8 @@ fn control(
     badge: Option<(&str, u32)>,
     cx: &mut App,
 ) -> gpui::Stateful<Div> {
-    let window = selected_window(cx).expect("bar controls are rendered in a shell window");
-    let existing = cx.global::<BarRegistry>().windows[&window]
-        .controls
-        .get(&id)
-        .cloned();
-    let focus = existing.unwrap_or_else(|| {
-        let focus = Rc::new(BarControlFocus {
-            handle: cx.focus_handle().tab_stop(true),
-            clipped: Cell::new(false),
-        });
-        cx.global_mut::<BarRegistry>()
-            .windows
-            .get_mut(&window)
-            .unwrap()
-            .controls
-            .insert(id.clone(), focus.clone());
-        focus
-    });
+    let focus = control_focus(cx, &id);
+    let handle = focus.handle.clone();
     let control = yard_ui::h_flex()
         .id(id.clone())
         .debug_selector(move || id.clone())
@@ -556,11 +610,15 @@ fn control(
             |control, color| control.hover(|style| style.bg(color)),
         )
         .relative()
-        .track_focus(&focus.handle)
+        // A fully clipped control leaves the tab order until it shows again.
+        .track_focus(&focus.handle.clone().tab_stop(!focus.clipped.get()))
         .child(
             canvas(
-                move |bounds, window, _| {
-                    focus.clipped.set(fully_clipped(bounds, window));
+                move |bounds, window, cx| {
+                    let clipped = fully_clipped(bounds, window);
+                    if focus.clipped.replace(clipped) != clipped {
+                        redraw_bars(window, cx);
+                    }
                 },
                 |_, (), _, _| {},
             )
@@ -570,7 +628,17 @@ fn control(
         )
         .cursor_pointer()
         .when(cfg!(target_os = "windows"), |control| control.occlude())
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        .on_mouse_down(gpui::MouseButton::Left, {
+            // A press focuses the control, as GPUI's focus transfer would, and
+            // stops before the bar starts a window drag.
+            move |_, window, cx| {
+                if !window.default_prevented() {
+                    handle.focus(window, cx);
+                    window.prevent_default();
+                }
+                cx.stop_propagation();
+            }
+        });
     if let Some((view, count)) = badge {
         let pill = format!("yard-view-badge-{view}");
         let glyph = format!("yard-view-glyph-{view}");
@@ -630,6 +698,7 @@ pub(super) fn icons(cx: &mut App, side: SideBar, place: ViewIcons) -> Vec<gpui::
             } = entry.view;
             let selector = format!("yard-view-icon-{id}");
             let selected = state.open && state.view.as_ref() == Some(&id);
+            let selector_id = selector.clone();
             control(
                 selector,
                 title,
@@ -639,6 +708,9 @@ pub(super) fn icons(cx: &mut App, side: SideBar, place: ViewIcons) -> Vec<gpui::
                 cx,
             )
             .on_click(move |_, window, cx| {
+                if clipped_in(window, cx, &selector_id) {
+                    return;
+                }
                 change(cx, window, side, |state| {
                     let same = state.view.as_ref() == Some(&id);
                     state.open = place == ViewIcons::TitleBar || !state.open || !same;
@@ -651,9 +723,9 @@ pub(super) fn icons(cx: &mut App, side: SideBar, place: ViewIcons) -> Vec<gpui::
 
 pub(super) fn activity_width(cx: &App, window: &Window) -> Pixels {
     if config(cx).includes(Region::ActivityBar)
-        && SideBar::ALL.into_iter().any(|side| {
+        && (SideBar::ALL.into_iter().any(|side| {
             config(cx).icons[side as usize] == ViewIcons::ActivityBar && !views(cx, side).is_empty()
-        })
+        }) || items::in_activity_bar(cx))
     {
         window.rem_size() * 3.
     } else {
@@ -702,7 +774,9 @@ pub(super) fn activity(cx: &mut App) -> Option<gpui::Stateful<Div>> {
         .into_iter()
         .flat_map(|side| icons(cx, side, ViewIcons::ActivityBar))
         .collect();
-    (!icons.is_empty()).then(|| {
+    let top = items::elements(cx, items::Bar::Activity(items::End::Top));
+    let bottom = items::elements(cx, items::Bar::Activity(items::End::Bottom));
+    (!icons.is_empty() || !top.is_empty() || !bottom.is_empty()).then(|| {
         yard_ui::v_flex()
             .id("yard-activity-bar")
             .debug_selector(|| "yard-activity-bar".into())
@@ -710,6 +784,7 @@ pub(super) fn activity(cx: &mut App) -> Option<gpui::Stateful<Div>> {
             .h_full()
             .flex_none()
             .items_center()
+            .overflow_hidden()
             .role(Role::Toolbar)
             .aria_label(yard_i18n::t(cx, "yard_shell.window_bars.activity_bar"))
             .when_some(
@@ -720,7 +795,27 @@ pub(super) fn activity(cx: &mut App) -> Option<gpui::Stateful<Div>> {
                 yard_ui::color("yard.activity-bar-border", cx),
                 |bar, color| bar.border_r_1().border_color(color),
             )
-            .children(icons)
+            // The top group clips when the bar is short; the bottom group stays.
+            .child(
+                yard_ui::v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_center()
+                    .overflow_hidden()
+                    .children(icons)
+                    .children(top),
+            )
+            // The bottom group clips too when it alone does not fit.
+            .child(
+                yard_ui::v_flex()
+                    .min_h_0()
+                    .w_full()
+                    .items_center()
+                    .justify_end()
+                    .overflow_hidden()
+                    .children(bottom),
+            )
     })
 }
 

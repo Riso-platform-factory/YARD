@@ -1,4 +1,4 @@
-use gpui::{AppContext, InteractiveElement, IntoElement, ParentElement, Styled, TestAppContext};
+use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -8,14 +8,15 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
-use yard_shell::{Extension, FocusDown, FocusUp};
+use yard_shell::{Bar, Click, Extension, FocusDown, FocusUp, Item, Side};
+
+gpui::actions!(tour, [BarPress]);
 
 const WIDTH: f32 = 800.;
 const HEIGHT: f32 = 600.;
 // The title bar's height on each platform, as Zed's `platform_title_bar_height`
 // gives it: 32 px on Windows, and at least 34 px elsewhere.
 const BAR_HEIGHT: f32 = if cfg!(windows) { 32. } else { 34. };
-const ITEM_WIDTH: f32 = 40.;
 
 fn window_frame() -> gpui::Bounds<gpui::Pixels> {
     gpui::Bounds::new(
@@ -76,24 +77,6 @@ impl gpui::Render for Card {
             Some(width) => card.w(width),
             None => card,
         }
-    }
-}
-
-struct Ping {
-    node: String,
-    clicks: Rc<Cell<usize>>,
-}
-
-impl gpui::Render for Ping {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let clicks = self.clicks.clone();
-        gpui::div()
-            .debug_selector(|| format!("BUTTON-{}", self.node))
-            .child(
-                yard_ui::Button::new("ping", "ping")
-                    .size(yard_ui::ButtonSize::Compact)
-                    .on_click(move |_, _| clicks.set(clicks.get() + 1)),
-            )
     }
 }
 
@@ -230,10 +213,20 @@ fn the_window_title_is_drawn_in_the_middle_only_while_center_is_empty(cx: &mut T
     let (ext, window) = open_app(cx, |cx, ext| {
         yard_shell::set_window_title(cx, "Tour");
         ext.place_root(cx, "root", "tour.card");
-        ext.place(cx, "left_item", "tour.card", "title_bar", "left");
-        ext.place(cx, "center_item", "tour.card", "title_bar", "center");
-        ext.set_hidden(cx, "left_item", true);
-        ext.set_hidden(cx, "center_item", true);
+        ext.register_item(
+            cx,
+            Item::new("left_item")
+                .at(Bar::Title(Side::Left))
+                .text("Item"),
+        );
+        ext.register_item(
+            cx,
+            Item::new("center_item")
+                .at(Bar::Title(Side::Center))
+                .text("Item"),
+        );
+        ext.set_item_hidden(cx, "left_item", true);
+        ext.set_item_hidden(cx, "center_item", true);
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     let bar = node_bounds(&mut visual, "title_bar").expect("the bar is drawn");
@@ -244,27 +237,27 @@ fn the_window_title_is_drawn_in_the_middle_only_while_center_is_empty(cx: &mut T
         .expect("the bar's middle is drawn");
     assert_inside(middle, title);
 
-    cx.update(|cx| ext.set_hidden(cx, "left_item", false));
+    cx.update(|cx| ext.set_item_hidden(cx, "left_item", false));
     draw(window, cx);
-    assert!(node_bounds(&mut visual, "left_item").is_some());
+    assert!(visual.debug_bounds("yard-item-left_item").is_some());
     assert!(
         drawn_title(&mut visual).is_some(),
         "the title stays visible alongside a left item"
     );
-    cx.update(|cx| ext.set_hidden(cx, "center_item", false));
+    cx.update(|cx| ext.set_item_hidden(cx, "center_item", false));
     draw(window, cx);
     assert_eq!(
         drawn_title(&mut visual),
         None,
         "a shown center item replaces the title"
     );
-    cx.update(|cx| ext.set_hidden(cx, "center_item", true));
+    cx.update(|cx| ext.set_item_hidden(cx, "center_item", true));
     draw(window, cx);
     assert!(
         drawn_title(&mut visual).is_some(),
         "hiding the center item shows the title again"
     );
-    cx.update(|cx| ext.set_hidden(cx, "center_item", false));
+    cx.update(|cx| ext.set_item_hidden(cx, "center_item", false));
     draw(window, cx);
     assert_eq!(
         drawn_title(&mut visual),
@@ -276,36 +269,44 @@ fn the_window_title_is_drawn_in_the_middle_only_while_center_is_empty(cx: &mut T
 #[gpui::test]
 fn bar_items_are_drawn_inside_the_bar_in_slot_order(cx: &mut TestAppContext) {
     let (ext, window) = open_app(cx, |cx, ext| {
-        ext.register(cx, "tour.item", &[], |node, _, _, cx| {
-            cx.new(|_| Card {
-                node: node.to_string(),
-                width: Some(gpui::px(ITEM_WIDTH)),
-            })
-            .into()
-        });
         ext.place_root(cx, "root", "tour.card");
-        ext.place(cx, "bar_left", "tour.item", "title_bar", "left");
-        ext.place(cx, "bar_center", "tour.item", "title_bar", "center");
+        ext.register_item(
+            cx,
+            Item::new("bar_left")
+                .at(Bar::Title(Side::Left))
+                .text("Item"),
+        );
+        ext.register_item(
+            cx,
+            Item::new("bar_center")
+                .at(Bar::Title(Side::Center))
+                .text("Item"),
+        );
     });
-    // `add` places a bar item after the window is open, as `place` does before.
-    gpui::AnyWindowHandle::from(window)
-        .update(cx, |_, window, cx| {
-            ext.add(window, cx, "bar_right", "tour.item", "title_bar", "right");
-        })
-        .unwrap();
+    // Registration also reaches windows that already exist.
+    cx.update(|cx| {
+        ext.register_item(
+            cx,
+            Item::new("bar_right")
+                .at(Bar::Title(Side::Right))
+                .text("Item"),
+        )
+    });
     draw(window, cx);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     let bar = node_bounds(&mut visual, "title_bar").expect("title bar is drawn");
-    let left = node_bounds(&mut visual, "bar_left").expect("left item is drawn");
-    let center = node_bounds(&mut visual, "bar_center").expect("center item is drawn");
-    let right = node_bounds(&mut visual, "bar_right").expect("right item is drawn");
-    for (slot, item) in [("left", left), ("center", center), ("right", right)] {
+    let left = visual
+        .debug_bounds("yard-item-bar_left")
+        .expect("left item is drawn");
+    let center = visual
+        .debug_bounds("yard-item-bar_center")
+        .expect("center item is drawn");
+    let right = visual
+        .debug_bounds("yard-item-bar_right")
+        .expect("right item is drawn");
+    for item in [left, center, right] {
         assert_inside(bar, item);
-        assert_eq!(
-            item.size.width,
-            gpui::px(ITEM_WIDTH),
-            "the {slot} item keeps its own width"
-        );
+        assert_eq!(item.size.width, left.size.width);
     }
     assert!(
         left.right() <= center.left(),
@@ -334,22 +335,21 @@ fn a_click_on_a_button_in_the_bar_calls_its_on_click(cx: &mut TestAppContext) {
     let clicks = Rc::new(Cell::new(0));
     let (_, window) = open_app(cx, |cx, ext| {
         let clicks = clicks.clone();
-        ext.register(cx, "tour.button", &[], move |node, _, _, cx| {
-            let clicks = clicks.clone();
-            cx.new(|_| Ping {
-                node: node.to_string(),
-                clicks,
-            })
-            .into()
-        });
+        ext.on_action(cx, move |_: &BarPress, _, _| clicks.set(clicks.get() + 1));
         ext.place_root(cx, "root", "tour.card");
-        ext.place(cx, "ping", "tour.button", "title_bar", "right");
+        ext.register_item(
+            cx,
+            Item::new("ping")
+                .at(Bar::Title(Side::Right))
+                .text("Item")
+                .on_click(Click::action(BarPress)),
+        );
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    click(&mut visual, "BUTTON-ping");
+    click(&mut visual, "yard-item-ping");
     assert_eq!(clicks.get(), 1, "the button's on_click ran once");
     draw(window, cx);
-    click(&mut visual, "BUTTON-ping");
+    click(&mut visual, "yard-item-ping");
     assert_eq!(clicks.get(), 2, "each click counts once");
 }
 
@@ -379,52 +379,6 @@ fn a_zoomed_card_fills_the_body_and_the_bar_stays(cx: &mut TestAppContext) {
     );
     assert_eq!(node_bounds(&mut visual, "root"), None);
     assert_eq!(node_bounds(&mut visual, "b"), None);
-}
-
-#[gpui::test]
-fn zooming_a_bar_item_is_refused(cx: &mut TestAppContext) {
-    let (ext, window) = open_app(cx, |cx, ext| {
-        ext.place_root(cx, "root", "tour.card");
-        ext.place(cx, "item", "tour.card", "title_bar", "left");
-    });
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    let item_before = node_bounds(&mut visual, "item").expect("the item is drawn in the bar");
-    cx.update(|cx| ext.set_zoomed(cx, "item"));
-    draw(window, cx);
-    assert_eq!(
-        visual.update(|_, cx| yard_shell::zoomed(cx)),
-        None,
-        "only a node in the body can be zoomed"
-    );
-    assert_eq!(
-        node_bounds(&mut visual, "item"),
-        Some(item_before),
-        "the item stays drawn in the bar, once"
-    );
-    assert_eq!(node_bounds(&mut visual, "title_bar"), Some(bar_frame()));
-    assert_eq!(node_bounds(&mut visual, "root"), Some(body_frame()));
-}
-
-#[gpui::test]
-fn a_bar_item_moves_between_the_bar_and_the_body(cx: &mut TestAppContext) {
-    let (ext, window) = open_app(cx, |cx, ext| {
-        ext.place_root(cx, "root", "yard.row");
-        ext.place(cx, "item", "tour.card", "title_bar", "left");
-    });
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    let in_bar = node_bounds(&mut visual, "item").expect("the item is drawn in the bar");
-    assert_inside(bar_frame(), in_bar);
-    cx.update(|cx| ext.move_node(cx, "item", "root", "children", 0));
-    draw(window, cx);
-    let in_body = node_bounds(&mut visual, "item").expect("the item is drawn in the body");
-    assert_inside(body_frame(), in_body);
-    cx.update(|cx| ext.move_node(cx, "item", "title_bar", "left", 0));
-    draw(window, cx);
-    assert_eq!(
-        node_bounds(&mut visual, "item"),
-        Some(in_bar),
-        "the item is back in the bar"
-    );
 }
 
 #[gpui::test]
@@ -682,7 +636,10 @@ fn a_saved_layout_of_extension_changes_restores(cx: &mut TestAppContext) {
 fn the_frame_nodes_have_no_focus_handle(cx: &mut TestAppContext) {
     let (_, window) = open_app(cx, |cx, ext| {
         ext.place_root(cx, "root", "tour.card");
-        ext.place(cx, "item", "tour.card", "title_bar", "left");
+        ext.register_item(
+            cx,
+            Item::new("item").at(Bar::Title(Side::Left)).text("Item"),
+        );
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     for node in ["window", "title_bar", "body"] {
@@ -691,37 +648,34 @@ fn the_frame_nodes_have_no_focus_handle(cx: &mut TestAppContext) {
             "{node} has a focus handle"
         );
     }
-    for node in ["root", "item"] {
-        assert!(
-            visual.update(|_, cx| yard_shell::focus_handle(cx, node).is_some()),
-            "{node} lost its focus handle"
-        );
-    }
+    assert!(visual.update(|_, cx| yard_shell::focus_handle(cx, "root").is_some()));
+    assert!(visual.debug_bounds("yard-item-item").is_some());
 }
 
 #[gpui::test]
 fn focus_by_direction_reaches_a_bar_item_and_never_the_frame(cx: &mut TestAppContext) {
     let (_, window) = open_app(cx, |cx, ext| {
-        ext.register(cx, "tour.wide_card", &[], |node, _, _, cx| {
-            cx.new(|_| Card {
-                node: node.to_string(),
-                width: Some(gpui::px(500.)),
-            })
-            .into()
-        });
         ext.place_root(cx, "root", "tour.card");
-        ext.place(cx, "item", "tour.wide_card", "title_bar", "left");
+        ext.register_item(
+            cx,
+            Item::new("item")
+                .at(Bar::Title(Side::Left))
+                .text("W".repeat(65))
+                .on_click(Click::action(BarPress)),
+        );
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    click(&mut visual, "CARD-item");
+    click(&mut visual, "yard-item-item");
     draw(window, cx);
-    assert_eq!(focused(&mut visual).as_deref(), Some("item"));
+    let item_focus = visual
+        .update(|window, cx| window.focused(cx))
+        .expect("item has focus");
     click(&mut visual, "CARD-root");
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("root"));
     visual.dispatch_action(FocusUp);
     draw(window, cx);
-    assert_eq!(focused(&mut visual).as_deref(), Some("item"));
+    assert!(visual.update(|window, _| item_focus.is_focused(window)));
     visual.dispatch_action(FocusDown);
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("root"));
@@ -795,22 +749,36 @@ fn a_press_on_an_empty_point_of_the_bar_propagates(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_press_between_bar_items_propagates(cx: &mut TestAppContext) {
     let (_, window) = open_app(cx, |cx, ext| {
-        ext.register(cx, "tour.item", &[], |node, _, _, cx| {
-            cx.new(|_| Card {
-                node: node.to_string(),
-                width: Some(gpui::px(ITEM_WIDTH)),
-            })
-            .into()
-        });
         ext.place_root(cx, "root", "tour.card");
-        ext.place(cx, "bar_left", "tour.item", "title_bar", "left");
-        ext.place(cx, "bar_center", "tour.item", "title_bar", "center");
-        ext.place(cx, "bar_right", "tour.item", "title_bar", "right");
+        ext.register_item(
+            cx,
+            Item::new("bar_left")
+                .at(Bar::Title(Side::Left))
+                .text("Item"),
+        );
+        ext.register_item(
+            cx,
+            Item::new("bar_center")
+                .at(Bar::Title(Side::Center))
+                .text("Item"),
+        );
+        ext.register_item(
+            cx,
+            Item::new("bar_right")
+                .at(Bar::Title(Side::Right))
+                .text("Item"),
+        );
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    let left = node_bounds(&mut visual, "bar_left").expect("left item is drawn");
-    let center = node_bounds(&mut visual, "bar_center").expect("center item is drawn");
-    let right = node_bounds(&mut visual, "bar_right").expect("right item is drawn");
+    let left = visual
+        .debug_bounds("yard-item-bar_left")
+        .expect("left item is drawn");
+    let center = visual
+        .debug_bounds("yard-item-bar_center")
+        .expect("center item is drawn");
+    let right = visual
+        .debug_bounds("yard-item-bar_right")
+        .expect("right item is drawn");
     let y = gpui::px(16.);
     for x in [
         (left.right() + center.left()) / 2.,

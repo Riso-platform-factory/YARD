@@ -1,3 +1,6 @@
+use yard_shell::{Bar, Click, Item, Side};
+
+gpui::actions!(shell_sb_nav, [FirstStatus, SecondStatus, ThirdStatus]);
 use gpui::{
     AppContext, Bounds, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
     KeyUpEvent, Keystroke, Modifiers, ParentElement, Pixels, Quad, SharedString, Styled,
@@ -5,7 +8,7 @@ use gpui::{
 };
 use std::{cell::RefCell, rc::Rc};
 use yard_shell::{Extension, Titled};
-use yard_ui::{Button, ButtonSize, IconButton, IconName, TextInput, h_flex, v_flex};
+use yard_ui::{Button, ButtonSize, IconName, TextInput, h_flex, v_flex};
 
 fn press_key(visual: &mut VisualTestContext, key: &str) {
     let os = visual.read(|cx| cx.platform_info().os);
@@ -131,46 +134,15 @@ impl gpui::Render for SingleButton {
     }
 }
 
-struct SingleIconButton {
-    id: &'static str,
-    selector: &'static str,
-    activated: Rc<RefCell<Vec<String>>>,
-}
-
-impl gpui::Render for SingleIconButton {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let id = self.id;
-        let selector = self.selector;
-        let activated = self.activated.clone();
-        h_flex().debug_selector(move || selector.into()).child(
-            IconButton::new(id, IconName::Plus)
-                .aria_label("Add")
-                .on_click(move |_, _| activated.borrow_mut().push(id.to_owned())),
-        )
-    }
-}
-
 #[gpui::test]
 fn shell_tabs_enter_on_selected_arrows_select_home_end_and_tab_leaves(cx: &mut TestAppContext) {
     let activated: Rc<RefCell<Vec<String>>> = Rc::default();
-    let act_title = activated.clone();
     let act_pane = activated.clone();
-    let act_status = activated.clone();
 
     cx.update(|cx| {
         yard_ui::init(cx);
         yard_shell::bind_default_keys(cx);
         let ext = Extension::new(cx, "shell_tabs_nav").unwrap();
-        ext.register(cx, "shell_tabs_nav.title", &[], move |_, _, _, cx| {
-            let activated = act_title.clone();
-            cx.new(|_| SingleButton {
-                id: "tb-btn",
-                label: "Title",
-                selector: "TB-BTN",
-                activated,
-            })
-            .into()
-        });
         ext.register(cx, "shell_tabs_nav.pane", &[], move |node, _, _, cx| {
             let activated = act_pane.clone();
             cx.new(|_| TabPane {
@@ -180,24 +152,22 @@ fn shell_tabs_enter_on_selected_arrows_select_home_end_and_tab_leaves(cx: &mut T
             .into()
         });
         ext.register_title::<TabPane>(cx, "shell_tabs_nav.pane");
-        ext.register(cx, "shell_tabs_nav.status", &[], move |_, _, _, cx| {
-            let activated = act_status.clone();
-            cx.new(|_| SingleButton {
-                id: "sb-btn",
-                label: "Status",
-                selector: "SB-BTN",
-                activated,
-            })
-            .into()
-        });
 
         ext.place_root(cx, "root", "yard.row");
         ext.place(cx, "tabs", "yard.tabs", "root", "children");
         ext.place(cx, "pane_a", "shell_tabs_nav.pane", "tabs", "children");
         ext.place(cx, "pane_b", "shell_tabs_nav.pane", "tabs", "children");
         ext.place(cx, "pane_c", "shell_tabs_nav.pane", "tabs", "children");
-        ext.place(cx, "tb", "shell_tabs_nav.title", "title_bar", "left");
-        ext.place(cx, "sb", "shell_tabs_nav.status", "status_bar", "left");
+        ext.register_item(
+            cx,
+            Item::new("tb-btn").at(Bar::Title(Side::Left)).text("Title"),
+        );
+        ext.register_item(
+            cx,
+            Item::new("sb-btn")
+                .at(Bar::Status(Side::Left))
+                .text("Status"),
+        );
     });
 
     let window = cx.update(|cx| {
@@ -221,7 +191,7 @@ fn shell_tabs_enter_on_selected_arrows_select_home_end_and_tab_leaves(cx: &mut T
     for _ in 0..10 {
         visual.simulate_keystrokes("tab");
         draw(window, cx);
-        if ring_visible_on(&mut visual, "TB-BTN") {
+        if ring_visible_on(&mut visual, "yard-item-tb-btn") {
             reached_title = true;
             break;
         }
@@ -335,41 +305,40 @@ fn shell_status_bar_visits_each_control_with_tab_and_arrows_move_across_views(
             })
             .into()
         });
-        ext.register(cx, "shell_sb_nav.sb1", &[], move |_, _, _, cx| {
-            let activated = act_sb1.clone();
-            cx.new(|_| SingleButton {
-                id: "sb-1",
-                label: "One",
-                selector: "SB-1",
-                activated,
-            })
-            .into()
-        });
-        ext.register(cx, "shell_sb_nav.sb2", &[], move |_, _, _, cx| {
-            let activated = act_sb2.clone();
-            cx.new(|_| SingleIconButton {
-                id: "sb-2",
-                selector: "SB-2",
-                activated,
-            })
-            .into()
-        });
-        ext.register(cx, "shell_sb_nav.sb3", &[], move |_, _, _, cx| {
-            let activated = act_sb3.clone();
-            cx.new(|_| SingleButton {
-                id: "sb-3",
-                label: "Three",
-                selector: "SB-3",
-                activated,
-            })
-            .into()
-        });
 
         ext.place_root(cx, "root", "yard.row");
         ext.place(cx, "body_pane", "shell_sb_nav.body", "root", "children");
-        ext.place(cx, "sb1", "shell_sb_nav.sb1", "status_bar", "left");
-        ext.place(cx, "sb2", "shell_sb_nav.sb2", "status_bar", "left");
-        ext.place(cx, "sb3", "shell_sb_nav.sb3", "status_bar", "right");
+        ext.on_action(cx, move |_: &FirstStatus, _, _| {
+            act_sb1.borrow_mut().push("sb-1".into())
+        });
+        ext.on_action(cx, move |_: &SecondStatus, _, _| {
+            act_sb2.borrow_mut().push("sb-2".into())
+        });
+        ext.on_action(cx, move |_: &ThirdStatus, _, _| {
+            act_sb3.borrow_mut().push("sb-3".into())
+        });
+        ext.register_item(
+            cx,
+            Item::new("sb-1")
+                .at(Bar::Status(Side::Left))
+                .text("One")
+                .on_click(Click::action(FirstStatus)),
+        );
+        ext.register_item(
+            cx,
+            Item::new("sb-2")
+                .at(Bar::Status(Side::Left))
+                .icon(IconName::Plus.into())
+                .tooltip("Add")
+                .on_click(Click::action(SecondStatus)),
+        );
+        ext.register_item(
+            cx,
+            Item::new("sb-3")
+                .at(Bar::Status(Side::Right))
+                .text("Three")
+                .on_click(Click::action(ThirdStatus)),
+        );
     });
 
     let window = cx.update(|cx| {
@@ -389,7 +358,7 @@ fn shell_status_bar_visits_each_control_with_tab_and_arrows_move_across_views(
     visual.simulate_keystrokes("tab");
     draw(window, cx);
     assert!(
-        ring_visible_on(&mut visual, "SB-1"),
+        ring_visible_on(&mut visual, "yard-item-sb-1"),
         "Tab visits shell status bar's first control (SB-1)"
     );
     let sb1 = focused_handle(&mut visual).expect("sb-1 focused");
@@ -397,7 +366,7 @@ fn shell_status_bar_visits_each_control_with_tab_and_arrows_move_across_views(
     visual.simulate_keystrokes("tab");
     draw(window, cx);
     assert!(
-        ring_visible_on(&mut visual, "SB-2"),
+        ring_visible_on(&mut visual, "yard-item-sb-2"),
         "Tab visits shell status bar's second control (SB-2)"
     );
     let sb2 = focused_handle(&mut visual).expect("sb-2 focused");
@@ -406,7 +375,7 @@ fn shell_status_bar_visits_each_control_with_tab_and_arrows_move_across_views(
     visual.simulate_keystrokes("tab");
     draw(window, cx);
     assert!(
-        ring_visible_on(&mut visual, "SB-3"),
+        ring_visible_on(&mut visual, "yard-item-sb-3"),
         "Tab visits shell status bar's right-side control (SB-3)"
     );
     let sb3 = focused_handle(&mut visual).expect("sb-3 focused");
@@ -444,12 +413,12 @@ fn shell_status_bar_visits_each_control_with_tab_and_arrows_move_across_views(
     visual.simulate_keystrokes("right");
     draw(window, cx);
     assert_eq!(focused_handle(&mut visual), Some(sb2.clone()));
-    assert!(ring_visible_on(&mut visual, "SB-2"));
+    assert!(ring_visible_on(&mut visual, "yard-item-sb-2"));
 
     visual.simulate_keystrokes("right");
     draw(window, cx);
     assert_eq!(focused_handle(&mut visual), Some(sb3.clone()));
-    assert!(ring_visible_on(&mut visual, "SB-3"));
+    assert!(ring_visible_on(&mut visual, "yard-item-sb-3"));
 
     visual.simulate_keystrokes("right");
     draw(window, cx);

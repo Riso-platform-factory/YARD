@@ -1,12 +1,16 @@
 #![allow(dead_code)]
 
+mod text_recorder;
+#[allow(unused_imports)]
+pub use text_recorder::TextRecorder;
+
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, FocusHandle, Global, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext, div, point, px, size,
 };
 use std::collections::BTreeMap;
-use yard_app::{Bars, SideBar, View};
+use yard_app::{Bar, Bars, Click, Item, Side, SideBar, View};
 use yard_shell::{Extension, SideBarState, side_bar_state};
 use yard_test::{TestApp, TestAppBuilder};
 use yard_ui::IconName;
@@ -144,34 +148,39 @@ pub fn populated(cx: &mut App, ext: &Extension) {
     right_views(cx, ext);
 }
 
-pub fn bar_nodes(cx: &mut App, ext: &Extension) {
-    for (bar, ids) in [
-        (
-            "title_bar",
-            [
-                "probe-title-left",
-                "probe-title-center",
-                "probe-title-right",
-            ],
-        ),
-        (
-            "status_bar",
-            [
-                "probe-status-left",
-                "probe-status-center",
-                "probe-status-right",
-            ],
-        ),
+gpui::actions!(probe, [BarControl]);
+
+pub fn text_item(cx: &mut App, ext: &Extension, id: &'static str, at: Bar, text: &str) {
+    ext.register_item(
+        cx,
+        Item::new(id)
+            .at(at)
+            .text(text.to_owned())
+            .on_click(Click::action(BarControl)),
+    );
+}
+
+pub fn bar_items(cx: &mut App, ext: &Extension) {
+    for (side, title, status) in [
+        (Side::Left, "probe-title-left", "probe-status-left"),
+        (Side::Center, "probe-title-center", "probe-status-center"),
+        (Side::Right, "probe-title-right", "probe-status-right"),
     ] {
-        for (id, slot) in ids.into_iter().zip(["left", "center", "right"]) {
-            ext.place(cx, id, "probe.surface", bar, slot);
-        }
+        text_item(cx, ext, title, Bar::Title(side), title);
+        text_item(cx, ext, status, Bar::Status(side), status);
     }
 }
 
 pub fn with_bars(cx: &mut App, ext: &Extension) {
     populated(cx, ext);
-    bar_nodes(cx, ext);
+    bar_items(cx, ext);
+}
+
+pub fn control_focus(visual: &mut VisualTestContext, selector: &'static str) -> FocusHandle {
+    click(visual, selector);
+    visual
+        .update(|window, cx| window.focused(cx))
+        .expect(selector)
 }
 
 pub fn both_open() -> Bars {

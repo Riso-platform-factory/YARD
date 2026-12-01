@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "operations": [
+    {"op":"add","node":"added-title","component":"optional.node","extension":"optional","parent":"title_bar","slot":"left"},
+    {"op":"add","node":"added-status","component":"optional.node","extension":"optional","parent":"status_bar","slot":"right"},
+    {"op":"move","node":"moved-title","parent":"title_bar","slot":"center","index":0},
+    {"op":"move","node":"moved-status","parent":"status_bar","slot":"center","index":0},
+    {"op":"add","node":"added-body","component":"yard.row","extension":"probe","parent":"document","slot":"children"},
+    {"op":"props","node":"document","props":{"restored":true}}
+  ]
+}

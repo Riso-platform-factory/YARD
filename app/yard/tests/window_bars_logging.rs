@@ -77,11 +77,7 @@ fn registration_selection_and_focus_are_operations_and_drawing_is_quiet(cx: &mut
             ]
         );
 
-        visual.update(|window, cx| {
-            yard_shell::node_focus_handle(cx, "probe-title-left")
-                .unwrap()
-                .focus(window, cx)
-        });
+        control_focus(&mut visual, "yard-item-probe-title-left");
         app.draw(cx);
         let mark = trace.groups().len();
         press_key(&mut visual, "f6");
@@ -221,7 +217,10 @@ fn required_regions_ignore_exclusion_with_one_warning_each(cx: &mut TestAppConte
         let title = bounds(&mut visual, TITLE);
         let caption = visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
         if cfg!(target_os = "macos") {
-            assert!(bounds(&mut visual, "probe-title-left").left() >= title.left() + caption[0]);
+            assert!(
+                bounds(&mut visual, "yard-item-probe-title-left").left()
+                    >= title.left() + caption[0]
+            );
         }
         if cfg!(target_os = "windows") {
             assert!(bounds(&mut visual, TOGGLE_RIGHT).right() <= title.right() - caption[1]);
@@ -254,55 +253,29 @@ fn window_bar_colors_use_the_standard_registration_group_and_counts(cx: &mut Tes
 }
 
 #[gpui::test]
-fn the_region_focus_span_contains_the_shell_focus_change(cx: &mut TestAppContext) {
+fn the_region_focus_span_reports_the_title_item_stop(cx: &mut TestAppContext) {
     capture_logs(|trace| {
         let app = large_app(cx, Bars::default(), with_bars);
         let mut visual = app.visual(cx);
-        visual.update(|window, cx| {
-            yard_shell::node_focus_handle(cx, "probe-status-left")
-                .unwrap()
-                .focus(window, cx);
-        });
+        let title = control_focus(&mut visual, "yard-item-probe-title-left");
+        control_focus(&mut visual, "yard-item-probe-status-left");
         app.draw(cx);
         let start = trace.groups().len();
         press_key(&mut visual, "f6");
         app.draw(cx);
-        visual.update(|window, cx| {
-            assert!(
-                yard_shell::node_focus_handle(cx, "probe-title-left")
-                    .unwrap()
-                    .is_focused(window)
-            );
-        });
+        assert_eq!(visual.update(|window, cx| window.focused(cx)), Some(title));
         let groups = trace.groups();
-        let moved = &groups[start..];
-        let region = moved
+        let regions: Vec<_> = groups[start..]
             .iter()
-            .find(|group| group.name == "window-focus-region")
-            .unwrap();
-        let change = moved
-            .iter()
-            .find(|group| {
-                group.name == "focus-change" && field(group, "node") == "probe-title-left"
-            })
-            .expect("shell logs the new focus");
-        assert!(
-            trace
-                .lines_in(change)
-                .iter()
-                .any(|line| line.message == "focused")
+            .filter(|group| group.name == "window-focus-region")
+            .collect();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(
+            field(regions[0], "region")
+                .to_ascii_lowercase()
+                .replace(['-', '_'], ""),
+            "titlebar"
         );
-        let mut parent = change.parent;
-        while let Some(id) = parent {
-            if id == region.id {
-                return;
-            }
-            parent = groups
-                .iter()
-                .find(|group| group.id == id)
-                .and_then(|group| group.parent);
-        }
-        panic!("focus change {change:?} was outside {region:?}");
     });
 }
 

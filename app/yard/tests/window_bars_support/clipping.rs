@@ -1,54 +1,79 @@
-use super::with_bars;
-use gpui::{
-    App, AppContext, Bounds, Context, Global, IntoElement, ParentElement, Pixels, Render, Styled,
-    Window, canvas, px,
-};
-use std::{cell::RefCell, collections::BTreeMap};
+use super::{bounds, populated, text_item};
+use gpui::{App, Bounds, Pixels, VisualTestContext, point, px};
+use yard_app::{Bar, Side};
 use yard_shell::Extension;
 
-type PaintBounds = (Bounds<Pixels>, Bounds<Pixels>);
-
-#[derive(Default)]
-struct PaintLog(RefCell<BTreeMap<String, PaintBounds>>);
-impl Global for PaintLog {}
-
-struct Wide(String);
-
-impl Render for Wide {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let id = self.0.clone();
-        gpui::div().w(px(600.)).h(px(20.)).flex_shrink_0().child(
-            canvas(
-                |_, _, _| {},
-                move |element, (), window, cx| {
-                    let clipped = element.intersect(&window.content_mask().bounds);
-                    cx.global::<PaintLog>()
-                        .0
-                        .borrow_mut()
-                        .insert(id.clone(), (element, clipped));
-                },
-            )
-            .size_full(),
-        )
-    }
-}
-
 pub(super) fn wide_items(cx: &mut App, ext: &Extension) {
-    with_bars(cx, ext);
-    cx.set_global(PaintLog::default());
-    ext.register(cx, "probe.wide", &[], |node, _, _, cx| {
-        cx.new(|_| Wide(node.to_string())).into()
-    });
-    for (id, parent, slot) in [
-        ("wide-title-left", "title_bar", "left"),
-        ("wide-title-right", "title_bar", "right"),
-        ("wide-status-left", "status_bar", "left"),
-        ("wide-status-right", "status_bar", "right"),
+    populated(cx, ext);
+    let wide = "W".repeat(100);
+    for (id, at) in [
+        ("wide-title-left", Bar::Title(Side::Left)),
+        ("wide-title-right", Bar::Title(Side::Right)),
+        ("wide-status-left", Bar::Status(Side::Left)),
+        ("wide-status-right", Bar::Status(Side::Right)),
     ] {
-        ext.place(cx, id, "probe.wide", parent, slot);
+        text_item(cx, ext, id, at, &wide);
     }
 }
 
-pub(super) fn paint(cx: &App, id: &str) -> PaintBounds {
-    cx.global::<PaintLog>().0.borrow()[id]
+pub(super) fn paint(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+    group: Bounds<Pixels>,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let item = bounds(visual, selector);
+    let visible = item.intersect(&group);
+    assert!(visible.size.width > px(0.), "{selector}: {item:?}");
+    // Hover paints the button's background quad. Take the mask on that quad
+    // from GPUI rather than assuming the intersection was actually clipped.
+    let mut sample = visible;
+    if selector.contains("title") {
+        let title = bounds(visual, super::TITLE);
+        let [left, right] = visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
+        if selector.ends_with("left") {
+            let toggle = bounds(visual, super::TOGGLE_LEFT);
+            sample = sample.intersect(&super::rect(
+                title.left() + left,
+                title.top(),
+                toggle.left(),
+                title.bottom(),
+            ));
+        } else {
+            let toggle = bounds(visual, super::TOGGLE_RIGHT);
+            sample = sample.intersect(&super::rect(
+                group.left(),
+                title.top(),
+                toggle.left().min(title.right() - right),
+                title.bottom(),
+            ));
+        }
+    }
+    assert!(sample.size.width > px(0.), "{selector}: {sample:?}");
+    let x = sample.center().x;
+    let cursor = point(x, visible.center().y);
+    visual.simulate_mouse_move(cursor, None, Default::default());
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .find_map(|quad| {
+                let unscale = |edge: gpui::ScaledPixels| px(edge.as_f32() / scale);
+                let drawn = quad.bounds.map(unscale);
+                if drawn.contains(&cursor)
+                    && (drawn.size.width - item.size.width).abs() <= px(4.)
+                    && drawn.size.height <= item.size.height + px(4.)
+                {
+                    Some((
+                        drawn,
+                        drawn.intersect(&quad.content_mask.bounds.map(unscale)),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("no background quad for {selector} at {cursor:?}"))
+    })
 }

@@ -252,11 +252,7 @@ fn closing_during_a_sash_drag_ends_it_until_a_new_sash_press(cx: &mut TestAppCon
             "ctrl-b"
         };
         let icon_focus = by_icon.then(|| {
-            visual.update(|window, cx| {
-                yard_shell::node_focus_handle(cx, "probe-title-left")
-                    .unwrap()
-                    .focus(window, cx);
-            });
+            control_focus(&mut visual, "yard-item-probe-title-left");
             app.draw(&mut cx);
             press_key(&mut visual, "f6");
             app.draw(&mut cx);

@@ -239,8 +239,8 @@ fn toggles_and_item_tabs_use_their_own_window_even_when_another_is_active(cx: &m
             cx,
             "toggle",
             "yard.toggle",
-            "status_bar",
-            "left",
+            "root",
+            "children",
             serde_json::json!({"node":"card", "icon":"info"}),
         );
     });
@@ -267,10 +267,14 @@ fn toggles_and_item_tabs_use_their_own_window_even_when_another_is_active(cx: &m
             .as_str(),
         "name@new"
     );
-    let bounds = app.update(|cx| shell::node_bounds(cx, "toggle").unwrap());
     activate(first, &mut app);
     let mut visual = gpui::VisualTestContext::from_window(second.into(), &app);
-    visual.simulate_click(bounds.center(), Default::default());
+    let icon = visual.debug_bounds("ICON-Info").unwrap();
+    visual.simulate_click(
+        gpui::point(icon.left() + px(8.), icon.top() + px(8.)),
+        Default::default(),
+    );
+    app.run_until_parked();
     app.run_until_parked();
     assert!(!app.update(|cx| shell::is_hidden(cx, "card")));
     activate(second, &mut app);

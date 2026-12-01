@@ -596,15 +596,15 @@ fn a_saved_tab_that_is_hidden_or_empty_selects_the_first_tab(cx: &mut TestAppCon
     });
 }
 
-// A saved zoom of a node that is hidden or outside the body at the next
+// A saved zoom of a node that is hidden or absent at the next
 // start is not given: nothing is zoomed, with the `debug` `saved zoom not
 // given {node}`.
 #[gpui::test]
-fn a_saved_zoom_of_a_node_hidden_or_outside_the_body_is_not_given(cx: &mut TestAppContext) {
+fn a_saved_zoom_of_a_node_hidden_or_absent_is_not_given(cx: &mut TestAppContext) {
     captured(cx, |cx, trace| {
-        for outside_body in [false, true] {
-            // `d` is hidden, `item` sits in the status bar, outside the body.
-            let saved = if outside_body { "item" } else { "d" };
+        for absent_node in [false, true] {
+            // The saved id is either hidden or absent.
+            let saved = if absent_node { "missing" } else { "d" };
             let temp = TempDir::new();
             let file = temp.path().join("state.json");
             fs::write(
@@ -621,9 +621,7 @@ fn a_saved_zoom_of_a_node_hidden_or_outside_the_body_is_not_given(cx: &mut TestA
             let mut app = cx.new_app();
             let (host, _views, _starts) = extension(&mut app);
             app.update(|cx| {
-                if outside_body {
-                    host.place(cx, "item", "tour.card", "status_bar", "left");
-                } else {
+                if !absent_node {
                     host.set_hidden(cx, "d", true);
                 }
                 shell::set_state_file(cx, file.clone());

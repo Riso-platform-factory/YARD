@@ -332,11 +332,11 @@ Dropping a tab on an edge of a container's child splits around it: a new row or 
 
 ### Feature 27: toggle
 
-Buttons in the status bar show and hide nodes, as Zed's dock buttons show and hide its panels. The body is a row: a column `side` with cards `left` (shown) and `extra` (hidden at start), then `main`, a column of controls with `reset layout`, then card `right`. The status bar holds, on its left, a toggle for `left` (icon `info`) and one for `extra` (icon `plus`), both with `alone`, and on its right a toggle for `right` (icon `warning`). Use a fresh home: `YARD_HOME=/tmp/yard-toggle`.
+Toggle buttons show and hide nodes, as Zed's dock buttons show and hide its panels. The bars take only items, so the toggles sit in the body. The body is a row: a column `side` with cards `left` (shown) and `extra` (hidden at start), then `main`, then card `right`. `main` is a column: `controls` with `reset layout`, above a `toggles` row with a toggle for `left` (icon `info`) and one for `extra` (icon `plus`), both with `alone`, and a toggle for `right` (icon `warning`). Use a fresh home: `YARD_HOME=/tmp/yard-toggle`.
 
 | Command and action | What to look for |
 |---|---|
-| `YARD_HOME=/tmp/yard-toggle LAYOUT_TOUR=toggle cargo run dev` | The status bar shows three buttons; those of `left` and `right` are toggled, that of `extra` is not. |
+| `YARD_HOME=/tmp/yard-toggle LAYOUT_TOUR=toggle cargo run dev` | The `toggles` row shows three buttons, and there is no status bar; those of `left` and `right` are toggled, that of `extra` is not. |
 | Click the first toggle | `left` hides; the button is no longer toggled; `toggle{node=left, shown=false}` with one `layout-op{op=hide}`. |
 | Click it again | `left` shows. |
 | Click `extra`'s toggle | `left` hides and then `extra` shows, in `side`; two `layout-op` groups inside `toggle{node=extra, shown=true}`. |

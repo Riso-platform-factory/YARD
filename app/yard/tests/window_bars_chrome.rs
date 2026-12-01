@@ -30,9 +30,9 @@ fn title_and_status_groups_keep_slot_order_and_caption_clearance(cx: &mut TestAp
             let [left_caption, right_caption] =
                 visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
             let title = bounds(&mut visual, TITLE);
-            let left = bounds(&mut visual, "probe-title-left");
+            let left = bounds(&mut visual, "yard-item-probe-title-left");
             let left_toggle = bounds(&mut visual, TOGGLE_LEFT);
-            let right = bounds(&mut visual, "probe-title-right");
+            let right = bounds(&mut visual, "yard-item-probe-title-right");
             let right_toggle = bounds(&mut visual, TOGGLE_RIGHT);
             assert!(title.left() + left_caption <= left.left());
             assert!(left.right() <= left_toggle.left());
@@ -52,12 +52,18 @@ fn title_and_status_groups_keep_slot_order_and_caption_clearance(cx: &mut TestAp
                 assert!(outline.right() <= history.left() && history.right() <= right.left());
             }
             for (group, members) in [
-                ("yard-title-left", &["probe-title-left", TOGGLE_LEFT][..]),
-                ("yard-title-middle", &["probe-title-center"][..]),
-                ("yard-title-right", &["probe-title-right", TOGGLE_RIGHT][..]),
-                ("yard-status-left", &["probe-status-left"][..]),
-                ("yard-status-middle", &["probe-status-center"][..]),
-                ("yard-status-right", &["probe-status-right"][..]),
+                (
+                    "yard-title-left",
+                    &["yard-item-probe-title-left", TOGGLE_LEFT][..],
+                ),
+                ("yard-title-middle", &["yard-item-probe-title-center"][..]),
+                (
+                    "yard-title-right",
+                    &["yard-item-probe-title-right", TOGGLE_RIGHT][..],
+                ),
+                ("yard-status-left", &["yard-item-probe-status-left"][..]),
+                ("yard-status-middle", &["yard-item-probe-status-center"][..]),
+                ("yard-status-right", &["yard-item-probe-status-right"][..]),
             ] {
                 let area = bounds(&mut visual, group);
                 for &member in members {
@@ -67,14 +73,16 @@ fn title_and_status_groups_keep_slot_order_and_caption_clearance(cx: &mut TestAp
             }
             let status_middle_group = bounds(&mut visual, "yard-status-middle");
             assert!(
-                (bounds(&mut visual, "probe-status-center").center().x
+                (bounds(&mut visual, "yard-item-probe-status-center")
+                    .center()
+                    .x
                     - status_middle_group.center().x)
                     .abs()
                     <= px(1.)
             );
-            let status_left = bounds(&mut visual, "probe-status-left");
-            let status_middle = bounds(&mut visual, "probe-status-center");
-            let status_right = bounds(&mut visual, "probe-status-right");
+            let status_left = bounds(&mut visual, "yard-item-probe-status-left");
+            let status_middle = bounds(&mut visual, "yard-item-probe-status-center");
+            let status_right = bounds(&mut visual, "yard-item-probe-status-right");
             assert!(
                 status_left.right() <= status_middle.left()
                     && status_middle.right() <= status_right.left()
@@ -93,13 +101,19 @@ fn the_title_replaces_an_empty_middle_even_when_the_left_group_has_content(
 ) {
     fn title_center(cx: &mut gpui::App, ext: &Extension) {
         root(cx, ext);
-        ext.place(cx, "probe-title-left", "probe.surface", "title_bar", "left");
-        ext.place(
+        text_item(
             cx,
+            ext,
+            "probe-title-left",
+            yard_app::Bar::Title(yard_app::Side::Left),
+            "Left",
+        );
+        text_item(
+            cx,
+            ext,
             "probe-title-center",
-            "probe.surface",
-            "title_bar",
-            "center",
+            yard_app::Bar::Title(yard_app::Side::Center),
+            "Center",
         );
     }
 
@@ -110,13 +124,13 @@ fn the_title_replaces_an_empty_middle_even_when_the_left_group_has_content(
     absent(&mut visual, &["WINDOW-TITLE-Window bars probe"]);
     visual.update(|_, cx| {
         let ext = cx.global::<Probe>().0.clone();
-        ext.remove(cx, "probe-title-center");
+        ext.set_item_hidden(cx, "probe-title-center", true);
     });
     app.draw(cx);
     let title = bounds(&mut visual, "WINDOW-TITLE-Window bars probe");
     let middle = bounds(&mut visual, "yard-title-middle");
     assert_eq!(title.intersect(&middle), title);
-    bounds(&mut visual, "probe-title-left");
+    bounds(&mut visual, "yard-item-probe-title-left");
 }
 
 #[gpui::test]
@@ -131,23 +145,23 @@ fn joined_groups_clip_oversized_slot_content_at_their_column_edges(cx: &mut Test
     let [left_caption, right_caption] =
         visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
     for (item, group) in [
-        ("wide-title-left", "yard-title-left"),
-        ("wide-title-right", "yard-title-right"),
-        ("wide-status-left", "yard-status-left"),
-        ("wide-status-right", "yard-status-right"),
+        ("yard-item-wide-title-left", "yard-title-left"),
+        ("yard-item-wide-title-right", "yard-title-right"),
+        ("yard-item-wide-status-left", "yard-status-left"),
+        ("yard-item-wide-status-right", "yard-status-right"),
     ] {
         let group = bounds(&mut visual, group);
-        let (unclipped, painted) = cx.read(|cx| clipping::paint(cx, item));
+        let (unclipped, painted) = clipping::paint(&mut visual, item, group);
         assert!(unclipped.size.width > group.size.width, "{item}");
         assert!(
             painted.size.width > px(0.) && painted.size.width < unclipped.size.width,
             "{item}"
         );
         assert_eq!(painted.intersect(&group), painted, "{item}");
-        if item == "wide-title-left" {
+        if item == "yard-item-wide-title-left" {
             assert!(painted.left() >= title.left() + left_caption);
         }
-        if item == "wide-title-right" {
+        if item == "yard-item-wide-title-right" {
             assert!(painted.right() <= title.right() - right_caption);
         }
     }
@@ -189,7 +203,7 @@ fn appkit_keeps_drag_ownership_for_a_plain_title(cx: &mut TestAppContext) {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn blank_left_title(visual: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
     let title = bounds(visual, TITLE);
-    let item = bounds(visual, "probe-title-left");
+    let item = bounds(visual, "yard-item-probe-title-left");
     let toggle = bounds(visual, TOGGLE_LEFT);
     let segment_end = bounds(visual, LEFT).right();
     let (start, end) = if toggle.left() - item.right() > segment_end - toggle.right() {
@@ -314,8 +328,8 @@ fn windows_caption_buttons_keep_their_hit_areas_with_open_closed_and_narrow_side
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn left_title_control_gap(visual: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
-    let first = bounds(visual, "probe-title-left");
-    let second = bounds(visual, "second-title-control");
+    let first = bounds(visual, "yard-item-probe-title-left");
+    let second = bounds(visual, "yard-item-second-title-control");
     let y = first.center().y;
     let at = gpui::point((first.right() + second.left()) / 2., y);
     assert!(
@@ -329,12 +343,12 @@ fn left_title_control_gap(visual: &mut gpui::VisualTestContext) -> gpui::Point<g
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn with_two_left_controls(cx: &mut gpui::App, ext: &Extension) {
     with_bars(cx, ext);
-    ext.place(
+    text_item(
         cx,
+        ext,
         "second-title-control",
-        "probe.surface",
-        "title_bar",
-        "left",
+        yard_app::Bar::Title(yard_app::Side::Left),
+        "Second",
     );
 }
 
@@ -354,7 +368,9 @@ fn a_press_between_joined_title_controls_starts_the_window_drag(cx: &mut TestApp
         let mut visual = app.visual(cx);
         let from = left_title_control_gap(&mut visual);
         let to = point(
-            bounds(&mut visual, "second-title-control").center().x,
+            bounds(&mut visual, "yard-item-second-title-control")
+                .center()
+                .x,
             from.y,
         );
         visual.simulate_mouse_move(from, None, Default::default());

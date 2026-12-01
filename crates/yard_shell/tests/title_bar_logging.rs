@@ -9,6 +9,7 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_shell::{Bar, Item, Side};
 
 struct TempDir(PathBuf);
 
@@ -219,9 +220,17 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
             yard_shell::set_window_title(cx, "Test Title");
             ext.place_root(cx, "root", "yard.row");
             ext.place(cx, "a", "tour.card", "root", "children");
-            ext.place(cx, "item", "tour.card", "title_bar", "left");
-            ext.place(cx, "center_item", "tour.card", "title_bar", "center");
-            ext.set_hidden(cx, "center_item", true);
+            ext.register_item(
+                cx,
+                Item::new("item").at(Bar::Title(Side::Left)).text("Item"),
+            );
+            ext.register_item(
+                cx,
+                Item::new("center_item")
+                    .at(Bar::Title(Side::Center))
+                    .text("Item"),
+            );
+            ext.set_item_hidden(cx, "center_item", true);
             ext.place(cx, "p_body_slot", "tour.card", "body", "children");
             ext.place(cx, "p_window_slot", "tour.card", "window", "title_bar");
             ext.place(cx, "p_frame_comp", "yard.window", "root", "children");
@@ -246,7 +255,6 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
                 ext.set_hidden(cx, node, false);
                 ext.set_zoomed(cx, node);
             }
-            ext.set_zoomed(cx, "item");
             ext.set_zoomed(cx, "root");
             ext.move_node(cx, "a", "body", "children", 0);
             ext.move_node(cx, "a", "window", "title_bar", 0);
@@ -261,21 +269,21 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
             .unwrap();
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(drawn_bar(&drawn), (1, 0, 0, true));
-        app.update(|cx| ext.set_hidden(cx, "center_item", false));
+        app.update(|cx| ext.set_item_hidden(cx, "center_item", false));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
             (1, 1, 0, false),
             "a shown center item replaces the title"
         );
-        app.update(|cx| ext.set_hidden(cx, "center_item", true));
+        app.update(|cx| ext.set_item_hidden(cx, "center_item", true));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
             (1, 0, 0, true),
             "hiding the center item shows the title again"
         );
-        app.update(|cx| ext.set_hidden(cx, "center_item", false));
+        app.update(|cx| ext.set_item_hidden(cx, "center_item", false));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
@@ -372,14 +380,6 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
             captured.lines
         );
     }
-    assert!(
-        captured.lines.iter().any(|line| {
-            line.starts_with(r#"zoom node="item" extension="tour": INFO"#)
-                && line.contains("only a node in the body can be zoomed")
-        }),
-        "missing the bar-item zoom refusal in {:#?}",
-        captured.lines
-    );
     assert!(
         captured.lines.iter().any(|line| {
             line.starts_with(r#"zoom node="root" extension="tour": INFO"#)

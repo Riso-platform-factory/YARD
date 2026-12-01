@@ -1,14 +1,20 @@
 use super::{both_open, register, root};
-use gpui::{App, Pixels, Point, Window, point, px};
+use gpui::{
+    App, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    Window, point, px,
+};
 use std::{
     cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
 };
-use yard_app::{Meet, SideBar};
+use yard_app::{Bar, Click, Item, Meet, Side, SideBar};
+
+gpui::actions!(probe, [CaptionItem]);
 use yard_shell::{Extension, Shell, node_bounds, side_bar_state};
 
 thread_local! {
+    static ITEM_CLICKS: Cell<usize> = const { Cell::new(0) };
     static RESULT: Cell<Option<std::thread::Result<()>>> = const { Cell::new(None) };
 }
 
@@ -72,7 +78,16 @@ fn hit_test(window: isize, position: Point<Pixels>, scale: f32) -> isize {
 fn probe(cx: &mut App, ext: &Extension) {
     root(cx, ext);
     register(cx, ext, "outline", SideBar::Right, "Outline", 0);
-    ext.place(cx, "caption-client", "probe.surface", "title_bar", "right");
+    ext.register_item(
+        cx,
+        Item::new("caption-client")
+            .at(Bar::Title(Side::Right))
+            .text("Interactive caption contribution")
+            .on_click(Click::action(CaptionItem)),
+    );
+    ext.on_action(cx, |_: &CaptionItem, _, _| {
+        ITEM_CLICKS.set(ITEM_CLICKS.get() + 1)
+    });
     cx.observe_new::<Shell>(|_, _, cx| {
         cx.defer(|cx| {
             cx.windows()[0]
@@ -91,9 +106,48 @@ fn check(window: &mut Window, cx: &mut App) {
         window.refresh();
         window.draw(cx).clear(cx);
         let title = node_bounds(cx, "title_bar").expect("title bar");
-        let client = node_bounds(cx, "caption-client").expect("title contribution");
         assert!(side_bar_state(cx, SideBar::Right).unwrap().open);
-        assert_eq!(client.intersect(&title), client);
+        // Sample behind the caption buttons and derived right toggle. Prove
+        // the sample actually hits the item via GPUI before querying Win32.
+        let [_, caption] = yard_ui::caption_footprint(window, cx);
+        let client = point(
+            title.right() - caption - window.rem_size() * 4.,
+            title.center().y,
+        );
+        assert!(title.contains(&client));
+        let before = ITEM_CLICKS.get();
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: client,
+                pressed_button: None,
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: client,
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Default::default(),
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: client,
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+        assert_eq!(
+            ITEM_CLICKS.get(),
+            before + 1,
+            "sample reaches the caption item"
+        );
         let native_window = unsafe { GetActiveWindow() };
         assert_ne!(native_window, 0, "active native shell window");
         (native_window, window.scale_factor(), title, client)
@@ -117,7 +171,7 @@ fn check(window: &mut Window, cx: &mut App) {
                     "caption hit test at {offset}px from the edge"
                 );
             }
-            let content = hit_test(native_window, client.center(), scale);
+            let content = hit_test(native_window, client, scale);
             assert_eq!(content, 1, "HTCLIENT on the contribution itself");
             let blank = point(title.center().x, y);
             assert_eq!(

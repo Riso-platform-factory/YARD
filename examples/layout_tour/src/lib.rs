@@ -86,33 +86,28 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
             ext.place(cx, "side", "yard.column", "root", "children");
             ext.place(cx, "left", "layout_tour.card", "side", "children");
             ext.place(cx, "extra", "layout_tour.card", "side", "children");
-            ext.place(cx, "main", "layout_tour.controls", "root", "children");
+            // The bars take only items, so the toggles sit in the body, under the controls.
+            ext.place(cx, "main", "yard.column", "root", "children");
+            ext.place(cx, "controls", "layout_tour.controls", "main", "children");
+            ext.place(cx, "toggles", "yard.row", "main", "children");
             ext.place(cx, "right", "layout_tour.card", "root", "children");
             ext.set_hidden(cx, "extra", true);
-            ext.place_with_props(
-                cx,
-                "toggle_left",
-                "yard.toggle",
-                "status_bar",
-                "left",
-                serde_json::json!({"node": "left", "icon": "info", "alone": true}),
-            );
-            ext.place_with_props(
-                cx,
-                "toggle_extra",
-                "yard.toggle",
-                "status_bar",
-                "left",
-                serde_json::json!({"node": "extra", "icon": "plus", "alone": true}),
-            );
-            ext.place_with_props(
-                cx,
-                "toggle_right",
-                "yard.toggle",
-                "status_bar",
-                "right",
-                serde_json::json!({"node": "right", "icon": "warning"}),
-            );
+            for (toggle, props) in [
+                (
+                    "toggle_left",
+                    serde_json::json!({"node": "left", "icon": "info", "alone": true}),
+                ),
+                (
+                    "toggle_extra",
+                    serde_json::json!({"node": "extra", "icon": "plus", "alone": true}),
+                ),
+                (
+                    "toggle_right",
+                    serde_json::json!({"node": "right", "icon": "warning"}),
+                ),
+            ] {
+                ext.place_with_props(cx, toggle, "yard.toggle", "toggles", "children", props);
+            }
         }
         "empty-nodes" => {
             register_card(cx, ext);

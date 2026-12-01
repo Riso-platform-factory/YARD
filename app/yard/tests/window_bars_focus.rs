@@ -1,8 +1,8 @@
 mod window_bars_support;
 
-use gpui::{AppContext, FocusHandle, Styled, TestAppContext, VisualTestContext, div, point, px};
+use gpui::{FocusHandle, TestAppContext, VisualTestContext, point, px};
 use window_bars_support::*;
-use yard_app::{Bars, Meet, SideBar, ViewIcons};
+use yard_app::{Bar, Bars, Meet, Side, SideBar, ViewIcons};
 use yard_test::{Trace, capture_trace, press_key};
 
 fn node_focus(visual: &mut VisualTestContext, id: &str) -> FocusHandle {
@@ -19,25 +19,6 @@ fn focused(visual: &mut VisualTestContext) -> FocusHandle {
     visual
         .update(|window, cx| window.focused(cx))
         .expect("a region has keyboard focus")
-}
-
-struct DisplayOnly;
-
-impl gpui::Render for DisplayOnly {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
-        div().w(px(40.)).h(px(16.))
-    }
-}
-
-fn bars_with_display_component(cx: &mut gpui::App, ext: &yard_shell::Extension) {
-    with_bars(cx, ext);
-    ext.register(cx, "probe.display-only", &[], |_, _, _, cx| {
-        cx.new(|_| DisplayOnly).into()
-    });
 }
 
 fn cycle(
@@ -89,12 +70,12 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
         let app = large_app(
             cx,
             both_open().title_bar(Meet::Joined).status_bar(Meet::Joined),
-            bars_with_display_component,
+            with_bars,
         );
         let mut visual = app.visual(cx);
         let body = node_focus(&mut visual, "document");
-        let status = node_focus(&mut visual, "probe-status-left");
-        let title = node_focus(&mut visual, "probe-title-left");
+        let status = control_focus(&mut visual, "yard-item-probe-status-left");
+        let title = control_focus(&mut visual, "yard-item-probe-title-left");
         let (explorer, outline) = cx.read(|cx| {
             let views = cx.global::<Views>();
             (
@@ -125,7 +106,7 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
                 "probe-status-center",
                 "probe-status-right",
             ] {
-                ext.remove(cx, id);
+                ext.set_item_hidden(cx, id, true);
             }
         });
         app.draw(cx);
@@ -143,31 +124,6 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
                 ("body", Some(body.clone())),
             ],
         );
-        visual.update(|window, cx| {
-            let ext = cx.global::<Probe>().0.clone();
-            ext.add(
-                window,
-                cx,
-                "status-display",
-                "probe.display-only",
-                "status_bar",
-                "center",
-            );
-        });
-        app.draw(cx);
-        bounds(&mut visual, STATUS);
-        cycle(
-            cx,
-            &app,
-            &mut visual,
-            trace,
-            &[
-                ("titlebar", Some(title)),
-                ("activitybar", None),
-                ("body", Some(body)),
-            ],
-        );
-
         let mut other = cx.new_app();
         let app = large_app(
             &mut other,
@@ -177,8 +133,8 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
         let mut visual = app.visual(&other);
         absent(&mut visual, &[ACTIVITY, LEFT, RIGHT]);
         let body = node_focus(&mut visual, "document");
-        let title = node_focus(&mut visual, "probe-title-left");
-        let status = node_focus(&mut visual, "probe-status-left");
+        let title = control_focus(&mut visual, "yard-item-probe-title-left");
+        let status = control_focus(&mut visual, "yard-item-probe-status-left");
         focus(&mut visual, &title);
         app.draw(&mut other);
         cycle(
@@ -196,12 +152,12 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
         // Title Bar stays painted even without a focusable contribution.
         fn status_only(cx: &mut gpui::App, ext: &yard_shell::Extension) {
             root(cx, ext);
-            ext.place(
+            text_item(
                 cx,
+                ext,
                 "probe-status-left",
-                "probe.surface",
-                "status_bar",
-                "left",
+                Bar::Status(Side::Left),
+                "Status",
             );
         }
 
@@ -210,7 +166,7 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
         let mut visual = app.visual(&minimal);
         bounds(&mut visual, TITLE);
         let body = node_focus(&mut visual, "document");
-        let status = node_focus(&mut visual, "probe-status-left");
+        let status = control_focus(&mut visual, "yard-item-probe-status-left");
         focus(&mut visual, &body);
         app.draw(&mut minimal);
         cycle(
@@ -243,14 +199,14 @@ fn blank_bar_space_leaves_keyboard_focus_in_the_body(cx: &mut TestAppContext) {
             (
                 TITLE,
                 point(
-                    bounds(&mut visual, "probe-title-center").left() - px(40.),
+                    bounds(&mut visual, "yard-item-probe-title-center").left() - px(40.),
                     title.center().y,
                 ),
             ),
             (
                 STATUS,
                 point(
-                    bounds(&mut visual, "probe-status-center").left() - px(40.),
+                    bounds(&mut visual, "yard-item-probe-status-center").left() - px(40.),
                     status.center().y,
                 ),
             ),
@@ -286,35 +242,26 @@ fn blank_bar_space_leaves_keyboard_focus_in_the_body(cx: &mut TestAppContext) {
     }
 }
 
-struct WideDisplay;
-
-impl gpui::Render for WideDisplay {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
-        div().w(px(600.)).h(px(16.)).flex_shrink_0()
-    }
-}
-
 #[gpui::test]
-fn f6_skips_the_status_bar_when_its_only_control_is_fully_clipped(cx: &mut TestAppContext) {
+fn focus_skips_a_fully_clipped_status_item(cx: &mut TestAppContext) {
     fn clipped_status(cx: &mut gpui::App, ext: &yard_shell::Extension) {
         root(cx, ext);
         left_views(cx, ext);
-        ext.register(cx, "probe.wide-display", &[], |_, _, _, cx| {
-            cx.new(|_| WideDisplay).into()
-        });
-        ext.place(
+        ext.register_item(
             cx,
-            "wide-display",
-            "probe.wide-display",
-            "status_bar",
-            "left",
+            yard_app::Item::new("wide-display")
+                .at(Bar::Status(Side::Left))
+                .text("W".repeat(100))
+                .order(0),
         );
-        ext.place(cx, "clipped-control", "probe.surface", "status_bar", "left");
-        ext.place(cx, "title-control", "probe.surface", "title_bar", "left");
+        ext.register_item(
+            cx,
+            yard_app::Item::new("clipped-control")
+                .at(Bar::Status(Side::Left))
+                .text("Clipped")
+                .order(1),
+        );
+        text_item(cx, ext, "title-control", Bar::Title(Side::Left), "Title");
     }
     let app = large_app(
         cx,
@@ -326,27 +273,25 @@ fn f6_skips_the_status_bar_when_its_only_control_is_fully_clipped(cx: &mut TestA
     resize(app.window().into(), cx, 640., 600.);
     let mut visual = app.visual(cx);
     let cut = bounds(&mut visual, LEFT).right();
-    let clipped = bounds(&mut visual, "clipped-control");
+    let clipped = bounds(&mut visual, "yard-item-clipped-control");
     assert!(
         clipped.left() >= cut && clipped.size.width > px(0.),
         "{clipped:?} beyond {cut:?}"
     );
     let body = node_focus(&mut visual, "document");
-    let title = node_focus(&mut visual, "title-control");
-    let clipped_handle =
-        visual.update(|_, cx| yard_shell::node_focus_handle(cx, "clipped-control"));
+    let title = control_focus(&mut visual, "yard-item-title-control");
     focus(&mut visual, &body);
     app.draw(cx);
     press_key(&mut visual, "f6");
     app.draw(cx);
-    let actual = focused(&mut visual);
-    assert_ne!(
-        Some(&actual),
-        clipped_handle.as_ref(),
-        "F6 landed on the fully clipped control"
-    );
+    let status = focused(&mut visual);
+    assert_ne!(status, body);
+    assert_ne!(status, title);
+    press_key(&mut visual, "tab");
+    app.draw(cx);
     assert_eq!(
-        actual, title,
-        "F6 skips the clipped status control and wraps to the title"
+        focused(&mut visual),
+        title,
+        "Tab wraps past the fully clipped status item"
     );
 }

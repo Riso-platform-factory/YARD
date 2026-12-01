@@ -3,8 +3,13 @@ use gpui::{
     SharedString, Styled, TestAppContext, VisualTestContext, px, size,
 };
 use std::{cell::RefCell, rc::Rc};
-use yard_shell::{Extension, ItemTabs, Items};
-use yard_ui::{Button, ButtonSize, h_flex, v_flex};
+use yard_shell::{Bar, Click, Extension, Item, ItemTabs, Items, Side};
+
+gpui::actions!(
+    region_nav,
+    [TitlePlain, TitleFirst, TitleSecond, StatusButton]
+);
+use yard_ui::{Button, h_flex, v_flex};
 
 fn press_key(visual: &mut VisualTestContext, key: &str) {
     let os = visual.read(|cx| cx.platform_info().os);
@@ -88,41 +93,6 @@ impl ItemTabs for RegionItems {
     }
 }
 
-struct TitleBarControls {
-    activated: Rc<RefCell<Vec<&'static str>>>,
-}
-
-impl gpui::Render for TitleBarControls {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let plain = self.activated.clone();
-        let group_1 = self.activated.clone();
-        let group_2 = self.activated.clone();
-        h_flex()
-            .gap_1()
-            .child(
-                Button::new("tb-plain", "Title Plain")
-                    .size(ButtonSize::Compact)
-                    .on_click(move |_, _| plain.borrow_mut().push("tb-plain")),
-            )
-            .child(
-                h_flex()
-                    .id("tb-nested-group")
-                    .tab_group()
-                    .gap_1()
-                    .child(
-                        Button::new("tb-group-1", "Title Group 1")
-                            .size(ButtonSize::Compact)
-                            .on_click(move |_, _| group_1.borrow_mut().push("tb-group-1")),
-                    )
-                    .child(
-                        Button::new("tb-group-2", "Title Group 2")
-                            .size(ButtonSize::Compact)
-                            .on_click(move |_, _| group_2.borrow_mut().push("tb-group-2")),
-                    ),
-            )
-    }
-}
-
 struct BodyControls {
     activated: Rc<RefCell<Vec<&'static str>>>,
 }
@@ -157,21 +127,6 @@ impl gpui::Render for BodyControls {
     }
 }
 
-struct StatusBarControls {
-    activated: Rc<RefCell<Vec<&'static str>>>,
-}
-
-impl gpui::Render for StatusBarControls {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let status = self.activated.clone();
-        h_flex().child(
-            Button::new("status-btn", "Status")
-                .size(ButtonSize::Compact)
-                .on_click(move |_, _| status.borrow_mut().push("status-btn")),
-        )
-    }
-}
-
 #[gpui::test]
 fn tab_and_shift_tab_visit_shell_regions_in_screen_order_with_nested_groups(
     cx: &mut TestAppContext,
@@ -191,25 +146,52 @@ fn tab_and_shift_tab_visit_shell_regions_in_screen_order_with_nested_groups(
             activated: activated_items,
         });
         ext.provide_window(cx, model);
-        ext.register(cx, "region_nav.title", &[], move |_, _, _, cx| {
-            let activated = activated_title.clone();
-            cx.new(|_| TitleBarControls { activated }).into()
-        });
         ext.register(cx, "region_nav.body", &[], move |_, _, _, cx| {
             let activated = activated_body.clone();
             cx.new(|_| BodyControls { activated }).into()
-        });
-        ext.register(cx, "region_nav.status", &[], move |_, _, _, cx| {
-            let activated = activated_status.clone();
-            cx.new(|_| StatusBarControls { activated }).into()
         });
 
         ext.place_root(cx, "root", "yard.row");
         ext.place(cx, "tabs", "yard.tabs", "root", "children");
         ext.item_tabs::<RegionItems>(cx, "tabs");
         ext.place(cx, "pane", "region_nav.body", "tabs", "children");
-        ext.place(cx, "tb", "region_nav.title", "title_bar", "left");
-        ext.place(cx, "sb", "region_nav.status", "status_bar", "left");
+        let first = activated_title.clone();
+        let second = activated_title.clone();
+        ext.on_action(cx, move |_: &TitlePlain, _, _| {
+            activated_title.borrow_mut().push("tb-plain")
+        });
+        ext.on_action(cx, move |_: &TitleFirst, _, _| {
+            first.borrow_mut().push("tb-first")
+        });
+        ext.on_action(cx, move |_: &TitleSecond, _, _| {
+            second.borrow_mut().push("tb-second")
+        });
+        ext.on_action(cx, move |_: &StatusButton, _, _| {
+            activated_status.borrow_mut().push("status-btn")
+        });
+        for item in [
+            Item::new("tb-plain")
+                .at(Bar::Title(Side::Left))
+                .text("Title plain")
+                .order(0)
+                .on_click(Click::action(TitlePlain)),
+            Item::new("tb-first")
+                .at(Bar::Title(Side::Left))
+                .text("Title first")
+                .order(1)
+                .on_click(Click::action(TitleFirst)),
+            Item::new("tb-second")
+                .at(Bar::Title(Side::Left))
+                .text("Title second")
+                .order(2)
+                .on_click(Click::action(TitleSecond)),
+            Item::new("status-btn")
+                .at(Bar::Status(Side::Left))
+                .text("Status")
+                .on_click(Click::action(StatusButton)),
+        ] {
+            ext.register_item(cx, item);
+        }
     });
 
     let window = cx.update(|cx| {
@@ -226,14 +208,14 @@ fn tab_and_shift_tab_visit_shell_regions_in_screen_order_with_nested_groups(
     );
 
     // Expected screen order:
-    // 1. Title bar (plain control, then nested group controls in their place)
+    // 1. Title bar (three typed items in order)
     // 2. Tab bar (selected tab, then new-item button)
     // 3. Body (plain control, then nested group controls)
     // 4. Status bar
     let expected = [
         "tb-plain",
-        "tb-group-1",
-        "tb-group-2",
+        "tb-first",
+        "tb-second",
         SELECTED_TAB,
         "tab-bar-new",
         "body-plain",
@@ -255,7 +237,7 @@ fn tab_and_shift_tab_visit_shell_regions_in_screen_order_with_nested_groups(
     assert_eq!(
         *activated.borrow(),
         expected,
-        "Tab must visit shell regions in screen order: title bar (with nested group), tab bar, body (plain and grouped), status bar"
+        "Tab must visit shell regions in screen order: title bar, tab bar, body (plain and grouped), status bar"
     );
     for i in 0..visited_handles.len() {
         for j in (i + 1)..visited_handles.len() {

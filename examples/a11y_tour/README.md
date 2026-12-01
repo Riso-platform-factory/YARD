@@ -15,7 +15,7 @@ Run `A11Y_TOUR=1 cargo run dev` from the repository root. In Windows PowerShell,
 | Activate **Show error toast** | Listen for “Error from the tour”. Inspect the toast’s Alert role and name. Its **Dismiss** button is named “Dismiss”. |
 | Open the command palette with Cmd+Shift+P on macOS or Ctrl+Shift+P on Windows or Linux, then move the highlight | It is a dialog named “Command palette” with an input named “Command”. Each result is a list box option named for its command. Inspect the selected state on the highlighted row. |
 | Inspect the drawn caption buttons on Windows or Linux | Their names are “Minimize”, “Maximize”, and “Close”. Maximize the window and check that the middle button becomes “Restore”. |
-| Inspect the status bar showing **Accessibility tour** | Its role is Status. |
+| Inspect the status bar item **Accessibility tour** | Its role is Button and its name is “Accessibility tour”; the status bar around it is a toolbar named “Status Bar”. |
 | Activate **Dump tree** | With assistive technology active, the button writes `a11y-tree.json` in the logs directory. Try it before starting an inspector or screen reader to check for the INFO event `refused` with reason `no assistive technology is active` in `a11y-tour-dump`. |
 
 Set `YARD_HOME` to an empty review directory to find the dump and logs under its `logs/` directory. The dump contains exposed values, including the current **Name** text. Use sample text for the tour. Dump each toast before it times out, then save each file under a distinct name if you need both snapshots.

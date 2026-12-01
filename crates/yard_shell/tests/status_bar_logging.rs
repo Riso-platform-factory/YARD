@@ -9,6 +9,7 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_shell::{Bar, Item, Side};
 
 struct TempDir(PathBuf);
 
@@ -232,8 +233,18 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
             ext.register(cx, "tour.card", &[], |_, _, _, cx| cx.new(|_| Card).into());
             ext.place_root(cx, "root", "yard.row");
             ext.place(cx, "a", "tour.card", "root", "children");
-            ext.place(cx, "in_left", "tour.card", "status_bar", "left");
-            ext.place(cx, "in_right", "tour.card", "status_bar", "right");
+            ext.register_item(
+                cx,
+                Item::new("in_left")
+                    .at(Bar::Status(Side::Left))
+                    .text("Item"),
+            );
+            ext.register_item(
+                cx,
+                Item::new("in_right")
+                    .at(Bar::Status(Side::Right))
+                    .text("Item"),
+            );
             ext.place(cx, "p_status_slot", "tour.card", "window", "status_bar");
             ext.place(cx, "p_frame_comp", "yard.status_bar", "root", "children");
             ext
@@ -253,7 +264,6 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
                 ext.set_hidden(cx, node, false);
                 ext.set_zoomed(cx, node);
             }
-            ext.set_zoomed(cx, "in_left");
             ext.set_zoomed(cx, "root");
             ext.move_node(cx, "a", "body", "children", 0);
             ext.move_node(cx, "a", "window", "title_bar", 0);
@@ -283,13 +293,13 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
             .unwrap();
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(drawn_bar(&drawn), (1, 1));
-        app.update(|cx| ext.set_hidden(cx, "in_left", true));
+        app.update(|cx| ext.set_item_hidden(cx, "in_left", true));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(drawn_bar(&drawn), (0, 1), "a hidden item leaves the count");
-        app.update(|cx| ext.set_hidden(cx, "in_right", true));
+        app.update(|cx| ext.set_item_hidden(cx, "in_right", true));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_no_bar_draw(&drawn, "no item of either slot is shown");
-        app.update(|cx| ext.set_hidden(cx, "in_left", false));
+        app.update(|cx| ext.set_item_hidden(cx, "in_left", false));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(drawn_bar(&drawn), (1, 0), "a shown item is counted again");
     });
@@ -374,14 +384,6 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
             captured.lines
         );
     }
-    assert!(
-        captured.lines.iter().any(|line| {
-            line.starts_with(r#"zoom node="in_left" extension="tour": INFO"#)
-                && line.contains("only a node in the body can be zoomed")
-        }),
-        "missing the bar-item zoom refusal in {:#?}",
-        captured.lines
-    );
     assert!(
         captured.lines.iter().any(|line| {
             line.starts_with(r#"zoom node="root" extension="tour": INFO"#)

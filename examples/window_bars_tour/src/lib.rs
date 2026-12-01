@@ -1,41 +1,48 @@
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
+use gpui::{
+    App, AppContext, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, rems,
+};
 use std::time::Duration;
-use yard_shell::{Extension, SideBar, View};
-use yard_ui::{IconName, Label};
+use yard_shell::{Bar, Click, End, Extension, Item, Side, SideBar, View};
+use yard_ui::{IconName, Label, List, ListHeader, ListItem};
 
-const GROUPS: [(&str, &str, &str, &str); 6] = [
-    ("tour-title-left", "title_bar", "left", "Title Bar · Left"),
+const ITEMS: [(&str, Bar, &str); 6] = [
+    (
+        "tour-title-left",
+        Bar::Title(Side::Left),
+        "Title Bar · Left",
+    ),
     (
         "tour-title-center",
-        "title_bar",
-        "center",
+        Bar::Title(Side::Center),
         "Title Bar · Middle",
     ),
     (
         "tour-title-right",
-        "title_bar",
-        "right",
+        Bar::Title(Side::Right),
         "Title Bar · Right",
     ),
     (
         "tour-status-left",
-        "status_bar",
-        "left",
+        Bar::Status(Side::Left),
         "Status Bar · Left",
     ),
     (
         "tour-status-center",
-        "status_bar",
-        "center",
+        Bar::Status(Side::Center),
         "Status Bar · Middle",
     ),
     (
         "tour-status-right",
-        "status_bar",
-        "right",
+        Bar::Status(Side::Right),
         "Status Bar · Right",
     ),
 ];
+
+/// The item whose popup holds a list.
+const LIST_ITEM: &str = "tour-status-left";
+/// The item whose text counts seconds.
+const TICKING_ITEM: &str = "tour-status-right";
 
 pub fn init(cx: &mut App, ext: &Extension) {
     if !matches!(
@@ -54,72 +61,120 @@ pub fn init(cx: &mut App, ext: &Extension) {
         ext.register_view(
             cx,
             View::new(id).at(side).title(title).icon(icon.into()),
-            move |_, cx| {
-                cx.new(|_| TourLabel {
-                    title,
-                    seconds: None,
-                })
-                .into()
-            },
+            move |_, cx| cx.new(|_| TourLabel { title }).into(),
         );
     }
     ext.set_view_badge(cx, "tasks", Some(3));
-    let component = "window_bars_tour.label";
-    ext.register(cx, component, &[], |node, _, _, cx| {
-        let (_, _, _, title) = GROUPS
-            .iter()
-            .find(|(id, _, _, _)| *id == node.as_str())
-            .expect("the tour places only known labels");
-        cx.new(|cx| {
-            let ticks = node.as_str() == "tour-status-right";
-            if ticks {
-                cx.spawn(async |view, cx| {
-                    loop {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                        if view
-                            .update(cx, |view: &mut TourLabel, cx| {
-                                let seconds = view.seconds.unwrap_or_default() + 1;
-                                let _group =
-                                    tracing::debug_span!("window-bars-tour-update", seconds)
-                                        .entered();
-                                view.seconds = Some(seconds);
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
+    for (id, bar, title) in ITEMS {
+        let mut item = Item::new(id).at(bar).text(title).tooltip(title);
+        if id == LIST_ITEM {
+            item = item.on_click(Click::popup(|_, cx| {
+                cx.new(|cx| {
+                    TourPopup::new(
+                        "Recent Files",
+                        &["main.rs", "shell.rs", "items.rs", "README.md"],
+                        cx,
+                    )
                 })
-                .detach();
-            }
-            TourLabel {
-                title,
-                seconds: ticks.then_some(0),
-            }
-        })
-        .into()
-    });
-    for (id, bar, slot, _) in GROUPS {
-        ext.place(cx, id, component, bar, slot);
+                .into()
+            }));
+        }
+        ext.register_item(cx, item);
     }
+    ext.register_item(
+        cx,
+        Item::new("tour-activity")
+            .at(Bar::Activity(End::Top))
+            .icon(IconName::Plus.into())
+            .tooltip("New")
+            .on_click(Click::popup(|_, cx| {
+                cx.new(|cx| TourPopup::new("New", &["File", "Folder", "Window"], cx))
+                    .into()
+            })),
+    );
+    let ext = ext.clone();
+    cx.spawn(async move |cx| {
+        let mut seconds = 0u64;
+        loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            seconds += 1;
+            cx.update(|cx| {
+                let _group = tracing::debug_span!("window-bars-tour-update", seconds).entered();
+                ext.update_item(cx, TICKING_ITEM, |item| {
+                    item.text(format!("Status Bar · Right · {seconds}s"))
+                });
+            });
+        }
+    })
+    .detach();
 }
 
 struct TourLabel {
     title: &'static str,
-    seconds: Option<u64>,
 }
 
 impl Render for TourLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = self.seconds.map_or_else(
-            || self.title.to_owned(),
-            |seconds| format!("{} · {seconds}s", self.title),
-        );
         div()
             .px_1()
             .border_1()
             .border_color(yard_ui::palette(cx).border)
-            .child(Label::new(label))
+            .child(Label::new(self.title))
+    }
+}
+
+/// A popup holding a list. Choosing a row closes it.
+struct TourPopup {
+    title: &'static str,
+    rows: Vec<&'static str>,
+    focus: FocusHandle,
+}
+
+impl TourPopup {
+    fn new(title: &'static str, rows: &[&'static str], cx: &mut Context<Self>) -> Self {
+        Self {
+            title,
+            rows: rows.to_vec(),
+            focus: cx.focus_handle(),
+        }
+    }
+}
+
+impl Focusable for TourPopup {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl EventEmitter<DismissEvent> for TourPopup {}
+
+impl Render for TourPopup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = yard_ui::palette(cx);
+        let popup = cx.entity().downgrade();
+        let rows = self.rows.iter().map(|&row| {
+            let popup = popup.clone();
+            ListItem::new(row)
+                .child(Label::new(row))
+                .on_click(move |_, cx| {
+                    let _group = tracing::info_span!("window-bars-tour-choose", row).entered();
+                    tracing::debug!("chosen");
+                    let _ = popup.update(cx, |_, cx| cx.emit(DismissEvent));
+                })
+        });
+        div()
+            .id("window-bars-tour-popup")
+            .track_focus(&self.focus)
+            .w(rems(14.))
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(palette.border)
+            .bg(palette.background)
+            .child(
+                List::new()
+                    .header(ListHeader::new(self.title))
+                    .children(rows),
+            )
     }
 }

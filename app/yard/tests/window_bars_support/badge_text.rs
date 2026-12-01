@@ -1,72 +1,8 @@
 use super::with_badge;
-use crate::window_bars_support::Probe;
-use gpui::{
-    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, HeadlessAppContext,
-    LineLayout, NoopTextSystem, Pixels, PlatformTextSystem, RenderGlyphParams, Result, Size,
-    TextRenderingMode, px, size,
-};
-use std::{
-    borrow::Cow,
-    sync::{Arc, Mutex},
-};
+use crate::window_bars_support::{Probe, TextRecorder};
+use gpui::{HeadlessAppContext, px, size};
+use std::sync::Arc;
 use yard_app::Bars;
-
-/// Records the exact string the actual badge submits to GPUI for text layout.
-#[derive(Default)]
-struct TextRecorder {
-    lines: Mutex<Vec<String>>,
-}
-
-impl PlatformTextSystem for TextRecorder {
-    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
-        NoopTextSystem.add_fonts(fonts)
-    }
-
-    fn all_font_names(&self) -> Vec<String> {
-        NoopTextSystem.all_font_names()
-    }
-
-    fn font_id(&self, font: &Font) -> Result<FontId> {
-        NoopTextSystem.font_id(font)
-    }
-
-    fn font_metrics(&self, font: FontId) -> FontMetrics {
-        NoopTextSystem.font_metrics(font)
-    }
-
-    fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> Result<Bounds<f32>> {
-        NoopTextSystem.typographic_bounds(font, glyph)
-    }
-
-    fn advance(&self, font: FontId, glyph: GlyphId) -> Result<Size<f32>> {
-        NoopTextSystem.advance(font, glyph)
-    }
-
-    fn glyph_for_char(&self, font: FontId, ch: char) -> Option<GlyphId> {
-        NoopTextSystem.glyph_for_char(font, ch)
-    }
-
-    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        NoopTextSystem.glyph_raster_bounds(params)
-    }
-
-    fn rasterize_glyph(
-        &self,
-        params: &RenderGlyphParams,
-        bounds: Bounds<DevicePixels>,
-    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
-        NoopTextSystem.rasterize_glyph(params, bounds)
-    }
-
-    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
-        self.lines.lock().unwrap().push(text.to_owned());
-        NoopTextSystem.layout_line(text, font_size, runs)
-    }
-
-    fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
-        NoopTextSystem.recommended_rendering_mode(font, size)
-    }
-}
 
 #[test]
 fn badge_text_shows_exact_counts_up_to_99_and_caps_larger_counts() {

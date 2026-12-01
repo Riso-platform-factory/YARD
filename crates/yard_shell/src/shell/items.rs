@@ -1,0 +1,969 @@
+use super::*;
+use gpui::{
+    AnyElement, DismissEvent, Display, Focusable, LayoutId, ManagedView, Position, Style,
+    WeakFocusHandle, WindowId, deferred, point, rems,
+};
+use yard_ui::{Icon, IconId};
+
+/// The side of the title bar or the status bar that holds an item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Side {
+    Left,
+    Center,
+    Right,
+}
+
+/// The end of the Activity Bar that holds an item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum End {
+    Top,
+    Bottom,
+}
+
+/// The bar, and its place in it, where an item is drawn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Bar {
+    Title(Side),
+    Status(Side),
+    Activity(End),
+}
+
+impl Bar {
+    fn names(self) -> (&'static str, &'static str) {
+        let side = |side| match side {
+            Side::Left => "left",
+            Side::Center => "center",
+            Side::Right => "right",
+        };
+        match self {
+            Self::Title(at) => ("title", side(at)),
+            Self::Status(at) => ("status", side(at)),
+            Self::Activity(End::Top) => ("activity", "top"),
+            Self::Activity(End::Bottom) => ("activity", "bottom"),
+        }
+    }
+
+    fn region(self) -> Region {
+        match self {
+            Self::Title(_) => Region::TitleBar,
+            Self::Status(_) => Region::StatusBar,
+            Self::Activity(_) => Region::ActivityBar,
+        }
+    }
+
+    /// Where a popup goes: toward the inside of the window, attached to the
+    /// item, and lined up with the item's side or its center.
+    fn popup_origin(
+        self,
+        item: Bounds<Pixels>,
+        size: Size<Pixels>,
+        viewport: Size<Pixels>,
+        margin: Pixels,
+    ) -> Point<Pixels> {
+        let (x_room, y_room) = (
+            (margin, viewport.width - margin),
+            (margin, viewport.height - margin),
+        );
+        let x_span = (item.left(), item.right());
+        let y_span = (item.top(), item.bottom());
+        let aligned = |side| match side {
+            Side::Left => Align::Start,
+            Side::Center => Align::Center,
+            Side::Right => Align::End,
+        };
+        match self {
+            Self::Title(side) => point(
+                along(x_span, size.width, x_room, aligned(side)),
+                outward(y_span, size.height, y_room, true),
+            ),
+            Self::Status(side) => point(
+                along(x_span, size.width, x_room, aligned(side)),
+                outward(y_span, size.height, y_room, false),
+            ),
+            Self::Activity(end) => point(
+                outward(x_span, size.width, x_room, true),
+                along(
+                    y_span,
+                    size.height,
+                    y_room,
+                    match end {
+                        End::Top => Align::Start,
+                        End::Bottom => Align::End,
+                    },
+                ),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Align {
+    Start,
+    Center,
+    End,
+}
+
+fn fit(origin: Pixels, size: Pixels, (low, high): (Pixels, Pixels)) -> Pixels {
+    origin.min(high - size).max(low)
+}
+
+/// Lined up with the item along the bar, then moved inside the room.
+fn along(
+    (start, end): (Pixels, Pixels),
+    size: Pixels,
+    room: (Pixels, Pixels),
+    align: Align,
+) -> Pixels {
+    let origin = match align {
+        Align::Start => start,
+        Align::Center => (start + end - size) / 2.,
+        Align::End => end - size,
+    };
+    fit(origin, size, room)
+}
+
+/// Past the item toward the inside, or flipped to its other side when that
+/// overflows less, then moved inside the room.
+fn outward(
+    (start, end): (Pixels, Pixels),
+    size: Pixels,
+    room: (Pixels, Pixels),
+    after: bool,
+) -> Pixels {
+    let overflow = |origin: Pixels| {
+        (room.0 - origin).max(Pixels::ZERO) + (origin + size - room.1).max(Pixels::ZERO)
+    };
+    let (preferred, flipped) = if after {
+        (end, start - size)
+    } else {
+        (start - size, end)
+    };
+    let origin = if overflow(flipped) < overflow(preferred) {
+        flipped
+    } else {
+        preferred
+    };
+    fit(origin, size, room)
+}
+
+type OnDismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+type PopupFactory = Rc<dyn Fn(&mut Window, &mut App) -> PopupView>;
+type ShowPopup = Box<dyn FnOnce(&mut Window, &mut App, OnDismiss) -> ShownPopup>;
+
+/// The view of an item's popup: an entity that takes the focus and closes
+/// itself with `DismissEvent`, made with `.into()`.
+pub struct PopupView(ShowPopup);
+
+impl<V: ManagedView> From<Entity<V>> for PopupView {
+    fn from(view: Entity<V>) -> Self {
+        Self(Box::new(move |window, cx, on_dismiss| {
+            let focus = view.focus_handle(cx);
+            let dismiss = window.subscribe(&view, cx, move |_, _: &DismissEvent, window, cx| {
+                on_dismiss(window, cx)
+            });
+            ShownPopup {
+                view: view.into(),
+                focus,
+                _dismiss: dismiss,
+            }
+        }))
+    }
+}
+
+struct ShownPopup {
+    view: AnyView,
+    focus: FocusHandle,
+    _dismiss: Subscription,
+}
+
+#[derive(Clone)]
+enum ClickKind {
+    Action(Rc<dyn Action>),
+    Popup(PopupFactory),
+}
+
+/// What a click on an item does.
+#[derive(Clone)]
+pub struct Click(ClickKind);
+
+impl Click {
+    /// Dispatches the action from the item.
+    pub fn action(action: impl Action) -> Self {
+        Self(ClickKind::Action(Rc::new(action)))
+    }
+
+    /// Opens or closes a popup whose view is created at each opening and
+    /// dropped at its closing.
+    pub fn popup(build: impl Fn(&mut Window, &mut App) -> PopupView + 'static) -> Self {
+        Self(ClickKind::Popup(Rc::new(build)))
+    }
+}
+
+/// An icon, a short text, a tooltip, and a click, drawn by the shell in a bar.
+#[derive(Clone)]
+pub struct Item {
+    id: String,
+    bar: Bar,
+    icon: Option<IconId>,
+    text: Option<SharedString>,
+    tooltip: Option<SharedString>,
+    order: i32,
+    click: Option<Click>,
+}
+
+impl Item {
+    /// An item on the left of the status bar until `at` places it elsewhere.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            bar: Bar::Status(Side::Left),
+            icon: None,
+            text: None,
+            tooltip: None,
+            order: 0,
+            click: None,
+        }
+    }
+
+    pub fn at(mut self, bar: Bar) -> Self {
+        self.bar = bar;
+        self
+    }
+
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// A short text. An empty or blank text counts as no text.
+    pub fn text(mut self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        self.text = (!text.trim().is_empty()).then_some(text);
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn order(mut self, order: i32) -> Self {
+        self.order = order;
+        self
+    }
+
+    pub fn on_click(mut self, click: Click) -> Self {
+        self.click = Some(click);
+        self
+    }
+
+    fn problem(&self) -> Option<&'static str> {
+        if matches!(self.bar, Bar::Activity(_)) && self.icon.is_none() {
+            Some("an Activity Bar item needs an icon")
+        } else if self.icon.is_none() && self.text.is_none() {
+            Some("an item needs an icon or a text")
+        } else {
+            None
+        }
+    }
+
+    /// Its text, else its tooltip, else its id.
+    fn name(&self) -> SharedString {
+        self.text
+            .clone()
+            .or_else(|| self.tooltip.clone())
+            .unwrap_or_else(|| self.id.clone().into())
+    }
+}
+
+struct RegisteredItem {
+    owner: String,
+    item: Item,
+    hidden: bool,
+}
+
+struct OpenPopup {
+    id: String,
+    owner: String,
+    view: ShownPopup,
+    /// Tracked on the popup's surface: its subtree is everything the popup draws.
+    surface: FocusHandle,
+    /// Whether the popup has been drawn; before that, the focus may be anywhere in it.
+    drawn: bool,
+    /// What had the focus before the popup opened.
+    previous: Option<WeakFocusHandle>,
+}
+
+impl OpenPopup {
+    fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        !self.drawn || self.surface.contains_focused(window, cx)
+    }
+}
+
+#[derive(Default)]
+struct ItemWindow {
+    popup: Option<OpenPopup>,
+    bounds: BTreeMap<String, Bounds<Pixels>>,
+}
+
+#[derive(Default)]
+struct ItemRegistry {
+    items: BTreeMap<String, RegisteredItem>,
+    windows: BTreeMap<WindowId, ItemWindow>,
+}
+
+impl gpui::Global for ItemRegistry {}
+
+gpui::actions!(yard, [CloseItemPopup]);
+
+/// Where the focus goes when a popup closes.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Refocus {
+    /// If the focus is in the popup when it closes: to the item if it is
+    /// shown and not clipped, else to what had the focus before the popup
+    /// opened, if that can still take it.
+    Item,
+    /// The focus already moved, or moves with what closed the popup.
+    Stay,
+}
+
+impl Extension {
+    /// Registers an item in a window bar, in every window.
+    pub fn register_item(&self, cx: &mut App, item: Item) {
+        let (bar, side) = item.bar.names();
+        let _group = tracing::info_span!(
+            "item-register",
+            extension = self.name,
+            id = item.id,
+            bar,
+            side
+        )
+        .entered();
+        if let Some(reason) = item.problem() {
+            tracing::error!(reason, "item refused");
+            log::error!("item {:?} of {} is refused: {reason}", item.id, self.name);
+            return;
+        }
+        let registry = cx.default_global::<ItemRegistry>();
+        let hidden = match registry.items.get(&item.id) {
+            Some(existing) if existing.owner != self.name => {
+                let owner = existing.owner.clone();
+                tracing::error!(owner, "item id already registered");
+                log::error!("item {:?} is already registered by {owner}", item.id);
+                return;
+            }
+            Some(existing) => Some(existing.hidden),
+            None => None,
+        };
+        let region = item.bar.region();
+        let id = item.id.clone();
+        registry.items.insert(
+            id.clone(),
+            RegisteredItem {
+                owner: self.name.clone(),
+                item,
+                hidden: hidden.unwrap_or(false),
+            },
+        );
+        if !side_bars::config(cx).includes(region) {
+            tracing::info!(?region, reason = "region left out", "item not shown");
+        }
+        if hidden.is_some() {
+            close_everywhere(cx, id, "item registered again");
+            tracing::debug!("registered again");
+        } else {
+            tracing::debug!("registered");
+        }
+        redraw_everywhere(cx);
+    }
+
+    /// Changes one of this extension's items in every window. The closure gets
+    /// the item and returns it changed.
+    pub fn update_item(&self, cx: &mut App, id: &str, update: impl FnOnce(Item) -> Item) {
+        let _group = tracing::info_span!("item-update", extension = self.name, id).entered();
+        let Some(current) = self.own_item(cx, id) else {
+            return;
+        };
+        let mut updated = update(current);
+        updated.id = id.into();
+        if let Some(reason) = updated.problem() {
+            tracing::info!(reason, "update refused");
+            return;
+        }
+        if let Some(entry) = cx.global_mut::<ItemRegistry>().items.get_mut(id) {
+            entry.item = updated;
+        }
+        close_everywhere(cx, id.into(), "item updated");
+        tracing::debug!("updated");
+        redraw_everywhere(cx);
+    }
+
+    /// Hides or shows one of this extension's items in every window.
+    pub fn set_item_hidden(&self, cx: &mut App, id: &str, hidden: bool) {
+        let _group = tracing::info_span!("item-update", extension = self.name, id).entered();
+        if self.own_item(cx, id).is_none() {
+            return;
+        }
+        if let Some(entry) = cx.global_mut::<ItemRegistry>().items.get_mut(id) {
+            entry.hidden = hidden;
+        }
+        tracing::debug!(hidden, "visibility changed");
+        if hidden {
+            close_everywhere(cx, id.into(), "item hidden");
+        }
+        redraw_everywhere(cx);
+    }
+
+    fn own_item(&self, cx: &App, id: &str) -> Option<Item> {
+        let entry = cx
+            .try_global::<ItemRegistry>()
+            .and_then(|registry| registry.items.get(id))
+            .filter(|entry| entry.owner == self.name);
+        if entry.is_none() {
+            tracing::info!("the extension has no item with this id");
+        }
+        entry.map(|entry| entry.item.clone())
+    }
+}
+
+/// Closes the popups of the item `id` in every window, after the current update.
+fn close_everywhere(cx: &mut App, id: String, reason: &'static str) {
+    cx.defer(move |cx| {
+        for window in cx.windows() {
+            let _ = window.update(cx, |_, window, cx| {
+                if open_popup(cx, window).is_some_and(|(open, _)| open == id) {
+                    close_popup(window, cx, reason, Refocus::Item);
+                }
+            });
+        }
+    });
+}
+
+/// Redraws the bars of every window, as a side bar change does.
+fn redraw_everywhere(cx: &mut App) {
+    cx.refresh_windows();
+    cx.defer(|cx| {
+        for window in cx.windows() {
+            let _ = window.update(cx, |_, window, cx| side_bars::redraw_bars(window, cx));
+        }
+    });
+}
+
+/// The items shown in `bar`, a lower order first and ties by id.
+fn shown(cx: &App, bar: Bar) -> Vec<(String, Item)> {
+    let Some(registry) = cx.try_global::<ItemRegistry>() else {
+        return Vec::new();
+    };
+    if !side_bars::config(cx).includes(bar.region()) {
+        return Vec::new();
+    }
+    let extensions = &cx.global::<Registry>().extensions;
+    let mut items: Vec<_> = registry
+        .items
+        .values()
+        .filter(|entry| {
+            entry.item.bar == bar && !entry.hidden && extensions.contains_key(&entry.owner)
+        })
+        .map(|entry| (entry.owner.clone(), entry.item.clone()))
+        .collect();
+    items.sort_by(|(_, a), (_, b)| (a.order, &a.id).cmp(&(b.order, &b.id)));
+    items
+}
+
+fn shown_item(cx: &App, id: &str) -> Option<(String, Item)> {
+    let entry = cx.try_global::<ItemRegistry>()?.items.get(id)?;
+    shown(cx, entry.item.bar)
+        .into_iter()
+        .find(|(_, item)| item.id == id)
+}
+
+fn control_id(id: &str) -> String {
+    format!("yard-item-{id}")
+}
+
+/// Whether the item can take the focus in the window: shown and not fully clipped.
+fn focusable(cx: &App, window: WindowId, id: &str) -> bool {
+    shown_item(cx, id).is_some()
+        && side_bars::control_clipped(cx, window, &control_id(id)) == Some(false)
+}
+
+/// Whether `handle` can take the focus: it is not the handle of an item that cannot.
+fn may_focus(cx: &App, window: WindowId, handle: &FocusHandle) -> bool {
+    if side_bars::handle_clipped(cx, window, handle) {
+        return false;
+    }
+    let Some(registry) = cx.try_global::<ItemRegistry>() else {
+        return true;
+    };
+    registry.items.keys().all(|id| {
+        side_bars::control_handle(cx, window, &control_id(id)).as_ref() != Some(handle)
+            || focusable(cx, window, id)
+    })
+}
+
+pub(super) fn in_activity_bar(cx: &App) -> bool {
+    [End::Top, End::Bottom]
+        .into_iter()
+        .any(|end| !shown(cx, Bar::Activity(end)).is_empty())
+}
+
+pub(super) fn forget(cx: &mut App, id: WindowId) {
+    cx.default_global::<ItemRegistry>().windows.remove(&id);
+}
+
+fn open_popup(cx: &App, window: &Window) -> Option<(String, String)> {
+    let open = cx
+        .try_global::<ItemRegistry>()?
+        .windows
+        .get(&window.window_handle().window_id())?
+        .popup
+        .as_ref()?;
+    Some((open.id.clone(), open.owner.clone()))
+}
+
+fn item_window(cx: &mut App, window: WindowId) -> &mut ItemWindow {
+    cx.default_global::<ItemRegistry>()
+        .windows
+        .entry(window)
+        .or_default()
+}
+
+/// The elements of the items shown in `bar`, for the current window.
+pub(super) fn elements(cx: &mut App, bar: Bar) -> Vec<yard_ui::BarItem> {
+    shown(cx, bar)
+        .into_iter()
+        .map(|(_, item)| element(item, cx))
+        .collect()
+}
+
+fn element(item: Item, cx: &mut App) -> yard_ui::BarItem {
+    let window_id = selected_window(cx).expect("items are rendered in a shell window");
+    let selector = control_id(&item.id);
+    tracing::trace!(id = item.id, "rendering item");
+    let focus = side_bars::control_focus(cx, &selector);
+    let open = cx
+        .try_global::<ItemRegistry>()
+        .and_then(|registry| registry.windows.get(&window_id))
+        .and_then(|items| items.popup.as_ref())
+        .is_some_and(|popup| popup.id == item.id);
+    let activity = matches!(item.bar, Bar::Activity(_));
+    let text = item.text.clone().filter(|_| !activity);
+    let popup = matches!(item.click, Some(Click(ClickKind::Popup(_))));
+    // A fully clipped item leaves the tab order until it shows again.
+    let enabled = !focus.clipped.get();
+    let id = item.id.clone();
+    let measured = focus.clone();
+    let element = yard_ui::h_flex()
+        .id(selector.clone())
+        .debug_selector(move || selector.clone())
+        .h(rems(1.5))
+        .when(text.is_none(), |element| element.w(rems(1.5)))
+        .when(text.is_some(), |element| element.px(rems(0.375)))
+        .flex_none()
+        .justify_center()
+        .gap(rems(0.25))
+        .role(Role::Button)
+        .aria_label(item.name())
+        .when(popup, |element| element.aria_expanded(open))
+        .when_some(item.tooltip.clone(), |element, tooltip| {
+            element.tooltip(yard_ui::Tooltip::text(tooltip))
+        })
+        .rounded_sm()
+        .when(open, |element| {
+            element.when_some(
+                yard_ui::color("ghost_element_selected", cx),
+                |element, color| element.bg(color),
+            )
+        })
+        .when_some(
+            yard_ui::color("ghost_element_hover", cx),
+            |element, color| element.hover(|style| style.bg(color)),
+        )
+        .relative()
+        .child(
+            canvas(
+                {
+                    let id = id.clone();
+                    move |bounds, window, cx| {
+                        let clipped = side_bars::fully_clipped(bounds, window);
+                        let was_clipped = measured.clipped.replace(clipped);
+                        let window_id = window.window_handle().window_id();
+                        // An open popup reads these bounds in this frame's prepaint.
+                        item_window(cx, window_id).bounds.insert(id.clone(), bounds);
+                        if was_clipped != clipped {
+                            // The tab order follows the clipping at the next frame.
+                            side_bars::redraw_bars(window, cx);
+                        }
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+        .children(item.icon.clone().map(Icon::new))
+        .children(text.map(|text| yard_ui::Label::new(text).size(yard_ui::LabelSize::Small)))
+        .cursor_pointer()
+        .when(cfg!(target_os = "windows"), |element| element.occlude())
+        .on_mouse_down(gpui::MouseButton::Left, {
+            let handle = focus.handle.clone();
+            move |_, window, cx| {
+                if !window.default_prevented() {
+                    handle.focus(window, cx);
+                    window.prevent_default();
+                }
+                cx.stop_propagation();
+            }
+        })
+        .on_click({
+            let id = id.clone();
+            move |_, window, cx| click(&id, window, cx)
+        })
+        .when(open, |element| element.key_context("ItemPopup"))
+        .on_action(|_: &CloseItemPopup, window, cx| {
+            close_popup(window, cx, "escape", Refocus::Item)
+        })
+        .on_action({
+            let id = id.clone();
+            move |_: &FocusUp, window, cx| direction(LayoutAction::FocusUp, &id, window, cx)
+        })
+        .on_action({
+            let id = id.clone();
+            move |_: &FocusDown, window, cx| direction(LayoutAction::FocusDown, &id, window, cx)
+        })
+        .on_action({
+            let id = id.clone();
+            move |_: &FocusLeft, window, cx| direction(LayoutAction::FocusLeft, &id, window, cx)
+        })
+        .on_action(move |_: &FocusRight, window, cx| {
+            direction(LayoutAction::FocusRight, &id, window, cx)
+        });
+    yard_ui::BarItem::new(element, focus.handle.clone()).enabled(enabled)
+}
+
+fn click(id: &str, window: &mut Window, cx: &mut App) {
+    let _scope = window_scope(window, cx);
+    let Some((owner, item)) = shown_item(cx, id) else {
+        return;
+    };
+    // A fully clipped item does nothing, even if it kept the focus.
+    if !focusable(cx, window.window_handle().window_id(), id) {
+        return;
+    }
+    match item.click.map(|click| click.0) {
+        Some(ClickKind::Action(action)) => {
+            let _group = tracing::info_span!("item-click", extension = owner, id).entered();
+            tracing::debug!(action = action.name(), "dispatching");
+            let focus =
+                side_bars::control_handle(cx, window.window_handle().window_id(), &control_id(id));
+            match focus {
+                Some(focus) => focus.dispatch_action(action.as_ref(), window, cx),
+                None => window.dispatch_action(action.boxed_clone(), cx),
+            }
+        }
+        Some(ClickKind::Popup(factory)) => toggle_popup(id, owner, factory, window, cx),
+        None => {}
+    }
+}
+
+fn toggle_popup(id: &str, owner: String, factory: PopupFactory, window: &mut Window, cx: &mut App) {
+    let open = open_popup(cx, window).map(|(open, _)| open);
+    if open.as_deref() == Some(id) {
+        close_popup(window, cx, "item clicked", Refocus::Item);
+        return;
+    }
+    if open.is_some() {
+        close_popup(window, cx, "another popup opened", Refocus::Stay);
+    }
+    let _group = tracing::info_span!("item-popup", extension = owner, id, open = true).entered();
+    let target = id.to_string();
+    let on_dismiss: OnDismiss = Rc::new(move |window, cx| {
+        if open_popup(cx, window).is_some_and(|(open, _)| open == target) {
+            close_popup(window, cx, "dismissed by its view", Refocus::Item);
+        }
+    });
+    let before = window.focused(cx);
+    let view = (factory(window, cx).0)(window, cx, on_dismiss);
+    // A factory may focus a control of its own; otherwise the view takes the focus.
+    if window.focused(cx) == before {
+        view.focus.focus(window, cx);
+    }
+    item_window(cx, window.window_handle().window_id()).popup = Some(OpenPopup {
+        id: id.into(),
+        owner,
+        view,
+        surface: cx.focus_handle(),
+        drawn: false,
+        previous: before.map(|focus| focus.downgrade()),
+    });
+    tracing::debug!("opened");
+    side_bars::redraw_bars(window, cx);
+    window.refresh();
+}
+
+/// Closes the window's open popup, if any.
+pub(super) fn close_popup(
+    window: &mut Window,
+    cx: &mut App,
+    reason: &'static str,
+    refocus: Refocus,
+) {
+    let _scope = window_scope(window, cx);
+    let window_id = window.window_handle().window_id();
+    let Some(popup) = cx
+        .default_global::<ItemRegistry>()
+        .windows
+        .get_mut(&window_id)
+        .and_then(|items| items.popup.take())
+    else {
+        return;
+    };
+    let _group = tracing::info_span!(
+        "item-popup",
+        extension = popup.owner,
+        id = popup.id,
+        open = false
+    )
+    .entered();
+    // The focus comes back only from inside the popup or from its own item,
+    // never under a modal. A fully clipped item counts as gone.
+    let item = side_bars::control_handle(cx, window_id, &control_id(&popup.id));
+    let on_item = item.as_ref().is_some_and(|item| item.is_focused(window));
+    let target = (refocus == Refocus::Item
+        && (popup.has_focus(window, cx) || on_item)
+        && !has_modal(window, cx))
+    .then(|| {
+        if focusable(cx, window_id, &popup.id) {
+            item.clone()
+        } else {
+            popup
+                .previous
+                .as_ref()
+                .and_then(WeakFocusHandle::upgrade)
+                .filter(|previous| may_focus(cx, window_id, previous))
+        }
+    })
+    .flatten();
+    if target.is_none() && on_item && !focusable(cx, window_id, &popup.id) {
+        // Never leave the focus on a clipped or hidden item.
+        window.blur(cx);
+    }
+    let surface = popup.surface.clone();
+    drop(popup);
+    if let Some(target) = target {
+        // The popup may close while its window draws; move the focus after it,
+        // only if the focus is still in the closed popup, on its item, or
+        // nowhere, and the target can still take it.
+        let handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let unmoved = window.focused(cx).is_none_or(|focused| {
+                    surface.contains(&focused, window) || Some(&focused) == item.as_ref()
+                });
+                if unmoved && !has_modal(window, cx) && may_focus(cx, window_id, &target) {
+                    target.focus(window, cx);
+                } else if item
+                    .as_ref()
+                    .is_some_and(|item| item.is_focused(window) && !may_focus(cx, window_id, item))
+                {
+                    // The fallback went away meanwhile: never leave the focus
+                    // on the clipped or hidden item.
+                    window.blur(cx);
+                }
+            });
+        });
+    }
+    tracing::debug!(reason, "closed");
+    side_bars::redraw_bars(window, cx);
+    window.refresh();
+}
+
+/// The open popup of the current window, attached to its item. A popup whose
+/// item is gone, that lost the focus, or under a modal closes instead.
+pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let (id, _) = open_popup(cx, window)?;
+    let window_id = window.window_handle().window_id();
+    if has_modal(window, cx) {
+        close_popup(window, cx, "modal opened", Refocus::Stay);
+        return None;
+    }
+    let Some((_, item)) = shown_item(cx, &id) else {
+        close_popup(window, cx, "item no longer shown", Refocus::Item);
+        return None;
+    };
+    let registry = cx.global::<ItemRegistry>();
+    let items = registry.windows.get(&window_id)?;
+    let open = items.popup.as_ref()?;
+    let item_handle = side_bars::control_handle(cx, window_id, &control_id(&id));
+    let kept = open.has_focus(window, cx)
+        || window
+            .focused(cx)
+            .is_some_and(|focused| item_handle.as_ref() == Some(&focused));
+    if !kept {
+        close_popup(window, cx, "focus left", Refocus::Stay);
+        return None;
+    }
+    items.bounds.get(&id)?;
+    let view = open.view.view.clone();
+    let surface_focus = open.surface.clone();
+    item_window(cx, window_id).popup.as_mut()?.drawn = true;
+    let viewport = window.viewport_size();
+    let margin = window.rem_size() / 2.;
+    let selector = format!("yard-popup-{id}");
+    tracing::trace!(id, "rendering popup");
+    let surface = div()
+        .id(selector.clone())
+        .debug_selector(move || selector.clone())
+        .track_focus(&surface_focus)
+        .max_w((viewport.width - margin * 2.).max(Pixels::ZERO))
+        .max_h((viewport.height - margin * 2.).max(Pixels::ZERO))
+        .overflow_scroll()
+        .occlude()
+        .key_context("ItemPopup")
+        .on_action(|_: &CloseItemPopup, window, cx| {
+            close_popup(window, cx, "escape", Refocus::Item)
+        })
+        .on_mouse_down_out({
+            let id = id.clone();
+            move |event, window, cx| {
+                // A press on the item closes the popup with the item's click. A
+                // press elsewhere acts as usual, and closes the popup.
+                if !item_bounds(cx, window_id, &id)
+                    .is_some_and(|item| item.contains(&event.position))
+                {
+                    close_popup(window, cx, "click outside", Refocus::Stay);
+                }
+            }
+        })
+        .child(view);
+    Some(
+        deferred(PopupPlacement {
+            id,
+            window: window_id,
+            bar: item.bar,
+            margin,
+            child: surface.into_any_element(),
+        })
+        .with_priority(1)
+        .into_any_element(),
+    )
+}
+
+fn item_bounds(cx: &App, window: WindowId, id: &str) -> Option<Bounds<Pixels>> {
+    let items = cx.try_global::<ItemRegistry>()?.windows.get(&window)?;
+    items.bounds.get(id).copied()
+}
+
+/// Places its child next to an item, inside the window less a margin. It reads
+/// the item's bounds in its own prepaint, after the item wrote them this frame.
+struct PopupPlacement {
+    id: String,
+    window: WindowId,
+    bar: Bar,
+    margin: Pixels,
+    child: AnyElement,
+}
+
+impl IntoElement for PopupPlacement {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for PopupPlacement {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, LayoutId) {
+        let child = self.child.request_layout(window, cx);
+        let style = Style {
+            position: Position::Absolute,
+            display: Display::Flex,
+            ..Style::default()
+        };
+        (window.request_layout(style, [child], cx), child)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let size = window.layout_bounds(*child).size;
+        let item = item_bounds(cx, self.window, &self.id).unwrap_or_default();
+        let origin = self
+            .bar
+            .popup_origin(item, size, window.viewport_size(), self.margin);
+        let offset = origin - bounds.origin;
+        window.with_element_offset(point(offset.x.round(), offset.y.round()), |window| {
+            self.child.prepaint(window, cx)
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+fn direction(action: LayoutAction, id: &str, window: &mut Window, cx: &mut App) {
+    let _scope = window_scope(window, cx);
+    let _group = tracing::info_span!(
+        "layout-action",
+        action = action.name(),
+        node = "none",
+        item = id
+    )
+    .entered();
+    let bounds = cx
+        .try_global::<ItemRegistry>()
+        .and_then(|registry| registry.windows.get(&window.window_handle().window_id()))
+        .and_then(|items| items.bounds.get(id).copied());
+    let Some(bounds) = bounds else {
+        tracing::info!(reason = "no bounds for the focused item", "refused");
+        return;
+    };
+    focus_from_bounds(action, bounds, window, cx);
+}
+
+/// The focus handle of the item drawn at `point` that can take the focus, if any.
+pub(super) fn item_at(cx: &App, window: &Window, point: Point<Pixels>) -> Option<FocusHandle> {
+    let window_id = window.window_handle().window_id();
+    let items = cx.try_global::<ItemRegistry>()?.windows.get(&window_id)?;
+    let id = items
+        .bounds
+        .iter()
+        .filter(|(_, bounds)| bounds.contains(&point))
+        .map(|(id, _)| id)
+        .find(|id| focusable(cx, window_id, id))?;
+    side_bars::control_handle(cx, window_id, &control_id(id))
+}

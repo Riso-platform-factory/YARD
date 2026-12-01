@@ -2,6 +2,8 @@
 
 use super::session::SessionWindow;
 
+pub(super) mod items;
+pub use items::{Bar, Click, End, Item, PopupView, Side};
 pub(super) mod side_bars;
 pub use side_bars::*;
 gpui::actions!(
@@ -378,7 +380,7 @@ impl RetiredReplay {
         };
         match operation {
             Operation::Add { parent, at, .. } => {
-                if retired(parent) || retired_position(at, retired) {
+                if retired(parent) || is_bar(parent) || retired_position(at, retired) {
                     if node_of(tree, node).is_none() {
                         self.0.insert(node.clone());
                     }
@@ -393,7 +395,7 @@ impl RetiredReplay {
                 skip
             }
             Operation::Move { parent, at, .. } => {
-                retired(node) || retired(parent) || retired_position(at, retired)
+                retired(node) || retired(parent) || is_bar(parent) || retired_position(at, retired)
             }
             _ => retired(node),
         }
@@ -410,12 +412,13 @@ impl RetiredReplay {
             return false;
         }
         let (op, node) = layout_operation(operation);
-        tracing::info!(
-            op,
-            node = node.as_str(),
-            reason = "window layout anchor removed",
-            "skipped"
-        );
+        let reason = match operation {
+            Operation::Add { parent, .. } | Operation::Move { parent, .. } if is_bar(parent) => {
+                "the bars take only items"
+            }
+            _ => "window layout anchor removed",
+        };
+        tracing::info!(op, node = node.as_str(), reason, "skipped");
         true
     }
 }
@@ -620,6 +623,11 @@ fn is_frame_slot(parent: &NodeId, slot: &SlotName) -> bool {
     )
 }
 
+/// The title bar and the status bar take only items, not nodes.
+fn is_bar(parent: &NodeId) -> bool {
+    matches!(parent.as_str(), "title_bar" | "status_bar")
+}
+
 fn is_in_body(tree: &Tree, id: &NodeId) -> bool {
     let mut current = id.clone();
     while let Some((parent, _, _, _)) = current_location(tree, &current) {
@@ -720,20 +728,20 @@ impl Render for WindowFrame {
                     .includes(Region::StatusBar)
                     .then_some(status),
             )
+            .children(items::popup(window, cx))
     }
 }
 
 struct TitleBarFrame {
     node: NodeId,
-    slots: Slots,
 }
 
 impl Render for TitleBarFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        let left = self.slots.views("left");
-        let center = self.slots.views("center");
-        let right = self.slots.views("right");
+        let left = items::elements(cx, Bar::Title(Side::Left));
+        let center = items::elements(cx, Bar::Title(Side::Center));
+        let right = items::elements(cx, Bar::Title(Side::Right));
         tracing::trace!(
             left = left.len(),
             center = center.len(),
@@ -747,8 +755,8 @@ impl Render for TitleBarFrame {
                 side_bars::segments(config.title, cx, window),
                 config.title == Meet::Joined,
             );
-        for view in left {
-            bar = bar.left(view);
+        for item in left {
+            bar = bar.left(item);
         }
         if let Some(toggle) = side_bars::toggle_control(cx, SideBar::Left) {
             bar = bar.left(toggle);
@@ -771,14 +779,14 @@ impl Render for TitleBarFrame {
                 ),
             );
         }
-        for view in center {
-            bar = bar.center(view);
+        for item in center {
+            bar = bar.center(item);
         }
         for icon in side_bars::icons(cx, SideBar::Right, ViewIcons::TitleBar) {
             bar = bar.right(icon);
         }
-        for view in right {
-            bar = bar.right(view);
+        for item in right {
+            bar = bar.right(item);
         }
         if let Some(toggle) = side_bars::toggle_control(cx, SideBar::Right) {
             bar = bar.right(toggle);
@@ -796,15 +804,14 @@ impl Render for TitleBarFrame {
 
 struct StatusBarFrame {
     node: NodeId,
-    slots: Slots,
 }
 
 impl Render for StatusBarFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        let left = self.slots.views("left");
-        let center = self.slots.views("center");
-        let right = self.slots.views("right");
+        let left = items::elements(cx, Bar::Status(Side::Left));
+        let center = items::elements(cx, Bar::Status(Side::Center));
+        let right = items::elements(cx, Bar::Status(Side::Right));
         if left.is_empty() && center.is_empty() && right.is_empty() {
             return div().into_any_element();
         }
@@ -821,14 +828,14 @@ impl Render for StatusBarFrame {
                 window,
             ))
             .aria_label(yard_i18n::t(cx, "yard_shell.window_bars.status_bar"));
-        for view in left {
-            bar = bar.left(view);
+        for item in left {
+            bar = bar.left(item);
         }
-        for view in center {
-            bar = bar.center(view);
+        for item in center {
+            bar = bar.center(item);
         }
-        for view in right {
-            bar = bar.right(view);
+        for item in right {
+            bar = bar.right(item);
         }
         div()
             .debug_selector(|| "yard-status-bar".into())
@@ -1664,10 +1671,9 @@ impl Default for Registry {
                     SlotName::parse("center").unwrap(),
                     SlotName::parse("right").unwrap(),
                 ],
-                create: Rc::new(|node, slots, _, cx| {
+                create: Rc::new(|node, _, _, cx| {
                     cx.new(|_| TitleBarFrame {
                         node: node.id.clone(),
-                        slots,
                     })
                     .into()
                 }),
@@ -1688,10 +1694,9 @@ impl Default for Registry {
                     SlotName::parse("center").unwrap(),
                     SlotName::parse("right").unwrap(),
                 ],
-                create: Rc::new(|node, slots, _, cx| {
+                create: Rc::new(|node, _, _, cx| {
                     cx.new(|_| StatusBarFrame {
                         node: node.id.clone(),
-                        slots,
                     })
                     .into()
                 }),
@@ -3844,6 +3849,22 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
 
 fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, cx: &mut App) {
     let _window_scope = window_scope(window, cx);
+    let bounds = window_state(cx).borrow().bounds.get(node).copied();
+    let Some(bounds) = bounds else {
+        tracing::info!(reason = "no bounds for the focused node", "refused");
+        return;
+    };
+    focus_from_bounds(action, bounds, window, cx);
+}
+
+/// Moves the focus to the node or the bar item next to `bounds` in the
+/// action's direction.
+fn focus_from_bounds(
+    action: LayoutAction,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
     let registry = cx.global::<Registry>();
@@ -3853,10 +3874,6 @@ fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, 
         LayoutAction::FocusUp => "no node above",
         LayoutAction::FocusDown => "no node below",
         _ => unreachable!(),
-    };
-    let Some(bounds) = layout_state.bounds.get(node) else {
-        tracing::info!(reason = "no bounds for the focused node", "refused");
-        return;
     };
     let center = bounds.center();
     let distance = gpui::px(4.);
@@ -3905,8 +3922,13 @@ fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, 
                 .is_some_and(|bounds| bounds.contains(&point))
                 .then(|| candidate.clone())
         });
-        if target.is_some() || !inside_shown {
-            break target;
+        let item = if target.is_none() {
+            items::item_at(cx, window, point)
+        } else {
+            None
+        };
+        if target.is_some() || item.is_some() || !inside_shown {
+            break target.map(Ok).or(item.map(Err));
         }
         match action {
             LayoutAction::FocusLeft => point.x -= distance,
@@ -3916,12 +3938,20 @@ fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, 
             _ => unreachable!(),
         }
     };
-    if let Some(target) = target
-        && let Some(focus) = layout_state.focus_handles.get(&target)
-    {
-        focus.handle.focus(window, cx);
-        tracing::debug!(target = %target, "done");
-        return;
+    match target {
+        Some(Ok(target)) => {
+            if let Some(focus) = layout_state.focus_handles.get(&target) {
+                focus.handle.focus(window, cx);
+                tracing::debug!(target = %target, "done");
+                return;
+            }
+        }
+        Some(Err(item)) => {
+            item.focus(window, cx);
+            tracing::debug!(target = "item", "done");
+            return;
+        }
+        None => {}
     }
     tracing::info!(reason, bounds = ?bounds, point = ?point, "refused");
 }
@@ -5375,6 +5405,12 @@ fn check_shell_rules(extension: &str, cx: &mut App, operation: &Operation) -> bo
         tracing::info!("{node} is a copy of an item slot");
         return false;
     }
+    if let Operation::Add { parent, slot, .. } | Operation::Move { parent, slot, .. } = operation
+        && is_bar(parent)
+    {
+        tracing::info!(parent = %parent, slot = %slot, "the bars take only items");
+        return false;
+    }
 
     if let Some(region) = excluded_destination(cx, operation) {
         tracing::info!(?region, reason = "region left out", "placement refused");
@@ -5555,6 +5591,11 @@ fn shell_rule_error(
 ) -> Result<(), String> {
     if let Some(node) = operation_copy(operation) {
         return Err(format!("{node} is a copy of an item slot"));
+    }
+    if let Operation::Add { parent, .. } | Operation::Move { parent, .. } = operation
+        && is_bar(parent)
+    {
+        return Err("the bars take only items".into());
     }
 
     if let Some(region) = excluded_destination(cx, operation) {
@@ -7801,6 +7842,10 @@ impl Extension {
             );
             return;
         }
+        if is_bar(&parent) {
+            tracing::info!(parent = %parent, slot = %slot, "the bars take only items");
+            return;
+        }
         if let Some(region) = side_bars::excluded_slot(side_bars::config(cx), parent.as_str()) {
             tracing::info!(?region, reason = "region left out", "placement refused");
             return;
@@ -7965,6 +8010,8 @@ impl Extension {
         let Some(layer) = modal_layer(window, cx) else {
             return;
         };
+        // An open item popup never stays above a modal.
+        items::close_popup(window, cx, "modal opened", items::Refocus::Stay);
         layer.update(cx, |layer, cx| {
             layer.toggle_modal(window, cx, build);
         });
@@ -8258,6 +8305,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
                 close_session_window(cx, id);
                 cx.default_global::<Registry>().windows.remove(&id);
                 side_bars::forget(cx, id);
+                items::forget(cx, id);
                 cx.global::<Registry>()
                     .active_history
                     .borrow_mut()

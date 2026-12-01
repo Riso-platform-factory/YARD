@@ -268,13 +268,25 @@ fn open_and_draw(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
     window
 }
 
-// A toggle's node bounds are the bounds of its button: a click there is a
-// click on the button.
+fn toggle_bounds(visual: &mut gpui::VisualTestContext, toggle: &str) -> gpui::Bounds<gpui::Pixels> {
+    let selector = match toggle {
+        "toggle_titled" => "ICON-Info",
+        "toggle_plain" | "toggle_extra" => "ICON-Plus",
+        "toggle_custom" => "ICON-Warning",
+        "toggle_right" => "ICON-Check",
+        _ => panic!("unknown fixture toggle {toggle}"),
+    };
+    visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("toggle {toggle} is drawn"))
+}
+
 fn click_toggle(visual: &mut gpui::VisualTestContext, toggle: &str) {
-    let bounds = visual
-        .update(|_, cx| shell::node_bounds(cx, toggle))
-        .unwrap_or_else(|| panic!("toggle {toggle} is drawn"));
-    visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+    let bounds = toggle_bounds(visual, toggle);
+    visual.simulate_click(
+        gpui::point(bounds.left() + px(8.), bounds.top() + px(8.)),
+        gpui::Modifiers::default(),
+    );
 }
 
 // Changes a card's state and notifies, without drawing.
@@ -340,10 +352,12 @@ impl shell::Titled for TitledCard {
 }
 
 fn hover(visual: &mut gpui::VisualTestContext, toggle: &str) {
-    let bounds = visual
-        .update(|_, cx| shell::node_bounds(cx, toggle))
-        .unwrap_or_else(|| panic!("toggle {toggle} is drawn"));
-    visual.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+    let bounds = toggle_bounds(visual, toggle);
+    visual.simulate_mouse_move(
+        gpui::point(bounds.left() + px(8.), bounds.top() + px(8.)),
+        None,
+        gpui::Modifiers::default(),
+    );
     visual
         .executor()
         .advance_clock(std::time::Duration::from_secs(2));
@@ -364,16 +378,16 @@ fn a_toggle_warns_once_per_problem_across_props_updates(cx: &mut TestAppContext)
                 cx,
                 "toggle_ghost",
                 "yard.toggle",
-                "status_bar",
-                "left",
+                "root",
+                "children",
                 json!({"node": "ghost", "icon": "info"}),
             );
             host.place_with_props(
                 cx,
                 "toggle_self",
                 "yard.toggle",
-                "status_bar",
-                "left",
+                "root",
+                "children",
                 json!({"node": "toggle_self", "icon": "info"}),
             );
         });
@@ -431,7 +445,7 @@ fn a_toggles_tooltip_is_its_prop_else_the_nodes_title_else_its_id(cx: &mut TestA
                     json!({"node": "plain", "icon": "warning", "tooltip": "Custom Tip"}),
                 ),
             ] {
-                host.place_with_props(cx, toggle, "yard.toggle", "status_bar", "left", props);
+                host.place_with_props(cx, toggle, "yard.toggle", "root", "children", props);
             }
         });
         let window = open_and_draw(&mut app);
@@ -471,8 +485,8 @@ fn with_alone_a_required_sibling_stays_shown_and_the_node_is_still_shown(cx: &mu
                 cx,
                 "toggle_extra",
                 "yard.toggle",
-                "status_bar",
-                "left",
+                "root",
+                "children",
                 json!({"node": "extra", "icon": "plus", "alone": true}),
             );
             host.set_hidden(cx, "extra", true);
@@ -515,8 +529,8 @@ fn a_toggle_follows_emptiness_that_changes_without_an_operation(cx: &mut TestApp
                 cx,
                 "toggle_left",
                 "yard.toggle",
-                "status_bar",
-                "left",
+                "root",
+                "children",
                 json!({"node": "left", "icon": "info"}),
             );
         });
@@ -549,18 +563,18 @@ fn each_toggle_follows_its_node_after_restore_and_reset(cx: &mut TestAppContext)
                 host.place(cx, "extra", "tour.card", "side", "children");
                 host.place(cx, "main", "tour.card", "root", "children");
                 host.place(cx, "right", "tour.card", "root", "children");
-                for (toggle, node, alone) in [
-                    ("toggle_left", "left", true),
-                    ("toggle_extra", "extra", true),
-                    ("toggle_right", "right", false),
+                for (toggle, node, icon, alone) in [
+                    ("toggle_left", "left", "info", true),
+                    ("toggle_extra", "extra", "plus", true),
+                    ("toggle_right", "right", "check", false),
                 ] {
                     host.place_with_props(
                         cx,
                         toggle,
                         "yard.toggle",
-                        "status_bar",
-                        "left",
-                        json!({"node": node, "icon": "info", "alone": alone}),
+                        "root",
+                        "children",
+                        json!({"node": node, "icon": icon, "alone": alone}),
                     );
                 }
                 host.set_hidden(cx, "extra", true);

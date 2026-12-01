@@ -4,10 +4,11 @@
 
 use crate::{Toolbar, h_flex};
 use gpui::{
-    AlignItems, AnyElement, App, Bounds, Decorations, Display, Element, ElementId, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, Length, ParentElement, Pixels,
-    Rems, RenderOnce, SharedString, StatefulInteractiveElement, Style, Styled, Window, point,
-    prelude::FluentBuilder, px, relative, size,
+    AlignItems, AnyElement, App, Bounds, Decorations, Display, Div, Element, ElementId,
+    FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    Length, ParentElement, Pixels, Rems, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement, Style, Styled, Window, div, point, prelude::FluentBuilder, px,
+    relative, size,
 };
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_ROUNDING};
 use ui::DynamicSpacing;
@@ -151,6 +152,47 @@ impl RenderOnce for StatusBar {
             })
         };
         Toolbar::navigation(bar)
+    }
+}
+
+/// A control drawn in a window bar. It tracks its focus handle, shows the
+/// focus ring under keyboard focus, and joins the arrow keys of the toolbar
+/// that holds it.
+#[derive(IntoElement)]
+pub struct BarItem {
+    element: Stateful<Div>,
+    focus: FocusHandle,
+    enabled: bool,
+}
+
+impl BarItem {
+    pub fn new(element: Stateful<Div>, focus: FocusHandle) -> Self {
+        Self {
+            element,
+            focus,
+            enabled: true,
+        }
+    }
+
+    /// Whether the control is a tab stop and an arrow-key stop.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+impl RenderOnce for BarItem {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (focus, toolbar) =
+            crate::toolbar::toolbar_control(self.focus, self.enabled, window, cx);
+        let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+        toolbar.wrap(
+            div().flex_none().child(
+                self.element
+                    .track_focus(&focus)
+                    .when(ring, |element| element.child(crate::button::focus_ring(cx))),
+            ),
+        )
     }
 }
 

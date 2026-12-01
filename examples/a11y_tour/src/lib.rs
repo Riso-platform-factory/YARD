@@ -4,7 +4,7 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 use yard_product::Product;
-use yard_shell::Extension;
+use yard_shell::{Bar, Extension, Item, Side};
 use yard_ui::{
     Button, IconButton, IconName, Label, List, ListItem, Modal, ModalFooter, ModalHeader,
     ModalView, Section, Tab, TabBar, TextInput, Toast, ToastKind, h_flex, v_flex,
@@ -36,25 +36,13 @@ pub fn init(cx: &mut App, extension: &Extension, product: Product) {
     });
     extension.place_root(cx, "a11y-tour-card", "a11y_tour.card");
     tracing::debug!("placed the accessibility tour card");
-    extension.register(cx, "a11y_tour.status", &[], |_, _, _, cx| {
-        cx.new(|_| TourStatus).into()
-    });
-    extension.place(
+    extension.register_item(
         cx,
-        "a11y-tour-status",
-        "a11y_tour.status",
-        "status_bar",
-        "left",
+        Item::new("a11y-tour-status")
+            .at(Bar::Status(Side::Left))
+            .text("Accessibility tour"),
     );
-    tracing::debug!("placed the accessibility tour status");
-}
-
-struct TourStatus;
-
-impl Render for TourStatus {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Label::new("Accessibility tour")
-    }
+    tracing::debug!("registered the accessibility tour status");
 }
 
 struct Card {

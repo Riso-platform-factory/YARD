@@ -161,7 +161,7 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
 
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
-        let ext = cx.update(|cx| {
+        let _ext = cx.update(|cx| {
             yard_shell::bind_default_keys(cx);
             let ext = yard_shell::Extension::new(cx, "window_tour").unwrap();
             window_tour::init(cx, &ext);
@@ -283,8 +283,8 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 });
             } else if mode != "prompts" {
                 let ping = visual
-                    .debug_bounds("BAR-PING")
-                    .expect("ping button is drawn in the title bar");
+                    .debug_bounds("yard-item-ping")
+                    .expect("ping item is drawn in its bar");
                 visual.simulate_click(ping.center(), Default::default());
                 if mode == "status-bar" {
                     let before = visual.debug_bounds("CARD-root").unwrap();
@@ -300,7 +300,7 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                         window.refresh();
                         let _ = window.draw(cx);
                     });
-                    assert!(visual.debug_bounds("BAR-PING").is_none());
+                    assert!(visual.debug_bounds("yard-item-ping").is_none());
                     assert!(
                         visual.debug_bounds("CARD-root").unwrap().size.height > before.size.height
                     );
@@ -309,25 +309,9 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                         window.refresh();
                         let _ = window.draw(cx);
                     });
-                    assert!(visual.debug_bounds("BAR-PING").is_some());
+                    assert!(visual.debug_bounds("yard-item-ping").is_some());
+                    assert!(visual.debug_bounds("yard-item-title").is_some());
                     assert_eq!(visual.debug_bounds("CARD-root").unwrap(), before);
-                    for hidden in ["title", "ping"] {
-                        visual.update(|window, cx| {
-                            ext.set_hidden(cx, hidden, true);
-                            window.refresh();
-                            let _ = window.draw(cx);
-                        });
-                        let toggle = visual.debug_bounds("STATUS-VISIBILITY").unwrap();
-                        visual.simulate_click(toggle.center(), Default::default());
-                        visual.update(|window, cx| {
-                            window.refresh();
-                            let _ = window.draw(cx);
-                            assert!(!yard_shell::is_hidden(cx, "title"));
-                            assert!(!yard_shell::is_hidden(cx, "ping"));
-                        });
-                        assert!(visual.debug_bounds("BAR-TITLE").is_some());
-                        assert!(visual.debug_bounds("BAR-PING").is_some());
-                    }
                 }
             }
         }
@@ -369,9 +353,9 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
         "title-bar" => {
             for expected in [
                 "root-place node=\"root\" component=\"window_tour.card\": DEBUG message=node placed node=root component=window_tour.card extension=window_tour parent=body slot=children",
-                "node-place node=\"title\" component=\"window_tour.title\" parent=\"title_bar\" slot=\"left\": DEBUG message=node placed node=title component=window_tour.title extension=window_tour parent=title_bar slot=left",
-                "node-place node=\"ping\" component=\"window_tour.ping\" parent=\"title_bar\" slot=\"right\": DEBUG message=node placed node=ping component=window_tour.ping extension=window_tour parent=title_bar slot=right",
-                "button-click id=ping: INFO message=ping",
+                "item-register extension=\"window_tour\" id=\"title\" bar=\"title\" side=\"left\": DEBUG message=registered",
+                "item-register extension=\"window_tour\" id=\"ping\" bar=\"title\" side=\"right\": DEBUG message=registered",
+                "extension-action extension=\"window_tour\" action=\"window_tour::Ping\": INFO message=ping",
             ] {
                 assert!(
                     captured.lines.iter().any(|line| line == expected),
@@ -391,9 +375,9 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 .any(|line| line.contains("node=root component=window_tour.card"));
             assert_eq!(root_placed, mode == "status-bar");
             for expected in [
-                "node=title component=window_tour.title extension=window_tour parent=status_bar slot=left",
-                "node=ping component=window_tour.ping extension=window_tour parent=status_bar slot=right",
-                "button-click id=ping: INFO message=ping",
+                "item-register extension=\"window_tour\" id=\"title\" bar=\"status\" side=\"left\": DEBUG message=registered",
+                "item-register extension=\"window_tour\" id=\"ping\" bar=\"status\" side=\"right\": DEBUG message=registered",
+                "extension-action extension=\"window_tour\" action=\"window_tour::Ping\": INFO message=ping",
             ] {
                 assert!(
                     captured.lines.iter().any(|line| line.contains(expected)),

@@ -42,7 +42,13 @@ fn only_title_and_body_draw_without_bar_contributions(cx: &mut TestAppContext) {
 
 fn views_and_status(cx: &mut App, ext: &Extension) {
     root(cx, ext);
-    ext.place(cx, "status-probe", "probe.surface", "status_bar", "center");
+    text_item(
+        cx,
+        ext,
+        "status-probe",
+        yard_app::Bar::Status(yard_app::Side::Center),
+        "Status",
+    );
 }
 
 #[gpui::test]
@@ -81,21 +87,20 @@ fn the_first_contribution_adds_its_region_and_removing_the_last_takes_it_away(
         }
         visual.update(|_, cx| {
             let ext = cx.global::<Probe>().0.clone();
-            ext.remove(cx, "status-probe");
+            ext.set_item_hidden(cx, "status-probe", true);
         });
         app.draw(&mut cx);
         absent(&mut visual, &[STATUS]);
         let body = bounds(&mut visual, BODY);
         assert_eq!(body.bottom(), px(900.));
-        visual.update(|window, cx| {
+        visual.update(|_, cx| {
             let ext = cx.global::<Probe>().0.clone();
-            ext.add(
-                window,
+            text_item(
                 cx,
+                &ext,
                 "new-status-probe",
-                "probe.surface",
-                "status_bar",
-                "center",
+                yard_app::Bar::Status(yard_app::Side::Center),
+                "Status again",
             );
         });
         app.draw(&mut cx);
@@ -127,42 +132,33 @@ fn a_toggle_requests_a_frame_that_draws_the_side_bar_and_title_icons(cx: &mut Te
 #[gpui::test]
 fn removed_anchors_are_rejected_the_same_way_as_an_unknown_parent(cx: &mut TestAppContext) {
     fn try_parents(cx: &mut App, ext: &Extension) {
-        root(cx, ext);
+        ext.place_root(cx, "document", "yard.row");
         for (index, parent) in REMOVED.into_iter().chain(["unknown-parent"]).enumerate() {
             ext.place(
                 cx,
                 &format!("refused-{index}"),
-                "probe.surface",
+                "yard.row",
                 parent,
                 "children",
             );
         }
-        ext.place(
-            cx,
-            "refused-direct-body",
-            "probe.surface",
-            "body",
-            "children",
-        );
-        ext.place(
-            cx,
-            "allowed-title-slot",
-            "probe.surface",
-            "title_bar",
-            "left",
-        );
+        ext.place(cx, "refused-direct-body", "yard.row", "body", "children");
+        ext.place(cx, "allowed-body-child", "yard.row", "document", "children");
     }
 
     let app = large_app(cx, Bars::default(), try_parents);
     let mut visual = app.visual(cx);
-    bounds(&mut visual, "allowed-title-slot");
+    bounds(&mut visual, BODY);
     absent(&mut visual, &["refused-direct-body"]);
     visual.update(|_, cx| {
-        assert!(
-            inspect(cx)
-                .iter()
-                .all(|node| !node.id.starts_with("refused-"))
-        )
+        let tree = inspect(cx);
+        assert!(tree.iter().all(|node| !node.id.starts_with("refused-")));
+        let allowed = tree
+            .iter()
+            .find(|node| node.id == "allowed-body-child")
+            .expect("a child can be placed in the document");
+        assert_eq!(allowed.depth, 1);
+        assert_eq!(allowed.slot.as_deref(), Some("children"));
     });
 }
 
@@ -458,11 +454,7 @@ fn a_click_in_an_inactive_window_queues_and_paints_its_next_frame(cx: &mut TestA
     let app = large_app(cx, Bars::default(), with_bars);
     let first = AnyWindowHandle::from(app.window());
     let mut visual = app.visual(cx);
-    visual.update(|window, cx| {
-        yard_shell::node_focus_handle(cx, "probe-title-left")
-            .unwrap()
-            .focus(window, cx);
-    });
+    control_focus(&mut visual, "yard-item-probe-title-left");
     app.draw(cx);
     press_key(&mut visual, "f6");
     app.draw(cx);

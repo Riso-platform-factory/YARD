@@ -172,13 +172,22 @@ fn draw(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
         .unwrap();
 }
 
-// A toggle's node bounds are the bounds of its button: a click there is a
-// click on the button.
+// Body layout nodes may fill their slots. Hit the actual button instead.
 fn click_toggle(visual: &mut gpui::VisualTestContext, toggle: &str) {
+    let selector = match toggle {
+        "toggle_left" | "toggle_pinned" | "toggle_up" => "ICON-Info",
+        "toggle_extra" => "ICON-Plus",
+        "toggle_ghost" => "ICON-Warning",
+        "toggle_self" => "ICON-Check",
+        _ => panic!("unknown fixture toggle {toggle}"),
+    };
     let bounds = visual
-        .update(|_, cx| shell::node_bounds(cx, toggle))
+        .debug_bounds(selector)
         .unwrap_or_else(|| panic!("toggle {toggle} is drawn"));
-    visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+    visual.simulate_click(
+        gpui::point(bounds.left() + px(8.), bounds.top() + px(8.)),
+        gpui::Modifiers::default(),
+    );
 }
 
 // The index of the stack where `group` holds `op` directly, if any: the two
@@ -217,33 +226,33 @@ fn a_toggle_click_groups_its_operations_and_a_disabled_toggle_warns_once(cx: &mu
                 cx,
                 "toggle_left",
                 "yard.toggle",
-                "status_bar",
-                "left",
+                "root",
+                "children",
                 json!({"node": "left", "icon": "info", "alone": true}),
             );
             host.place_with_props(
                 cx,
                 "toggle_extra",
                 "yard.toggle",
-                "status_bar",
-                "left",
+                "root",
+                "children",
                 json!({"node": "extra", "icon": "plus", "alone": true}),
             );
             host.place_with_props(
                 cx,
                 "toggle_ghost",
                 "yard.toggle",
-                "status_bar",
-                "right",
+                "root",
+                "children",
                 json!({"node": "ghost", "icon": "warning"}),
             );
             host.place_with_props(
                 cx,
                 "toggle_self",
                 "yard.toggle",
-                "status_bar",
-                "right",
-                json!({"node": "toggle_self", "icon": "info"}),
+                "root",
+                "children",
+                json!({"node": "toggle_self", "icon": "check"}),
             );
             host.set_hidden(cx, "extra", true);
         });

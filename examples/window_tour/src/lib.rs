@@ -12,9 +12,10 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size, Styled, WeakEntity,
     Window, canvas, div, rems,
 };
+use yard_shell::{Bar, Click, Item, Side};
 use yard_ui::{
-    Button, ButtonSize, ButtonStyle, ElevationIndex, Label, LabelSize, Modal, ModalFooter,
-    ModalHeader, ModalView, Section, palette, v_flex,
+    Button, ButtonStyle, ElevationIndex, Label, Modal, ModalFooter, ModalHeader, ModalView,
+    Section, palette, v_flex,
 };
 
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
@@ -39,18 +40,22 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                 })
                 .into()
             });
-            ext.register(cx, "window_tour.title", &[], |_, _, _, cx| {
-                cx.new(|_| BarLabel).into()
-            });
-            ext.register(cx, "window_tour.ping", &[], |_, _, _, cx| {
-                cx.new(|_| PingButton).into()
-            });
             if case != "status-items" {
                 ext.place_root(cx, "root", "window_tour.card");
             }
-            let bar = if status { "status_bar" } else { "title_bar" };
-            ext.place(cx, "title", "window_tour.title", bar, "left");
-            ext.place(cx, "ping", "window_tour.ping", bar, "right");
+            let bar = if status { Bar::Status } else { Bar::Title };
+            ext.register_item(
+                cx,
+                Item::new("title").at(bar(Side::Left)).text("window_tour"),
+            );
+            ext.on_action(cx, |_: &Ping, _, _| tracing::info!("ping"));
+            ext.register_item(
+                cx,
+                Item::new("ping")
+                    .at(bar(Side::Right))
+                    .text("ping")
+                    .on_click(Click::action(Ping)),
+            );
         }
         "modal-layer" | "toasts" => {
             let modals = case == "modal-layer";
@@ -92,27 +97,12 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
     }
 }
 
-struct BarLabel;
+gpui::actions!(window_tour, [Ping]);
 
-impl Render for BarLabel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .debug_selector(|| "BAR-TITLE".into())
-            .child(Label::new("window_tour").size(LabelSize::Small))
-    }
-}
+/// Whether the status-bar case hid its two items, shared by every window.
+struct StatusItemsHidden(bool);
 
-struct PingButton;
-
-impl Render for PingButton {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().debug_selector(|| "BAR-PING".into()).child(
-            Button::new("ping", "ping")
-                .size(ButtonSize::Compact)
-                .on_click(|_, _| tracing::info!("ping")),
-        )
-    }
-}
+impl gpui::Global for StatusItemsHidden {}
 
 struct TourModal {
     focus: FocusHandle,
@@ -290,7 +280,9 @@ impl Render for Card {
             .is_some_and(|handle| handle.is_focused(window));
         let mut card = v_flex();
         if self.status {
-            let hidden = yard_shell::is_hidden(cx, "title") || yard_shell::is_hidden(cx, "ping");
+            let hidden = cx
+                .try_global::<StatusItemsHidden>()
+                .is_some_and(|items| items.0);
             let ext = self.ext.clone();
             card = card.child(
                 div()
@@ -306,10 +298,11 @@ impl Render for Card {
                             },
                         )
                         .on_click(move |_, cx| {
-                            let hidden = yard_shell::is_hidden(cx, "title")
-                                || yard_shell::is_hidden(cx, "ping");
-                            ext.set_hidden(cx, "title", !hidden);
-                            ext.set_hidden(cx, "ping", !hidden);
+                            ext.set_item_hidden(cx, "title", !hidden);
+                            ext.set_item_hidden(cx, "ping", !hidden);
+                            // Every window's card reads the shared state.
+                            cx.set_global(StatusItemsHidden(!hidden));
+                            cx.refresh_windows();
                         }),
                     ),
             );

@@ -1,3 +1,6 @@
+use yard_shell::{Bar, Click, Item, Side};
+
+gpui::actions!(tour, [BarPress]);
 use gpui::{
     AppContext, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     TestAppContext,
@@ -612,16 +615,28 @@ fn the_modal_is_drawn_over_the_title_bar_and_the_status_bar(cx: &mut TestAppCont
     let (ext, window) = open_app(cx, {
         let clicks = clicks.clone();
         move |cx, ext| {
-            register_button(ext, cx, clicks);
+            ext.on_action(cx, move |_: &BarPress, _, _| clicks.set(clicks.get() + 1));
             ext.place_root(cx, "root", "tour.card");
-            ext.place(cx, "ping_title", "tour.button", "title_bar", "right");
-            ext.place(cx, "ping_status", "tour.button", "status_bar", "left");
+            ext.register_item(
+                cx,
+                Item::new("ping_title")
+                    .at(Bar::Title(Side::Right))
+                    .text("Ping")
+                    .on_click(Click::action(BarPress)),
+            );
+            ext.register_item(
+                cx,
+                Item::new("ping_status")
+                    .at(Bar::Status(Side::Left))
+                    .text("Ping")
+                    .on_click(Click::action(BarPress)),
+            );
         }
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     show::<TestModal>(&ext, window, cx, |_, cx| TestModal::new(cx));
     draw(window, cx);
-    click(&mut visual, "BUTTON-ping_title");
+    click(&mut visual, "yard-item-ping_title");
     draw(window, cx);
     assert!(
         !has_modal(&mut visual),
@@ -629,7 +644,7 @@ fn the_modal_is_drawn_over_the_title_bar_and_the_status_bar(cx: &mut TestAppCont
     );
     show::<TestModal>(&ext, window, cx, |_, cx| TestModal::new(cx));
     draw(window, cx);
-    click(&mut visual, "BUTTON-ping_status");
+    click(&mut visual, "yard-item-ping_status");
     draw(window, cx);
     assert!(
         !has_modal(&mut visual),

@@ -174,12 +174,13 @@ The selected row scrolls into view in a long menu.
 
 ## Stages
 
-- **New parts,** in `crates/yard_ui/src/dev/` and promoted after review: `yard_ui/menu` and `yard_ui/popover`.
+- **New parts,** written in `src/dev/` and promoted after review (`4f88e02`): `yard_ui/menu`, `yard_ui/popover`, `yard_ui/text_menu` (the inputs' default menu), and `yard_shell/context_menu` (`ext.show_context_menu`).
 - **Production parts changed,** stamped after review:
   - `yard_ui/text_input`, `yard_ui/text_area`, `yard_ui/text_field`, and `yard_ui/number_field` (the default menus);
   - `yard_ui/theming` (the `Menu` keys);
   - `yard_shell/shell` (one overlay per window, `ext.show_context_menu`);
-  - `yard_app/startup`, if keys bind there.
+  - `yard_ui/modal_layer` (the window overlay, and `render_menu_overlay(root, …)`, whose root every host passes);
+  - `yard_ui/button`, `yard_ui/dropdown`, and `yard_app/startup`.
 
 ## Parts
 

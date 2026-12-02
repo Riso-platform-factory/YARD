@@ -258,7 +258,7 @@ A button toggles an error on the name field.
 
 ## Stages
 
-- **New parts,** written in `crates/yard_ui/src/dev/` and promoted after review: `yard_ui/checkbox`, `yard_ui/radio_group`, `yard_ui/text_field`, `yard_ui/number_field`, `yard_ui/slider`.
+- **New parts,** written in `crates/yard_ui/src/dev/` and promoted after review (`539e017`): `yard_ui/checkbox`, `yard_ui/radio_group`, `yard_ui/text_field`, `yard_ui/number_field`, `yard_ui/slider`.
 - **Production parts changed,** stamped after review:
   - `yard_ui/switch`;
   - `yard_ui/text_input` (disabled, read-only, masked, length limit);

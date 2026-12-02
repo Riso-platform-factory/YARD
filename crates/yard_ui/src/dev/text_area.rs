@@ -4,6 +4,7 @@
 
 mod element;
 mod layout;
+mod runs;
 
 use crate::text_input::editing::{Edit, Editing, HistoryLimit};
 use element::{Frame, TextAreaElement};
@@ -15,6 +16,8 @@ use gpui::{
 };
 pub use layout::Affinity;
 use layout::{Layout, LayoutKey};
+pub use runs::RunInfo;
+use runs::{A11yRuns, Endpoint};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -313,6 +316,9 @@ pub struct TextArea {
     utf16_scanned: Cell<usize>,
     /// The value for assistive technology, per revision.
     a11y_value: Option<(u64, SharedString)>,
+    /// The text runs and selection for assistive technology, shared with the
+    /// accessibility tree's callback.
+    a11y: Rc<RefCell<A11yRuns>>,
     fragments_computed: usize,
     selecting: bool,
     /// Where the pointer is during a drag, and the task that keeps scrolling
@@ -387,6 +393,7 @@ impl TextArea {
             utf16: RefCell::new(None),
             utf16_scanned: Cell::new(0),
             a11y_value: None,
+            a11y: Rc::default(),
             fragments_computed: 0,
             selecting: false,
             drag_position: None,
@@ -536,6 +543,178 @@ impl TextArea {
     #[doc(hidden)]
     pub fn utf16_bytes_scanned(&self) -> usize {
         self.utf16_scanned.get()
+    }
+
+    /// Hands the frame's layout, value, and selection to the accessibility
+    /// state. The runs are built from them only when asked for.
+    fn sync_a11y(&mut self, layout: Rc<Layout>) {
+        let value = self.a11y_value();
+        let selection = self.editing.selection();
+        let cursor = self.editing.cursor();
+        let anchor = if self.editing.reversed() {
+            selection.end
+        } else {
+            selection.start
+        };
+        let mut a11y = self.a11y.borrow_mut();
+        a11y.set_source(layout, value, self.revision);
+        a11y.set_selection(anchor, cursor, self.affinity());
+    }
+
+    /// Brings the accessibility state up to date with the current value.
+    fn current_a11y(&mut self, window: &Window) -> bool {
+        match self.layout(window) {
+            Some(layout) => {
+                self.sync_a11y(layout);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The text runs the accessibility tree is made from.
+    #[doc(hidden)]
+    pub fn a11y_runs(&mut self, window: &Window) -> Vec<RunInfo> {
+        if !self.current_a11y(window) {
+            return Vec::new();
+        }
+        self.a11y
+            .borrow_mut()
+            .runs()
+            .map(|runs| (*runs).clone())
+            .unwrap_or_default()
+    }
+
+    /// The selection's anchor and focus as (run, grapheme slot).
+    #[doc(hidden)]
+    pub fn a11y_selection(&mut self, window: &Window) -> (Endpoint, Endpoint) {
+        self.current_a11y(window);
+        self.a11y
+            .borrow_mut()
+            .selection()
+            .unwrap_or(((0, 0), (0, 0)))
+    }
+
+    /// The bytes examined while segmenting the text into runs, in total.
+    #[doc(hidden)]
+    pub fn a11y_grapheme_bytes_scanned(&self) -> usize {
+        self.a11y.borrow().scanned()
+    }
+
+    /// A complete accessibility tree of the text area: its node, its runs in
+    /// logical order, and the selection. Built like the window's tree, and
+    /// recorded as published.
+    #[doc(hidden)]
+    pub fn a11y_tree_update(&mut self, window: &Window) -> gpui::accesskit::TreeUpdate {
+        use gpui::accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+        let root = NodeId(1);
+        self.current_a11y(window);
+        let mut parent = Node::new(Role::MultilineTextInput);
+        parent.set_value(self.a11y_value().to_string());
+        parent.set_label(self.accessible_name().to_string());
+        if self.read_only {
+            parent.set_read_only();
+        }
+        let mut nodes = Vec::new();
+        let published = self.a11y.borrow_mut().nodes(|key| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&root.0, &mut hasher);
+            std::hash::Hash::hash(&key, &mut hasher);
+            NodeId(std::hash::Hasher::finish(&hasher))
+        });
+        if let Some((runs, selection)) = published {
+            parent.set_children(runs.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+            if let Some(selection) = selection {
+                parent.set_text_selection(selection);
+            }
+            nodes = runs;
+        }
+        nodes.insert(0, (root, parent));
+        TreeUpdate {
+            nodes,
+            tree: Some(Tree::new(root)),
+            tree_id: TreeId::ROOT,
+            focus: root,
+        }
+    }
+
+    /// Selects as an AccessKit `SetTextSelection` asks, by text run node.
+    /// The nodes must be from the last published tree, built from the
+    /// current text and layout; otherwise the request is refused at `INFO`
+    /// and nothing changes.
+    #[doc(hidden)]
+    pub fn set_a11y_selection_by_id(
+        &mut self,
+        selection: gpui::accesskit::TextSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.current_a11y(window);
+        let resolved = {
+            let mut a11y = self.a11y.borrow_mut();
+            a11y.published_run(selection.anchor.node)
+                .and_then(|anchor| Ok((anchor, a11y.published_run(selection.focus.node)?)))
+        };
+        match resolved {
+            Ok((anchor, focus)) => self.set_a11y_selection(
+                (anchor, selection.anchor.character_index),
+                (focus, selection.focus.character_index),
+                window,
+                cx,
+            ),
+            Err(reason) => {
+                let _group = tracing::info_span!("text-area-a11y-selection").entered();
+                tracing::info!(reason, "text area selection refused");
+                false
+            }
+        }
+    }
+
+    /// How many times the runs were built.
+    #[doc(hidden)]
+    pub fn a11y_runs_built(&self) -> usize {
+        self.a11y.borrow().builds()
+    }
+
+    /// Selects from `anchor` to `focus`, given as (run, grapheme slot), as
+    /// assistive technology asks. Also works when read-only. An endpoint that
+    /// does not exist is refused at `INFO` and changes nothing.
+    #[doc(hidden)]
+    pub fn set_a11y_selection(
+        &mut self,
+        anchor: Endpoint,
+        focus: Endpoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let _group = tracing::info_span!("text-area-a11y-selection").entered();
+        self.current_a11y(window);
+        let resolved = {
+            let mut a11y = self.a11y.borrow_mut();
+            a11y.resolve(anchor).zip(a11y.resolve(focus))
+        };
+        let Some(((anchor, _), (focus, affinity))) = resolved else {
+            tracing::info!(
+                anchor_run = anchor.0,
+                anchor_slot = anchor.1,
+                focus_run = focus.0,
+                focus_slot = focus.1,
+                "text area selection refused: no such run position"
+            );
+            return false;
+        };
+        self.preferred_x = None;
+        self.editing.move_to(anchor);
+        self.editing.select_to(focus);
+        self.set_affinity(affinity);
+        self.reveal = true;
+        tracing::debug!(
+            selection_len = self.editing.selection().len(),
+            "selection set"
+        );
+        window.notify_text_selection_changed(&self.focus);
+        self.show_cursor(cx);
+        true
     }
 
     fn affinity(&self) -> Affinity {
@@ -949,6 +1128,7 @@ impl TextArea {
             && self.focused
             && (self.blink_on || crate::reduced_motion(cx)))
         .then(|| fill(self.caret_bounds(&layout, caret_row, cursor), player.cursor));
+        self.sync_a11y(layout.clone());
         Frame {
             origin: point(bounds.left() + PADDING_X, inner.top() - self.scroll_y),
             clip: inner,
@@ -1581,8 +1761,36 @@ impl Render for TextArea {
                     }
                 })
             })
-            .when(read_only, |area| {
-                area.a11y_synthetic_children(|builder| builder.parent_node().set_read_only())
+            .a11y_synthetic_children({
+                let a11y = self.a11y.clone();
+                move |builder| {
+                    if read_only {
+                        builder.parent_node().set_read_only();
+                    }
+                    // Only copies the prepared run nodes.
+                    let published = a11y
+                        .borrow_mut()
+                        .nodes(|key| builder.synthetic_node_id(key));
+                    if let Some((nodes, selection)) = published {
+                        for (id, node) in nodes {
+                            builder.push_child(id, node);
+                        }
+                        if let Some(selection) = selection {
+                            builder.parent_node().set_text_selection(selection);
+                        }
+                    }
+                }
+            })
+            .on_a11y_action(AccessibleAction::SetTextSelection, {
+                let view = cx.weak_entity();
+                move |data, window, cx| {
+                    if let Some(ActionData::SetTextSelection(selection)) = data {
+                        let selection = *selection;
+                        let _ = view.update(cx, |area, cx| {
+                            area.set_a11y_selection_by_id(selection, window, cx);
+                        });
+                    }
+                }
             })
             .w_full()
             .font(font)

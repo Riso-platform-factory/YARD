@@ -51,6 +51,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+accesskit_consumer = "0.38.0"
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

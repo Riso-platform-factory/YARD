@@ -143,6 +143,7 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
     const PREEDIT: &str = "secretPreeditKd3";
     const COMMIT: &str = "secretCommitFn9";
     const ERROR: &str = "secretRasterizerErrorHt5";
+    const SELECTION: &str = "secretAccessibilitySelectionYk6";
 
     let mut f = Fixture::new(cx, 240., Some(2), false);
     let trace = Trace::default();
@@ -271,6 +272,158 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
         "paint reached the failing backend"
     );
 
+    f.set_text(SELECTION);
+    f.update(|area, window, _| area.a11y_runs(window));
+    for (anchor, focus) in [((usize::MAX, 0), (0, 0)), ((0, 0), (0, usize::MAX))] {
+        let start = trace.0.lock().unwrap().events.len();
+        tracing::subscriber::with_default(trace.clone(), || {
+            assert!(
+                !f.update(|area, window, cx| area.set_a11y_selection(anchor, focus, window, cx))
+            );
+        });
+        let data = trace.0.lock().unwrap();
+        assert!(
+            data.events[start..]
+                .iter()
+                .any(|entry| { entry.target.contains("text_area") && entry.level == Level::INFO }),
+            "an invalid accessibility selection emits an INFO refusal"
+        );
+    }
+
+    // Publish IDs for the drawn revision, then replace the value after its
+    // old layout is painted. TestPlatform otherwise redraws on each update.
+    use gpui::accesskit::{Role, TextPosition, TextSelection};
+    f.host.update(&mut f.cx, |host, cx| {
+        host.width = px(400.);
+        cx.notify();
+    });
+    f.set_text(&format!("{SELECTION}\nsecond\nthird"));
+    let old_tree = f.update(|area, window, _| area.a11y_tree_update(window));
+    let old_second = old_tree
+        .nodes
+        .iter()
+        .find_map(|(_, node)| (node.role() == Role::MultilineTextInput).then(|| node.children()[1]))
+        .unwrap();
+    let request = TextSelection {
+        anchor: TextPosition {
+            node: old_second,
+            character_index: 0,
+        },
+        focus: TextPosition {
+            node: old_second,
+            character_index: 6,
+        },
+    };
+    let changed = format!("inserted\n{SELECTION}\nsecond\nthird");
+    f.host.update(&mut f.cx, |host, cx| {
+        host.replace_during_paint = Some(changed.clone());
+        cx.notify();
+    });
+    assert_eq!(f.text(), changed);
+    let before = (
+        f.read(yard_ui::TextArea::selection),
+        f.caret(),
+        f.read(yard_ui::TextArea::scroll_y),
+        f.changed.get(),
+    );
+    let start = trace.0.lock().unwrap().events.len();
+    tracing::subscriber::with_default(trace.clone(), || {
+        assert!(!f.update(|area, window, cx| area.set_a11y_selection_by_id(request, window, cx)));
+    });
+    assert!(
+        trace.0.lock().unwrap().events[start..]
+            .iter()
+            .any(|entry| { entry.target.contains("text_area") && entry.level == Level::INFO })
+    );
+    assert_eq!(f.text(), changed);
+    assert_eq!(
+        (
+            f.read(yard_ui::TextArea::selection),
+            f.caret(),
+            f.read(yard_ui::TextArea::scroll_y),
+            f.changed.get()
+        ),
+        before
+    );
+
+    f.draw();
+    f.update(|area, window, _| area.a11y_tree_update(window));
+    let before = f.read(yard_ui::TextArea::selection);
+    if f.update(|area, window, cx| area.set_a11y_selection_by_id(request, window, cx)) {
+        let selected = f.read(yard_ui::TextArea::selection);
+        assert_eq!(f.text().get(selected), Some("second"));
+    } else {
+        assert_eq!(f.read(yard_ui::TextArea::selection), before);
+    }
+
+    let reflow_text = format!("stable\n{}", "abcdefghijklmnopqrstuvwxyz".repeat(3));
+    f.set_text(&reflow_text);
+    let published_runs = |f: &mut Fixture| {
+        let update = f.update(|area, window, _| area.a11y_tree_update(window));
+        let parent = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::MultilineTextInput)
+            .unwrap();
+        parent
+            .1
+            .children()
+            .iter()
+            .map(|id| {
+                let node = &update
+                    .nodes
+                    .iter()
+                    .find(|(candidate, _)| candidate == id)
+                    .unwrap()
+                    .1;
+                (*id, node.value().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let old = published_runs(&mut f);
+    let old_position = TextPosition {
+        node: old[1].0,
+        character_index: 3,
+    };
+    let old_request = TextSelection {
+        anchor: old_position,
+        focus: old_position,
+    };
+    f.host.update(&mut f.cx, |host, cx| {
+        host.width = px(140.);
+        cx.notify();
+    });
+    f.draw();
+    let new = published_runs(&mut f);
+    assert_eq!(old[0], new[0], "the unchanged earlier run keeps its ID");
+    assert_eq!(old[0].1, "stable\n");
+    assert!(old[1].1.starts_with(&new[1].1) && old[1].1.len() > new[1].1.len());
+    let state = |f: &mut Fixture| {
+        (
+            f.read(yard_ui::TextArea::selection),
+            f.read(yard_ui::TextArea::selection_reversed),
+            f.caret(),
+            f.read(yard_ui::TextArea::scroll_y),
+            f.read(yard_ui::TextArea::undo_len),
+            f.changed.get(),
+        )
+    };
+    let before = state(&mut f);
+    let start = trace.0.lock().unwrap().events.len();
+    tracing::subscriber::with_default(trace.clone(), || {
+        assert!(
+            !f.update(|area, window, cx| area.set_a11y_selection_by_id(old_request, window, cx)),
+            "the old second-run ID is stale after republishing a different byte span"
+        );
+    });
+    assert!(
+        trace.0.lock().unwrap().events[start..]
+            .iter()
+            .any(|entry| { entry.target.contains("text_area") && entry.level == Level::INFO })
+    );
+    assert_eq!(state(&mut f), before);
+    assert_eq!(f.text(), reflow_text);
+
     let data = trace.0.lock().unwrap();
     let tracing_output = format!("{:?} {:?}", data.spans, data.events);
     let diagnostic_output = DIAGNOSTICS.lock().unwrap().join("\n");
@@ -285,6 +438,7 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
         ("preedit", PREEDIT),
         ("commit", COMMIT),
         ("backend error", ERROR),
+        ("accessibility selection", SELECTION),
     ] {
         assert!(
             !tracing_output.contains(secret) && !diagnostic_output.contains(secret),

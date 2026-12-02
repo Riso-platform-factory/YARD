@@ -14,6 +14,7 @@ pub enum TestTextSystem {
     // for Hebrew. Model a pure RTL run in visual order with decreasing offsets.
     BackwardHebrew,
     AlternatingFallback,
+    SplitEmojiGlyphs,
     BrokenRasterizer {
         private_error: &'static str,
         attempts: AtomicUsize,
@@ -91,14 +92,21 @@ impl PlatformTextSystem for TestTextSystem {
         if matches!(self, Self::BrokenRasterizer { .. }) && text == "x" {
             line.runs[0].glyphs[0].id = BROKEN_GLYPH;
         }
-        if matches!(self, Self::AlternatingFallback) && text.starts_with("a界") {
+        if (matches!(self, Self::AlternatingFallback) && text.starts_with("a界"))
+            || (matches!(self, Self::SplitEmojiGlyphs) && text == "a👩‍💻b")
+        {
             // Keep the visual positions but return one run per glyph, as
             // when adjacent glyphs switch primary and fallback fonts.
             line.runs = std::mem::take(&mut line.runs)
                 .into_iter()
                 .flat_map(|run| run.glyphs)
-                .map(|glyph| ShapedRun {
-                    font_id: FontId(usize::from(!text.as_bytes()[glyph.index].is_ascii())),
+                .enumerate()
+                .map(|(index, glyph)| ShapedRun {
+                    font_id: FontId(if matches!(self, Self::SplitEmojiGlyphs) {
+                        index % 2
+                    } else {
+                        usize::from(!text.as_bytes()[glyph.index].is_ascii())
+                    }),
                     glyphs: vec![glyph],
                 })
                 .collect();

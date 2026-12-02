@@ -8533,6 +8533,7 @@ dependencies = [
 name = "yard_ui"
 version = "0.1.0"
 dependencies = [
+ "accesskit_consumer",
  "ashpd",
  "gpui",
  "gpui_apple",

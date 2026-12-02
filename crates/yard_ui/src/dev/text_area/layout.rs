@@ -215,6 +215,21 @@ impl Layout {
         self.rows[row].width
     }
 
+    pub(super) fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// A logical line's bytes, without its `LF`.
+    pub(super) fn line_bytes(&self, line: usize) -> Range<usize> {
+        let line = &self.lines[line];
+        line.start..line.start + line.shaped.len()
+    }
+
+    /// A logical line's visual rows.
+    pub(super) fn rows_of_line(&self, line: usize) -> Range<usize> {
+        self.line_rows(line)
+    }
+
     /// The logical line `row` belongs to, without its `LF`.
     pub(super) fn line_range_of_row(&self, row: usize) -> Range<usize> {
         let line = &self.lines[self.rows[row].line];

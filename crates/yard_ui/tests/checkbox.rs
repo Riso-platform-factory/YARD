@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/form_controls.rs"]
 mod support;
 

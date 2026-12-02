@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/number_field.rs"]
 mod fixture;
 #[allow(dead_code)]

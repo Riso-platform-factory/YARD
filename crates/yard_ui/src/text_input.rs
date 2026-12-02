@@ -8,7 +8,6 @@ pub(crate) mod editing;
 mod failure;
 mod number_keys;
 pub use number_keys::bind_number_field_keys;
-#[allow(unused_imports, reason = "used by NumberField under review")]
 pub(crate) use number_keys::{
     NumberDecrease, NumberIncrease, NumberLargeDecrease, NumberLargeIncrease,
 };
@@ -322,7 +321,6 @@ impl TextInput {
         }
     }
 
-    #[allow(dead_code, reason = "used by the bordered fields under review")]
     pub(crate) fn show_focus_ring(mut self, show: bool) -> Self {
         self.show_focus_ring = show;
         self
@@ -430,10 +428,6 @@ impl TextInput {
         cx.notify();
     }
 
-    #[allow(
-        dead_code,
-        reason = "used by the dev part text_field until it is promoted"
-    )]
     pub(crate) fn set_field_accessibility(
         &mut self,
         description: Option<SharedString>,
@@ -445,7 +439,6 @@ impl TextInput {
         cx.notify();
     }
 
-    #[allow(dead_code, reason = "used by NumberField under review")]
     pub(crate) fn set_numeric_accessibility(
         &mut self,
         numeric: NumericAccessibility,

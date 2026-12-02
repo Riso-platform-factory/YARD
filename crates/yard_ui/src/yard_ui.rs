@@ -3,10 +3,9 @@
 mod a11y_preferences;
 mod axis;
 mod button;
+mod checkbox;
 mod client_decorations;
 mod colors;
-#[cfg(feature = "dev")]
-mod dev;
 mod divider;
 mod dropdown;
 mod icon;
@@ -16,13 +15,17 @@ mod list;
 mod modal;
 mod modal_layer;
 mod modal_surface;
+mod number_field;
+mod radio_group;
 mod scroll;
+mod slider;
 mod stack;
 mod status_bar;
 mod switch;
 mod tabs;
 mod text;
 mod text_area;
+mod text_field;
 pub mod text_input;
 mod theme_catalog;
 mod theme_description;
@@ -43,14 +46,13 @@ pub use a11y_preferences::{
 pub use a11y_preferences::{reduced_motion, register_accessibility_setting, text_scale};
 pub use axis::*;
 pub use button::*;
+pub use checkbox::*;
 pub use client_decorations::*;
 pub use colors::{
     Color, ColorDefinition, ColorNamespaceStatus, ColorOwner, claim_color_namespace,
     close_color_namespace_claims, color, color_namespace_status, high_contrast, register_colors,
     register_window_bar_colors, set_high_contrast,
 };
-#[cfg(feature = "dev")]
-pub use dev::*;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;
@@ -63,13 +65,17 @@ pub use list::*;
 pub use modal::*;
 pub use modal_layer::*;
 pub use modal_surface::*;
+pub use number_field::*;
+pub use radio_group::*;
 pub use scroll::*;
+pub use slider::*;
 pub use stack::*;
 pub use status_bar::*;
 pub use switch::Switch;
 pub use tabs::*;
 pub use text::*;
 pub use text_area::*;
+pub use text_field::*;
 pub use text_input::{TextInput, TextInputEvent, bind_number_field_keys, bind_text_input_keys};
 #[cfg(feature = "test-support")]
 pub use theme_catalog::load_bundled_vscode_for_test;

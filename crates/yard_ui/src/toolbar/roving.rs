@@ -11,6 +11,7 @@ pub(crate) type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) enum RovingKind {
     Tabs,
     List,
+    Radio,
 }
 
 struct Member {
@@ -125,6 +126,10 @@ pub(crate) fn roving_member(
         let mut state = group.state.borrow_mut();
         let tab_stop = match kind {
             RovingKind::Tabs => selected,
+            RovingKind::Radio => state
+                .active
+                .as_ref()
+                .map_or(selected, |active| active == &focus),
             _ => state
                 .active
                 .as_ref()
@@ -196,12 +201,15 @@ impl RovingGroup {
             (RovingKind::Tabs, "right") | (RovingKind::List, "down") => {
                 ((index + 1)..end).find(eligible)
             }
+            (RovingKind::Radio, "left" | "up") => Some((index + end - 1) % end),
+            (RovingKind::Radio, "right" | "down") => Some((index + 1) % end),
+            (RovingKind::Radio, _) => return,
             (_, "home") => (0..end).find(eligible),
             (_, "end") => (0..end).rev().find(eligible),
             _ => return,
         };
         cx.stop_propagation();
-        if let Some(next) = next.filter(|next| *next != index) {
+        if let Some(next) = next.filter(|next| *next != index || kind == RovingKind::Radio) {
             let target = &state.members[next];
             let (focus, activate) = (target.focus.clone(), target.activate_on_move.clone());
             state.active = Some(focus.clone());
@@ -255,7 +263,11 @@ impl Element for RovingGroup {
                 .iter()
                 .find(|member| member.focus.is_focused(window))
                 .map(|member| member.focus.clone())
-                .or_else(|| previous.active.clone());
+                .or_else(|| {
+                    (self.kind != RovingKind::Radio)
+                        .then(|| previous.active.clone())
+                        .flatten()
+                });
         }
         let _restore = RestoreLayoutGroup(LAYOUT_GROUP.replace(Some(LayoutGroup {
             kind: self.kind,
@@ -311,5 +323,13 @@ impl Element for RovingGroup {
 
     fn write_a11y_info(&self, node: &mut accesskit::Node) {
         self.div.write_a11y_info(node);
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut gpui::A11ySubtreeBuilder,
+    ) {
+        self.div.a11y_synthetic_children(prepaint, builder);
     }
 }

@@ -3,8 +3,13 @@
 
 use gpui::{
     App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window,
+    accesskit::{Action, Node, Toggled},
+    div,
+    prelude::FluentBuilder,
+    px,
 };
+use std::rc::Rc;
 use theme::ActiveTheme;
 use ui::DynamicSpacing;
 
@@ -15,6 +20,8 @@ type OnToggle = Box<dyn Fn(bool, &mut Window, &mut App)>;
 pub struct Switch {
     id: ElementId,
     label: SharedString,
+    description: Option<SharedString>,
+    show_label: bool,
     on: bool,
     disabled: bool,
     on_toggle: Option<OnToggle>,
@@ -25,10 +32,22 @@ impl Switch {
         Self {
             id: id.into(),
             label: label.into(),
+            description: None,
+            show_label: false,
             on,
             disabled: false,
             on_toggle: None,
         }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn show_label(mut self, show: bool) -> Self {
+        self.show_label = show;
+        self
     }
 
     pub fn disabled(mut self, value: bool) -> Self {
@@ -39,6 +58,45 @@ impl Switch {
     pub fn on_toggle(mut self, callback: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Box::new(callback));
         self
+    }
+    fn write_a11y(&self, node: &mut Node) {
+        node.set_label(self.label.to_string());
+        if let Some(description) = &self.description {
+            node.set_description(description.to_string());
+        }
+        node.set_toggled(if self.on {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
+        if self.disabled {
+            node.set_disabled();
+            node.remove_action(Action::Focus);
+        } else {
+            node.add_action(Action::Focus);
+        }
+        if self.disabled || self.on_toggle.is_none() {
+            node.remove_action(Action::Click);
+        } else {
+            node.add_action(Action::Click);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn a11y_node(&self) -> Node {
+        let mut node = Node::new(Role::Switch);
+        self.write_a11y(&mut node);
+        node
+    }
+
+    fn change(&self, window: &mut Window, cx: &mut App) {
+        if let Some(callback) = &self.on_toggle {
+            let _span =
+                tracing::debug_span!("form-control-change", control = "switch", id = %self.id)
+                    .entered();
+            tracing::debug!("reporting form control change");
+            callback(!self.on, window, cx);
+        }
     }
 }
 
@@ -82,22 +140,68 @@ impl RenderOnce for Switch {
         let group = format!("switch_group_{:?}", self.id);
         let on = self.on;
 
+        let control = Rc::new(self);
         let switch = crate::h_flex()
-            .id(self.id.clone())
+            .id(control.id.clone())
             .role(Role::Switch)
-            .aria_label(self.label)
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .a11y_synthetic_children({
+                let control = control.clone();
+                move |builder| control.write_a11y(builder.parent_node())
+            })
+            .on_a11y_action(Action::Click, {
+                let control = control.clone();
+                move |_, window, cx| {
+                    if control.disabled {
+                        tracing::trace!(
+                            control = "switch",
+                            action = "click",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
+                        return;
+                    }
+                    let _span = tracing::info_span!(
+                        "form-control-a11y",
+                        control = "switch",
+                        action = "click"
+                    )
+                    .entered();
+                    control.change(window, cx);
+                }
+            })
+            .when(control.disabled, |switch| {
+                switch
+                    .capture_any_mouse_down(|_, window, _| {
+                        window.prevent_default();
+                        tracing::trace!(
+                            control = "switch",
+                            action = "pointer",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
+                    })
+                    .on_a11y_action(Action::Focus, |_, _, _| {
+                        tracing::trace!(
+                            control = "switch",
+                            action = "focus",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
+                    })
+            })
             .track_focus(&focus)
             .group(group.clone())
             .p(px(1.))
-            .rounded_full()
+            .when(control.show_label, |switch| switch.rounded_sm().gap_2())
+            .when(!control.show_label, |switch| switch.rounded_full())
             .border_2()
             .border_color(colors.border_transparent)
             .focus_visible(|style| style.border_color(border_focused))
-            .when_some(self.on_toggle.filter(|_| enabled), |switch, callback| {
+            .when(enabled, |switch| {
+                let control = control.clone();
                 switch.cursor_pointer().on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    callback(!on, window, cx);
+                    control.change(window, cx);
                 })
             })
             .child(
@@ -120,7 +224,18 @@ impl RenderOnce for Switch {
                             .bg(colors.text)
                             .opacity(thumb_opacity),
                     ),
-            );
-        toolbar.wrap(div().debug_selector(|| self.id.to_string()).child(switch))
+            )
+            .when(control.show_label, |switch| {
+                switch.child(div().debug_selector(|| "switch-label".into()).child(
+                    crate::Label::new(control.label.clone()).when(control.disabled, |label| {
+                        label.color(crate::TextColor::Muted)
+                    }),
+                ))
+            });
+        toolbar.wrap(
+            div()
+                .debug_selector(|| control.id.to_string())
+                .child(switch),
+        )
     }
 }

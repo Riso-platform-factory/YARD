@@ -473,9 +473,9 @@
   },
   "yard_ui/switch": {
     "files": {
-      "crates/yard_ui/src/switch.rs": "c714cac6b05957a7"
+      "crates/yard_ui/src/switch.rs": "3055e49d91f5bfbe"
     },
-    "promoted": "2026-11-29"
+    "promoted": "2026-12-02"
   },
   "yard_ui/tabs": {
     "files": {
@@ -555,9 +555,9 @@
     "files": {
       "crates/yard_ui/src/toolbar.rs": "4c7bfcbc809f200d",
       "crates/yard_ui/src/toolbar/navigation.rs": "ef7342b50e21f39b",
-      "crates/yard_ui/src/toolbar/roving.rs": "ca319710b70d8e24"
+      "crates/yard_ui/src/toolbar/roving.rs": "bc6caed4b882de77"
     },
-    "promoted": "2026-11-29"
+    "promoted": "2026-12-02"
   },
   "yard_ui/tooltip": {
     "files": {

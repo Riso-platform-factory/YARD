@@ -11,6 +11,52 @@ use yard_ui::{
 
 gpui::actions!(keyboard_nav_ui_test, [FocusNext, FocusPrevious]);
 
+#[allow(dead_code)]
+#[path = "support/form_controls.rs"]
+mod form_support;
+
+#[gpui::test]
+fn switch_label_is_opt_in_clickable_and_keeps_accessibility_description(cx: &mut TestAppContext) {
+    use gpui::accesskit::{Role, Toggled};
+
+    let show = Rc::new(Cell::new(false));
+    let disabled = Rc::new(Cell::new(false));
+    let changes = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let switch = {
+        let (show, disabled, changes) = (show.clone(), disabled.clone(), changes.clone());
+        move || {
+            let changes = changes.clone();
+            let control = Switch::new("labelled-switch", "Preview", false)
+                .description("Show a live preview")
+                .disabled(disabled.get())
+                .on_toggle(move |next, _, _| changes.borrow_mut().push(next));
+            if show.get() {
+                control.show_label(true)
+            } else {
+                control
+            }
+        }
+    };
+    let render = switch.clone();
+    let mut form = form_support::Form::open(cx, move || render().into_any_element());
+    let node = switch().a11y_node();
+    assert_eq!(node.role(), Role::Switch);
+    assert_eq!(node.label(), Some("Preview"));
+    assert_eq!(node.description(), Some("Show a live preview"));
+    assert_eq!(node.toggled(), Some(Toggled::False));
+    assert!(!node.is_disabled());
+    assert!(form.visual.debug_bounds("switch-label").is_none());
+    show.set(true);
+    form.draw();
+    form.click("switch-label");
+    assert_eq!(&*changes.borrow(), &[true]);
+    disabled.set(true);
+    form.draw();
+    assert!(switch().a11y_node().is_disabled());
+    form.click("switch-label");
+    assert_eq!(&*changes.borrow(), &[true]);
+}
+
 // `yard_ui` sits below `yard_test` in the crate graph (and `stages.rs` forbids cyclic dev
 // features), so `yard_ui` tests cannot depend on `yard_test::press_key` directly. This mirrors
 // its KeyDown + KeyUp behavior so GPUI's Space/Enter click activation runs in headless tests.

@@ -1,0 +1,225 @@
+//! A controlled checkbox with an optional mixed state.
+
+use crate::{
+    Icon, IconName, IconSize, Label, TextColor, button::control_focus, h_flex,
+    toolbar::toolbar_control,
+};
+use gpui::{
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window,
+    accesskit::{Action, Node, Role, Toggled},
+    div,
+    prelude::FluentBuilder,
+    px,
+};
+use std::rc::Rc;
+use theme::ActiveTheme;
+
+/// The value supplied by the checkbox's owner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckState {
+    Unchecked,
+    Checked,
+    Indeterminate,
+}
+
+type OnChange = Rc<dyn Fn(CheckState, &mut Window, &mut App)>;
+
+/// A checkbox that reports the next value to its owner.
+#[derive(IntoElement)]
+pub struct Checkbox {
+    id: ElementId,
+    label: SharedString,
+    description: Option<SharedString>,
+    state: CheckState,
+    disabled: bool,
+    on_change: Option<OnChange>,
+}
+
+impl Checkbox {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        state: CheckState,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            description: None,
+            state,
+            disabled: false,
+            on_change: None,
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_change(
+        mut self,
+        callback: impl Fn(CheckState, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(callback));
+        self
+    }
+
+    fn write_a11y(&self, node: &mut Node) {
+        node.set_label(self.label.to_string());
+        if let Some(description) = &self.description {
+            node.set_description(description.to_string());
+        }
+        // TODO(form-controls): The pinned macOS adapter reports Mixed as checked.
+        // Upgrade AccessKit with GPUI (stability roadmap S14).
+        node.set_toggled(match self.state {
+            CheckState::Unchecked => Toggled::False,
+            CheckState::Checked => Toggled::True,
+            CheckState::Indeterminate => Toggled::Mixed,
+        });
+        if self.disabled {
+            node.set_disabled();
+            node.remove_action(Action::Click);
+            node.remove_action(Action::Focus);
+        } else {
+            node.add_action(Action::Focus);
+            if self.on_change.is_some() {
+                node.add_action(Action::Click);
+            } else {
+                node.remove_action(Action::Click);
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn a11y_node(&self) -> Node {
+        let mut node = Node::new(Role::CheckBox);
+        self.write_a11y(&mut node);
+        node
+    }
+
+    #[doc(hidden)]
+    pub fn a11y_click(&self, window: &mut Window, cx: &mut App) {
+        if self.disabled {
+            tracing::trace!(
+                control = "checkbox",
+                action = "click",
+                reason = "disabled",
+                "form control action refused"
+            );
+            return;
+        }
+        let _span =
+            tracing::info_span!("form-control-a11y", control = "checkbox", action = "click")
+                .entered();
+        self.change(window, cx);
+    }
+
+    fn change(&self, window: &mut Window, cx: &mut App) {
+        if let Some(callback) = &self.on_change {
+            let _span =
+                tracing::debug_span!("form-control-change", control = "checkbox", id = %self.id)
+                    .entered();
+            tracing::debug!("reporting form control change");
+            let next = if self.state == CheckState::Checked {
+                CheckState::Unchecked
+            } else {
+                CheckState::Checked
+            };
+            callback(next, window, cx);
+        }
+    }
+}
+
+impl RenderOnce for Checkbox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let enabled = !self.disabled;
+        let (focus, toolbar) =
+            toolbar_control(control_focus(&self.id, window, cx), enabled, window, cx);
+        let theme = cx.theme();
+        let colors = theme.colors();
+        let border_focused = colors.border_focused;
+        let state = self.state;
+        let indicator = h_flex()
+            .debug_selector(|| "checkbox-indicator".into())
+            .size(px(18.))
+            .flex_none()
+            .justify_center()
+            .rounded_sm()
+            .border_1()
+            .border_color(colors.border)
+            .bg(if state == CheckState::Unchecked {
+                colors.element_background
+            } else {
+                colors.element_selected
+            })
+            .when(state == CheckState::Checked, |indicator| {
+                indicator.child(Icon::new(IconName::Check).size(IconSize::Small))
+            })
+            .when(state == CheckState::Indeterminate, |indicator| {
+                indicator.child(div().w(px(9.)).h(px(2.)).rounded_full().bg(colors.text))
+            });
+        let label = self.label.clone();
+        let checkbox = Rc::new(self);
+        let element = h_flex()
+            .id(checkbox.id.clone())
+            .debug_selector(|| checkbox.id.to_string())
+            .role(Role::CheckBox)
+            .track_focus(&focus)
+            .a11y_synthetic_children({
+                let checkbox = checkbox.clone();
+                move |builder| checkbox.write_a11y(builder.parent_node())
+            })
+            .on_a11y_action(Action::Click, {
+                let checkbox = checkbox.clone();
+                move |_, window, cx| checkbox.a11y_click(window, cx)
+            })
+            .gap_2()
+            .p_1()
+            .rounded_sm()
+            .border_2()
+            .border_color(colors.border_transparent)
+            .when(enabled, |element| {
+                element.focus_visible(move |style| style.border_color(border_focused))
+            })
+            .when(!enabled, |element| {
+                element
+                    .opacity(0.5)
+                    .capture_any_mouse_down(|_, window, _| {
+                        window.prevent_default();
+                        tracing::trace!(
+                            control = "checkbox",
+                            action = "pointer",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
+                    })
+                    .on_a11y_action(Action::Focus, |_, _, _| {
+                        tracing::trace!(
+                            control = "checkbox",
+                            action = "focus",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
+                    })
+            })
+            .child(indicator)
+            .child(
+                div()
+                    .debug_selector(|| "checkbox-label".into())
+                    .child(Label::new(label).when(!enabled, |label| label.color(TextColor::Muted))),
+            )
+            .when(enabled && checkbox.on_change.is_some(), |element| {
+                element.cursor_pointer().on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    checkbox.change(window, cx);
+                })
+            });
+        toolbar.wrap(div().child(element))
+    }
+}

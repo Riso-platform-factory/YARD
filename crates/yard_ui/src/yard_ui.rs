@@ -5,6 +5,8 @@ mod axis;
 mod button;
 mod client_decorations;
 mod colors;
+#[cfg(feature = "dev")]
+mod dev;
 mod divider;
 mod dropdown;
 mod icon;
@@ -47,6 +49,8 @@ pub use colors::{
     close_color_namespace_claims, color, color_namespace_status, high_contrast, register_colors,
     register_window_bar_colors, set_high_contrast,
 };
+#[cfg(feature = "dev")]
+pub use dev::*;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;

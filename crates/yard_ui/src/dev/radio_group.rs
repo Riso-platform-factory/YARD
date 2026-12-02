@@ -1,0 +1,326 @@
+//! A controlled group of mutually exclusive choices.
+
+use crate::{
+    Label, TextColor,
+    button::control_focus,
+    h_flex,
+    toolbar::{Activate, RovingGroup, RovingKind, roving_member},
+    v_flex,
+};
+use gpui::{
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window,
+    accesskit::{Action, Node, Orientation, Role, Toggled},
+    div,
+    prelude::FluentBuilder,
+    px,
+};
+use std::rc::Rc;
+use theme::ActiveTheme;
+
+type OnChange = Box<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// A radio group with one tab stop. The caller supplies the selected index.
+#[derive(IntoElement)]
+pub struct RadioGroup {
+    id: ElementId,
+    label: SharedString,
+    show_label: bool,
+    options: Vec<OptionSpec>,
+    selected: Option<usize>,
+    horizontal: bool,
+    disabled: bool,
+    on_change: Option<OnChange>,
+}
+
+struct OptionSpec {
+    id: ElementId,
+    label: SharedString,
+    disabled: bool,
+}
+
+impl RadioGroup {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            show_label: true,
+            options: Vec::new(),
+            selected: None,
+            horizontal: false,
+            disabled: false,
+            on_change: None,
+        }
+    }
+
+    fn push_option(
+        mut self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        disabled: bool,
+    ) -> Self {
+        self.options.push(OptionSpec {
+            id: id.into(),
+            label: label.into(),
+            disabled,
+        });
+        self
+    }
+
+    pub fn option(self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        self.push_option(id, label, false)
+    }
+
+    pub fn option_disabled(self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        self.push_option(id, label, true)
+    }
+
+    pub fn selected(mut self, selected: Option<usize>) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn horizontal(mut self) -> Self {
+        self.horizontal = true;
+        self
+    }
+
+    /// Shows the legend above the options. The group's accessible name is always its label.
+    pub fn show_label(mut self, show: bool) -> Self {
+        self.show_label = show;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_change(mut self, callback: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Box::new(callback));
+        self
+    }
+
+    fn write_group_a11y(&self, node: &mut Node) {
+        node.set_label(self.label.to_string());
+        node.set_orientation(if self.horizontal {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        });
+        node.set_size_of_set(self.options.len());
+        if self.disabled {
+            node.set_disabled();
+        }
+    }
+
+    fn write_option_a11y(&self, index: usize, node: &mut Node) {
+        let option = &self.options[index];
+        node.set_label(option.label.to_string());
+        let selected = self.selected == Some(index);
+        node.set_selected(selected);
+        node.set_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
+        node.set_position_in_set(index);
+        node.set_size_of_set(self.options.len());
+        if self.disabled || option.disabled {
+            node.set_disabled();
+            node.remove_action(Action::Focus);
+            node.remove_action(Action::Click);
+        } else {
+            node.add_action(Action::Focus);
+            if self.on_change.is_some() {
+                node.add_action(Action::Click);
+            } else {
+                node.remove_action(Action::Click);
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn a11y_nodes(&self) -> (Node, Vec<Node>) {
+        let mut group = Node::new(Role::RadioGroup);
+        self.write_group_a11y(&mut group);
+        let options = (0..self.options.len())
+            .map(|index| {
+                let mut node = Node::new(Role::RadioButton);
+                self.write_option_a11y(index, &mut node);
+                node
+            })
+            .collect();
+        (group, options)
+    }
+
+    fn change(&self, index: usize, window: &mut Window, cx: &mut App) {
+        if self.selected != Some(index)
+            && let Some(callback) = &self.on_change
+        {
+            let _span =
+                tracing::debug_span!("form-control-change", control = "radio_group", id = %self.id)
+                    .entered();
+            tracing::debug!("reporting form control change");
+            callback(index, window, cx);
+        }
+    }
+}
+
+impl RenderOnce for RadioGroup {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let entry = self
+            .selected
+            .filter(|index| {
+                self.options
+                    .get(*index)
+                    .is_some_and(|option| !option.disabled)
+            })
+            .or_else(|| self.options.iter().position(|option| !option.disabled));
+        let group = Rc::new(self);
+        let options = v_flex()
+            .items_start()
+            .when(group.horizontal, |options| options.flex_row())
+            .gap_2()
+            .children((0..group.options.len()).map(|index| RadioOption {
+                group: group.clone(),
+                index,
+                entry: entry == Some(index),
+            }));
+        let element = v_flex()
+            .id(group.id.clone())
+            .debug_selector(|| group.id.to_string())
+            .role(Role::RadioGroup)
+            .a11y_synthetic_children({
+                let group = group.clone();
+                move |builder| group.write_group_a11y(builder.parent_node())
+            })
+            .items_start()
+            .gap_2()
+            .when(group.show_label, |element| {
+                element.child(
+                    div()
+                        .debug_selector(|| "radio-group-label".into())
+                        .child(Label::new(group.label.clone())),
+                )
+            })
+            .child(options);
+        RovingGroup::new(element, RovingKind::Radio, true)
+    }
+}
+
+#[derive(IntoElement)]
+struct RadioOption {
+    group: Rc<RadioGroup>,
+    index: usize,
+    entry: bool,
+}
+
+impl RenderOnce for RadioOption {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            group,
+            index,
+            entry,
+        } = self;
+        let option = &group.options[index];
+        let enabled = !group.disabled && !option.disabled;
+        let activate: Activate = {
+            let group = group.clone();
+            Rc::new(move |window, cx| group.change(index, window, cx))
+        };
+        let focus = roving_member(
+            RovingKind::Radio,
+            control_focus(&option.id, window, cx),
+            enabled,
+            entry,
+            Some(activate.clone()),
+        );
+        let theme = cx.theme();
+        let colors = theme.colors();
+        let border_focused = colors.border_focused;
+        let selected = group.selected == Some(index);
+        h_flex()
+            .id(option.id.clone())
+            .debug_selector(|| option.id.to_string())
+            .role(Role::RadioButton)
+            .track_focus(&focus)
+            .a11y_synthetic_children({
+                let group = group.clone();
+                move |builder| group.write_option_a11y(index, builder.parent_node())
+            })
+            .on_a11y_action(Action::Click, {
+                let activate = activate.clone();
+                move |_, window, cx| {
+                    if !enabled {
+                        tracing::trace!(
+                            control = "radio_group",
+                            action = "click",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
+                        return;
+                    }
+                    let _span = tracing::info_span!(
+                        "form-control-a11y",
+                        control = "radio_group",
+                        action = "click"
+                    )
+                    .entered();
+                    activate(window, cx);
+                }
+            })
+            .gap_2()
+            .p_1()
+            .rounded_sm()
+            .border_2()
+            .border_color(colors.border_transparent)
+            .when(enabled, |element| {
+                element
+                    .cursor_pointer()
+                    .focus_visible(move |style| style.border_color(border_focused))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        activate(window, cx);
+                    })
+            })
+            .when(!enabled, |element| {
+                element
+                    .opacity(0.5)
+                    .capture_any_mouse_down(|_, window, _| {
+                        window.prevent_default();
+                        tracing::trace!(
+                            control = "radio_group",
+                            action = "pointer",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
+                    })
+                    .on_a11y_action(Action::Focus, |_, _, _| {
+                        tracing::trace!(
+                            control = "radio_group",
+                            action = "focus",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
+                    })
+            })
+            .child(
+                h_flex()
+                    .size(px(18.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.element_background)
+                    .when(selected, |indicator| {
+                        indicator.child(div().size(px(8.)).rounded_full().bg(colors.text_accent))
+                    }),
+            )
+            .child(
+                Label::new(option.label.clone())
+                    .when(!enabled, |label| label.color(TextColor::Muted)),
+            )
+    }
+}

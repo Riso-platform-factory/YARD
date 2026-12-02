@@ -140,6 +140,7 @@ let size = cx.new(|cx| {
   - `.step(s)` defaults to 1. `.large_step(s)` defaults to 10 steps.
   - `.precision(digits)` defaults to 0, an integer.
   - Stepped values are rounded to the precision, so stepping by 0.1 never shows `0.30000000000000004`.
+  - The range's ends are rounded inward to the precision (a maximum of 1.2 at precision 0 is 1), so every value the field can reach is one it can show, and a button is disabled exactly at an end. A range that holds no value at the precision (0.1–0.2 at precision 0) makes the field disabled.
 - **Typing is free.** Intermediate text (`""`, `"-"`, `"1."`) can be typed without the field fighting it.
   - **Committing:** on `enter` (also `Confirmed`) or when focus leaves, the text is parsed and clamped to the range. A valid number becomes the value; anything else reverts the text to the last value.
   - **Changed:** `Changed` is emitted when the value changes, never per keystroke.
@@ -171,7 +172,7 @@ Slider::new("volume", "Volume", value)
 
 - **The value:**
   - `.range(min, max)` defaults to 0–100.
-  - `.step(s)` defaults to 1. Every value snaps to `min + k × step`, clamped, and the maximum is always reachable.
+  - `.step(s)` defaults to 1. Every value snaps to `min + k × step`, clamped, and the maximum is always reachable. From a maximum that is off the grid, one step down goes to the last grid point below it (0–10 with step 3: 10, then 9), for keys and accessibility alike. A value within a billionth of a step of a grid point counts as on it, so decimal steps never stop one rounding error short (0–0.9 with step 0.3: 0.9, then 0.6).
   - `.large_step(s)` defaults to 10 steps.
 - **Bad ranges:** a range with `min >= max`, or any value that is not finite, draws the thumb at the start and is not interactive. It logs one `WARN` per slider id, never one per frame.
 - **Keys:**

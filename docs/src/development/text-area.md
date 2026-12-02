@@ -130,7 +130,13 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
 - **Read-only** is marked on the node.
 
 **Part B:** text runs and selection.
-- **Runs:** synthetic `Role::TextRun` children, one per visual row, with stable ids. Each holds the row's text and its character lengths, plus the `LF` at the end of a hard line.
+- **Runs:** synthetic `Role::TextRun` children with stable ids, in the text's logical order, so reading them in order gives the value.
+  - A run is one visual row's text. Right-to-left rows are put back in byte order.
+  - A row of more than 255 characters is split into runs on the same line, because AccessKit indexes characters in a byte.
+  - A grapheme is never split between runs.
+  - A run holds its characters' lengths and its word starts, and the line's `LF` goes at the end of the run that ends the logical line.
+  - A grapheme longer than 255 bytes is published as pieces that end on character boundaries. A selection inside it snaps to its start.
+- **Stale requests:** a selection request made against an older text or layout is refused with an `INFO`.
 - **Selection:** `TextSelection` on the parent, and `SetTextSelection` handled.
 - **Why:** macOS gets native selected-text ranges, Windows gets UIA `TextPattern`, and Linux gets the AT-SPI Text interface. Linux has no text readback without runs.
 - **What it does not do:** whole-value replacement through AT-SPI and UIA visible ranges are not promised. The pinned adapters lack them.
@@ -187,8 +193,8 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
 
 ## Stages
 
-- **The new part:** `yard_ui/text_area` is written in `crates/yard_ui/src/dev/` and promoted after review.
-- **Shared editing core:** if it moves out of `text_input`, that changes `yard_ui/text_input` (production), which is stamped after review.
+- **The new part:** `yard_ui/text_area`, written in `crates/yard_ui/src/dev/` and promoted after review.
+- **Shared editing core:** it stays in `text_input/editing.rs` and is shared with the text area; `yard_ui/text_input` (production) was stamped after review.
 - **Key registration:** in `yard_app/startup`.
 
 ## Parts

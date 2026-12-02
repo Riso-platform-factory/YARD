@@ -52,12 +52,12 @@ impl<E: Render> Render for Host<E> {
     }
 }
 
-pub struct Editor<E> {
+pub struct Editor<E, R = &'static str> {
     pub view: VisualTestContext,
     pub entity: Entity<E>,
     pub before: FocusHandle,
     pub after: FocusHandle,
-    events: Rc<RefCell<Vec<&'static str>>>,
+    events: Rc<RefCell<Vec<R>>>,
 }
 
 impl<E: Render + EventEmitter<TextInputEvent>> Editor<E> {
@@ -65,6 +65,22 @@ impl<E: Render + EventEmitter<TextInputEvent>> Editor<E> {
         cx: &mut TestAppContext,
         build: impl FnOnce(&mut Window, &mut Context<E>) -> E,
     ) -> Self {
+        Self::open_with_events(cx, build, |event: &TextInputEvent| match event {
+            TextInputEvent::Changed => "changed",
+            TextInputEvent::Confirmed => "confirmed",
+        })
+    }
+}
+
+impl<E: Render, R: Clone + 'static> Editor<E, R> {
+    pub fn open_with_events<T: 'static>(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(&mut Window, &mut Context<E>) -> E,
+        record: impl Fn(&T) -> R + 'static,
+    ) -> Self
+    where
+        E: EventEmitter<T>,
+    {
         cx.update(|cx| {
             yard_ui::init(cx);
             bind_text_input_keys(cx);
@@ -84,11 +100,8 @@ impl<E: Render + EventEmitter<TextInputEvent>> Editor<E> {
         let events = Rc::new(RefCell::new(Vec::new()));
         let seen = events.clone();
         view.update(|window, cx| {
-            cx.subscribe(&entity, move |_, event: &TextInputEvent, _| {
-                seen.borrow_mut().push(match event {
-                    TextInputEvent::Changed => "changed",
-                    TextInputEvent::Confirmed => "confirmed",
-                });
+            cx.subscribe(&entity, move |_, event: &T, _| {
+                seen.borrow_mut().push(record(event));
             })
             .detach();
             window.activate_window();
@@ -149,7 +162,7 @@ impl<E: Render + EventEmitter<TextInputEvent>> Editor<E> {
         self.shortcut("v");
     }
 
-    pub fn events(&self) -> Vec<&'static str> {
+    pub fn events(&self) -> Vec<R> {
         self.events.borrow().clone()
     }
 }
@@ -183,4 +196,45 @@ impl Editor<TextInput> {
     pub fn ime_commit(&mut self, text: &str) {
         self.update(|input, window, cx| input.replace_text_in_range(None, text, window, cx));
     }
+}
+
+pub fn assert_one_field_focus_border(view: &mut VisualTestContext) {
+    let bounds = view.debug_bounds("text-field-box").unwrap();
+    view.update(|window, cx| {
+        let color = yard_ui::palette(cx).border_focused;
+        let scale = window.scale_factor();
+        let to_pixels = |value: gpui::ScaledPixels| px(value.as_f32() / scale);
+        let focus_borders: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.border_color == color && quad.border_widths.top.as_f32() > 0.)
+            .map(|quad| {
+                gpui::Bounds::new(
+                    quad.bounds.origin.map(to_pixels),
+                    quad.bounds.size.map(to_pixels),
+                )
+            })
+            .filter(|border| bounds.dilate(px(1.)).contains(&border.center()))
+            .fold(Vec::new(), |mut borders, border| {
+                // GPUI can emit several quads with the same bounds for one border.
+                if !borders.contains(&border) {
+                    borders.push(border);
+                }
+                borders
+            });
+        let [border] = focus_borders.as_slice() else {
+            panic!("expected one focus border in {bounds:?}, got {focus_borders:?}");
+        };
+        for (painted, outer) in [
+            (border.left(), bounds.left()),
+            (border.top(), bounds.top()),
+            (border.right(), bounds.right()),
+            (border.bottom(), bounds.bottom()),
+        ] {
+            assert!(
+                (painted - outer).abs() <= px(1.),
+                "{border:?} vs {bounds:?}"
+            );
+        }
+    });
 }

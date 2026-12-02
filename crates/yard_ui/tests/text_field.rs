@@ -161,3 +161,16 @@ fn field_builders_and_setters_forward_modes_to_the_inner_input(cx: &mut TestAppC
     editor.view.simulate_input("z");
     assert_eq!(editor.read(|field| field.text().to_owned()), "a👩🏽‍💻z");
 }
+
+#[gpui::test]
+fn only_the_text_field_box_paints_a_keyboard_focus_border(cx: &mut TestAppContext) {
+    let mut editor = Editor::open(cx, |window, cx| TextField::new(window, cx).label("Name"));
+    editor.keys("tab");
+    editor.keys("left");
+    editor.draw();
+    let inner = editor.read(|field| field.input().clone());
+    editor
+        .view
+        .update(|window, cx| assert!(inner.focus_handle(cx).is_focused(window)));
+    support::assert_one_field_focus_border(&mut editor.view);
+}

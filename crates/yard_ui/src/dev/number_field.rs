@@ -1,0 +1,567 @@
+//! A single-line decimal editor with commit-time validation and stepping.
+
+use super::text_field::FieldChrome;
+use crate::{
+    Icon, IconName, IconSize, TextInput, TextInputEvent, h_flex,
+    text_input::{
+        NumberDecrease, NumberIncrease, NumberLargeDecrease, NumberLargeIncrease,
+        NumericAccessibility,
+    },
+};
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window,
+    accesskit::{Action, ActionData, Invalid, Node, Role},
+    div,
+    prelude::FluentBuilder,
+    px,
+};
+use std::rc::Rc;
+use theme::ActiveTheme;
+
+const ACTIONS: [Action; 3] = [Action::Increment, Action::Decrement, Action::SetValue];
+
+/// A committed number change or confirmation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NumberFieldEvent {
+    Changed(f64),
+    Confirmed(f64),
+}
+
+/// An editable number with a single focus stop.
+pub struct NumberField {
+    input: Entity<TextInput>,
+    focus: FocusHandle,
+    label: Option<SharedString>,
+    help: Option<SharedString>,
+    error: Option<SharedString>,
+    value: f64,
+    draft: String,
+    bounds: Option<(f64, f64)>,
+    step: f64,
+    large_step: Option<f64>,
+    precision: usize,
+    disabled: bool,
+    empty_range: bool,
+    read_only: bool,
+    initialized: bool,
+    id: gpui::EntityId,
+    button_names: [SharedString; 2],
+    _subscriptions: [Subscription; 3],
+}
+
+impl EventEmitter<NumberFieldEvent> for NumberField {}
+
+impl Focusable for NumberField {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+impl NumberField {
+    #[allow(
+        clippy::new_ret_no_self,
+        reason = "the builder sets the initial value through value(n)"
+    )]
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> NumberFieldBuilder {
+        let input = cx.new(|cx| TextInput::new(window, cx).show_focus_ring(false));
+        let focus = input.focus_handle(cx);
+        let subscriptions = [
+            cx.subscribe(
+                &input,
+                |field, input, event: &TextInputEvent, cx| match event {
+                    TextInputEvent::Changed => input.read(cx).text().clone_into(&mut field.draft),
+                    TextInputEvent::Confirmed => field.commit(true, cx),
+                },
+            ),
+            cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
+            cx.on_blur(&focus, window, |field, window, cx| {
+                field.commit(false, cx);
+                // Blur listeners run while GPUI finishes the focus-transition
+                // frame. Notify again outside that draw so observers see the commit.
+                let entity = cx.weak_entity();
+                window.on_next_frame(move |_, cx| {
+                    let _ = entity.update(cx, |_, cx| cx.notify());
+                });
+            }),
+        ];
+        NumberFieldBuilder(Self {
+            input,
+            focus,
+            label: None,
+            help: None,
+            error: None,
+            value: 0.,
+            draft: "0".into(),
+            bounds: None,
+            step: 1.,
+            large_step: None,
+            precision: 0,
+            disabled: false,
+            empty_range: false,
+            read_only: false,
+            initialized: false,
+            id: cx.entity_id(),
+            button_names: [
+                yard_i18n::t(cx, "yard_ui.decrement"),
+                yard_i18n::t(cx, "yard_ui.increment"),
+            ],
+            _subscriptions: subscriptions,
+        })
+    }
+
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    pub fn set_value(&mut self, value: f64, cx: &mut Context<Self>) {
+        if value.is_finite() {
+            self.value = self.normalized(value);
+            self.write_value(cx);
+        }
+    }
+
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        self.disabled = disabled || self.empty_range;
+        self.input
+            .update(cx, |input, cx| input.set_disabled(self.disabled, cx));
+        cx.notify();
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        self.read_only = read_only;
+        self.input
+            .update(cx, |input, cx| input.set_read_only(read_only, cx));
+        cx.notify();
+    }
+
+    pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
+        self.error = error;
+        let description = self.description();
+        self.input.update(cx, |input, cx| {
+            input.set_field_accessibility(description, self.error.is_some(), cx)
+        });
+        cx.notify();
+    }
+
+    pub fn input(&self) -> &Entity<TextInput> {
+        &self.input
+    }
+
+    fn editable(&self) -> bool {
+        !self.disabled && !self.read_only
+    }
+    fn jump(&self) -> f64 {
+        self.large_step
+            .unwrap_or_else(|| (self.step * 10.).min(f64::MAX))
+    }
+
+    fn description(&self) -> Option<SharedString> {
+        match (&self.error, &self.help) {
+            (Some(error), Some(help)) => Some(format!("{error}. {help}").into()),
+            (error, help) => error.clone().or_else(|| help.clone()),
+        }
+    }
+
+    fn clamp(&self, value: f64) -> f64 {
+        self.bounds
+            .map_or(value, |(min, max)| value.clamp(min, max))
+    }
+
+    fn normalized(&self, value: f64) -> f64 {
+        let scale = 10_f64.powi(self.precision as i32);
+        let scaled = value * scale;
+        self.clamp(if scaled.is_finite() {
+            scaled.round() / scale
+        } else {
+            value
+        })
+    }
+
+    fn formatted(&self) -> String {
+        format!("{:.*}", self.precision, self.value())
+    }
+
+    fn write_value(&mut self, cx: &mut Context<Self>) {
+        let text = self.formatted();
+        self.draft.clone_from(&text);
+        self.input.update(cx, |input, cx| {
+            if input.text() != text {
+                input.set_text(text, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn change(&mut self, next: f64, cx: &mut Context<Self>) {
+        let next = self.normalized(next);
+        let changed = self.value() != next;
+        self.value = next;
+        self.write_value(cx);
+        if changed {
+            let _span = tracing::debug_span!("form-control-change", control = "number_field", id = ?self.id).entered();
+            tracing::debug!("reporting form control change");
+            cx.emit(NumberFieldEvent::Changed(next));
+        }
+    }
+
+    fn commit(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
+        let parsed = parse(self.input.read(cx).text());
+        let _span = tracing::info_span!("number-field-commit", id = ?self.id).entered();
+        tracing::debug!(
+            valid = parsed.is_some(),
+            clamped = parsed.is_some_and(|value| self.clamp(value) != value),
+            "committed number field"
+        );
+        if let Some(value) = parsed {
+            self.change(value, cx);
+        } else {
+            self.write_value(cx);
+        }
+        if confirmed {
+            cx.emit(NumberFieldEvent::Confirmed(self.value()));
+        }
+    }
+
+    fn step_disabled(&self, increase: bool) -> bool {
+        !self.editable()
+            || self.bounds.is_some_and(|(min, max)| {
+                if increase {
+                    self.value() >= max
+                } else {
+                    self.value() <= min
+                }
+            })
+    }
+
+    fn move_by(&mut self, delta: f64, cx: &mut Context<Self>) {
+        if self.step_disabled(delta.is_sign_positive()) {
+            return;
+        }
+        let next = (self.value() + delta).clamp(-f64::MAX, f64::MAX);
+        self.change(next, cx);
+    }
+
+    fn numeric_accessibility(
+        &self,
+        action: impl Fn(Action, Option<&ActionData>, &mut Window, &mut App) + 'static,
+    ) -> NumericAccessibility {
+        NumericAccessibility {
+            value: self.value(),
+            bounds: self.bounds,
+            step: self.step,
+            jump: self.jump(),
+            action: Rc::new(action),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn a11y_node(&self) -> Node {
+        let mut node = Node::new(Role::SpinButton);
+        if let Some(label) = &self.label {
+            node.set_label(label.to_string());
+        }
+        node.set_value(if self.initialized {
+            self.draft.clone()
+        } else {
+            self.formatted()
+        });
+        if let Some(description) = self.description() {
+            node.set_description(description.to_string());
+        }
+        self.numeric_accessibility(|_, _, _, _| {}).write(&mut node);
+        if self.error.is_some() {
+            node.set_invalid(Invalid::True);
+        }
+        if self.disabled {
+            node.set_disabled();
+        } else {
+            node.add_action(Action::Focus);
+        }
+        if self.read_only {
+            node.set_read_only();
+        }
+        if self.editable() {
+            for action in ACTIONS {
+                node.add_action(action);
+            }
+        }
+        node
+    }
+
+    #[doc(hidden)]
+    pub fn a11y_button_nodes(&self) -> [Node; 2] {
+        [false, true].map(|increase| {
+            let mut node = Node::new(Role::Button);
+            self.write_button_a11y(increase, &mut node);
+            node
+        })
+    }
+
+    fn write_button_a11y(&self, increase: bool, node: &mut Node) {
+        node.set_label(self.button_names[usize::from(increase)].to_string());
+        if self.step_disabled(increase) {
+            node.set_disabled();
+        } else {
+            node.add_action(Action::Click);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn a11y_action(
+        &mut self,
+        action: Action,
+        data: Option<ActionData>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editable() {
+            tracing::trace!(
+                control = "number_field",
+                ?action,
+                reason = "disabled or read-only",
+                "form control action refused"
+            );
+            return;
+        }
+        let action_name = match action {
+            Action::Increment => "increment",
+            Action::Decrement => "decrement",
+            Action::SetValue => "set_value",
+            _ => return,
+        };
+        let _span = tracing::info_span!(
+            "form-control-a11y",
+            control = "number_field",
+            action = action_name
+        )
+        .entered();
+        match action {
+            Action::Increment => self.move_by(self.step, cx),
+            Action::Decrement => self.move_by(-self.step, cx),
+            Action::SetValue => {
+                let value = match data {
+                    Some(ActionData::NumericValue(value)) if value.is_finite() => Some(value),
+                    Some(ActionData::Value(value)) => parse(&value),
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    self.change(value, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn button(&self, increase: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let id = if increase {
+            "number-field-increment"
+        } else {
+            "number-field-decrement"
+        };
+        let disabled = self.step_disabled(increase);
+        let delta = if increase { self.step } else { -self.step };
+        let label = self.button_names[usize::from(increase)].clone();
+        let color = cx.theme().colors().text;
+        h_flex()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(label)
+            .size(px(22.))
+            .flex_none()
+            .justify_center()
+            .when(increase, |button| {
+                button.child(Icon::new(IconName::Plus).size(IconSize::Small))
+            })
+            .when(!increase, |button| {
+                button.child(div().w(px(10.)).h(px(2.)).bg(color))
+            })
+            .when(disabled, |button| {
+                button
+                    .opacity(0.4)
+                    .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
+            })
+            .when(!disabled, |button| {
+                button
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |field, _, _, cx| field.move_by(delta, cx)))
+            })
+    }
+}
+
+// TODO(locale-formats): the locale's decimal separator. Unblocked by #74.
+fn parse(text: &str) -> Option<f64> {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let mut dot = false;
+    if digits.bytes().any(|byte| {
+        if byte == b'.' && !dot {
+            dot = true;
+            false
+        } else {
+            !byte.is_ascii_digit()
+        }
+    }) {
+        return None;
+    }
+    text.parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+impl Render for NumberField {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.initialized {
+            self.initialized = true;
+            self.write_value(cx);
+            let description = self.description();
+            self.input.update(cx, |input, cx| {
+                if let Some(label) = &self.label {
+                    input.set_label(label.clone(), cx);
+                }
+                input.set_disabled(self.disabled, cx);
+                input.set_read_only(self.read_only, cx);
+                input.set_field_accessibility(description, self.error.is_some(), cx);
+            });
+        }
+        self.button_names = [
+            yard_i18n::t(cx, "yard_ui.decrement"),
+            yard_i18n::t(cx, "yard_ui.increment"),
+        ];
+        let weak = cx.weak_entity();
+        let numeric = self.numeric_accessibility(move |action, data, window, cx| {
+            let _ = weak.update(cx, |field, cx| {
+                field.a11y_action(action, data.cloned(), window, cx)
+            });
+        });
+        self.input
+            .update(cx, |input, cx| input.set_numeric_accessibility(numeric, cx));
+        let editor = h_flex()
+            .w_full()
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .child(self.button(false, cx))
+            .child(self.button(true, cx));
+        div()
+            .key_context("NumberField")
+            .on_action(
+                cx.listener(|field, _: &NumberIncrease, _, cx| field.move_by(field.step, cx)),
+            )
+            .on_action(
+                cx.listener(|field, _: &NumberDecrease, _, cx| field.move_by(-field.step, cx)),
+            )
+            .on_action(
+                cx.listener(|field, _: &NumberLargeIncrease, _, cx| {
+                    field.move_by(field.jump(), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|field, _: &NumberLargeDecrease, _, cx| {
+                    field.move_by(-field.jump(), cx)
+                }),
+            )
+            .child(
+                FieldChrome {
+                    focus: &self.focus,
+                    label: self.label.clone(),
+                    help: self.help.clone(),
+                    error: self.error.clone(),
+                    disabled: self.disabled,
+                }
+                .render(editor.into_any_element(), window, cx),
+            )
+    }
+}
+
+/// Configures a NumberField before it is rendered.
+pub struct NumberFieldBuilder(NumberField);
+
+impl NumberFieldBuilder {
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.0.label = Some(label.into());
+        self
+    }
+
+    pub fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.0.help = Some(help.into());
+        self
+    }
+
+    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
+        self.0.error = Some(error.into());
+        self
+    }
+
+    pub fn range(mut self, min: f64, max: f64) -> Self {
+        self.0.bounds = (min.is_finite() && max.is_finite() && min <= max).then_some((min, max));
+        self
+    }
+
+    pub fn step(mut self, step: f64) -> Self {
+        if step.is_finite() && step > 0. {
+            self.0.step = step;
+        }
+        self
+    }
+
+    pub fn large_step(mut self, step: f64) -> Self {
+        if step.is_finite() && step > 0. {
+            self.0.large_step = Some(step);
+        }
+        self
+    }
+
+    pub fn precision(mut self, precision: usize) -> Self {
+        self.0.precision = precision.min(308);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.0.disabled = disabled;
+        self
+    }
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.0.read_only = read_only;
+        self
+    }
+
+    /// Builds the field with the supplied initial value.
+    pub fn value(mut self, value: f64) -> NumberField {
+        if value.is_finite() {
+            self.0.value = value;
+        }
+        self.build()
+    }
+
+    /// Builds the field with its default initial value.
+    pub fn build(mut self) -> NumberField {
+        if let Some((min, max)) = self.0.bounds {
+            let scale = 10_f64.powi(self.0.precision as i32);
+            let min = inward_bound(min, scale, 1.);
+            let max = inward_bound(max, scale, -1.);
+            self.0.bounds = (min <= max).then_some((min, max));
+            // A range narrower than its display precision can have no legal value.
+            self.0.empty_range = min > max;
+            self.0.disabled |= self.0.empty_range;
+        }
+        self.0.value = self.0.normalized(self.0.value);
+        self.0
+    }
+}
+
+fn inward_bound(value: f64, scale: f64, direction: f64) -> f64 {
+    let units = (value * scale).round();
+    if !units.is_finite() {
+        return value;
+    }
+    // Compare in value units so a decimal already on the grid stays there
+    // even if multiplying by the scale incurred a small rounding error.
+    let rounded = units / scale;
+    if (rounded - value) * direction < 0. {
+        (units + direction) / scale
+    } else {
+        rounded
+    }
+}

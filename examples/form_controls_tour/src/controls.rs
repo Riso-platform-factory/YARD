@@ -4,8 +4,8 @@ use gpui::{
 };
 use yard_shell::Extension;
 use yard_ui::{
-    Button, CheckState, Checkbox, Label, LabelSize, RadioGroup, Switch, TextField, TextInputEvent,
-    h_flex, v_flex,
+    Button, CheckState, Checkbox, Label, LabelSize, NumberField, NumberFieldEvent, RadioGroup,
+    Slider, Switch, TextField, TextInputEvent, h_flex, v_flex,
 };
 
 pub fn init(cx: &mut App, extension: &Extension) {
@@ -26,6 +26,9 @@ struct Card {
     radios: [Option<usize>; 2],
     last_event: String,
     fields: Fields,
+    numbers: [Entity<NumberField>; 2],
+    volume: f64,
+    _number_events: [Subscription; 2],
 }
 
 struct Fields {
@@ -74,7 +77,34 @@ impl Card {
             })
         });
 
+        let font_size = cx.new(|cx| {
+            NumberField::new(window, cx)
+                .label("Font size")
+                .range(6., 72.)
+                .step(1.)
+                .precision(0)
+                .value(14.)
+        });
+        let line_height = cx.new(|cx| {
+            NumberField::new(window, cx)
+                .label("Line height")
+                .range(1., 3.)
+                .step(0.1)
+                .precision(1)
+                .value(1.5)
+        });
+        let number_events =
+            [("Font size", &font_size), ("Line height", &line_height)].map(|(label, number)| {
+                cx.subscribe(number, move |card, _, event: &NumberFieldEvent, cx| {
+                    card.last_event = format!("{label}: {event:?}");
+                    cx.notify();
+                })
+            });
+
         Self {
+            numbers: [font_size, line_height],
+            volume: 50.,
+            _number_events: number_events,
             checks: [
                 CheckState::Unchecked,
                 CheckState::Checked,
@@ -117,6 +147,34 @@ impl Card {
             .child(Label::new(format!("{count}/6 characters")))
             .child(self.fields.read_only.clone())
             .child(self.fields.disabled.clone())
+    }
+
+    fn numeric_controls(&self, cx: &Context<Self>) -> impl IntoElement {
+        let live = cx.entity().downgrade();
+        let commit = live.clone();
+        v_flex()
+            .gap_3()
+            .children(self.numbers.iter().cloned())
+            .child(Label::new(format!("Volume: {:.0}", self.volume)))
+            .child(
+                Slider::new("tour-volume", "Volume", self.volume)
+                    .range(0., 100.)
+                    .on_change(move |value, _, cx| {
+                        let _ = live.update(cx, |card, cx| {
+                            card.volume = value;
+                            card.last_event = format!("Volume changed: {value:.0}");
+                            cx.notify();
+                        });
+                    })
+                    .on_change_end(move |value, _, cx| {
+                        let _ = commit.update(cx, |card, cx| {
+                            card.last_event = format!("Volume committed: {value:.0}");
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(Label::new("Disabled slider"))
+            .child(Slider::new("tour-disabled-slider", "Disabled slider", 25.).disabled(true))
     }
 
     fn choices(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -208,7 +266,8 @@ impl Render for Card {
                     .items_start()
                     .gap_6()
                     .child(div().flex_1().child(self.choices(cx)))
-                    .child(div().flex_1().child(self.text_fields(cx))),
+                    .child(div().flex_1().child(self.text_fields(cx)))
+                    .child(div().flex_1().child(self.numeric_controls(cx))),
             )
             .child(Label::new(self.last_event.clone()))
     }

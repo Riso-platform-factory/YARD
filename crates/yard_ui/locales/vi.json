@@ -1,4 +1,6 @@
 {
+  "decrement": "Giảm",
+  "increment": "Tăng",
   "close": "Đóng",
   "close_tab": "Đóng thẻ",
   "close_named": "Đóng {label}",

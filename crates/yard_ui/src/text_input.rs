@@ -6,6 +6,12 @@
 
 pub(crate) mod editing;
 mod failure;
+mod number_keys;
+pub use number_keys::bind_number_field_keys;
+#[allow(unused_imports, reason = "used by NumberField under review")]
+pub(crate) use number_keys::{
+    NumberDecrease, NumberIncrease, NumberLargeDecrease, NumberLargeIncrease,
+};
 
 use editing::{Edit, Editing};
 use failure::Failure;
@@ -198,6 +204,29 @@ impl Layout {
     }
 }
 
+type NumericAction = Rc<dyn Fn(AccessibleAction, Option<&ActionData>, &mut Window, &mut App)>;
+
+#[derive(Clone)]
+pub(crate) struct NumericAccessibility {
+    pub(crate) value: f64,
+    pub(crate) bounds: Option<(f64, f64)>,
+    pub(crate) step: f64,
+    pub(crate) jump: f64,
+    pub(crate) action: NumericAction,
+}
+
+impl NumericAccessibility {
+    pub(crate) fn write(&self, node: &mut Node) {
+        node.set_numeric_value(self.value);
+        if let Some((min, max)) = self.bounds {
+            node.set_min_numeric_value(min);
+            node.set_max_numeric_value(max);
+        }
+        node.set_numeric_value_step(self.step);
+        node.set_numeric_value_jump(self.jump);
+    }
+}
+
 /// A borderless single-line input with selection, clipboard, undo and IME composition.
 pub struct TextInput {
     focus: FocusHandle,
@@ -206,6 +235,7 @@ pub struct TextInput {
     placeholder: SharedString,
     description: Option<SharedString>,
     invalid: bool,
+    numeric_accessibility: Option<NumericAccessibility>,
     disabled: bool,
     read_only: bool,
     masked: bool,
@@ -216,6 +246,7 @@ pub struct TextInput {
     selecting: bool,
     focused: bool,
     blink_on: bool,
+    show_focus_ring: bool,
     active: bool,
     failed: Failure,
     _blink: Task<()>,
@@ -272,6 +303,7 @@ impl TextInput {
             placeholder: SharedString::default(),
             description: None,
             invalid: false,
+            numeric_accessibility: None,
             disabled: false,
             read_only: false,
             masked: false,
@@ -282,11 +314,18 @@ impl TextInput {
             selecting: false,
             focused: false,
             blink_on: true,
+            show_focus_ring: true,
             active: false,
             failed: Failure::default(),
             _blink: blink,
             _subscriptions: subscriptions,
         }
+    }
+
+    #[allow(dead_code, reason = "used by the bordered fields under review")]
+    pub(crate) fn show_focus_ring(mut self, show: bool) -> Self {
+        self.show_focus_ring = show;
+        self
     }
 
     /// Sets the name announced by assistive technology.
@@ -406,12 +445,24 @@ impl TextInput {
         cx.notify();
     }
 
+    #[allow(dead_code, reason = "used by NumberField under review")]
+    pub(crate) fn set_numeric_accessibility(
+        &mut self,
+        numeric: NumericAccessibility,
+        cx: &mut Context<Self>,
+    ) {
+        self.numeric_accessibility = Some(numeric);
+        cx.notify();
+    }
+
     fn editable(&self) -> bool {
         !self.disabled && !self.read_only
     }
 
     fn a11y_role(&self) -> Role {
-        if self.masked {
+        if self.numeric_accessibility.is_some() {
+            Role::SpinButton
+        } else if self.masked {
             Role::PasswordInput
         } else {
             Role::TextInput
@@ -428,7 +479,11 @@ impl TextInput {
 
     fn a11y_flags(&self) -> impl FnOnce(&mut Node) + use<> {
         let (invalid, disabled, read_only) = (self.invalid, self.disabled, self.read_only);
+        let numeric = self.numeric_accessibility.clone();
         move |node| {
+            if let Some(numeric) = numeric {
+                numeric.write(node);
+            }
             if invalid {
                 node.set_invalid(Invalid::True);
             }
@@ -456,6 +511,10 @@ impl TextInput {
         node.add_action(AccessibleAction::Focus);
         if self.editable() {
             node.add_action(AccessibleAction::SetValue);
+            if self.numeric_accessibility.is_some() {
+                node.add_action(AccessibleAction::Increment);
+                node.add_action(AccessibleAction::Decrement);
+            }
         }
         self.a11y_flags()(&mut node);
         node
@@ -1094,7 +1153,7 @@ impl Element for TextElement {
         }
         let cursor_quad = (!input.disabled
             && selection.is_empty()
-            && input.focused
+            && input.focus.is_focused(window)
             && (input.blink_on || crate::reduced_motion(cx)))
         .then(|| {
             fill(
@@ -1206,23 +1265,51 @@ impl Render for TextInput {
             .when_some(self.description.clone(), |input, description| {
                 input.aria_description(description)
             })
-            .when(self.disabled || self.read_only || self.invalid, |input| {
-                let flags = self.a11y_flags();
-                input.a11y_synthetic_children(move |builder| flags(builder.parent_node()))
-            })
-            .when(self.editable(), |input| {
-                input.on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
-                    if let Some(ActionData::Value(value)) = data {
-                        let _ = view.update(cx, |input, cx| {
-                            input.set_value_from_assistive_technology(
-                                value.to_string(),
-                                window,
-                                cx,
-                            );
-                        });
-                    }
-                })
-            })
+            .when(
+                self.disabled
+                    || self.read_only
+                    || self.invalid
+                    || self.numeric_accessibility.is_some(),
+                |input| {
+                    let flags = self.a11y_flags();
+                    input.a11y_synthetic_children(move |builder| flags(builder.parent_node()))
+                },
+            )
+            .when(
+                self.editable() && self.numeric_accessibility.is_none(),
+                |input| {
+                    input.on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+                        if let Some(ActionData::Value(value)) = data {
+                            let _ = view.update(cx, |input, cx| {
+                                input.set_value_from_assistive_technology(
+                                    value.to_string(),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                },
+            )
+            .when_some(
+                self.numeric_accessibility
+                    .as_ref()
+                    .filter(|_| self.editable()),
+                |input, numeric| {
+                    [
+                        AccessibleAction::Increment,
+                        AccessibleAction::Decrement,
+                        AccessibleAction::SetValue,
+                    ]
+                    .into_iter()
+                    .fold(input, |input, action| {
+                        let handler = numeric.action.clone();
+                        input.on_a11y_action(action, move |data, window, cx| {
+                            handler(action, data, window, cx)
+                        })
+                    })
+                },
+            )
             .when(self.disabled, |input| {
                 input
                     .capture_any_mouse_down(|_, window, _| window.prevent_default())
@@ -1307,7 +1394,7 @@ impl Render for TextInput {
             },
         )
         .child(TextElement { input: cx.entity() })
-        .when(!self.disabled && self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
+        .when(self.show_focus_ring && !self.disabled && self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
             input.child(crate::button::focus_ring(cx))
         })
     }

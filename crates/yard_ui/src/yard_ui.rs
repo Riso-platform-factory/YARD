@@ -70,7 +70,7 @@ pub use switch::Switch;
 pub use tabs::*;
 pub use text::*;
 pub use text_area::*;
-pub use text_input::{TextInput, TextInputEvent, bind_text_input_keys};
+pub use text_input::{TextInput, TextInputEvent, bind_number_field_keys, bind_text_input_keys};
 #[cfg(feature = "test-support")]
 pub use theme_catalog::load_bundled_vscode_for_test;
 pub use theme_catalog::{ThemeAsset, register_theme_asset};

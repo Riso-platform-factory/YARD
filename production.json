@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "b0799bedec683901"
+      "crates/yard_app/src/startup.rs": "a36df82f8091c92a"
     },
     "promoted": "2026-12-02"
   },
@@ -500,9 +500,10 @@
   },
   "yard_ui/text_input": {
     "files": {
-      "crates/yard_ui/src/text_input.rs": "98c5b5baca9e2993",
+      "crates/yard_ui/src/text_input.rs": "18b4f547bcd9b3d5",
       "crates/yard_ui/src/text_input/editing.rs": "44f441558ea467bc",
-      "crates/yard_ui/src/text_input/failure.rs": "ac76ae1ac650aa0d"
+      "crates/yard_ui/src/text_input/failure.rs": "ac76ae1ac650aa0d",
+      "crates/yard_ui/src/text_input/number_keys.rs": "cd71212f9708ab14"
     },
     "promoted": "2026-12-02"
   },

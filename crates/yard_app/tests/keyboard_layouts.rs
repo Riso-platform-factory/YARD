@@ -287,6 +287,16 @@ fn expected_specs() -> Vec<Spec> {
         Ui,
     );
     extend(
+        &[
+            ("up", "NumberIncrease", Some("NumberField")),
+            ("down", "NumberDecrease", Some("NumberField")),
+            ("pageup", "NumberLargeIncrease", Some("NumberField")),
+            ("pagedown", "NumberLargeDecrease", Some("NumberField")),
+        ],
+        "number_field",
+        Ui,
+    );
+    extend(
         &[("ctrl-alt-i", "First", Some("Shell"))],
         "layout_probe",
         Extension("layout_probe"),

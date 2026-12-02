@@ -2,9 +2,9 @@
 
 use crate::{Label, TextColor, TextInput, TextInputEvent, v_flex};
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
@@ -40,7 +40,7 @@ impl Focusable for TextField {
 
 impl TextField {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextInput::new(window, cx));
+        let input = cx.new(|cx| TextInput::new(window, cx).show_focus_ring(false));
         let focus = input.focus_handle(cx);
         let subscriptions = [
             cx.subscribe(&input, |field, input, event: &TextInputEvent, cx| {
@@ -179,11 +179,44 @@ impl TextField {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.configure_input(cx);
+        FieldChrome {
+            focus: &self.focus,
+            label: self.label.clone(),
+            help: self.help.clone(),
+            error: self.error.clone(),
+            disabled: self.disabled,
+        }
+        .render(self.input.clone().into_any_element(), window, cx)
+    }
+}
+
+pub(super) struct FieldChrome<'a> {
+    pub(super) focus: &'a FocusHandle,
+    pub(super) label: Option<SharedString>,
+    pub(super) help: Option<SharedString>,
+    pub(super) error: Option<SharedString>,
+    pub(super) disabled: bool,
+}
+
+impl FieldChrome<'_> {
+    pub(super) fn render(
+        self,
+        editor: AnyElement,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let Self {
+            focus,
+            label,
+            help,
+            error,
+            disabled,
+        } = self;
         let theme = cx.theme();
         let colors = theme.colors();
-        let border = if self.error.is_some() {
+        let border = if error.is_some() {
             theme.status().error_border
-        } else if self.focus.is_focused(window) && !self.disabled {
+        } else if focus.is_focused(window) && !disabled {
             colors.border_focused
         } else {
             colors.border
@@ -191,14 +224,14 @@ impl Render for TextField {
         v_flex()
             .w_full()
             .gap_1()
-            .when_some(self.label.clone(), |field, label| {
-                let focus = self.focus.clone();
+            .when_some(label.clone(), |field, label| {
+                let focus = focus.clone();
                 field.child(
                     div()
                         .id("text-field-label")
                         .debug_selector(|| "text-field-label".into())
                         .child(Label::new(label))
-                        .when(!self.disabled, |label| {
+                        .when(!disabled, |label| {
                             label.on_click(move |_, window, cx| focus.focus(window, cx))
                         }),
                 )
@@ -213,24 +246,21 @@ impl Render for TextField {
                     .bg(colors.editor_background)
                     .px_2()
                     .py_1()
-                    .child(self.input.clone()),
+                    .child(editor),
             )
-            .when_some(self.error.clone(), |field, error| {
+            .when_some(error.clone(), |field, error| {
                 field.child(
                     div()
                         .debug_selector(|| "text-field-error".into())
                         .child(Label::new(error).color(TextColor::Error)),
                 )
             })
-            .when_some(
-                self.help.clone().filter(|_| self.error.is_none()),
-                |field, help| {
-                    field.child(
-                        div()
-                            .debug_selector(|| "text-field-help".into())
-                            .child(Label::new(help).color(TextColor::Muted)),
-                    )
-                },
-            )
+            .when_some(help.clone().filter(|_| error.is_none()), |field, help| {
+                field.child(
+                    div()
+                        .debug_selector(|| "text-field-help".into())
+                        .child(Label::new(help).color(TextColor::Muted)),
+                )
+            })
     }
 }

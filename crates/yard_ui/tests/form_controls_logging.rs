@@ -8,15 +8,22 @@ mod support;
 #[path = "support/form_text.rs"]
 mod form_text;
 
+#[allow(dead_code)]
+#[path = "support/number_field.rs"]
+mod number_fixture;
+
 use form_text::Editor;
-use gpui::{IntoElement, Keystroke, TestAppContext};
+use gpui::{
+    IntoElement, Keystroke, Modifiers, MouseButton, ParentElement, Styled, TestAppContext,
+    accesskit::Action, div, point, px,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 use support::Form;
 use tracing::{Level, Metadata, Subscriber, field::Visit, span, subscriber::Interest};
-use yard_ui::{CheckState, Checkbox, RadioGroup, Switch, TextInput};
+use yard_ui::{CheckState, Checkbox, NumberField, RadioGroup, Slider, Switch, TextInput, v_flex};
 
 type Fields = BTreeMap<String, String>;
 
@@ -221,6 +228,7 @@ fn form_changes_and_a11y_actions_are_grouped_and_disabled_actions_only_trace(
     );
     drop(captured);
     assert_text_field_limit_logging(cx);
+    assert_number_and_slider_logging(cx);
 }
 
 fn assert_text_field_limit_logging(cx: &mut TestAppContext) {
@@ -283,5 +291,176 @@ fn assert_text_field_limit_logging(cx: &mut TestAppContext) {
                 );
             }
         }
+    }
+}
+
+fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
+    const ACCEPTED: &str = "617.4291";
+    const CLAMPED: &str = "98672.5413";
+    const INVALID: &str = "private-invalid-number";
+    let mut editor = number_fixture::open(cx, |window, cx| {
+        NumberField::new(window, cx)
+            .range(0., 999.)
+            .precision(4)
+            .value(2.)
+    });
+    let slider = || Slider::new("logging-slider", "Volume", 25.).on_change(|_, _, _| {});
+    let mut form = Form::open(cx, move || {
+        div().w(px(300.)).child(slider()).into_any_element()
+    });
+    form.key("tab");
+
+    let trace = Trace::default();
+    tracing::subscriber::with_default(trace.clone(), || {
+        number_fixture::focus(&mut editor);
+        for input in [ACCEPTED, CLAMPED, INVALID] {
+            number_fixture::type_text(&mut editor, input);
+            editor.keys("enter");
+        }
+        editor.update(|field, window, cx| field.a11y_action(Action::Decrement, None, window, cx));
+        form.key("right");
+        form.visual
+            .update(|window, cx| slider().a11y_action(Action::Increment, None, window, cx));
+    });
+    {
+        let captured = trace.0.lock().unwrap();
+        let commit = |valid: &str, clamped: &str| {
+            captured.spans.iter().any(|(span_id, span)| {
+                span.name == "number-field-commit"
+                    && span
+                        .fields
+                        .get("id")
+                        .is_some_and(|id| !id.trim_matches('"').is_empty())
+                    && captured.events.iter().any(|event| {
+                        event.parents.contains(span_id)
+                            && event.level == Level::DEBUG
+                            && event
+                                .fields
+                                .get("valid")
+                                .is_some_and(|value| value == valid)
+                            && event
+                                .fields
+                                .get("clamped")
+                                .is_some_and(|value| value == clamped)
+                    })
+            })
+        };
+        assert!(commit("true", "false"), "ordinary valid commit");
+        assert!(commit("true", "true"), "clamped commit");
+        assert!(commit("false", "false"), "invalid commit");
+
+        for (names, action) in [
+            (&["number-field", "number_field", "number"][..], "decrement"),
+            (&["slider"][..], "increment"),
+        ] {
+            assert!(
+                captured.spans.iter().any(|(span_id, span)| {
+                    span.name == "form-control-change"
+                        && span
+                            .fields
+                            .get("control")
+                            .is_some_and(|control| names.contains(&control.trim_matches('"')))
+                        && span
+                            .fields
+                            .get("id")
+                            .is_some_and(|id| !id.trim_matches('"').is_empty())
+                        && captured.events.iter().any(|event| {
+                            event.parents.contains(span_id) && event.level == Level::DEBUG
+                        })
+                }),
+                "missing change group for {names:?}"
+            );
+            assert!(
+                captured.spans.values().any(|span| {
+                    span.name == "form-control-a11y"
+                        && span
+                            .fields
+                            .get("control")
+                            .is_some_and(|control| names.contains(&control.trim_matches('"')))
+                        && span.fields.get("action").is_some_and(|value| {
+                            value.trim_matches('"').eq_ignore_ascii_case(action)
+                        })
+                }),
+                "missing accessibility group for {names:?}"
+            );
+        }
+        for entry in captured.spans.values().chain(&captured.events) {
+            for (key, value) in &entry.fields {
+                for secret in [ACCEPTED, CLAMPED, INVALID] {
+                    assert!(
+                        !key.contains(secret) && !value.contains(secret),
+                        "leak in field {key}"
+                    );
+                }
+            }
+        }
+    }
+
+    let track = form.bounds("slider-track");
+    form.visual
+        .simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
+    form.draw();
+    let drag = Trace::default();
+    tracing::subscriber::with_default(drag.clone(), || {
+        for x in [
+            track.left() + track.size.width / 4.,
+            track.right() + px(10.),
+        ] {
+            form.visual.simulate_mouse_move(
+                point(x, track.center().y),
+                MouseButton::Left,
+                Modifiers::default(),
+            );
+        }
+    });
+    form.visual
+        .simulate_mouse_up(track.center(), MouseButton::Left, Modifiers::default());
+    let drag = drag.0.lock().unwrap();
+    let entries: Vec<_> = drag
+        .spans
+        .values()
+        .chain(&drag.events)
+        .filter(|entry| entry.target.starts_with("yard_ui"))
+        .collect();
+    assert!(
+        entries.iter().all(|entry| entry.level == Level::TRACE),
+        "{entries:?}"
+    );
+
+    let warning = Trace::default();
+    tracing::subscriber::with_default(warning.clone(), || {
+        let mut bad = Form::open(cx, || {
+            v_flex()
+                .w(px(300.))
+                .child(Slider::new("bad-range-one", "Equal", 4.).range(4., 4.))
+                .child(Slider::new("bad-range-two", "Reversed", 4.).range(5., 1.))
+                .child(Slider::new("nonfinite-slider", "Non-finite", f64::NAN))
+                .into_any_element()
+        });
+        for _ in 0..4 {
+            bad.draw();
+        }
+    });
+    let warning = warning.0.lock().unwrap();
+    for id in ["bad-range-one", "bad-range-two", "nonfinite-slider"] {
+        let count = warning
+            .events
+            .iter()
+            .filter(|event| {
+                let has_id = |entry: &Entry| {
+                    entry
+                        .fields
+                        .get("id")
+                        .is_some_and(|value| value.trim_matches('"') == id)
+                };
+                event.level == Level::WARN
+                    && (has_id(event)
+                        || event
+                            .parents
+                            .iter()
+                            .any(|parent| has_id(&warning.spans[parent])))
+            })
+            .count();
+        assert_eq!(count, 1, "{id} should warn exactly once across redraws");
     }
 }

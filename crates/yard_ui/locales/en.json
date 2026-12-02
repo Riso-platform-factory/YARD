@@ -1,4 +1,6 @@
 {
+  "decrement": "Decrement",
+  "increment": "Increment",
   "close": "Close",
   "close_tab": "Close Tab",
   "close_named": "Close {label}",

@@ -1,5 +1,15 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &["yard_app/startup", "yard_shell/shell"];
+pub(crate) const UNDER_REVIEW: &[&str] = &[
+    "yard_app/startup",
+    "yard_shell/shell",
+    "yard_shell/context_menu",
+    "yard_ui/button",
+    "yard_ui/dropdown",
+    "yard_ui/menu",
+    "yard_ui/modal_layer",
+    "yard_ui/popover",
+    "yard_ui/theming",
+];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
@@ -23,6 +33,7 @@ pub fn run() -> bool {
         ("review", announce),
         ("toggle_host", toggle_tour::host),
         ("toggle_tour", toggle_tour::init),
+        ("context_menu_tour", context_menu_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
     yard_app::run_with_catalogs(

@@ -776,9 +776,21 @@ fn toggle_popup(
         close_popup(window, cx, "item clicked", Refocus::Item);
         return;
     }
-    if open.is_some() {
-        close_popup(window, cx, "another popup opened", Refocus::Stay);
-    }
+    yard_ui::close_window_overlay(window, cx, "replaced");
+    let before = yard_ui::window_overlay_origin(window, cx);
+    let surface = cx.focus_handle();
+    yard_ui::set_window_overlay(
+        window,
+        cx,
+        yard_ui::WindowOverlay {
+            owner: "bar-item",
+            pending: true,
+            origin: before.clone(),
+            focus: vec![surface.clone()],
+            render: None,
+            close: Rc::new(|window, cx, reason| close_popup(window, cx, reason, Refocus::Stay)),
+        },
+    );
     let _group =
         tracing::info_span!("item-popup", extension = owner, id = name, open = true).entered();
     let target = id.clone();
@@ -787,10 +799,13 @@ fn toggle_popup(
             close_popup(window, cx, "dismissed by its view", Refocus::Item);
         }
     });
-    let before = window.focused(cx);
+    let focused_before = window.focused(cx);
     let view = (factory(window, cx).0)(window, cx, on_dismiss);
+    if !yard_ui::finish_window_overlay(window, cx, &surface) {
+        return;
+    }
     // A factory may focus a control of its own; otherwise the view takes the focus.
-    if window.focused(cx) == before {
+    if window.focused(cx) == focused_before {
         view.focus.focus(window, cx);
     }
     item_window(cx, window.window_handle().window_id()).popup = Some(OpenPopup {
@@ -798,7 +813,7 @@ fn toggle_popup(
         name,
         owner,
         view,
-        surface: cx.focus_handle(),
+        surface,
         drawn: false,
         previous: before.map(|focus| focus.downgrade()),
     });
@@ -824,6 +839,7 @@ pub(super) fn close_popup(
     else {
         return;
     };
+    yard_ui::clear_window_overlay(window, cx, "bar-item");
     let _group = tracing::info_span!(
         "item-popup",
         extension = popup.owner,

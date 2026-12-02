@@ -115,7 +115,10 @@ impl ModalLayer {
         V: ModalView,
         B: FnOnce(&mut Window, &mut Context<V>) -> V,
     {
-        let mut previous_focus_handle = window.focused(cx);
+        if self.active_modal.is_none() {
+            close_window_overlay(window, cx, "modal");
+        }
+        let mut previous_focus_handle = window_overlay_origin(window, cx);
         if let Some(active_modal) = &self.active_modal {
             let should_close = active_modal.modal.view().downcast::<V>().is_ok();
             previous_focus_handle = active_modal.previous_focus_handle.clone();
@@ -176,7 +179,18 @@ impl ModalLayer {
             reason = reason.as_str(),
         )
         .entered();
-        if active_modal.focus_handle.contains_focused(window, cx) {
+        let had_overlay = cx.try_global::<WindowOverlays>().is_some_and(|overlays| {
+            overlays
+                .active
+                .contains_key(&window.window_handle().window_id())
+        });
+        let restore = had_overlay
+            || reason == ModalHideReason::ClickOutside
+            || active_modal.focus_handle.contains_focused(window, cx);
+        if had_overlay {
+            close_window_overlay(window, cx, "modal");
+        }
+        if restore {
             if let Some(previous_focus) = active_modal.previous_focus_handle.filter(|previous| {
                 self.focus_fallback
                     .as_ref()
@@ -211,7 +225,28 @@ impl ModalLayer {
             )
         };
         let inside = |window: &Window, cx: &App| active.focus_handle.contains_focused(window, cx);
-        if inside(window, cx) {
+        let mut stepped = false;
+        if let Some((handles, origin)) = focused_window_overlay(window, cx) {
+            let before = window.focused(cx);
+            step(window, cx);
+            if window.focused(cx) != before
+                && handles
+                    .iter()
+                    .any(|handle| handle.contains_focused(window, cx))
+            {
+                tracing::trace!(modal = active.name, direction, "modal overlay focus moved");
+                return true;
+            }
+            close_window_overlay(window, cx, "focus-out");
+            if let Some(origin) =
+                origin.filter(|origin| active.focus_handle.contains(origin, window))
+            {
+                origin.focus(window, cx);
+                step(window, cx);
+            }
+            stepped = true;
+        }
+        if !stepped && inside(window, cx) {
             step(window, cx);
         }
         let wrapped = !inside(window, cx);
@@ -243,7 +278,21 @@ impl ModalLayer {
 }
 
 impl Render for ModalLayer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(fallback) = self
+            .active_modal
+            .as_ref()
+            .map(|modal| &modal.focus_handle)
+            .or(self.focus_fallback.as_ref())
+        {
+            window_overlays(cx)
+                .fallback
+                .insert(window.window_handle().window_id(), fallback.downgrade());
+        } else if cx.has_global::<WindowOverlays>() {
+            cx.global_mut::<WindowOverlays>()
+                .fallback
+                .remove(&window.window_handle().window_id());
+        }
         let Some(active_modal) = &self.active_modal else {
             return div().into_any_element();
         };
@@ -263,6 +312,7 @@ impl Render for ModalLayer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
                     this.hide_modal(ModalHideReason::ClickOutside, window, cx);
                 }),
             )
@@ -297,5 +347,244 @@ impl Render for ModalLayer {
                     ),
             )
             .into_any_element()
+    }
+}
+
+use std::{collections::HashMap, rc::Rc};
+
+type OverlayRender = Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement>;
+type OverlayClose = Rc<dyn Fn(&mut Window, &mut App, &'static str)>;
+
+#[doc(hidden)]
+pub struct WindowOverlay {
+    pub owner: &'static str,
+    /// The factory is running and its new controls have no dispatch nodes yet.
+    pub pending: bool,
+    pub origin: Option<FocusHandle>,
+    pub focus: Vec<FocusHandle>,
+    pub render: Option<OverlayRender>,
+    pub close: OverlayClose,
+}
+
+struct ClosedOverlay {
+    focused: FocusHandle,
+    focus: Vec<FocusHandle>,
+    origin: Option<FocusHandle>,
+}
+
+impl ClosedOverlay {
+    fn contains(&self, focus: &FocusHandle, window: &Window) -> bool {
+        &self.focused == focus
+            || self
+                .focus
+                .iter()
+                .any(|handle| handle.contains(focus, window))
+    }
+}
+
+#[derive(Default)]
+struct WindowOverlays {
+    active: HashMap<gpui::WindowId, WindowOverlay>,
+    closed: HashMap<gpui::WindowId, ClosedOverlay>,
+    roots: HashMap<gpui::WindowId, gpui::WeakFocusHandle>,
+    fallback: HashMap<gpui::WindowId, gpui::WeakFocusHandle>,
+}
+impl gpui::Global for WindowOverlays {}
+
+fn focused_window_overlay(
+    window: &Window,
+    cx: &App,
+) -> Option<(Vec<FocusHandle>, Option<FocusHandle>)> {
+    let overlay = cx
+        .try_global::<WindowOverlays>()?
+        .active
+        .get(&window.window_handle().window_id())?;
+    if overlay
+        .focus
+        .iter()
+        .any(|handle| handle.contains_focused(window, cx))
+    {
+        Some((overlay.focus.clone(), overlay.origin.clone()))
+    } else {
+        None
+    }
+}
+
+fn record_dangling_overlay(entry: WindowOverlay, window: &Window, cx: &mut App) {
+    let window_id = window.window_handle().window_id();
+    let dangling = window.focused(cx).filter(|focused| {
+        (entry.pending && !overlay_focus_is_mounted(focused, window, cx))
+            || entry
+                .focus
+                .iter()
+                .any(|handle| handle.contains(focused, window))
+    });
+    let closed = &mut cx.global_mut::<WindowOverlays>().closed;
+    if let Some(focused) = dangling {
+        closed.insert(
+            window_id,
+            ClosedOverlay {
+                focused,
+                focus: entry.focus,
+                origin: entry.origin,
+            },
+        );
+    }
+}
+
+fn window_overlays(cx: &mut App) -> &mut WindowOverlays {
+    if !cx.has_global::<WindowOverlays>() {
+        cx.set_global(WindowOverlays::default());
+        cx.on_window_closed(|cx, id| {
+            let overlays = cx.global_mut::<WindowOverlays>();
+            overlays.active.remove(&id);
+            overlays.closed.remove(&id);
+            overlays.roots.remove(&id);
+            overlays.fallback.remove(&id);
+        })
+        .detach();
+    }
+    cx.global_mut::<WindowOverlays>()
+}
+
+#[doc(hidden)]
+pub fn window_overlay_origin(window: &Window, cx: &App) -> Option<FocusHandle> {
+    window_overlay_origin_for(&window.focused(cx)?, window, cx)
+}
+
+pub(crate) fn window_overlay_origin_for(
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> Option<FocusHandle> {
+    let window_id = window.window_handle().window_id();
+    if let Some(overlays) = cx.try_global::<WindowOverlays>() {
+        if let Some(active) = overlays.active.get(&window_id)
+            && active
+                .focus
+                .iter()
+                .any(|handle| handle.contains(focus, window))
+        {
+            return active.origin.clone();
+        }
+        if let Some(closed) = overlays.closed.get(&window_id)
+            && closed.contains(focus, window)
+        {
+            return closed.origin.clone();
+        }
+    }
+    Some(focus.clone())
+}
+
+pub(crate) fn focus_window_overlay_origin(
+    origin: Option<&FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let window_id = window.window_handle().window_id();
+    let fallback = window_overlays(cx)
+        .fallback
+        .get(&window_id)
+        .and_then(gpui::WeakFocusHandle::upgrade);
+    for target in origin.into_iter().chain(fallback.as_ref()) {
+        if overlay_focus_is_mounted(target, window, cx) {
+            target.focus(window, cx);
+            return;
+        }
+    }
+    window.blur(cx);
+}
+
+fn overlay_focus_is_mounted(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
+    cx.try_global::<WindowOverlays>()
+        .and_then(|overlays| overlays.roots.get(&window.window_handle().window_id()))
+        .and_then(gpui::WeakFocusHandle::upgrade)
+        .is_some_and(|root| root.contains(focus, window))
+}
+
+#[doc(hidden)]
+pub fn finish_window_overlay(window: &Window, cx: &mut App, focus: &FocusHandle) -> bool {
+    let Some(overlay) = window_overlays(cx)
+        .active
+        .get_mut(&window.window_handle().window_id())
+        .filter(|overlay| overlay.pending && overlay.focus.contains(focus))
+    else {
+        return false;
+    };
+    overlay.pending = false;
+    true
+}
+
+#[doc(hidden)]
+pub fn set_window_overlay(window: &mut Window, cx: &mut App, overlay: WindowOverlay) {
+    close_window_overlay(window, cx, "replaced");
+    let window_id = window.window_handle().window_id();
+    window_overlays(cx).active.insert(window_id, overlay);
+    window.refresh();
+}
+
+#[doc(hidden)]
+pub fn clear_window_overlay(window: &Window, cx: &mut App, owner: &'static str) {
+    if !cx.has_global::<WindowOverlays>() {
+        return;
+    }
+    let id = window.window_handle().window_id();
+    let overlays = &mut cx.global_mut::<WindowOverlays>().active;
+    if overlays.get(&id).is_some_and(|entry| entry.owner == owner)
+        && let Some(entry) = overlays.remove(&id)
+    {
+        record_dangling_overlay(entry, window, cx);
+    }
+}
+
+#[doc(hidden)]
+pub fn close_window_overlay(window: &mut Window, cx: &mut App, reason: &'static str) {
+    if !cx.has_global::<WindowOverlays>() {
+        return;
+    }
+    let entry = cx
+        .global_mut::<WindowOverlays>()
+        .active
+        .remove(&window.window_handle().window_id());
+    if let Some(entry) = entry {
+        (entry.close)(window, cx, reason);
+        record_dangling_overlay(entry, window, cx);
+        window.refresh();
+    }
+}
+
+/// Renders the window overlay. The root must track focus above the window
+/// content and the overlay so focus restoration can validate either subtree.
+#[doc(hidden)]
+pub fn render_menu_overlay(
+    root: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let window_id = window.window_handle().window_id();
+    window_overlays(cx)
+        .roots
+        .insert(window_id, root.downgrade());
+    if cx
+        .try_global::<WindowOverlays>()
+        .is_some_and(|overlays| overlays.closed.contains_key(&window_id))
+    {
+        // The closing frame can still see the old dispatch tree during render.
+        window.defer(cx, move |window, cx| {
+            let retained = cx.global::<WindowOverlays>().closed.get(&window_id);
+            let focused = window
+                .focused(cx)
+                .filter(|focus| retained.is_some_and(|closed| closed.contains(focus, window)));
+            if focused.is_none_or(|focus| !overlay_focus_is_mounted(&focus, window, cx)) {
+                cx.global_mut::<WindowOverlays>().closed.remove(&window_id);
+            }
+        });
+    }
+    let render = cx
+        .try_global::<WindowOverlays>()
+        .and_then(|overlays| overlays.active.get(&window_id)?.render.clone());
+    match render {
+        Some(render) => render(window, cx),
+        None => div().absolute().into_any_element(),
     }
 }

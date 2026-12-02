@@ -1124,6 +1124,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "context_menu_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8295,6 +8305,7 @@ name = "yard"
 version = "0.1.0"
 dependencies = [
  "command_palette",
+ "context_menu_tour",
  "gpui",
  "log",
  "serde_json",

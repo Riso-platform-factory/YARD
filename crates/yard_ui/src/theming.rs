@@ -94,7 +94,65 @@ pub fn init(cx: &mut App) {
     theme::set_theme_settings_provider(Box::new(Provider), cx);
     tracing::debug!("theme settings provider installed");
     bind_menu_keys(cx);
+    bind_overlay_keys(cx);
     crate::dropdown::bind_keys(cx);
+}
+
+gpui::actions!(
+    yard_context_menu,
+    [
+        MenuUp,
+        MenuDown,
+        MenuHome,
+        MenuEnd,
+        MenuRun,
+        MenuRight,
+        MenuLeft,
+        MenuEscape,
+        MenuTab,
+        OpenContextMenu,
+        OpenMenuButton
+    ]
+);
+
+fn bind_overlay_keys(cx: &mut App) {
+    let specs: [(&str, Box<dyn gpui::Action>, Option<&str>); 14] = [
+        ("up", Box::new(MenuUp), Some("Menu")),
+        ("down", Box::new(MenuDown), Some("Menu")),
+        ("home", Box::new(MenuHome), Some("Menu")),
+        ("end", Box::new(MenuEnd), Some("Menu")),
+        ("enter", Box::new(MenuRun), Some("Menu")),
+        ("space", Box::new(MenuRun), Some("Menu")),
+        ("right", Box::new(MenuRight), Some("Menu")),
+        ("left", Box::new(MenuLeft), Some("Menu")),
+        ("escape", Box::new(MenuEscape), Some("YardOverlay")),
+        ("tab", Box::new(MenuTab), Some("Menu")),
+        ("shift-tab", Box::new(MenuTab), Some("Menu")),
+        ("enter", Box::new(OpenMenuButton), Some("YardMenuButton")),
+        ("space", Box::new(OpenMenuButton), Some("YardMenuButton")),
+        ("down", Box::new(OpenMenuButton), Some("YardMenuButton")),
+    ];
+    let mut bindings: Vec<_> = specs
+        .into_iter()
+        .map(|(key, action, context)| {
+            yard_keymap::BindingSpec::new(key, action, context, yard_keymap::BindingSource::Ui)
+        })
+        .collect();
+    bindings.push(yard_keymap::BindingSpec::new(
+        "shift-f10",
+        Box::new(OpenContextMenu),
+        None,
+        yard_keymap::BindingSource::Ui,
+    ));
+    if !cfg!(target_os = "macos") {
+        bindings.push(yard_keymap::BindingSpec::new(
+            "menu",
+            Box::new(OpenContextMenu),
+            None,
+            yard_keymap::BindingSource::Ui,
+        ));
+    }
+    yard_keymap::register_bindings(cx, bindings);
 }
 
 fn bind_menu_keys(cx: &mut App) {

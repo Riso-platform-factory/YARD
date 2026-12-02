@@ -1,0 +1,341 @@
+use super::menu::{WindowPlacement, bounds_probe, surface_min_width};
+use crate::{
+    Button, WindowOverlay, close_window_overlay, focus_window_overlay_origin, set_window_overlay,
+    theming::MenuEscape,
+};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, Entity, FocusHandle, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ManagedView, ParentElement,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, WindowId,
+    accesskit::{HasPopup, Node, Role},
+    deferred, div, point, px,
+};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
+use theme::ActiveTheme;
+
+type BuildView = Rc<dyn Fn(&mut Window, &mut App) -> Content>;
+
+struct Content {
+    view: gpui::AnyView,
+    focus: gpui::FocusHandle,
+    dismiss: gpui::Subscription,
+}
+
+/// A control that can be used as a popover trigger.
+pub trait PopoverTrigger: IntoElement + Sized + 'static {
+    fn popover_label(&self) -> SharedString;
+    /// Returns the focus handle tracked by the rendered control.
+    fn popover_focus(&self, window: &mut Window, cx: &mut App) -> FocusHandle;
+    /// Renders the control with dialog popup metadata and its normal activation behavior.
+    fn render_popover_trigger(
+        self,
+        expanded: bool,
+        open: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement;
+}
+
+impl PopoverTrigger for Button {
+    fn popover_label(&self) -> SharedString {
+        self.label()
+    }
+
+    fn popover_focus(&self, window: &mut Window, cx: &mut App) -> FocusHandle {
+        self.control_focus(window, cx)
+    }
+
+    fn render_popover_trigger(
+        self,
+        expanded: bool,
+        open: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        self.on_click(open)
+            .render_control(window, cx, move |button, window, cx| {
+                DialogTrigger {
+                    element: button
+                        .aria_expanded(expanded)
+                        .render(window, cx)
+                        .into_element(),
+                }
+                .into_any_element()
+            })
+    }
+}
+
+// Add popup metadata to the same element that handles focus and activation.
+struct DialogTrigger<E: Element> {
+    element: E,
+}
+
+impl<E: Element> IntoElement for DialogTrigger<E> {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl<E: Element> Element for DialogTrigger<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.element.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.element.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.element.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.element
+            .prepaint(id, inspector_id, bounds, layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.element.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut Node) {
+        self.element.write_a11y_info(node);
+        node.set_has_popup(HasPopup::Dialog);
+    }
+}
+
+/// A trigger and its anchored, dismissible view.
+#[derive(IntoElement)]
+pub struct Popover<T: PopoverTrigger = Button> {
+    id: ElementId,
+    trigger: T,
+    build: BuildView,
+}
+
+#[derive(Default)]
+struct Triggers {
+    open: HashMap<WindowId, ElementId>,
+}
+impl gpui::Global for Triggers {}
+
+impl<T: PopoverTrigger> Popover<T> {
+    pub fn new<V: ManagedView>(
+        id: impl Into<ElementId>,
+        trigger: T,
+        build: impl Fn(&mut Window, &mut App) -> Entity<V> + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            trigger,
+            build: Rc::new(move |window, cx| {
+                let entity = build(window, cx);
+                let focus = entity.read(cx).focus_handle(cx);
+                let dismiss =
+                    window.subscribe(&entity, cx, |_, _: &gpui::DismissEvent, window, cx| {
+                        close_window_overlay(window, cx, "dismiss");
+                    });
+                Content {
+                    view: entity.into(),
+                    focus,
+                    dismiss,
+                }
+            }),
+        }
+    }
+}
+
+const MARGIN: Pixels = px(8.);
+
+fn has_room(window: &Window) -> bool {
+    let viewport = window.viewport_size();
+    viewport.width > MARGIN * 2. && viewport.height > MARGIN * 2.
+}
+
+impl<T: PopoverTrigger> RenderOnce for Popover<T> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let window_id = window.window_handle().window_id();
+        if !cx.has_global::<Triggers>() {
+            cx.set_global(Triggers::default());
+            cx.on_window_closed(|cx, window| {
+                let triggers = cx.global_mut::<Triggers>();
+                triggers.open.remove(&window);
+            })
+            .detach();
+        }
+        let triggers = cx.global::<Triggers>();
+        let expanded = triggers.open.get(&window_id) == Some(&self.id);
+        let trigger_focus = self.trigger.popover_focus(window, cx);
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let probe = bounds.clone();
+        let id = self.id.clone();
+        let open = move |window: &mut Window, cx: &mut App| {
+            if cx.default_global::<Triggers>().open.get(&window_id) == Some(&id) {
+                close_window_overlay(window, cx, "toggle");
+                return;
+            }
+            if !has_room(window) {
+                return;
+            }
+            let _group = tracing::info_span!("popover-open", id = %id).entered();
+            close_window_overlay(window, cx, "replaced");
+            let before = window.focused(cx);
+            let Content {
+                view: entity,
+                focus: view_focus,
+                dismiss,
+            } = (self.build)(window, cx);
+            if window.focused(cx) == before {
+                view_focus.focus(window, cx);
+            }
+            let first_draw = Cell::new(true);
+            let trigger = trigger_focus.clone();
+            let surface_focus = cx.focus_handle();
+            let content_focus = surface_focus.clone();
+            let previous = trigger_focus.clone();
+            let anchor = bounds.get();
+            cx.default_global::<Triggers>()
+                .open
+                .insert(window_id, id.clone());
+            set_window_overlay(
+                window,
+                cx,
+                WindowOverlay {
+                    owner: "popover",
+                    pending: false,
+                    origin: Some(trigger_focus.clone()),
+                    focus: vec![surface_focus.clone()],
+                    render: Some(Rc::new(move |window, cx| {
+                        let is_opening = first_draw.replace(false);
+                        if !has_room(window) {
+                            close_window_overlay(window, cx, "no-room");
+                        } else if is_opening
+                            || (trigger.is_focused(window) && !window.last_input_was_keyboard())
+                            || content_focus.contains_focused(window, cx)
+                        {
+                            return draw(entity.clone(), &content_focus, anchor, window, cx);
+                        } else {
+                            close_window_overlay(window, cx, "focus-out");
+                        }
+
+                        // Refresh after drawing so already-rendered triggers update expanded state.
+                        window.defer(cx, |window, _| window.refresh());
+                        div().absolute().into_any_element()
+                    })),
+                    close: Rc::new(move |window, cx, reason| {
+                        let _keep_subscription = &dismiss;
+                        cx.default_global::<Triggers>().open.remove(&window_id);
+                        tracing::debug!(reason, "closed popover");
+                        if reason != "outside" && surface_focus.contains_focused(window, cx) {
+                            focus_window_overlay_origin(Some(&previous), window, cx);
+                        }
+                    }),
+                },
+            );
+        };
+        div()
+            .id(self.id)
+            .relative()
+            .child(
+                self.trigger
+                    .render_popover_trigger(expanded, open, window, cx),
+            )
+            .child(bounds_probe(probe))
+    }
+}
+
+fn draw(
+    entity: gpui::AnyView,
+    focus: &FocusHandle,
+    anchor: Bounds<Pixels>,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let viewport = window.viewport_size();
+    let colors = cx.theme().colors();
+    let margin = MARGIN;
+    let min_width = surface_min_width(viewport);
+    let max_width = viewport.width - margin * 2.;
+    let height = (viewport.height - anchor.bottom() - px(10.))
+        .max(anchor.top() - px(10.))
+        .max(px(1.))
+        .min(viewport.height - margin * 2.);
+    deferred(WindowPlacement::new(
+        div()
+            .id("yard-popover")
+            .track_focus(focus)
+            .key_context("YardOverlay")
+            .min_w(min_width)
+            .max_w(max_width)
+            .max_h(height)
+            .overflow_y_scroll()
+            .rounded_md()
+            .bg(colors.elevated_surface_background)
+            .shadow_md()
+            .occlude()
+            .on_action(|_: &MenuEscape, window, cx| {
+                close_window_overlay(window, cx, "escape");
+                cx.stop_propagation();
+            })
+            .on_mouse_down_out(move |event, window, cx| {
+                if !anchor.contains(&event.position) {
+                    close_window_overlay(window, cx, "outside");
+                }
+            })
+            .child(entity),
+        move |size, viewport| {
+            let right = viewport.width - margin;
+            let bottom = viewport.height - margin;
+            let below = anchor.bottom() + px(2.);
+            let above = anchor.top() - px(2.) - size.height;
+            let overflow = |y: Pixels| {
+                (margin - y).max(Pixels::ZERO) + (y + size.height - bottom).max(Pixels::ZERO)
+            };
+            let top = if overflow(above) < overflow(below) {
+                above
+            } else {
+                below
+            };
+            point(
+                anchor
+                    .left()
+                    .clamp(margin, (right - size.width).max(margin)),
+                top.clamp(margin, (bottom - size.height).max(margin)),
+            )
+        },
+    ))
+    .with_priority(2)
+    .into_any_element()
+}

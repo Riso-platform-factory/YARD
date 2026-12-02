@@ -263,6 +263,33 @@ fn expected_specs() -> Vec<Spec> {
     );
     extend(
         &[
+            ("up", "MenuUp", Some("Menu")),
+            ("down", "MenuDown", Some("Menu")),
+            ("home", "MenuHome", Some("Menu")),
+            ("end", "MenuEnd", Some("Menu")),
+            ("enter", "MenuRun", Some("Menu")),
+            ("space", "MenuRun", Some("Menu")),
+            ("right", "MenuRight", Some("Menu")),
+            ("left", "MenuLeft", Some("Menu")),
+            ("escape", "MenuEscape", Some("YardOverlay")),
+            ("tab", "MenuTab", Some("Menu")),
+            ("shift-tab", "MenuTab", Some("Menu")),
+            ("enter", "OpenMenuButton", Some("YardMenuButton")),
+            ("space", "OpenMenuButton", Some("YardMenuButton")),
+            ("down", "OpenMenuButton", Some("YardMenuButton")),
+            ("shift-f10", "OpenContextMenu", None),
+        ],
+        "yard_context_menu",
+        Ui,
+    );
+    #[cfg(not(target_os = "macos"))]
+    extend(
+        &[("menu", "OpenContextMenu", None)],
+        "yard_context_menu",
+        Ui,
+    );
+    extend(
+        &[
             ("tab", "DismissDropdownOnTab", Some("Dropdown")),
             ("shift-tab", "DismissDropdownOnTab", Some("Dropdown")),
             ("escape", "DismissOpeningDropdown", Some("Dropdown")),

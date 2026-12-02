@@ -246,6 +246,11 @@ impl Button {
         self
     }
 
+    /// The text displayed on the button.
+    pub fn label(&self) -> SharedString {
+        self.label.clone()
+    }
+
     pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.clickable = true;
         let id = self.id.clone();
@@ -255,10 +260,17 @@ impl Button {
         });
         self
     }
-}
 
-impl RenderOnce for Button {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    pub(crate) fn control_focus(&self, window: &mut Window, cx: &mut App) -> FocusHandle {
+        control_focus(&self.id, window, cx)
+    }
+
+    pub(crate) fn render_control<E: IntoElement>(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        decorate: impl FnOnce(ui::ButtonLike, &mut Window, &mut App) -> E,
+    ) -> impl IntoElement {
         tracing::trace!(
             id = %self.id,
             style = ?self.style,
@@ -269,7 +281,7 @@ impl RenderOnce for Button {
             "rendering button",
         );
         let (focus, toolbar) = crate::toolbar::toolbar_control(
-            control_focus(&self.id, window, cx),
+            self.control_focus(window, cx),
             self.clickable && !self.disabled,
             window,
             cx,
@@ -292,11 +304,17 @@ impl RenderOnce for Button {
             cx,
         );
         toolbar.wrap(with_focus_ring(
-            self.inner.track_focus(&focus).child(content),
+            decorate(self.inner.track_focus(&focus).child(content), window, cx),
             &focus,
             window,
             cx,
         ))
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_control(window, cx, |button, _, _| button)
     }
 }
 

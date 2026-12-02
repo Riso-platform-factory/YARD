@@ -115,6 +115,7 @@ impl Dropdown {
         let width = (window.viewport_size().width - px(16.))
             .max(px(1.))
             .min(window.rem_size() * 20.);
+        // TODO(context-menu): move Dropdown onto yard_ui::Menu, which also closes its icon and scroll TODOs.
         let menu = ui::ContextMenu::build(window, cx, |menu, window, cx| {
             let language = cx.observe_global::<LocaleChanged>(|_, cx| cx.emit(DismissEvent));
             let theme_list = self.dismiss_on_theme_list_change.then(|| {

@@ -1,0 +1,1400 @@
+#![cfg(feature = "dev")]
+
+#[allow(dead_code)]
+#[path = "support/menu.rs"]
+mod support;
+
+use accesskit_consumer::Tree as ConsumerTree;
+use gpui::{
+    InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Styled, TestAppContext,
+    accesskit::{HasPopup, Node, NodeId, Role, Toggled, Tree, TreeId, TreeUpdate},
+    div, point,
+    prelude::FluentBuilder,
+    px,
+};
+use std::time::Duration;
+use support::{Fixture, button, target};
+use yard_ui::{ContextMenuExt, Menu, MenuButton};
+
+fn open(cx: &mut TestAppContext) -> Fixture {
+    Fixture::open(cx, |host, _, _| target(host, "Archive").into_any_element())
+}
+
+fn nodes(fixture: &mut Fixture) -> (NodeId, Node, Vec<(NodeId, Node)>) {
+    fixture
+        .visual
+        .update(|window, cx| Menu::a11y_nodes(window, cx).expect("open menu"))
+}
+
+fn selected(fixture: &mut Fixture) -> String {
+    let (_, root, items) = nodes(fixture);
+    let id = root.active_descendant().expect("selected item");
+    items
+        .iter()
+        .find(|(item, _)| *item == id)
+        .unwrap()
+        .1
+        .label()
+        .unwrap()
+        .to_owned()
+}
+
+fn assert_closed(fixture: &mut Fixture) {
+    assert!(fixture.visual.debug_bounds("menu-surface").is_none());
+}
+
+#[gpui::test]
+fn menu_keys_wrap_skip_and_restore_focus_after_run_escape_or_tab(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    let origin = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+    fixture.key("shift-f10");
+    assert_ne!(fixture.focused(), Some(origin.clone()));
+    for (key, label) in [
+        ("home", "Rename"),
+        ("up", "Archive"),
+        ("down", "Rename"),
+        ("down", "Sort"),
+        ("end", "Archive"),
+        ("s", "Sort"),
+        ("s", "Share"),
+    ] {
+        fixture.key(key);
+        assert_eq!(selected(&mut fixture), label, "{key}");
+    }
+    fixture.key("home");
+    fixture.key("enter");
+    assert_closed(&mut fixture);
+    assert_eq!(fixture.focused(), Some(origin.clone()));
+    fixture.key("shift-f10");
+    fixture.key("s");
+    fixture.key("space");
+    assert_closed(&mut fixture);
+    assert_eq!(fixture.focused(), Some(origin.clone()));
+    assert_eq!(
+        fixture
+            .root
+            .read_with(&fixture.visual, |host, _| host.hits.borrow().clone()),
+        ["rename", "sort"]
+    );
+
+    for key in ["escape", "tab"] {
+        fixture.key("shift-f10");
+        fixture.key(key);
+        assert_closed(&mut fixture);
+        assert_eq!(fixture.focused(), Some(origin.clone()), "{key}");
+    }
+}
+
+#[gpui::test]
+fn submenu_keys_open_navigate_back_and_run_the_child(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    fixture.key("shift-f10");
+    fixture.key("end");
+    fixture.key("up");
+    assert_eq!(selected(&mut fixture), "Share");
+    fixture.key("right");
+    fixture.bounds("menu-submenu");
+    let (_, _, rows) = nodes(&mut fixture);
+    assert_eq!(
+        rows.iter()
+            .find(|(_, row)| row.label() == Some("Share"))
+            .unwrap()
+            .1
+            .is_expanded(),
+        Some(true)
+    );
+    fixture.key("left");
+    assert!(fixture.visual.debug_bounds("menu-submenu").is_none());
+    assert_eq!(selected(&mut fixture), "Share");
+    fixture.key("enter");
+    fixture.bounds("menu-submenu");
+    fixture.key("escape");
+    assert!(fixture.visual.debug_bounds("menu-submenu").is_none());
+    fixture.bounds("menu-surface");
+    fixture.key("right");
+    fixture.key("enter");
+    assert_closed(&mut fixture);
+    assert_eq!(
+        fixture
+            .root
+            .read_with(&fixture.visual, |host, _| host.hits.borrow().clone()),
+        ["mail"]
+    );
+}
+
+#[gpui::test]
+fn pointer_hover_selects_and_opens_submenu_and_outside_click_reaches_its_target(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = open(cx);
+    let at = fixture.bounds("context-target").center();
+    fixture.right_click(at, Modifiers::default());
+    fixture.hover("menu-row-4");
+    assert_eq!(selected(&mut fixture), "Sort");
+    fixture.click("menu-row-4");
+    assert_closed(&mut fixture);
+    assert_eq!(
+        fixture
+            .root
+            .read_with(&fixture.visual, |host, _| host.hits.borrow().clone()),
+        ["sort"]
+    );
+
+    fixture.right_click(at, Modifiers::default());
+    fixture.hover("menu-row-5");
+    cx.dispatcher.advance_clock(Duration::from_secs(1));
+    fixture.draw();
+    fixture.bounds("menu-submenu");
+    fixture.click("outside");
+    assert_closed(&mut fixture);
+    let (outside, clicks) = fixture.root.read_with(&fixture.visual, |host, _| {
+        (host.outside.clone(), host.outside_clicks.get())
+    });
+    assert_eq!(clicks, 1);
+    assert_eq!(fixture.focused(), Some(outside));
+}
+
+#[gpui::test]
+fn context_target_opens_from_pointer_keyboard_and_accessibility(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    let target = fixture.bounds("context-target");
+    let at = target.center();
+    fixture.right_click(at, Modifiers::default());
+    let pointer_menu = fixture.bounds("menu-surface");
+    assert!(!pointer_menu.contains(&at));
+    assert!((pointer_menu.left() - at.x).abs() <= px(8.));
+    assert!((pointer_menu.top() - at.y).abs() <= px(8.));
+    fixture.key("escape");
+
+    #[cfg(target_os = "macos")]
+    {
+        // Exercise the raw GPUI Control-left path in addition to the right-button path.
+        let control = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        fixture
+            .visual
+            .simulate_mouse_down(at, MouseButton::Left, control);
+        fixture
+            .visual
+            .simulate_mouse_up(at, MouseButton::Left, control);
+        fixture.draw();
+        fixture.bounds("menu-surface");
+        fixture.key("escape");
+    }
+
+    fixture.key("shift-f10");
+    let keyboard_menu = fixture.bounds("menu-surface");
+    assert!((keyboard_menu.left() - target.left()).abs() <= px(8.));
+    assert!((keyboard_menu.top() - target.bottom()).abs() <= px(8.));
+    fixture.key("escape");
+    #[cfg(not(target_os = "macos"))]
+    {
+        fixture.key("menu");
+        fixture.bounds("menu-surface");
+        fixture.key("escape");
+    }
+
+    let focus = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+    fixture.visual.update(|window, cx| {
+        yard_ui::show_context_menu_for_element(&focus, window, cx);
+    });
+    fixture.draw();
+    fixture.bounds("menu-surface");
+}
+
+#[gpui::test]
+fn menu_button_opens_from_click_and_each_activation_key(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |host, _, _| button(host).into_any_element());
+    fixture.click("menu-button-host");
+    fixture.bounds("menu-surface");
+    let read = |fixture: &mut Fixture| {
+        fixture
+            .visual
+            .update(|window, cx| MenuButton::new("menu-button", "Actions").a11y_node(window, cx))
+    };
+    let expanded = read(&mut fixture);
+    assert_eq!(expanded.role(), Role::Button);
+    assert_eq!(expanded.label(), Some("Actions"));
+    assert_eq!(expanded.has_popup(), Some(HasPopup::Menu));
+    assert_eq!(expanded.is_expanded(), Some(true));
+    fixture.key("escape");
+    let collapsed = read(&mut fixture);
+    assert_eq!(collapsed.has_popup(), Some(HasPopup::Menu));
+    assert_eq!(collapsed.is_expanded(), Some(false));
+    let trigger = fixture.focused().expect("focus returned to button");
+    for key in ["enter", "space", "down"] {
+        fixture.key(key);
+        assert_ne!(fixture.focused(), Some(trigger.clone()));
+        fixture.bounds("menu-surface");
+        fixture.key("escape");
+        assert_eq!(fixture.focused(), Some(trigger.clone()));
+    }
+}
+
+#[gpui::test]
+fn placement_flips_independently_at_the_right_and_bottom_edges(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| gpui::div().into_any_element());
+    for (at, left, above) in [
+        (point(px(428.), px(35.)), true, false),
+        (point(px(55.), px(258.)), false, true),
+        (point(px(428.), px(258.)), true, true),
+    ] {
+        fixture.visual.update(|window, cx| {
+            Menu::new("edge")
+                .entry("Wide menu row", |_, _| {})
+                .open(window, cx, at)
+        });
+        fixture.draw();
+        let menu = fixture.bounds("menu-surface");
+        assert!(menu.left() >= px(8.) && menu.top() >= px(8.));
+        assert!(menu.right() <= px(422.) && menu.bottom() <= px(252.));
+        assert!(if left {
+            menu.right() <= at.x
+        } else {
+            menu.left() >= at.x
+        });
+        assert!(if above {
+            menu.bottom() <= at.y
+        } else {
+            menu.top() >= at.y
+        });
+        assert!(!menu.contains(&at));
+        fixture.key("escape");
+    }
+}
+
+#[gpui::test]
+fn long_menu_scrolls_selected_row_into_the_viewport(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| gpui::div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        let menu = (0..62).fold(Menu::new("long"), |menu, index| {
+            menu.entry(format!("Line {index}"), |_, _| {})
+        });
+        menu.open(window, cx, point(px(40.), px(30.)));
+    });
+    fixture.draw();
+    let viewport = fixture.bounds("menu-surface");
+    assert!(viewport.top() >= px(8.) && viewport.bottom() <= px(252.));
+    let first = fixture.bounds("menu-row-0");
+    assert!(viewport.contains(&first.center()));
+    fixture.key("end");
+    assert_eq!(selected(&mut fixture), "Line 61");
+    let viewport = fixture.bounds("menu-surface");
+    let last = fixture.bounds("menu-row-61");
+    assert!(
+        viewport.contains(&last.center()),
+        "{last:?} outside {viewport:?}"
+    );
+    fixture.key("home");
+    assert_eq!(selected(&mut fixture), "Line 0");
+    let first = fixture.bounds("menu-row-0");
+    assert!(fixture.bounds("menu-surface").contains(&first.center()));
+}
+
+#[gpui::test]
+fn open_menu_exposes_roles_labels_states_shortcut_and_active_descendant(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    fixture.key("shift-f10");
+    fixture.key("home");
+    let (id, root, rows) = nodes(&mut fixture);
+    assert_eq!(root.role(), Role::Menu);
+    let row = |label: &str| {
+        rows.iter()
+            .find(|(_, row)| row.label() == Some(label))
+            .unwrap()
+    };
+    assert_eq!(row("Rename").1.role(), Role::MenuItem);
+    assert_eq!(
+        row("Rename")
+            .1
+            .keyboard_shortcut()
+            .map(str::to_lowercase)
+            .as_deref(),
+        Some("f2")
+    );
+    assert_eq!(root.active_descendant(), Some(row("Rename").0));
+    assert_eq!(row("Sort").1.role(), Role::MenuItemCheckBox);
+    assert_eq!(row("Sort").1.toggled(), Some(Toggled::True));
+    assert!(row("Remove").1.is_disabled());
+    assert!(row("Share").1.has_popup().is_some());
+    assert_eq!(row("Share").1.is_expanded(), Some(false));
+
+    let mut nodes = vec![(id, root)];
+    nodes.extend(rows);
+    let tree = ConsumerTree::new(
+        TreeUpdate {
+            nodes,
+            tree: Some(Tree::new(id)),
+            tree_id: TreeId::ROOT,
+            focus: id,
+        },
+        true,
+    );
+    assert_eq!(tree.state().root().role(), Role::Menu);
+    assert_eq!(
+        tree.state().focus().unwrap().label().as_deref(),
+        Some("Rename")
+    );
+}
+
+fn long_menu(menu: Menu) -> Menu {
+    (0..20).fold(menu, |menu, index| {
+        menu.entry(format!("Line {index}"), |_, _| {})
+    })
+}
+
+fn tall_target(cx: &mut TestAppContext) -> Fixture {
+    Fixture::open(cx, |host, _, _| {
+        div()
+            .id("tall-context-target")
+            .debug_selector(|| "tall-context-target".into())
+            .absolute()
+            .top(px(12.))
+            .bottom(px(12.))
+            .left(px(35.))
+            .w(px(120.))
+            .track_focus(&host.target)
+            .context_menu(|menu, _, _| long_menu(menu))
+            .into_any_element()
+    })
+}
+
+fn assert_first_menu_row_is_visible(fixture: &mut Fixture) {
+    let menu = fixture.bounds("menu-surface");
+    let row = fixture.bounds("menu-row-0");
+    assert!(
+        menu.top() <= row.top() && menu.bottom() >= row.bottom(),
+        "{row:?} is clipped by {menu:?}"
+    );
+}
+
+#[gpui::test]
+fn keyboard_context_menu_fits_a_row_on_a_tall_target(cx: &mut TestAppContext) {
+    let mut fixture = tall_target(cx);
+    fixture.key("shift-f10");
+    assert_first_menu_row_is_visible(&mut fixture);
+}
+
+#[gpui::test]
+fn accessible_context_menu_fits_a_row_on_a_tall_target(cx: &mut TestAppContext) {
+    let mut fixture = tall_target(cx);
+    let focus = fixture.focused().unwrap();
+    fixture.visual.update(|window, cx| {
+        yard_ui::show_context_menu_for_element(&focus, window, cx);
+    });
+    fixture.draw();
+    assert_first_menu_row_is_visible(&mut fixture);
+}
+
+#[gpui::test]
+fn long_pointer_menu_preserves_both_margins_near_the_top(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| {
+        div()
+            .id("edge-target")
+            .size_full()
+            .context_menu(|menu, _, _| long_menu(menu))
+            .into_any_element()
+    });
+    let at = point(px(45.), px(2.));
+    fixture.right_click(at, Modifiers::default());
+    let menu = fixture.bounds("menu-surface");
+    assert!(
+        menu.top() >= px(8.) && menu.bottom() <= px(252.),
+        "{menu:?}"
+    );
+    assert!(!menu.contains(&at));
+}
+
+#[gpui::test]
+fn menu_button_at_right_edge_keeps_menu_attached(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| {
+        div()
+            .absolute()
+            .top(px(40.))
+            .left(px(310.))
+            .debug_selector(|| "right-trigger".into())
+            .child(
+                MenuButton::new("right-menu", "More actions")
+                    .menu(|_, _| Menu::new("right-edge").entry("Open", |_, _| {})),
+            )
+            .into_any_element()
+    });
+    let trigger = fixture.bounds("right-trigger");
+    fixture.click("right-trigger");
+    let menu = fixture.bounds("menu-surface");
+    assert!(
+        menu.left() < trigger.right() && menu.right() > trigger.left(),
+        "menu {menu:?} is detached from trigger {trigger:?}"
+    );
+    assert!(menu.right() <= px(422.));
+}
+
+#[gpui::test]
+fn tall_submenu_uses_window_height_beside_parent(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        Menu::new("tall-submenu")
+            .entry("First", |_, _| {})
+            .submenu("More", long_menu)
+            .open(window, cx, point(px(16.), px(90.)));
+    });
+    fixture.draw();
+    fixture.key("end");
+    fixture.key("right");
+    let parent = fixture.bounds("menu-surface");
+    let child = fixture.bounds("menu-submenu");
+    assert!(
+        child.left() >= parent.right(),
+        "{child:?} overlaps {parent:?}"
+    );
+    assert!(
+        child.top() >= px(8.) && child.bottom() <= px(252.),
+        "{child:?}"
+    );
+    assert!(child.size.height >= px(224.), "submenu only got {child:?}");
+}
+
+#[gpui::test]
+fn clicking_open_menu_button_closes_its_menu(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |host, _, _| button(host).into_any_element());
+    fixture.click("menu-button-host");
+    fixture.bounds("menu-surface");
+    fixture.click("menu-button-host");
+    assert_closed(&mut fixture);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn control_click_opens_when_control_is_released_before_mouse_up(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    let at = fixture.bounds("context-target").center();
+    // gpui_macos translates the down to Right, but the up has no Control to translate.
+    fixture
+        .visual
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    fixture
+        .visual
+        .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    fixture.draw();
+    fixture.bounds("menu-surface");
+}
+
+#[gpui::test]
+fn crossing_a_parent_row_into_submenu_header_keeps_submenu_open(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        Menu::new("hover-submenu")
+            .submenu("More", |menu| {
+                menu.header("Options").entry("Open", |_, _| {})
+            })
+            .entry("Other", |_, _| {})
+            .open(window, cx, point(px(16.), px(45.)));
+    });
+    fixture.draw();
+    fixture.hover("menu-row-0");
+    cx.dispatcher.advance_clock(Duration::from_millis(160));
+    fixture.draw();
+    let parent = fixture.bounds("menu-surface");
+    let child = fixture.bounds("menu-submenu");
+    let across_parent = point(parent.right() - px(2.), parent.top() + px(31.));
+    let into_header = point(child.left() + px(2.), child.top() + px(26.));
+    for at in [across_parent, into_header] {
+        fixture
+            .visual
+            .simulate_mouse_move(at, None, Modifiers::default());
+        fixture.draw();
+    }
+    fixture.bounds("menu-submenu");
+    cx.dispatcher.advance_clock(Duration::from_millis(160));
+    fixture.draw();
+    fixture.bounds("menu-submenu");
+}
+
+#[gpui::test]
+fn menu_button_draws_a_focus_ring_after_keyboard_navigation(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |host, _, _| {
+        div()
+            .size_full()
+            .relative()
+            .child(target(host, "Archive"))
+            .child(button(host))
+            .into_any_element()
+    });
+    let origin = fixture.focused();
+    fixture.key("tab");
+    fixture.visual.update(|window, cx| window.focus_next(cx));
+    fixture.draw();
+    assert_ne!(fixture.focused(), origin);
+    assert!(
+        fixture
+            .visual
+            .update(|window, _| window.last_input_was_keyboard())
+    );
+    assert!(
+        fixture.ring("menu-button-host"),
+        "keyboard-focused menu button has no painted focus ring"
+    );
+}
+
+#[gpui::test]
+fn submenu_near_bottom_clamps_while_staying_beside_its_row(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        Menu::new("low-submenu")
+            .entry("First", |_, _| {})
+            .submenu("More", |menu| {
+                menu.entry("One", |_, _| {})
+                    .entry("Two", |_, _| {})
+                    .entry("Three", |_, _| {})
+            })
+            .open(window, cx, point(px(16.), px(194.)));
+    });
+    fixture.draw();
+    fixture.key("end");
+    let row = fixture.bounds("menu-row-1");
+    fixture.key("right");
+    let child = fixture.bounds("menu-submenu");
+    assert_eq!(child.size.height, px(84.));
+    assert!(child.bottom() <= px(252.));
+    assert!(
+        child.left() >= row.right() && child.top() < row.bottom() && child.bottom() > row.top(),
+        "submenu {child:?} is detached from its parent row {row:?}"
+    );
+}
+
+#[gpui::test]
+fn keyboard_focus_and_selection_follow_into_the_submenu(cx: &mut TestAppContext) {
+    use theme::ActiveTheme;
+
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        Menu::new("submenu-focus")
+            .submenu("Share", |menu| {
+                menu.entry("Mail", |_, _| {}).entry("Copy link", |_, _| {})
+            })
+            .open(window, cx, point(px(16.), px(45.)));
+    });
+    fixture.draw();
+    let root_focus = fixture.focused().expect("focus on the main menu");
+
+    fixture.key("right");
+    let submenu = fixture.bounds("menu-submenu");
+    let focused_submenu = fixture.focused().expect("focus with the submenu open");
+    let selected_at = |fixture: &mut Fixture, y| {
+        fixture.visual.update(|window, cx| {
+            let at = point(submenu.center().x, submenu.top() + px(y));
+            let selected = cx.theme().colors().element_selected.into();
+            window.painted_quads().iter().any(|quad| {
+                quad.background == selected
+                    && quad
+                        .bounds
+                        .map(|pixel| px(pixel.as_f32() / window.scale_factor()))
+                        .contains(&at)
+            })
+        })
+    };
+    assert!(selected_at(&mut fixture, 14.), "Mail starts selected");
+    fixture.key("down");
+    assert!(!selected_at(&mut fixture, 14.), "Mail lost its selection");
+    assert!(selected_at(&mut fixture, 42.), "Copy link became selected");
+    assert_eq!(fixture.focused(), Some(focused_submenu.clone()));
+    fixture.key("left");
+    assert_eq!(fixture.focused(), Some(root_focus.clone()));
+    assert_ne!(
+        focused_submenu, root_focus,
+        "focus never left the main menu"
+    );
+}
+
+fn tall_target_600(cx: &mut TestAppContext) -> Fixture {
+    Fixture::open_sized(cx, gpui::size(px(390.), px(600.)), |host, _, _| {
+        div()
+            .id("tall-context-target-600")
+            .debug_selector(|| "tall-context-target-600".into())
+            .absolute()
+            .top(px(12.))
+            .bottom(px(12.))
+            .left(px(12.))
+            .right(px(12.))
+            .track_focus(&host.target)
+            .context_menu(|menu, _, _| {
+                (0..25).fold(menu, |menu, index| {
+                    menu.entry(format!("Line {index}"), |_, _| {})
+                })
+            })
+            .into_any_element()
+    })
+}
+
+fn assert_tall_window_rows_fit(fixture: &mut Fixture) {
+    let menu = fixture.bounds("menu-surface");
+    assert!(
+        menu.top() >= px(8.) && menu.bottom() <= px(592.),
+        "menu {menu:?} violated 8px margins in 600px window"
+    );
+    // 600 - 16 = 584px available -> 20 full 28px rows (560px) fit.
+    assert!(
+        menu.size.height >= px(560.),
+        "menu on tall target only got height {:?} instead of filling available window height",
+        menu.size.height
+    );
+    let first = fixture.bounds("menu-row-0");
+    let twentieth = fixture.bounds("menu-row-19");
+    assert!(
+        menu.top() <= first.top() && menu.bottom() >= twentieth.bottom(),
+        "expected rows 0..20 to fit inside {menu:?}, got row 0 {first:?} and row 19 {twentieth:?}"
+    );
+}
+
+#[gpui::test]
+fn keyboard_context_menu_on_tall_target_uses_window_height_without_covering_pointer(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = tall_target_600(cx);
+    // Verify pointer-opened menus on the same tall target stay clear of the pointer,
+    // including at x=200 where horizontal clamping overlaps at.x.
+    for at in [
+        point(px(200.), px(300.)),
+        point(px(200.), px(16.)),
+        point(px(200.), px(584.)),
+    ] {
+        fixture.right_click(at, Modifiers::default());
+        let menu = fixture.bounds("menu-surface");
+        assert!(
+            menu.top() >= px(8.) && menu.bottom() <= px(592.),
+            "pointer menu {menu:?} violated 8px margins"
+        );
+        assert!(
+            !menu.contains(&at),
+            "pointer menu {menu:?} landed under pointer {at:?}"
+        );
+        fixture.key("escape");
+    }
+
+    let target = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+    fixture.focus(&target);
+    fixture.key("shift-f10");
+    assert_tall_window_rows_fit(&mut fixture);
+}
+
+#[gpui::test]
+fn accessible_context_menu_on_tall_target_uses_window_height(cx: &mut TestAppContext) {
+    let mut fixture = tall_target_600(cx);
+    let focus = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+    fixture.visual.update(|window, cx| {
+        yard_ui::show_context_menu_for_element(&focus, window, cx);
+    });
+    fixture.draw();
+    assert_tall_window_rows_fit(&mut fixture);
+}
+
+#[gpui::test]
+fn right_clicking_target_while_menu_is_open_restores_live_focus_on_escape(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    let (target_focus, outside) = fixture.root.read_with(&fixture.visual, |host, _| {
+        (host.target.clone(), host.outside.clone())
+    });
+    let at = fixture.bounds("context-target").center();
+
+    // Case 1: keyboard menu open on target, then right-click target and press escape.
+    fixture.key("shift-f10");
+    let first_menu_focus = fixture.focused().expect("first menu focused");
+    assert_ne!(first_menu_focus, target_focus);
+    fixture.right_click(at, Modifiers::default());
+    fixture.bounds("menu-surface");
+    let second_menu_focus = fixture.focused().expect("second menu focused");
+    assert_ne!(second_menu_focus, first_menu_focus);
+    fixture.key("escape");
+    assert_closed(&mut fixture);
+    let after = fixture
+        .focused()
+        .expect("focus must not be lost after closing second menu");
+    assert_ne!(
+        after, first_menu_focus,
+        "focus landed on the first closed menu's dead handle"
+    );
+    assert_eq!(after, target_focus);
+
+    // Case 2: outside focused -> menu open -> right-click target -> escape.
+    fixture.focus(&outside);
+    fixture.visual.update(|window, cx| {
+        Menu::new("other")
+            .entry("Other", |_, _| {})
+            .open(window, cx, point(px(220.), px(120.)));
+    });
+    fixture.draw();
+    let other_menu_focus = fixture.focused().expect("other menu focused");
+    assert_ne!(other_menu_focus, outside);
+    fixture.right_click(at, Modifiers::default());
+    fixture.bounds("menu-surface");
+    fixture.key("escape");
+    assert_closed(&mut fixture);
+    let after = fixture
+        .focused()
+        .expect("focus must not be lost after closing replacement menu");
+    assert_ne!(
+        after, other_menu_focus,
+        "focus landed on the replaced menu's dead handle"
+    );
+    assert!(
+        after == outside || after == target_focus,
+        "expected focus on prior origin or right-clicked target, got {after:?}"
+    );
+}
+
+#[gpui::test]
+fn focus_leaving_menu_closes_it(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    let outside = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.outside.clone());
+    fixture.key("shift-f10");
+    fixture.bounds("menu-surface");
+    fixture.focus(&outside);
+    assert_closed(&mut fixture);
+    assert_eq!(fixture.focused(), Some(outside));
+}
+
+#[gpui::test]
+fn menu_button_keeps_content_width_in_a_flex_column(cx: &mut TestAppContext) {
+    use gpui::{Bounds, Pixels};
+    use std::{cell::RefCell, rc::Rc};
+
+    let column_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>> = Rc::default();
+    let fit_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>> = Rc::default();
+    let column_out = column_bounds.clone();
+    let fit_out = fit_bounds.clone();
+    let _fixture = Fixture::open(cx, move |_, _, _| {
+        let column_out = column_out.clone();
+        let fit_out = fit_out.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .w(px(400.))
+                    .flex()
+                    .flex_col()
+                    .on_children_prepainted(move |children, _, _| {
+                        *column_out.borrow_mut() = children;
+                    })
+                    .child(
+                        MenuButton::new("column-menu-button", "Actions")
+                            .menu(|_, _| Menu::new("column-menu").entry("Open", |_, _| {})),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(400.))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .on_children_prepainted(move |children, _, _| {
+                        *fit_out.borrow_mut() = children;
+                    })
+                    .child(
+                        MenuButton::new("fit-menu-button", "Actions")
+                            .menu(|_, _| Menu::new("fit-menu").entry("Open", |_, _| {})),
+                    ),
+            )
+            .into_any_element()
+    });
+    let col = column_bounds.borrow();
+    let fit = fit_bounds.borrow();
+    assert_eq!(col.len(), 1);
+    assert_eq!(fit.len(), 1);
+    let menu_col = col[0].size.width;
+    let menu_fit = fit[0].size.width;
+    assert!(
+        menu_fit > px(0.) && menu_fit < px(400.),
+        "content-fitted menu button width should be smaller than the 400px column, got {menu_fit:?}"
+    );
+    assert_eq!(
+        menu_col, menu_fit,
+        "MenuButton stretched in flex column: got {menu_col:?} instead of content width plus padding {menu_fit:?}"
+    );
+}
+
+#[gpui::test]
+fn menu_placement_accounts_for_non_zero_host_origin(cx: &mut TestAppContext) {
+    use gpui::{Context, FocusHandle, Render, VisualTestContext, Window, size};
+
+    struct InsetHost {
+        root: FocusHandle,
+    }
+    impl Render for InsetHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // Mirrors Linux client-side decorations: a 10px frame around the shell
+            // shifts the overlay host's layout origin to (10, 10).
+            div().size_full().p(px(10.)).track_focus(&self.root).child(
+                div()
+                    .size_full()
+                    .relative()
+                    .child(yard_ui::render_menu_overlay(&self.root, window, cx)),
+            )
+        }
+    }
+
+    cx.update(yard_ui::init);
+    let viewport = size(px(430.), px(260.));
+    let window = cx.open_window(viewport, |_, cx| InsetHost {
+        root: cx.focus_handle(),
+    });
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let draw = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    };
+    visual.update(|window, _| window.activate_window());
+    draw(&mut visual);
+
+    // Flipped above and left of the pointer: must not overlap the pointer.
+    let flipped_at = point(px(260.), px(240.));
+    visual.update(|window, cx| {
+        Menu::new("csd-flipped")
+            .entry("One", |_, _| {})
+            .entry("Two", |_, _| {})
+            .entry("Three", |_, _| {})
+            .open(window, cx, flipped_at);
+    });
+    draw(&mut visual);
+    let menu = visual
+        .debug_bounds("menu-surface")
+        .expect("flipped menu was not drawn");
+    assert!(
+        !menu.contains(&flipped_at),
+        "menu {menu:?} in inset host overlapped pointer {flipped_at:?}"
+    );
+    assert!(
+        menu.right() <= flipped_at.x && menu.bottom() <= flipped_at.y,
+        "flipped menu {menu:?} did not stay left of and above {flipped_at:?}"
+    );
+
+    // Near bottom-right edge: must stay inside the 8px window margin (not clipped).
+    let corner_at = point(px(428.), px(258.));
+    visual.update(|window, cx| {
+        Menu::new("csd-corner")
+            .entry("Corner", |_, _| {})
+            .open(window, cx, corner_at);
+    });
+    draw(&mut visual);
+    let menu = visual
+        .debug_bounds("menu-surface")
+        .expect("corner menu was not drawn");
+    assert!(
+        menu.left() >= px(8.) && menu.top() >= px(8.),
+        "corner menu {menu:?} violated top-left 8px margin"
+    );
+    assert!(
+        menu.right() <= viewport.width - px(8.) && menu.bottom() <= viewport.height - px(8.),
+        "corner menu {menu:?} violated bottom-right 8px margin in {viewport:?}"
+    );
+    assert!(
+        !menu.contains(&corner_at),
+        "corner menu {menu:?} overlapped pointer {corner_at:?}"
+    );
+}
+
+#[gpui::test]
+fn tiny_window_pointer_menu_never_covers_pointer(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open_sized(cx, gpui::size(px(240.), px(54.)), |_, _, _| {
+        div()
+            .id("tiny-target")
+            .size_full()
+            .context_menu(|menu, _, _| long_menu(menu))
+            .into_any_element()
+    });
+    let at = point(px(120.), px(27.));
+    fixture.right_click(at, Modifiers::default());
+    let menu = fixture.bounds("menu-surface");
+    assert!(
+        menu.size.height > px(0.),
+        "tiny-window pointer menu {menu:?} had non-positive height"
+    );
+    assert!(
+        !menu.contains(&at),
+        "tiny-window pointer menu {menu:?} landed under pointer {at:?}"
+    );
+    assert!(
+        menu.left() >= px(8.)
+            && menu.top() >= px(8.)
+            && menu.right() <= px(232.)
+            && menu.bottom() <= px(46.),
+        "tiny-window pointer menu {menu:?} violated 8px margins"
+    );
+}
+
+#[gpui::test]
+fn zero_size_window_draws_no_menu_surface(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open_sized(cx, gpui::size(px(0.), px(0.)), |_, _, _| {
+        div().into_any_element()
+    });
+    fixture.visual.update(|window, cx| {
+        Menu::new("zero-viewport")
+            .entry("Item", |_, _| {})
+            .open(window, cx, point(px(0.), px(0.)));
+    });
+    fixture.draw();
+    assert!(
+        fixture.visual.debug_bounds("menu-surface").is_none(),
+        "zero-size window drew menu surface {:?}",
+        fixture.visual.debug_bounds("menu-surface")
+    );
+}
+
+#[gpui::test]
+fn moving_focus_in_same_update_as_menu_open_does_not_steal_focus_back(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    let outside = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.outside.clone());
+    fixture.visual.update(|window, cx| {
+        Menu::new("same-update")
+            .entry("Item", |_, _| {})
+            .open(window, cx, point(px(40.), px(40.)));
+        outside.focus(window, cx);
+    });
+    fixture
+        .visual
+        .update(|window, cx| window.simulate_next_frame(cx));
+    fixture.draw();
+    fixture.draw();
+    assert_eq!(
+        fixture.focused(),
+        Some(outside),
+        "menu stole focus back after focus moved in the same update"
+    );
+    assert_closed(&mut fixture);
+}
+
+#[gpui::test]
+fn opening_scrollable_menu_scrolls_first_selectable_row_into_view(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        let mut menu = Menu::new("leading-non-selectable");
+        for index in 0..7 {
+            menu = menu.header(format!("Section {index}"));
+        }
+        for index in 0..7 {
+            menu = menu
+                .entry(format!("Disabled {index}"), |_, _| {})
+                .disabled(true);
+        }
+        menu = menu
+            .entry("First selectable", |_, _| {})
+            .entry("Second selectable", |_, _| {});
+        menu.open(window, cx, point(px(40.), px(30.)));
+    });
+    fixture.draw();
+    assert_eq!(selected(&mut fixture), "First selectable");
+    let viewport = fixture.bounds("menu-surface");
+    let first_selectable = fixture.bounds("menu-row-14");
+    assert!(
+        viewport.top() <= first_selectable.top() && viewport.bottom() >= first_selectable.bottom(),
+        "selected row {first_selectable:?} is outside visible menu viewport {viewport:?} right after opening"
+    );
+}
+
+#[gpui::test]
+fn closing_menu_by_outside_click_prunes_closed_overlay_record_once_focus_moves(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = open(cx);
+    let outside = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.outside.clone());
+
+    // Sanity check: closing via escape leaves no retained focus handle.
+    fixture.key("shift-f10");
+    let escaped_menu_focus = fixture.focused().expect("menu focused").downgrade();
+    fixture.key("escape");
+    fixture
+        .visual
+        .update(|window, cx| window.simulate_next_frame(cx));
+    fixture.draw();
+    cx.update(|_| {});
+    assert!(
+        escaped_menu_focus.upgrade().is_none(),
+        "escaped menu should not retain its focus handle"
+    );
+
+    // Closing via outside click records a ClosedOverlay while the menu handle is
+    // still focused; once focus moves to `outside`, that record should be pruned.
+    let at = fixture.bounds("context-target").center();
+    fixture.right_click(at, Modifiers::default());
+    let outside_menu_focus = fixture.focused().expect("menu focused").downgrade();
+    fixture.click("outside");
+    fixture
+        .visual
+        .update(|window, cx| window.simulate_next_frame(cx));
+    fixture.draw();
+    fixture.draw();
+    cx.update(|_| {});
+    assert_closed(&mut fixture);
+    assert_eq!(fixture.focused(), Some(outside));
+    assert!(
+        outside_menu_focus.upgrade().is_none(),
+        "closed overlay record still retains the dismissed menu's focus handle after focus moved"
+    );
+}
+
+#[gpui::test]
+fn removing_source_view_while_menu_is_open_does_not_restore_unmounted_handle(
+    cx: &mut TestAppContext,
+) {
+    use std::{cell::Cell, rc::Rc};
+
+    let show = Rc::new(Cell::new(true));
+    let show_in_render = show.clone();
+    let root_focus: Rc<std::cell::RefCell<Option<gpui::FocusHandle>>> = Rc::default();
+    let root_slot = root_focus.clone();
+    let mut fixture = Fixture::open(cx, move |host, _, cx| {
+        let root = root_slot
+            .borrow_mut()
+            .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        let target_focus = host.target.clone();
+        div()
+            .id("removable-host-root")
+            .size_full()
+            .relative()
+            .track_focus(&root)
+            .when(show_in_render.get(), |el| {
+                el.child(
+                    div()
+                        .id("removable-context-target")
+                        .debug_selector(|| "removable-context-target".into())
+                        .absolute()
+                        .top(px(40.))
+                        .left(px(40.))
+                        .w(px(120.))
+                        .h(px(34.))
+                        .track_focus(&target_focus)
+                        .context_menu(|_, _, _| Menu::new("removable").entry("Run", |_, _| {}))
+                        .child("Removable"),
+                )
+            })
+            .into_any_element()
+    });
+    let root = root_focus.borrow().clone().expect("root focus created");
+    let removed_focus = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+
+    fixture.key("shift-f10");
+    fixture.bounds("menu-surface");
+
+    // Unmount the source view while its menu is still open.
+    show.set(false);
+    fixture.draw();
+    assert!(
+        fixture
+            .visual
+            .debug_bounds("removable-context-target")
+            .is_none()
+    );
+    fixture.bounds("menu-surface");
+
+    fixture.key("escape");
+    assert_closed(&mut fixture);
+    if let Some(after) = fixture.focused() {
+        assert_ne!(
+            after, removed_focus,
+            "escape restored the unmounted source view's dead focus handle"
+        );
+        assert!(
+            fixture
+                .visual
+                .update(|window, _| root.contains(&after, window)),
+            "escape left focus on an unmounted handle {after:?}"
+        );
+    }
+}
+
+gpui::actions!(
+    menu_implicit_dispatch_tests,
+    [
+        ImplicitRootAction,
+        ImplicitMouseAction,
+        ImplicitPlainControlAction
+    ]
+);
+
+#[gpui::test]
+fn implicit_menu_action_with_no_focus_dispatches_to_root_not_overlay_host(cx: &mut TestAppContext) {
+    use gpui::{Context, FocusHandle, Render, VisualTestContext, Window, size};
+    use std::{cell::RefCell, rc::Rc};
+
+    struct OverlaySubtreeHost {
+        root: FocusHandle,
+        hits: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for OverlaySubtreeHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let overlay_hits = self.hits.clone();
+            div().size_full().relative().track_focus(&self.root).child(
+                div()
+                    .id("overlay-host-subtree")
+                    .size_full()
+                    .on_action(move |_: &ImplicitRootAction, _, _| {
+                        overlay_hits.borrow_mut().push("overlay-host");
+                    })
+                    .child(yard_ui::render_menu_overlay(&self.root, window, cx)),
+            )
+        }
+    }
+
+    let hits: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let root_hits = hits.clone();
+    cx.update(|cx| {
+        yard_ui::init(cx);
+        cx.on_action(move |_: &ImplicitRootAction, _| {
+            root_hits.borrow_mut().push("root");
+        });
+    });
+    let host_hits = hits.clone();
+    let window = cx.open_window(size(px(430.), px(260.)), |_, cx| OverlaySubtreeHost {
+        root: cx.focus_handle(),
+        hits: host_hits,
+    });
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let draw = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    };
+    visual.update(|window, cx| {
+        window.activate_window();
+        window.blur(cx);
+    });
+    draw(&mut visual);
+    assert!(
+        visual.update(|window, cx| window.focused(cx)).is_none(),
+        "window should start with no focused control"
+    );
+
+    visual.update(|window, cx| {
+        Menu::new("implicit-no-focus")
+            .action("Run", Box::new(ImplicitRootAction), None)
+            .open(window, cx, point(px(40.), px(40.)));
+    });
+    draw(&mut visual);
+    assert!(visual.debug_bounds("menu-surface").is_some());
+
+    visual.simulate_keystrokes("enter");
+    draw(&mut visual);
+    assert!(visual.debug_bounds("menu-surface").is_none());
+    assert_eq!(
+        hits.borrow().as_slice(),
+        ["root"],
+        "implicit menu action with no focus should reach the root/global handler, not the overlay host subtree"
+    );
+}
+
+#[gpui::test]
+fn clicking_menu_action_completes_mouse_up_and_closes_menu(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |host, _, _| {
+        let focus = host.target.clone();
+        let hits = host.hits.clone();
+        div()
+            .id("mouse-action-target")
+            .debug_selector(|| "mouse-action-target".into())
+            .absolute()
+            .top(px(55.))
+            .left(px(35.))
+            .w(px(120.))
+            .h(px(34.))
+            .track_focus(&focus)
+            .on_action(move |_: &ImplicitMouseAction, _, _| {
+                hits.borrow_mut().push("mouse-action");
+            })
+            .context_menu(|_, _, _| {
+                Menu::new("mouse-action").action("Run", Box::new(ImplicitMouseAction), None)
+            })
+            .child("Target")
+            .into_any_element()
+    });
+
+    let at = fixture.bounds("mouse-action-target").center();
+    fixture.right_click(at, Modifiers::default());
+    let row = fixture.bounds("menu-row-0").center();
+
+    fixture
+        .visual
+        .simulate_mouse_down(row, MouseButton::Left, Modifiers::default());
+    let mouse_up = fixture.visual.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: row,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        )
+    });
+    fixture.draw();
+
+    assert!(
+        mouse_up.propagate,
+        "running an implicit Menu::action by mouse stopped propagation of the row's own MouseUp"
+    );
+    assert_closed(&mut fixture);
+    assert_eq!(
+        fixture
+            .root
+            .read_with(&fixture.visual, |host, _| host.hits.borrow().clone()),
+        ["mouse-action"]
+    );
+}
+
+#[gpui::test]
+fn closing_menu_by_clicking_blank_area_releases_closed_overlay_record_on_redraw(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = open(cx);
+    let at = fixture.bounds("context-target").center();
+    fixture.right_click(at, Modifiers::default());
+    let menu_bounds = fixture.bounds("menu-surface");
+    let menu_focus = fixture.focused().expect("menu focused").downgrade();
+
+    let blank = point(px(380.), px(220.));
+    assert!(!menu_bounds.contains(&blank));
+    assert!(!fixture.bounds("context-target").contains(&blank));
+    assert!(!fixture.bounds("outside").contains(&blank));
+
+    fixture.visual.simulate_click(blank, Modifiers::default());
+    fixture
+        .visual
+        .update(|window, cx| window.simulate_next_frame(cx));
+    fixture.draw();
+    fixture.draw();
+    cx.update(|_| {});
+
+    assert_closed(&mut fixture);
+    assert!(
+        menu_focus.upgrade().is_none(),
+        "closed overlay record still retains the dismissed menu's focus handle after clicking a blank non-focusable area and redrawing"
+    );
+}
+
+#[gpui::test]
+fn escape_restores_context_target_focus_when_shift_f10_is_unbound(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    fixture.visual.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new("shift-f10", gpui::NoAction, None)]);
+        #[cfg(not(target_os = "macos"))]
+        cx.bind_keys([gpui::KeyBinding::new("menu", gpui::NoAction, None)]);
+    });
+
+    let target_focus = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+    fixture.focus(&target_focus);
+    assert_eq!(fixture.focused(), Some(target_focus.clone()));
+
+    fixture.key("shift-f10");
+    assert_closed(&mut fixture);
+
+    let at = fixture.bounds("context-target").center();
+    fixture.right_click(at, Modifiers::default());
+    fixture.bounds("menu-surface");
+    assert_ne!(fixture.focused(), Some(target_focus.clone()));
+
+    fixture.key("escape");
+    assert_closed(&mut fixture);
+    assert_eq!(
+        fixture.focused(),
+        Some(target_focus),
+        "escape should restore focus to the mounted context target even when OpenContextMenu has no key binding"
+    );
+}
+
+#[gpui::test]
+fn menu_open_from_code_restores_focus_and_dispatches_implicit_action_to_plain_control(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::open(cx, |host, _, _| {
+        let focus = host.target.clone();
+        let hits = host.hits.clone();
+        div()
+            .id("plain-control")
+            .debug_selector(|| "plain-control".into())
+            .absolute()
+            .top(px(55.))
+            .left(px(35.))
+            .w(px(120.))
+            .h(px(34.))
+            .track_focus(&focus)
+            .on_action(move |_: &ImplicitPlainControlAction, _, _| {
+                hits.borrow_mut().push("plain-control");
+            })
+            .child("Plain control")
+            .into_any_element()
+    });
+    let control = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+    fixture.focus(&control);
+    assert_eq!(fixture.focused(), Some(control.clone()));
+
+    fixture.visual.update(|window, cx| {
+        Menu::new("code-opened-escape")
+            .action("Run", Box::new(ImplicitPlainControlAction), None)
+            .open(window, cx, point(px(180.), px(90.)));
+    });
+    fixture.draw();
+    fixture.bounds("menu-surface");
+    assert_ne!(fixture.focused(), Some(control.clone()));
+
+    fixture.key("escape");
+    assert_closed(&mut fixture);
+    assert_eq!(
+        fixture.focused(),
+        Some(control.clone()),
+        "escape should return focus to the ordinary mounted control"
+    );
+
+    fixture.visual.update(|window, cx| {
+        Menu::new("code-opened-implicit-action")
+            .action("Run", Box::new(ImplicitPlainControlAction), None)
+            .open(window, cx, point(px(180.), px(90.)));
+    });
+    fixture.draw();
+    fixture.bounds("menu-surface");
+    assert_ne!(fixture.focused(), Some(control.clone()));
+
+    fixture.key("enter");
+    assert_closed(&mut fixture);
+    assert_eq!(
+        fixture.focused(),
+        Some(control),
+        "running an implicit action should restore focus to the ordinary mounted control"
+    );
+    assert_eq!(
+        fixture
+            .root
+            .read_with(&fixture.visual, |host, _| host.hits.borrow().clone()),
+        ["plain-control"],
+        "implicit Menu::action with no explicit focus should reach the handler on the ordinary mounted control"
+    );
+}

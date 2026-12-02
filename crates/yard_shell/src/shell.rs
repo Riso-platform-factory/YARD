@@ -9665,7 +9665,8 @@ impl Render for Shell {
                         });
                     })
                     .child(self.modal_layer.clone()),
-            );
+            )
+            .child(yard_ui::render_menu_overlay(&self.handle, window, cx));
         // The window's frame, drawn by YARD on Linux, and its background.
         let caption_resize = side_bars::config(cx).joined_title();
         yard_ui::client_decorations_with_caption_resize(root, window, cx, caption_resize)

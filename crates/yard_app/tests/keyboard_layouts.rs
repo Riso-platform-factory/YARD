@@ -162,6 +162,81 @@ fn text_input_keys() -> Vec<(&'static str, &'static str)> {
     keys
 }
 
+fn text_area_keys() -> Vec<(&'static str, &'static str)> {
+    let mut keys = vec![
+        ("enter", "Newline"),
+        ("shift-enter", "Newline"),
+        ("left", "Left"),
+        ("right", "Right"),
+        ("shift-left", "SelectLeft"),
+        ("shift-right", "SelectRight"),
+        ("up", "Up"),
+        ("down", "Down"),
+        ("shift-up", "SelectUp"),
+        ("shift-down", "SelectDown"),
+        ("pageup", "PageUp"),
+        ("pagedown", "PageDown"),
+        ("shift-pageup", "SelectPageUp"),
+        ("shift-pagedown", "SelectPageDown"),
+        ("backspace", "Backspace"),
+        ("delete", "Delete"),
+    ];
+    #[cfg(target_os = "macos")]
+    keys.extend([
+        ("cmd-enter", "Confirm"),
+        ("alt-left", "WordLeft"),
+        ("alt-right", "WordRight"),
+        ("alt-shift-left", "SelectWordLeft"),
+        ("alt-shift-right", "SelectWordRight"),
+        ("cmd-left", "RowStart"),
+        ("cmd-right", "RowEnd"),
+        ("ctrl-a", "RowStart"),
+        ("ctrl-e", "RowEnd"),
+        ("cmd-shift-left", "SelectRowStart"),
+        ("cmd-shift-right", "SelectRowEnd"),
+        ("ctrl-shift-a", "SelectRowStart"),
+        ("ctrl-shift-e", "SelectRowEnd"),
+        ("cmd-up", "TextStart"),
+        ("cmd-down", "TextEnd"),
+        ("cmd-shift-up", "SelectTextStart"),
+        ("cmd-shift-down", "SelectTextEnd"),
+        ("home", "ScrollToStart"),
+        ("end", "ScrollToEnd"),
+        ("alt-backspace", "DeleteWordBackward"),
+        ("cmd-a", "SelectAll"),
+        ("cmd-c", "Copy"),
+        ("cmd-x", "Cut"),
+        ("cmd-v", "Paste"),
+        ("cmd-z", "Undo"),
+        ("cmd-shift-z", "Redo"),
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    keys.extend([
+        ("ctrl-enter", "Confirm"),
+        ("ctrl-left", "WordLeft"),
+        ("ctrl-right", "WordRight"),
+        ("ctrl-shift-left", "SelectWordLeft"),
+        ("ctrl-shift-right", "SelectWordRight"),
+        ("home", "RowStart"),
+        ("end", "RowEnd"),
+        ("shift-home", "SelectRowStart"),
+        ("shift-end", "SelectRowEnd"),
+        ("ctrl-home", "TextStart"),
+        ("ctrl-end", "TextEnd"),
+        ("ctrl-shift-home", "SelectTextStart"),
+        ("ctrl-shift-end", "SelectTextEnd"),
+        ("ctrl-backspace", "DeleteWordBackward"),
+        ("ctrl-a", "SelectAll"),
+        ("ctrl-c", "Copy"),
+        ("ctrl-x", "Cut"),
+        ("ctrl-v", "Paste"),
+        ("ctrl-z", "Undo"),
+        ("ctrl-y", "Redo"),
+        ("ctrl-shift-z", "Redo"),
+    ]);
+    keys
+}
+
 fn expected_specs() -> Vec<Spec> {
     use Source::{Extension, Shell, Ui, User};
 
@@ -201,6 +276,14 @@ fn expected_specs() -> Vec<Spec> {
             .map(|(keys, action)| (keys, action, Some("TextInput")))
             .collect::<Vec<_>>(),
         "text_input",
+        Ui,
+    );
+    extend(
+        &text_area_keys()
+            .into_iter()
+            .map(|(keys, action)| (keys, action, Some("TextArea")))
+            .collect::<Vec<_>>(),
+        "text_area",
         Ui,
     );
     extend(

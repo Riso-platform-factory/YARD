@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 // One tracing subscriber and diagnostic logger own this test binary.
 #[allow(dead_code)]
 #[path = "support/text_area.rs"]

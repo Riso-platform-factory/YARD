@@ -23,11 +23,6 @@ but typing, pasting, and cutting change nothing.\n\
 \n\
 A long line wraps at the area's width instead of scrolling sideways, so all of it stays readable however narrow the window is.";
 
-/// Registers the `TextArea` keys in the dev build.
-pub fn keys(cx: &mut App, _: &Extension) {
-    yard_ui::bind_text_area_keys(cx);
-}
-
 pub fn init(cx: &mut App, ext: &Extension) {
     if std::env::var("TEXT_AREA_TOUR").as_deref() != Ok("1") {
         return;

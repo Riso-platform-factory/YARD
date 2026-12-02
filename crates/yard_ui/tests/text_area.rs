@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/text_area.rs"]
 mod support;
 

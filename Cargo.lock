@@ -8289,7 +8289,6 @@ dependencies = [
  "log",
  "serde_json",
  "settings_editor",
- "text_area_tour",
  "toggle_tour",
  "tracing",
  "yard_app",

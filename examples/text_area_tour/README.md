@@ -1,8 +1,8 @@
 # Text area tour
 
-This tour exercises part A of `text-area` (#55): `yard_ui::TextArea`, the multi-line text input.
+This tour exercises `text-area` (#55): `yard_ui::TextArea`, the multi-line text input.
 
-Without `TEXT_AREA_TOUR`, it does nothing. It only registers the `TextArea` keys, as `yard_app/startup` will once the part is promoted.
+Without `TEXT_AREA_TOUR`, it does nothing. `yard_app/startup` binds the `TextArea` keys.
 
 ## Running it
 
@@ -44,6 +44,6 @@ The keys below are macOS's. The contract's key table gives Windows and Linux.
 | 100 KB paragraph | Press "Load 100 KB (paragraph)", then do the same, near the end too. | The same. Clicks and arrows near the end are as fast as near the start. |
 | Narrow width | With a sample loaded, make the window narrow and then wide. | The text reflows and the caret stays on the same character. |
 | Clear | Press "Clear". | Notes is empty, the placeholder is back, and the trace has `text-area-tour-clear` and `text-area-set`. |
-| Accessibility | Turn on VoiceOver and move into Notes. | It is read as a multi-line text field named "Notes", with its value. The read-only area is announced as read-only. Text runs and selection come in part B. |
+| Accessibility | Turn on VoiceOver and move into Notes. | It is read as a multi-line text field named "Notes", with its value. The read-only area is announced as read-only. VoiceOver reads by line and word, and its selection follows the caret. |
 
 Switching the input source or turning on VoiceOver changes a system setting. Do it on a machine where that is fine.

@@ -5,8 +5,6 @@ mod axis;
 mod button;
 mod client_decorations;
 mod colors;
-#[cfg(feature = "dev")]
-mod dev;
 mod divider;
 mod dropdown;
 mod icon;
@@ -22,6 +20,7 @@ mod status_bar;
 mod switch;
 mod tabs;
 mod text;
+mod text_area;
 pub mod text_input;
 mod theme_catalog;
 mod theme_description;
@@ -48,8 +47,6 @@ pub use colors::{
     close_color_namespace_claims, color, color_namespace_status, high_contrast, register_colors,
     register_window_bar_colors, set_high_contrast,
 };
-#[cfg(feature = "dev")]
-pub use dev::*;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;
@@ -68,6 +65,7 @@ pub use status_bar::*;
 pub use switch::Switch;
 pub use tabs::*;
 pub use text::*;
+pub use text_area::*;
 pub use text_input::{TextInput, TextInputEvent, bind_text_input_keys};
 #[cfg(feature = "test-support")]
 pub use theme_catalog::load_bundled_vscode_for_test;

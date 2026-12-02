@@ -377,6 +377,7 @@ fn init_app(
         yard_shell::bind_default_keys(cx);
         yard_shell::configure_bars(cx, app.bars);
         yard_ui::bind_text_input_keys(cx);
+        yard_ui::bind_text_area_keys(cx);
         yard_shell::handle_quit(cx);
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         cx.on_window_closed(|cx, _| {

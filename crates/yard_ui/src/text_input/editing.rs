@@ -17,10 +17,6 @@ pub(crate) enum Edit {
     /// One typed character. Characters typed one after another without a
     /// pause are undone together.
     Typing,
-    #[allow(
-        dead_code,
-        reason = "used by the dev part text_area until it is promoted"
-    )]
     /// Typed text that starts a new undo entry, which the typing after it
     /// joins: a space after a word, so that undo removes a word at a time.
     TypingStart,
@@ -121,10 +117,6 @@ impl Editing {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "used by the dev part text_area until it is promoted"
-    )]
     /// An editing state whose undo history is bounded by `limit`.
     pub(crate) fn with_history_limit(limit: HistoryLimit) -> Self {
         Self {
@@ -133,36 +125,20 @@ impl Editing {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "used by the dev part text_area until it is promoted"
-    )]
     /// How many undo entries are kept.
     pub(crate) fn undo_len(&self) -> usize {
         self.undo.len()
     }
 
-    #[allow(
-        dead_code,
-        reason = "used by the dev part text_area until it is promoted"
-    )]
     /// The text kept by the undo and redo entries together, in bytes. The
     /// current value is not counted.
     pub(crate) fn history_bytes(&self) -> usize {
         self.history_bytes
     }
 
-    #[allow(
-        dead_code,
-        reason = "used by the dev part text_area until it is promoted"
-    )]
     pub(crate) fn upstream(&self) -> bool {
         self.upstream
     }
-    #[allow(
-        dead_code,
-        reason = "used by the dev part text_area until it is promoted"
-    )]
     pub(crate) fn set_upstream(&mut self, upstream: bool) {
         self.upstream = upstream;
     }
@@ -231,10 +207,6 @@ impl Editing {
 
     /// The bytes grapheme boundary work has examined, in total, as estimated
     /// by `scanned`.
-    #[allow(
-        dead_code,
-        reason = "used by the dev part text_area until it is promoted"
-    )]
     pub(crate) fn grapheme_bytes_scanned(&self) -> usize {
         self.grapheme_scanned.get()
     }

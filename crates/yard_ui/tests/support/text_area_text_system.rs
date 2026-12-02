@@ -4,7 +4,10 @@ use gpui::{
 };
 use std::{
     borrow::Cow,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const BROKEN_GLYPH: GlyphId = GlyphId(41);
@@ -15,6 +18,7 @@ pub enum TestTextSystem {
     BackwardHebrew,
     AlternatingFallback,
     SplitEmojiGlyphs,
+    RecordShaping(Arc<Mutex<Vec<String>>>),
     BrokenRasterizer {
         private_error: &'static str,
         attempts: AtomicUsize,
@@ -72,6 +76,9 @@ impl PlatformTextSystem for TestTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        if let Self::RecordShaping(lines) = self {
+            lines.lock().unwrap().push(text.to_owned());
+        }
         let mut line = NoopTextSystem.layout_line(text, font_size, runs);
         if matches!(self, Self::BackwardHebrew)
             && !text.is_empty()

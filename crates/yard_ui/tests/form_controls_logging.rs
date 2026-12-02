@@ -4,14 +4,19 @@
 #[path = "support/form_controls.rs"]
 mod support;
 
-use gpui::{IntoElement, TestAppContext};
+#[allow(dead_code)]
+#[path = "support/form_text.rs"]
+mod form_text;
+
+use form_text::Editor;
+use gpui::{IntoElement, Keystroke, TestAppContext};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 use support::Form;
 use tracing::{Level, Metadata, Subscriber, field::Visit, span, subscriber::Interest};
-use yard_ui::{CheckState, Checkbox, RadioGroup, Switch};
+use yard_ui::{CheckState, Checkbox, RadioGroup, Switch, TextInput};
 
 type Fields = BTreeMap<String, String>;
 
@@ -214,4 +219,69 @@ fn form_changes_and_a11y_actions_are_grouped_and_disabled_actions_only_trace(
         entries.iter().all(|entry| entry.level == Level::TRACE),
         "{entries:?}"
     );
+    drop(captured);
+    assert_text_field_limit_logging(cx);
+}
+
+fn assert_text_field_limit_logging(cx: &mut TestAppContext) {
+    const TYPED: &str = "form-typed-secret";
+    const PASSWORD: &str = "form-password-secret";
+    const CLIPPED: &str = "👩🏽‍💻e\u{301}";
+    const DISCARDED: &str = "form-discarded-secret";
+    let pasted = format!("{CLIPPED}{DISCARDED}");
+    let mut editor = Editor::open(cx, TextInput::new);
+    editor.focus();
+    let logs = Trace::default();
+    tracing::subscriber::with_default(logs.clone(), || {
+        for (masked, value) in [(false, TYPED), (true, PASSWORD)] {
+            editor.update(|input, _, cx| input.set_masked(masked, cx));
+            editor.set_text("");
+            editor.view.update(|window, cx| {
+                window.dispatch_keystroke(
+                    Keystroke {
+                        key: "a".into(),
+                        key_char: Some(value.into()),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
+            assert_eq!(editor.text(), value);
+        }
+        editor.set_text("");
+        editor.update(|input, _, cx| input.set_max_length(Some(2), cx));
+        editor.draw();
+        editor.paste(&pasted);
+        assert_eq!(editor.text(), CLIPPED);
+    });
+
+    let logs = logs.0.lock().unwrap();
+    let before = pasted.len().to_string();
+    let after = CLIPPED.len().to_string();
+    assert!(
+        logs.spans.iter().any(|(span_id, span)| {
+            span.name == "text-field-limit"
+                && span
+                    .fields
+                    .get("id")
+                    .is_some_and(|id| !id.trim_matches('"').is_empty())
+                && logs.events.iter().any(|event| {
+                    event.parents.contains(span_id)
+                        && event.level == Level::DEBUG
+                        && event.fields.values().any(|field| field == &before)
+                        && event.fields.values().any(|field| field == &after)
+                })
+        }),
+        "expected a text-field-limit span with a DEBUG event carrying both byte lengths"
+    );
+    for entry in logs.spans.values().chain(&logs.events) {
+        for (key, value) in &entry.fields {
+            for secret in [TYPED, PASSWORD, CLIPPED, DISCARDED, &pasted] {
+                assert!(
+                    !key.contains(secret) && !value.contains(secret),
+                    "leak in field {key}"
+                );
+            }
+        }
+    }
 }

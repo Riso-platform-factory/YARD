@@ -517,6 +517,20 @@ impl Editing {
         }
     }
 
+    /// Restores the state before composition without adding an undo entry.
+    pub(crate) fn cancel_composition(&mut self) -> bool {
+        let Some(before) = self.composition.take() else {
+            return false;
+        };
+        let changed = self.text != before.text;
+        self.text = before.text;
+        self.selection = before.selection;
+        self.reversed = before.reversed;
+        self.upstream = before.upstream;
+        self.marked = None;
+        changed
+    }
+
     /// Keeps the composing text as it is and ends the composition.
     pub(crate) fn unmark(&mut self) {
         self.end_composition();

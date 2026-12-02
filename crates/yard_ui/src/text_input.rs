@@ -15,12 +15,18 @@ use gpui::{
     Focusable, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, SharedString,
     Style, Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, accesskit::ActionData, div, fill, point, prelude::*, px, relative, size,
+    WrappedLine,
+    accesskit::{ActionData, Invalid, Node},
+    div, fill, point,
+    prelude::*,
+    px, relative, size,
 };
-use std::{ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
 use theme::ActiveTheme;
+use unicode_segmentation::UnicodeSegmentation;
 
 const KEY_CONTEXT: &str = "TextInput";
+const BULLET: &str = "•";
 const BLINK: Duration = Duration::from_millis(500);
 
 mod actions {
@@ -148,13 +154,35 @@ struct Layout {
     lines: Vec<WrappedLine>,
     line_height: Pixels,
     bounds: Bounds<Pixels>,
-    text_len: usize,
+    display_len: usize,
+    // The source byte boundary represented by each bullet, including the end.
+    mask_offsets: Option<Vec<usize>>,
 }
 impl Layout {
+    fn display_offset(&self, offset: usize) -> usize {
+        self.mask_offsets.as_ref().map_or(offset, |offsets| {
+            offsets
+                .partition_point(|boundary| *boundary <= offset)
+                .saturating_sub(1)
+                * BULLET.len()
+        })
+    }
+
+    fn source_offset(&self, offset: usize) -> usize {
+        self.mask_offsets
+            .as_ref()
+            .map_or(offset, |offsets| offsets[offset / BULLET.len()])
+    }
+
     fn position(&self, offset: usize) -> Point<Pixels> {
         self.lines
             .first()
-            .and_then(|line| line.position_for_index(offset.min(self.text_len), self.line_height))
+            .and_then(|line| {
+                line.position_for_index(
+                    self.display_offset(offset).min(self.display_len),
+                    self.line_height,
+                )
+            })
             .unwrap_or_default()
     }
     fn offset(&self, position: Point<Pixels>) -> usize {
@@ -165,7 +193,7 @@ impl Layout {
             ) {
                 Ok(index) | Err(index) => index,
             };
-            index.min(self.text_len)
+            self.source_offset(index.min(self.display_len))
         })
     }
 }
@@ -176,6 +204,13 @@ pub struct TextInput {
     editing: Editing,
     label: Option<SharedString>,
     placeholder: SharedString,
+    description: Option<SharedString>,
+    invalid: bool,
+    disabled: bool,
+    read_only: bool,
+    masked: bool,
+    max_length: Option<usize>,
+    limit_scanned: usize,
     layout: Option<Rc<Layout>>,
     scroll: Pixels,
     selecting: bool,
@@ -235,6 +270,13 @@ impl TextInput {
             editing: Editing::new(),
             label: None,
             placeholder: SharedString::default(),
+            description: None,
+            invalid: false,
+            disabled: false,
+            read_only: false,
+            masked: false,
+            max_length: None,
+            limit_scanned: 0,
             layout: None,
             scroll: Pixels::ZERO,
             selecting: false,
@@ -277,6 +319,148 @@ impl TextInput {
         self
     }
 
+    /// Disables user input and removes this editor from tab traversal.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.apply_disabled(disabled);
+        self
+    }
+
+    fn apply_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+        self.focus = self.focus.clone().tab_stop(!disabled);
+        if disabled {
+            self.selecting = false;
+        }
+    }
+
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if disabled {
+            self.cancel_composition(cx);
+        }
+        self.apply_disabled(disabled);
+        cx.notify();
+    }
+
+    /// Allows selection and copying while refusing user edits.
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if read_only {
+            self.cancel_composition(cx);
+        }
+        self.read_only = read_only;
+        cx.notify();
+    }
+
+    fn cancel_composition(&mut self, cx: &mut Context<Self>) {
+        if self.editing.cancel_composition() {
+            self.layout = None;
+            self.changed(cx);
+        }
+    }
+
+    /// Draws a bullet per grapheme and prevents copying the value.
+    pub fn masked(mut self, masked: bool) -> Self {
+        self.masked = masked;
+        self
+    }
+
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if masked {
+            self.cancel_composition(cx);
+        }
+        if self.masked != masked {
+            self.masked = masked;
+            self.layout = None;
+            self.scroll = Pixels::ZERO;
+            cx.notify();
+        }
+    }
+
+    /// Limits user edits to this many graphemes.
+    pub fn max_length(mut self, max_length: usize) -> Self {
+        self.max_length = Some(max_length);
+        self
+    }
+
+    pub fn set_max_length(&mut self, limit: Option<usize>, cx: &mut Context<Self>) {
+        self.max_length = limit;
+        cx.notify();
+    }
+
+    #[allow(
+        dead_code,
+        reason = "used by the dev part text_field until it is promoted"
+    )]
+    pub(crate) fn set_field_accessibility(
+        &mut self,
+        description: Option<SharedString>,
+        invalid: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.description = description;
+        self.invalid = invalid;
+        cx.notify();
+    }
+
+    fn editable(&self) -> bool {
+        !self.disabled && !self.read_only
+    }
+
+    fn a11y_role(&self) -> Role {
+        if self.masked {
+            Role::PasswordInput
+        } else {
+            Role::TextInput
+        }
+    }
+
+    fn accessible_value(&self) -> SharedString {
+        if self.masked {
+            BULLET.repeat(self.text().graphemes(true).count()).into()
+        } else {
+            self.text().to_owned().into()
+        }
+    }
+
+    fn a11y_flags(&self) -> impl FnOnce(&mut Node) + use<> {
+        let (invalid, disabled, read_only) = (self.invalid, self.disabled, self.read_only);
+        move |node| {
+            if invalid {
+                node.set_invalid(Invalid::True);
+            }
+            if disabled {
+                node.set_disabled();
+                node.remove_action(AccessibleAction::Focus);
+            }
+            if read_only {
+                node.set_read_only();
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn a11y_node(&self) -> Node {
+        let mut node = Node::new(self.a11y_role());
+        node.set_label(self.accessible_name().to_string());
+        if !self.placeholder.is_empty() {
+            node.set_placeholder(self.placeholder.to_string());
+        }
+        node.set_value(self.accessible_value().to_string());
+        if let Some(description) = &self.description {
+            node.set_description(description.to_string());
+        }
+        node.add_action(AccessibleAction::Focus);
+        if self.editable() {
+            node.add_action(AccessibleAction::SetValue);
+        }
+        self.a11y_flags()(&mut node);
+        node
+    }
+
     pub fn text(&self) -> &str {
         self.editing.text()
     }
@@ -295,19 +479,27 @@ impl TextInput {
     }
 
     /// Replaces the value as an edit and moves the caret to the end.
-    fn set_value_from_assistive_technology(
+    #[doc(hidden)]
+    pub fn set_value_from_assistive_technology(
         &mut self,
         value: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.editable() {
+            return;
+        }
         let _group = tracing::info_span!("text-input-set-value", length = value.len()).entered();
         let value = single_line(&value);
+        let range = 0..self.text().len();
+        let value = self
+            .limit_input(&range, &value, true, cx)
+            .unwrap_or_default();
         if value == self.text() {
             return;
         }
 
-        self.edit(Some(0..self.text().len()), &value, Edit::Other, cx);
+        self.edit(Some(range), value, Edit::Other, cx);
         window.notify_text_input_changed(&self.focus);
         tracing::debug!("set");
     }
@@ -339,11 +531,95 @@ impl TextInput {
         }
     }
 
+    fn replacement_range(&self, range: Option<Range<usize>>) -> Range<usize> {
+        range
+            .or_else(|| self.editing.marked())
+            .unwrap_or_else(|| self.editing.selection())
+    }
+
+    #[doc(hidden)]
+    pub fn limit_grapheme_bytes_scanned(&self) -> usize {
+        self.limit_scanned
+    }
+
+    fn limit_input<'a>(
+        &mut self,
+        range: &Range<usize>,
+        insertion: &'a str,
+        truncate: bool,
+        cx: &Context<Self>,
+    ) -> Option<&'a str> {
+        let Some(limit) = self.max_length else {
+            return Some(insertion);
+        };
+        if insertion.is_empty() {
+            return Some(insertion);
+        }
+
+        let value = self.editing.text();
+        let (prefix, suffix) = (&value[..range.start], &value[range.end..]);
+        let outside = prefix.graphemes(true).count() + suffix.graphemes(true).count();
+        let mut scanned = prefix.len() + suffix.len() + insertion.len();
+        // At each join, contextual rules can merge the leading combining
+        // cluster and the next pictograph or consonant into the preceding one.
+        // Allow these two possible merges per edge, then verify real counts.
+        const JOIN_ALLOWANCE: usize = 4;
+        let upper = limit.saturating_add(JOIN_ALLOWANCE).saturating_sub(outside);
+        let end = insertion
+            .grapheme_indices(true)
+            .nth(upper)
+            .map_or(insertion.len(), |(offset, _)| offset);
+
+        let mut kept = 0;
+        if end > 0 && (truncate || end == insertion.len()) {
+            let mut candidate = String::with_capacity(prefix.len() + end + suffix.len());
+            candidate.push_str(prefix);
+            let cuts = std::iter::once(end).chain(
+                insertion[..end]
+                    .grapheme_indices(true)
+                    .rev()
+                    .map(|(offset, _)| offset),
+            );
+            let attempts = if truncate { JOIN_ALLOWANCE + 1 } else { 1 };
+            for (attempt, cut) in cuts.take(attempts).enumerate() {
+                if attempt > 0 {
+                    // Include any context inspected when stepping back a boundary.
+                    scanned += end;
+                }
+                if cut == 0 {
+                    break;
+                }
+                candidate.truncate(prefix.len());
+                candidate.push_str(&insertion[..cut]);
+                candidate.push_str(suffix);
+                scanned += candidate.len();
+                if candidate
+                    .graphemes(true)
+                    .take(limit.saturating_add(1))
+                    .count()
+                    <= limit
+                {
+                    kept = cut;
+                    break;
+                }
+            }
+        }
+        self.limit_scanned = self.limit_scanned.saturating_add(scanned);
+        if kept == insertion.len() {
+            return Some(insertion);
+        }
+        let _span = tracing::debug_span!("text-field-limit", id = ?cx.entity_id()).entered();
+        tracing::debug!(before = insertion.len(), after = kept, "limited text input");
+        truncate.then_some(&insertion[..kept])
+    }
+
     fn target(&mut self, motion: Motion) -> usize {
         let cursor = self.editing.cursor();
         match motion {
             Motion::Left => self.editing.previous_grapheme(cursor),
             Motion::Right => self.editing.next_grapheme(cursor),
+            Motion::WordLeft if self.masked => 0,
+            Motion::WordRight if self.masked => self.text().len(),
             Motion::WordLeft => self.editing.previous_word(cursor),
             Motion::WordRight => self.editing.next_word(cursor),
             Motion::LineStart => 0,
@@ -352,6 +628,9 @@ impl TextInput {
     }
 
     fn go(&mut self, motion: Motion, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         let selection = self.editing.selection();
         if select {
             let target = self.target(motion);
@@ -372,6 +651,9 @@ impl TextInput {
     }
 
     fn delete(&mut self, motion: Motion, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         if self.editing.selection().is_empty() {
             let target = self.target(motion);
             self.editing.select_to(target);
@@ -389,7 +671,7 @@ impl TextInput {
 
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
         let selection = self.editing.selection();
-        if selection.is_empty() {
+        if self.disabled || self.masked || selection.is_empty() {
             return false;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(
@@ -399,7 +681,7 @@ impl TextInput {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.marked().is_some() {
+        if self.disabled || self.editing.marked().is_some() {
             return;
         }
         tracing::debug!(length = self.text().len(), "text confirmed");
@@ -418,6 +700,9 @@ impl TextInput {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         window.focus(&self.focus, cx);
         self.selecting = true;
         let offset = self.offset_at(event.position);
@@ -426,7 +711,11 @@ impl TextInput {
         } else {
             match event.click_count {
                 2 => {
-                    let word = self.editing.word_at(offset);
+                    let word = if self.masked {
+                        0..self.text().len()
+                    } else {
+                        self.editing.word_at(offset)
+                    };
                     self.editing.select(word);
                 }
                 _ => self.editing.move_to(offset),
@@ -437,7 +726,7 @@ impl TextInput {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selecting {
+        if !self.disabled && self.selecting {
             let offset = self.offset_at(event.position);
             self.editing.select_to(offset);
             window.notify_text_selection_changed(&self.focus);
@@ -458,6 +747,10 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.masked {
+            *actual_range = None;
+            return None;
+        }
         let range = self.editing.range_from_utf16(&range_utf16);
         actual_range.replace(self.editing.range_to_utf16(&range));
         Some(self.editing.text()[range].to_owned())
@@ -481,6 +774,9 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         let range = self.editing.range_from_utf16(&range_utf16);
         self.editing.select(range);
         window.notify_text_selection_changed(&self.focus);
@@ -498,7 +794,20 @@ impl EntityInputHandler for TextInput {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing.unmark();
+        if !self.editable() {
+            return;
+        }
+        if let Some(marked) = self.editing.marked() {
+            let text = self.text()[marked.clone()].to_owned();
+            let limited = self
+                .limit_input(&marked, &text, true, cx)
+                .unwrap_or_default();
+            if text.len() != limited.len() {
+                self.edit(Some(marked), limited, Edit::Other, cx);
+            } else {
+                self.editing.unmark();
+            }
+        }
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -510,12 +819,21 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16.map(|range| self.editing.range_from_utf16(&range));
+        if !self.editable() {
+            return;
+        }
+        let composing = self.editing.marked().is_some();
+        let range =
+            self.replacement_range(range_utf16.map(|range| self.editing.range_from_utf16(&range)));
         // One typed character joins the typing before it in the undo history.
-        let mut graphemes = unicode_segmentation::UnicodeSegmentation::graphemes(new_text, true);
+        let mut graphemes = new_text.graphemes(true);
         let typing = graphemes.next().is_some_and(|g| g != "\n") && graphemes.next().is_none();
         let edit = if typing { Edit::Typing } else { Edit::Other };
-        self.edit(range, &single_line(new_text), edit, cx);
+        let text = single_line(new_text);
+        let Some(text) = self.limit_input(&range, &text, composing, cx) else {
+            return;
+        };
+        self.edit(Some(range), text, edit, cx);
         window.notify_text_input_changed(&self.focus);
     }
 
@@ -527,6 +845,9 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.editable() || self.masked {
+            return;
+        }
         let range = range_utf16.map(|range| self.editing.range_from_utf16(&range));
         let before = self.text().to_owned();
         self.editing
@@ -572,6 +893,10 @@ impl EntityInputHandler for TextInput {
         self.bounds_for_range(range_utf16, bounds, window, cx)
             .into_iter()
             .collect()
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.editable()
     }
 
     fn character_index_for_point(
@@ -695,10 +1020,34 @@ impl Element for TextElement {
         let player = cx.theme().players().local();
         let input = self.input.read(cx);
         let text = input.editing.text();
+        let mask_offsets = input.masked.then(|| {
+            text.grapheme_indices(true)
+                .map(|(offset, _)| offset)
+                .chain(std::iter::once(text.len()))
+                .collect::<Vec<_>>()
+        });
+        let display = mask_offsets
+            .as_ref()
+            .map_or(Cow::Borrowed(text), |offsets| {
+                Cow::Owned(BULLET.repeat(offsets.len() - 1))
+            });
+        let marked = input.editing.marked().map(|range| {
+            mask_offsets.as_ref().map_or(range.clone(), |offsets| {
+                let start = offsets
+                    .partition_point(|&offset| offset <= range.start)
+                    .saturating_sub(1);
+                let end = offsets.partition_point(|&offset| offset < range.end);
+                start * BULLET.len()..end * BULLET.len()
+            })
+        });
         let lines = shape(
-            text,
-            input.editing.marked(),
-            colors.editor_foreground,
+            &display,
+            marked,
+            if input.disabled {
+                colors.text_muted
+            } else {
+                colors.editor_foreground
+            },
             style,
             window,
             &input.failed,
@@ -715,7 +1064,8 @@ impl Element for TextElement {
         });
         let layout = Rc::new(Layout {
             lines,
-            text_len: text.len(),
+            display_len: display.len(),
+            mask_offsets,
             line_height: style.line_height,
             bounds,
         });
@@ -731,7 +1081,7 @@ impl Element for TextElement {
         let origin = point(bounds.left() - scroll, bounds.top());
         let selection = input.editing.selection();
         let mut selection_quads = Vec::new();
-        if !selection.is_empty() {
+        if !input.disabled && !selection.is_empty() {
             let start = layout.position(selection.start);
             let end = layout.position(selection.end);
             selection_quads.push(fill(
@@ -742,7 +1092,8 @@ impl Element for TextElement {
                 player.selection,
             ));
         }
-        let cursor_quad = (selection.is_empty()
+        let cursor_quad = (!input.disabled
+            && selection.is_empty()
             && input.focused
             && (input.blink_on || crate::reduced_motion(cx)))
         .then(|| {
@@ -773,18 +1124,21 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let input = self.input.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase == gpui::DispatchPhase::Bubble {
-                input.update(cx, |input, cx| input.mouse_move(event, window, cx));
-            }
-        });
-        let focus = self.input.read(cx).focus.clone();
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
+        let input = self.input.read(cx);
+        if !input.disabled {
+            let focus = input.focus.clone();
+            let input = self.input.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble {
+                    input.update(cx, |input, cx| input.mouse_move(event, window, cx));
+                }
+            });
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.input.clone()),
+                cx,
+            );
+        }
         let layout = prepaint.layout.clone();
         let origin = point(bounds.left() - prepaint.scroll, bounds.top());
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -843,20 +1197,38 @@ impl Render for TextInput {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .relative()
-            .role(Role::TextInput)
+            .role(self.a11y_role())
             .aria_label(self.accessible_name())
             .when(!self.placeholder.is_empty(), |input| {
                 input.aria_placeholder(self.placeholder.clone())
             })
-            .aria_value(SharedString::from(self.text().to_owned()))
-            .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
-                if let Some(ActionData::Value(value)) = data {
-                    let _ = view.update(cx, |input, cx| {
-                        input.set_value_from_assistive_technology(value.to_string(), window, cx);
-                    });
-                }
+            .aria_value(self.accessible_value())
+            .when_some(self.description.clone(), |input, description| {
+                input.aria_description(description)
             })
-            .cursor(CursorStyle::IBeam)
+            .when(self.disabled || self.read_only || self.invalid, |input| {
+                let flags = self.a11y_flags();
+                input.a11y_synthetic_children(move |builder| flags(builder.parent_node()))
+            })
+            .when(self.editable(), |input| {
+                input.on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+                    if let Some(ActionData::Value(value)) = data {
+                        let _ = view.update(cx, |input, cx| {
+                            input.set_value_from_assistive_technology(
+                                value.to_string(),
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                })
+            })
+            .when(self.disabled, |input| {
+                input
+                    .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                    .on_a11y_action(AccessibleAction::Focus, |_, _, _| {})
+            })
+            .when(!self.disabled, |input| input.cursor(CursorStyle::IBeam))
             .w_full()
             .font(font)
             .text_size(font_size)
@@ -891,6 +1263,7 @@ impl Render for TextInput {
                 this.delete(Motion::LineStart, window, cx)
             },
             SelectAll => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if this.disabled { return; }
                 let end = this.editing.text().len();
                 this.editing.select(0..end);
                 window.notify_text_selection_changed(&this.focus);
@@ -900,35 +1273,41 @@ impl Render for TextInput {
                 if this.copy(cx) { tracing::debug!(length = this.editing.selection().len(), "copied"); }
             },
             Cut => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if this.copy(cx) {
+                if this.editable() && this.copy(cx) {
                     tracing::debug!(length = this.editing.selection().len(), "cut");
                     this.edit(None, "", Edit::Other, cx);
                     window.notify_text_input_changed(&this.focus);
                 }
             },
             Paste => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if !this.editable() { return; }
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     let text = single_line(&text);
-                    tracing::debug!(length = text.len(), "pasted");
-                    this.edit(None, &text, Edit::Other, cx);
+                    let range = this.replacement_range(None);
+                    let limited = this.limit_input(&range, &text, true, cx).unwrap_or_default();
+                    if limited.is_empty() && !text.is_empty() {
+                        return;
+                    }
+                    tracing::debug!(length = limited.len(), "pasted");
+                    this.edit(Some(range), limited, Edit::Other, cx);
                     window.notify_text_input_changed(&this.focus);
                 }
             },
             Undo => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if this.editing.undo() {
+                if this.editable() && this.editing.undo() {
                     window.notify_text_input_changed(&this.focus);
                     this.changed(cx);
                 }
             },
             Redo => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if this.editing.redo() {
+                if this.editable() && this.editing.redo() {
                     window.notify_text_input_changed(&this.focus);
                     this.changed(cx);
                 }
             },
         )
         .child(TextElement { input: cx.entity() })
-        .when(self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
+        .when(!self.disabled && self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
             input.child(crate::button::focus_ring(cx))
         })
     }

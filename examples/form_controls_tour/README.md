@@ -1,6 +1,6 @@
 # Form controls tour
 
-This tour exercises `form-controls` (#56): `Checkbox`, the `Switch` additions, and `RadioGroup` (part A). Parts B and C add the text field, the number field, and the slider.
+This tour exercises `form-controls` (#56): `Checkbox`, the `Switch` additions, and `RadioGroup` (part A), and `TextField` with `TextInput`'s new modes (part B). Part C adds the number field and the slider.
 
 Without `FORM_CONTROLS_TOUR`, it does nothing.
 
@@ -12,6 +12,12 @@ FORM_CONTROLS_TOUR=1 YARD_LIFECYCLE=debug cargo run -p yard dev
 
 ## The card
 
+- **Text fields:**
+  - "Name", with a placeholder and help, and a button "Toggle required error" under it;
+  - "Password", masked;
+  - "Code", limited to 6 characters, with a counter the tour draws under it;
+  - "Read-only", holding "You can select and copy this";
+  - "Disabled", holding "Unavailable".
 - **Checkboxes:**
   - "Wrap lines" (unchecked);
   - "Include headings" (checked);
@@ -37,6 +43,11 @@ FORM_CONTROLS_TOUR=1 YARD_LIFECYCLE=debug cargo run -p yard dev
 | Radio entry | `tab` into "Appearance", then into "Density". | Focus lands on "Light", the checked option. In "Density", with none checked, it lands on "Comfortable" without checking it. One more `tab` leaves each group. |
 | Radio arrows | In "Appearance", press `down` and `up`, and `right` and `left`. | Each arrow moves and checks. "Follow the system" is skipped. From "Dark", `down` wraps to "Light". The last event names the option. In "Density", `left` and `right` and `up` and `down` all move. |
 | Radio space | In "Density" with none checked, press `space`. | The focused option is checked. Clicking a checked option reports nothing. |
+| Text field error | Press "Toggle required error", then press it again. | The border of "Name" turns the error color and "Required" replaces the help. The second press restores the help. |
+| Label focus | Click the label "Name". | The input is focused, with its ring after keyboard input only. |
+| Password | Type into "Password", select all, copy, and paste somewhere else. Then paste text into it. | Bullets are drawn, one per character, also for an emoji. Copy and cut do nothing; paste inserts. The accessibility value is bullets. No log line holds what was typed. |
+| Length limit | Type 8 characters into "Code", then paste `🇻🇳👨‍👩‍👧abc`. | Typing stops at 6 and the counter reads 6/6. A paste is cut to fit, never inside an emoji. The trace has `text-field-limit{id=…}` with byte lengths, not the text. |
+| Read-only and disabled | Select and copy in "Read-only", then try to type, paste, and cut. Click and `tab` to "Disabled". | "Read-only" selects and copies, and changes nothing. "Disabled" takes no focus and no input. |
 | Accessibility | Read the tree with VoiceOver or Accessibility Inspector. | Checkboxes are checkboxes with their names and states ("Select all" is mixed, though macOS reports it as checked: a known AccessKit limit). Switches are switches. Each radio option is a radio button, checked or not, "1 of 3" and so on, inside a radio group. Disabled controls are disabled. |
 
 Turning on VoiceOver changes a system setting. Do it on a machine where that is fine.

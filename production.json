@@ -500,8 +500,8 @@
   },
   "yard_ui/text_input": {
     "files": {
-      "crates/yard_ui/src/text_input.rs": "0096e081aad4c115",
-      "crates/yard_ui/src/text_input/editing.rs": "ffda585b59043579",
+      "crates/yard_ui/src/text_input.rs": "98c5b5baca9e2993",
+      "crates/yard_ui/src/text_input/editing.rs": "44f441558ea467bc",
       "crates/yard_ui/src/text_input/failure.rs": "ac76ae1ac650aa0d"
     },
     "promoted": "2026-12-02"

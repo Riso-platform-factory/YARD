@@ -1,14 +1,20 @@
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window};
+use gpui::{
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
+    Window, div,
+};
 use yard_shell::Extension;
-use yard_ui::{CheckState, Checkbox, Label, LabelSize, RadioGroup, Switch, v_flex};
+use yard_ui::{
+    Button, CheckState, Checkbox, Label, LabelSize, RadioGroup, Switch, TextField, TextInputEvent,
+    h_flex, v_flex,
+};
 
 pub fn init(cx: &mut App, extension: &Extension) {
     if std::env::var("FORM_CONTROLS_TOUR").as_deref() != Ok("1") {
         return;
     }
     let _span = tracing::info_span!("form-controls-tour-init").entered();
-    extension.register(cx, "form_controls_tour.card", &[], |_, _, _, cx| {
-        cx.new(|_| Card::default()).into()
+    extension.register(cx, "form_controls_tour.card", &[], |_, _, window, cx| {
+        cx.new(|cx| Card::new(window, cx)).into()
     });
     extension.place_root(cx, "form-controls-tour-card", "form_controls_tour.card");
     tracing::debug!("placed the form controls tour card");
@@ -19,10 +25,55 @@ struct Card {
     switches: [bool; 2],
     radios: [Option<usize>; 2],
     last_event: String,
+    fields: Fields,
 }
 
-impl Default for Card {
-    fn default() -> Self {
+struct Fields {
+    name: Entity<TextField>,
+    password: Entity<TextField>,
+    code: Entity<TextField>,
+    read_only: Entity<TextField>,
+    disabled: Entity<TextField>,
+    show_error: bool,
+    _events: [Subscription; 5],
+}
+
+impl Card {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name = cx.new(|cx| {
+            TextField::new(window, cx)
+                .label("Name")
+                .placeholder("Jane Doe")
+                .help("As it appears on invoices")
+        });
+        let password = cx.new(|cx| TextField::new(window, cx).label("Password").masked(true));
+        let code = cx.new(|cx| TextField::new(window, cx).label("Code").max_length(6));
+        let read_only = cx.new(|cx| {
+            let mut field = TextField::new(window, cx)
+                .label("Read-only")
+                .read_only(true);
+            field.set_text("You can select and copy this", cx);
+            field
+        });
+        let disabled = cx.new(|cx| {
+            let mut field = TextField::new(window, cx).label("Disabled").disabled(true);
+            field.set_text("Unavailable", cx);
+            field
+        });
+        let events = [
+            ("Name", &name),
+            ("Password", &password),
+            ("Code", &code),
+            ("Read-only", &read_only),
+            ("Disabled", &disabled),
+        ]
+        .map(|(label, field)| {
+            cx.subscribe(field, move |card, _, event: &TextInputEvent, cx| {
+                card.last_event = format!("{label}: {event:?}");
+                cx.notify();
+            })
+        });
+
         Self {
             checks: [
                 CheckState::Unchecked,
@@ -32,11 +83,42 @@ impl Default for Card {
             switches: [false, true],
             radios: [Some(0), None],
             last_event: "No changes yet".into(),
+            fields: Fields {
+                name,
+                password,
+                code,
+                read_only,
+                disabled,
+                show_error: false,
+                _events: events,
+            },
         }
     }
-}
 
-impl Card {
+    fn text_fields(&self, cx: &Context<Self>) -> impl IntoElement {
+        let card = cx.entity().downgrade();
+        let count = self.fields.code.read(cx).grapheme_count();
+        v_flex()
+            .gap_3()
+            .child(self.fields.name.clone())
+            .child(
+                Button::new("toggle-name-error", "Toggle required error").on_click(move |_, cx| {
+                    let _ = card.update(cx, |card, cx| {
+                        card.fields.show_error = !card.fields.show_error;
+                        card.fields.name.update(cx, |field, cx| {
+                            field.set_error(card.fields.show_error.then(|| "Required".into()), cx);
+                        });
+                        cx.notify();
+                    });
+                }),
+            )
+            .child(self.fields.password.clone())
+            .child(self.fields.code.clone())
+            .child(Label::new(format!("{count}/6 characters")))
+            .child(self.fields.read_only.clone())
+            .child(self.fields.disabled.clone())
+    }
+
     fn choices(&self, cx: &Context<Self>) -> impl IntoElement {
         let card = cx.entity().downgrade();
         v_flex()
@@ -121,7 +203,13 @@ impl Render for Card {
             .p_4()
             .gap_3()
             .child(Label::new("Form controls").size(LabelSize::Large))
-            .child(self.choices(cx))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_6()
+                    .child(div().flex_1().child(self.choices(cx)))
+                    .child(div().flex_1().child(self.text_fields(cx))),
+            )
             .child(Label::new(self.last_event.clone()))
     }
 }

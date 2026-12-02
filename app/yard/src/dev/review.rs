@@ -5,6 +5,8 @@ pub(crate) const UNDER_REVIEW: &[&str] = &[
     "yard_ui/checkbox",
     "yard_ui/radio_group",
     "yard_ui/switch",
+    "yard_ui/text_field",
+    "yard_ui/text_input",
     "yard_ui/toolbar",
 ];
 

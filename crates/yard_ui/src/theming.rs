@@ -85,6 +85,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(crate::theme_catalog::Catalog::default());
     themes::load_bundled(cx);
     crate::colors::init(cx);
+    crate::register_text_menu_provider(cx);
     tracing::debug!(theme = %cx.theme().name, "theme active");
     cx.set_global(UiFont {
         font: font(DEFAULT_UI_FONT_FAMILY),

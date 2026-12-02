@@ -64,14 +64,12 @@ macro_rules! text_actions {
 text_actions!(TextInput, text_input);
 text_actions!(TextArea, text_area::actions);
 
-#[allow(dead_code, reason = "Read by the dev text-menu provider")]
 pub(crate) struct PreparedMenu {
     pub focus: FocusHandle,
     pub enabled: [bool; 6],
     pub anchor: Option<Bounds<Pixels>>,
 }
 
-#[allow(dead_code, reason = "Read by the dev text-menu provider")]
 pub(crate) struct EditorMenu {
     pub prepared: PreparedMenu,
     pub actions: [Box<dyn Action>; 6],

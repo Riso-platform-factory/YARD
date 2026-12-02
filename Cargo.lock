@@ -8305,7 +8305,6 @@ name = "yard"
 version = "0.1.0"
 dependencies = [
  "command_palette",
- "context_menu_tour",
  "gpui",
  "log",
  "serde_json",

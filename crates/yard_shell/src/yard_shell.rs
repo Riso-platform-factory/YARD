@@ -9,6 +9,8 @@ pub use cache::*;
 mod close_guard;
 pub use close_guard::*;
 
+mod context_menu;
+
 mod data;
 pub use data::*;
 
@@ -45,6 +47,3 @@ pub use tray::*;
 
 mod window_bounds;
 pub use window_bounds::*;
-
-#[cfg(feature = "dev")]
-mod dev;

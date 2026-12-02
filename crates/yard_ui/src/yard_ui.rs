@@ -12,10 +12,12 @@ mod icon;
 mod icon_registry;
 mod key_hint;
 mod list;
+mod menu;
 mod modal;
 mod modal_layer;
 mod modal_surface;
 mod number_field;
+mod popover;
 mod radio_group;
 mod scroll;
 mod slider;
@@ -27,6 +29,7 @@ mod text;
 mod text_area;
 mod text_field;
 pub mod text_input;
+mod text_menu;
 mod theme_catalog;
 mod theme_description;
 mod theme_list;
@@ -62,10 +65,12 @@ pub use icon_registry::{
 };
 pub use key_hint::*;
 pub use list::*;
+pub use menu::*;
 pub use modal::*;
 pub use modal_layer::*;
 pub use modal_surface::*;
 pub use number_field::*;
+pub use popover::*;
 pub use radio_group::*;
 pub use scroll::*;
 pub use slider::*;
@@ -77,6 +82,7 @@ pub use text::*;
 pub use text_area::*;
 pub use text_field::*;
 pub use text_input::{TextInput, TextInputEvent, bind_number_field_keys, bind_text_input_keys};
+pub use text_menu::register_text_menu_provider;
 #[cfg(feature = "test-support")]
 pub use theme_catalog::load_bundled_vscode_for_test;
 pub use theme_catalog::{ThemeAsset, register_theme_asset};
@@ -90,8 +96,3 @@ pub use toolbar::Toolbar;
 pub use tooltip::*;
 pub use user_themes::*;
 pub use window_controls::*;
-
-#[cfg(feature = "dev")]
-mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;

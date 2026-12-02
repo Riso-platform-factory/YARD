@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[allow(dead_code)]
 #[path = "support/menu.rs"]
 mod support;

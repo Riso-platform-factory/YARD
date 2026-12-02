@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 // Alone in this binary: captures tracing output and diagnostic logs under one
 // shared lock so tests never race on tracing's callsite interest cache.
 

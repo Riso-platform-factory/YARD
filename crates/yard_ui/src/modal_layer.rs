@@ -478,7 +478,6 @@ pub(crate) fn window_overlay_origin_for(
     Some(focus.clone())
 }
 
-#[allow(dead_code, reason = "Used by the dev overlays")]
 pub(crate) fn focus_window_overlay_origin(
     origin: Option<&FocusHandle>,
     window: &mut Window,
@@ -526,7 +525,6 @@ pub fn set_window_overlay(window: &mut Window, cx: &mut App, overlay: WindowOver
     window.refresh();
 }
 
-#[allow(dead_code, reason = "Used by the dev overlays")]
 pub(crate) fn set_window_overlay_above(
     window: &mut Window,
     cx: &mut App,
@@ -545,7 +543,6 @@ pub(crate) fn set_window_overlay_above(
     window.refresh();
 }
 
-#[allow(dead_code, reason = "Used by the dev overlays")]
 pub(crate) fn window_overlay_contains_focus(
     owner: &'static str,
     focus: &FocusHandle,
@@ -569,7 +566,6 @@ pub(crate) fn window_overlay_contains_focus(
     })
 }
 
-#[allow(dead_code, reason = "Used by the dev overlays")]
 pub(crate) fn window_overlay_has_child(owner: &'static str, window: &Window, cx: &App) -> bool {
     cx.try_global::<WindowOverlays>()
         .and_then(|overlays| overlays.underlay.get(&window.window_handle().window_id()))
@@ -604,7 +600,6 @@ pub fn close_window_overlay(window: &mut Window, cx: &mut App, reason: &'static 
     }
 }
 
-#[allow(dead_code, reason = "Used by the dev overlays")]
 pub(crate) fn close_top_window_overlay(window: &mut Window, cx: &mut App, reason: &'static str) {
     if !cx.has_global::<WindowOverlays>() {
         return;

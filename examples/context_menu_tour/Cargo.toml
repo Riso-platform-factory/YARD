@@ -8,5 +8,5 @@ license.workspace = true
 [dependencies]
 gpui.workspace = true
 tracing.workspace = true
-yard_shell = { workspace = true, features = ["dev"] }
-yard_ui = { workspace = true, features = ["dev"] }
+yard_shell = { workspace = true }
+yard_ui = { workspace = true }

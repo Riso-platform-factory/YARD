@@ -64,5 +64,6 @@
   - [Keyboard Layouts](./development/keyboard-layouts.md)
   - [Text Area](./development/text-area.md)
   - [Form Controls](./development/form-controls.md)
+  - [Context Menu](./development/context-menu.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

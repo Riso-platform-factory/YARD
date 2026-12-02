@@ -1,0 +1,195 @@
+# context-menu: menus and popovers for any element
+
+YARD has a dropdown and bar-item popups, but no right-click menu, no menu that a button opens, and no general popover. A text field has no cut/copy/paste menu. Every desktop platform has these, and screen readers and keyboard users expect them.
+
+The research behind this contract is kept by the lead. Its sources:
+- YARD's `dropdown.rs`, the window-bars popups (`yard_shell` `items.rs`), `ModalLayer`, `RovingGroup`, and the text inputs;
+- Zed at the pin: `ui::ContextMenu`, `PopoverMenu`, `RightClickMenu`, and the editor's context menu, as design only (GPL);
+- GPUI's `deferred`, `anchored`, and the `ManagedView` pattern;
+- AppKit `NSMenu`, WinUI `MenuFlyout`, GTK `GtkPopoverMenu`, Electron `Menu.popup`, and the WAI-ARIA menu and menu button patterns.
+
+## What YARD writes
+
+- **GPUI-drawn menus, not native ones.** GPUI at the pin has no native popup-menu API on any system. A GPUI-drawn menu works the same on macOS, Windows, and Linux, follows the theme, and runs in headless tests, as Zed's does.
+- **A menu engine of `yard_ui`'s own,** not a wrapper of Zed's `ui::ContextMenu`. Wrapping it would keep its gaps:
+  - icons outside the product icon theme;
+  - no scrolling to the selected row;
+  - disabled rows not marked disabled for screen readers;
+  - no popup flag on submenu rows;
+  - no type-ahead.
+
+  `Dropdown` keeps its current menu in this slice (`TODO(context-menu)`: move `Dropdown` onto `yard_ui::Menu`, which also closes its two TODOs).
+
+## The menu
+
+```rust
+Menu::new("file-actions")
+    .action("Rename", Box::new(Rename), Some(focus.clone()))
+    .action_disabled("Delete", Box::new(Delete), None, !can_delete)
+    .separator()
+    .header("Sort by")
+    .check("Name", sort == Sort::Name, |window, cx| { /* … */ })
+    .check("Date", sort == Sort::Date, |window, cx| { /* … */ })
+    .separator()
+    .submenu("Open with", |menu| menu.entry("Editor", |window, cx| { /* … */ }))
+```
+
+**Items:**
+- an action, dispatched to a focus context when given;
+- an entry with a closure;
+- a check item;
+- a header;
+- a separator;
+- one level of submenu.
+
+**Each item may have:**
+- a label;
+- an optional icon (`IconId`, through the product icon theme);
+- a disabled state;
+- a key hint. For an action it is resolved in its focus context, as the menu bar does.
+
+**Keys** (in the `Menu` context, through `yard_keymap`):
+- `up`/`down` move and wrap, skipping headers, separators, and disabled items.
+- `home`/`end` go to the first or last item.
+- `enter` and `space` run the item and close the menu, or open a submenu.
+- `right` opens a submenu, and `left` closes it.
+- A printable character moves to the next item whose label starts with it.
+- `escape` closes the submenu or the menu without reaching an enclosing modal.
+- `tab` closes the menu.
+
+The selected row scrolls into view in a long menu.
+
+**Pointer:**
+- hover selects;
+- a click runs the item;
+- a submenu opens on hover, with a short delay and a tolerance toward it;
+- a click outside closes the menu and reaches what was clicked.
+
+**Accessibility:**
+- the menu is `Role::Menu`;
+- items are `Role::MenuItem` or `Role::MenuItemCheckBox`, with their name, key shortcut, and toggled state;
+- the selected item is the active descendant;
+- disabled items are marked `Disabled`;
+- submenu rows have a popup flag and their expanded state.
+
+## Opening a menu or a popover
+
+**Right-click menus:**
+- `.context_menu(|menu, window, cx| …)` on an element opens a menu on right-click (and Control-click on macOS).
+- `shift-f10`, or the Menu key on Windows and Linux, opens it on the focused element.
+- The accessibility action `ShowContextMenu` opens it too.
+
+**Menu buttons and popovers:**
+- `MenuButton::new(id, label)` opens a menu on click, `enter`, `space`, or `down`. Its node has a popup flag and its expanded state.
+- `Popover::new(id, trigger, |window, cx| view)` anchors any `ManagedView` to its trigger. Focus moves into it, and returns to the trigger when it closes. It closes on `escape`, a click outside, or its `DismissEvent`.
+
+**Placement:**
+- A right-click menu opens at the pointer.
+- A keyboard-opened menu opens at the caret in a text input, or at the focused element's corner.
+- A button's menu or popover attaches to its trigger.
+- Near a window edge, it flips to the other side of the pointer or the trigger, keeping an 8-pixel margin. It never slides under the pointer.
+- It is limited to the window, and scrolls when taller.
+
+**One overlay per window:**
+- A menu, a popover, or a bar-item popup.
+- Opening one closes the others.
+- Opening a modal closes any of them.
+- A menu opened inside a modal stays above it, and `escape` closes the menu first.
+
+**Focus:**
+- Focus moves into the menu on open.
+- It returns to the element that had it when the menu closes by `escape`, by running an item, or by `tab`.
+- A click outside leaves focus where the click put it.
+
+**Extension-level:** `ext.show_context_menu(window, cx, position, menu)` opens a menu in the window's overlay, for a view that draws its own targets. Contributed menu items, where one extension adds to another's menu, are not in this slice (`TODO(context-menu)`, with #59 and #78).
+
+## The text inputs' default menu
+
+`TextInput`, `TextArea`, `TextField`, and `NumberField` get a default context menu:
+
+| Item | Enabled when |
+|---|---|
+| Undo | something to undo, not read-only, not composing |
+| Redo | something to redo, not read-only, not composing |
+| Cut | a selection, editable, not masked |
+| Copy | a selection, not masked |
+| Paste | editable (the clipboard is not read to decide) |
+| Select All | the value is not empty |
+
+- **Disabled inputs** open no menu.
+- **The items** run the input's own actions in its focus context, so they behave and log as the keys do.
+- **Right-click:** inside the selection keeps it; elsewhere moves the caret there first.
+- **`TextField`:** its padding opens the same menu as its input.
+- **`NumberField`:** its menu does not commit the draft. It commits when focus leaves the field and its menu.
+- **Callers can change it:** `.context_menu(false)` turns it off, and `.extend_context_menu(|menu, window, cx| …)` adds items after the defaults.
+- **Strings:** the item labels come from `yard_ui` locales.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `menu-open{id, via}` | a menu opens; `via` is `pointer`, `keyboard`, `button`, `accessibility`, or `extension` |
+| `menu-run{id, item}` | an item runs; `item` is its index, never its label when the label comes from user data |
+| `popover-open{id}` | a popover opens |
+
+- **Closing:** `debug` with the reason.
+- **Per frame:** hover and moving through items log only at `trace`.
+
+## Tests
+
+- **Menu keys:**
+  - wrapping and skipping;
+  - home and end;
+  - type-ahead;
+  - submenus with `right` and `left`;
+  - `escape` inside a modal;
+  - `tab`.
+- **Pointer:** hover, click, a submenu, and an outside click that reaches its target.
+- **Opening:**
+  - right-click and Control-click;
+  - `shift-f10` and the Menu key;
+  - `ShowContextMenu`;
+  - a menu button and a popover.
+- **Placement:** flipping at each edge, the margin, and scrolling when taller than the window.
+- **One overlay:** opening a second closes the first; a bar-item popup and a modal interact as above.
+- **Focus** in and back, per closing reason.
+- **Accessibility** of the menu, its items, a menu button, and a popover trigger.
+- **Text inputs:**
+  - the item states in each mode (normal, read-only, masked, disabled, composing);
+  - right-click inside and outside the selection;
+  - `TextField` padding;
+  - `NumberField` keeps its draft;
+  - opt-out and extension.
+- **Logging,** in a file of its own, run 20 times. No label from user data appears in it.
+
+### The test extension
+
+`examples/context_menu_tour`. With `CONTEXT_MENU_TOUR=1`, it shows a card with:
+- a target with a right-click menu (actions, a check group, a submenu, a disabled item);
+- a menu button;
+- a popover holding a text field and a button;
+- a text field and a text area with their default menus;
+- the last menu event.
+
+## Stages
+
+- **New parts,** in `crates/yard_ui/src/dev/` and promoted after review: `yard_ui/menu` and `yard_ui/popover`.
+- **Production parts changed,** stamped after review:
+  - `yard_ui/text_input`, `yard_ui/text_area`, `yard_ui/text_field`, and `yard_ui/number_field` (the default menus);
+  - `yard_ui/theming` (the `Menu` keys);
+  - `yard_shell/shell` (one overlay per window, `ext.show_context_menu`);
+  - `yard_app/startup`, if keys bind there.
+
+## Parts
+
+- **A:** `Menu`, `MenuButton`, `Popover`, `.context_menu`, the keys, placement, one overlay per window, accessibility, and `ext.show_context_menu`.
+- **B:** the text inputs' default menu.
+
+## Not in this slice
+
+- Native OS menus.
+- Contributed menu items between extensions.
+- Moving `Dropdown` onto `Menu`.
+- Submenus deeper than one level.
+- Radio menu items.
+- Spell-check suggestions (#78).

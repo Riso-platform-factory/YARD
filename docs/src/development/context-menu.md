@@ -70,14 +70,14 @@ The selected row scrolls into view in a long menu.
 - items are `Role::MenuItem` or `Role::MenuItemCheckBox`, with their name, key shortcut, and toggled state;
 - the selected item is the active descendant;
 - disabled items are marked `Disabled`;
-- submenu rows have a popup flag and their expanded state.
+- submenu rows have a popup flag and their expanded state. `accesskit_macos` 0.26.3 does not pass these two on, so VoiceOver does not announce them.
 
 ## Opening a menu or a popover
 
 **Right-click menus:**
-- `.context_menu(|menu, window, cx| …)` on an element opens a menu on right-click (and Control-click on macOS).
+- `.context_menu(|menu, window, cx| …)` on an element opens a menu on right-click (and Control-click on macOS). The element needs an id and a role: GPUI emits no accessibility node for an element without a role, so the menu could not be reached from a screen reader's tree.
 - `shift-f10`, or the Menu key on Windows and Linux, opens it on the focused element.
-- The accessibility action `ShowContextMenu` opens it too.
+- The accessibility action `ShowContextMenu` opens it too. The target's node carries the action, but AccessKit at the pin (`accesskit_macos` 0.26.3, `accesskit_windows` 0.34.0, `accesskit_atspi_common` 0.19.1) does not pass it on to any system: VoiceOver's `AXShowMenu` does nothing. A screen reader user opens the menu with `shift-f10` or the Menu key (`TODO(context-menu)`: check again after an AccessKit update).
 
 **Menu buttons and popovers:**
 - `MenuButton::new(id, label)` opens a menu on click, `enter`, `space`, or `down`. Its node has a popup flag and its expanded state.

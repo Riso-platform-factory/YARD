@@ -130,6 +130,19 @@ impl Editing {
         self.undo.len()
     }
 
+    pub(crate) fn menu_items(&self, editable: bool, masked: bool) -> [bool; 6] {
+        let history = editable && self.marked().is_none();
+        let copy = !masked && !self.selection.is_empty();
+        [
+            history && !self.undo.is_empty(),
+            history && !self.redo.is_empty(),
+            editable && copy,
+            copy,
+            editable,
+            !self.text.is_empty(),
+        ]
+    }
+
     /// The text kept by the undo and redo entries together, in bytes. The
     /// current value is not counted.
     pub(crate) fn history_bytes(&self) -> usize {
@@ -515,6 +528,18 @@ impl Editing {
         } else {
             self.marked = Some(range.start..end);
         }
+    }
+
+    /// Deletes a selection while retaining the composition's undo snapshot.
+    pub(crate) fn delete_from_composition(&mut self, range: Range<usize>) {
+        let shift = |offset: usize| offset - offset.saturating_sub(range.start).min(range.len());
+        self.marked = self
+            .marked
+            .take()
+            .map(|marked| shift(marked.start)..shift(marked.end));
+        let cursor = range.start;
+        self.text.replace_range(range, "");
+        self.move_to(cursor);
     }
 
     /// Restores the state before composition without adding an undo entry.

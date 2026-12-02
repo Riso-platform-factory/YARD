@@ -1,6 +1,6 @@
 # Context menu tour
 
-This tour exercises part A of `context-menu` (#57): `Menu`, `.context_menu(...)` on an element, `MenuButton`, `Popover`, and one overlay per window. Part B, the text inputs' default menu, comes later.
+This tour exercises `context-menu` (#57): part A (`Menu`, `.context_menu(...)` on an element, `MenuButton`, `Popover`, and one overlay per window) and part B (the text inputs' default menu).
 
 Without `CONTEXT_MENU_TOUR=1`, it does nothing.
 
@@ -15,6 +15,7 @@ CONTEXT_MENU_TOUR=1 YARD_LIFECYCLE=debug cargo run -p yard dev
 - **"Right-click for file actions":** a target with a right-click menu. Its node is a button named "File actions".
 - **"Actions":** a menu button that opens the same menu.
 - **"Preview":** a popover with a text input ("Preview text") and a "Done" button.
+- **"Single-line text":** a `TextField`, and **"Multi-line text":** a `TextArea`, each with its default menu.
 - **The last event,** under them, starting at "No menu event".
 
 The menu holds, in order:
@@ -38,6 +39,12 @@ The menu holds, in order:
 | Submenu | Move to "Share" and press `right`, then `left`. Hover "Share", then move the pointer to "Mail" across "Date". | `right` opens the submenu with focus on "Mail"; `left` closes it with focus back on "Share". Hovering opens it after a short delay, and the diagonal move keeps it open. "Mail" sets "Shared by mail". |
 | Closing and focus | Close the menu with `escape`, with `tab`, with `shift-tab`, with `f6`, and by clicking outside. | `escape`, `tab`, and running an item return focus to where it was. A click outside closes the menu and reaches what was clicked. The trace has `closed menu {reason=…}` at `debug`. |
 | Popover | Click "Preview", press `tab`, type, then press "Done". Open it again and press `escape`. Open it again and `tab` past "Done". | The popover is at least 200 px wide, so the input shows its placeholder. Focus moves into it and back to "Preview" on "Done" and `escape`. Leaving it with `tab` closes it. The trace has `popover-open{id=context-tour-popover}`. |
+| Text menu | Type in "Single-line text", select a word, and right-click it. Then right-click elsewhere in the text. | The menu has Undo, Redo, Cut, Copy, Paste, and Select All. Inside the selection it keeps it; elsewhere the caret moves there first and Cut and Copy turn disabled. |
+| Text menu items | In the menu, run Cut, then Undo, then Paste, then Select All. Do the same in "Multi-line text". | Each item does what its key does: the value, the clipboard, and undo change as with `cmd-x`, `cmd-z`, `cmd-v`, `cmd-a` (`ctrl-` off macOS). The trace has `menu-run{id=…, item=<index>}` and no text from the value. |
+| Text menu states | Open the menu on an empty field, and with nothing to undo. | Undo, Redo, Cut, Copy, and Select All are disabled; Paste stays enabled without reading the clipboard. |
+| Text menu by keyboard | Put the caret far along a line, or down a scrolled "Multi-line text", and press `shift-f10`. | The menu opens next to the caret, not at the field's corner. |
+| Field padding | Right-click the padding left and right of the text in "Single-line text", with a word selected. | The caret moves to the start or the end, the selection clears, and Paste inserts there. |
+| Menu above a popover | Open "Preview", type and select text, and right-click it. Run Copy, open the menu again, and press `escape`. Then click outside both. | The popover stays open under the menu and keeps its text. `escape` closes only the menu, with focus back in the input. A click outside closes both. |
 | One overlay | Open the menu, then click "Preview". Then open the popover and right-click the target. | Opening one closes the other. Only one overlay is ever drawn. |
 | Accessibility | Read the tree with Accessibility Inspector or VoiceOver. | The menu is a menu; items are menu items, "Name" and "Date" with their checked state, "Delete" disabled; the selected item is focused. The popover is a dialog named "Preview". |
 

@@ -91,7 +91,7 @@ pub fn run_with_catalogs(
     menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     catalogs: &[(&'static str, &'static str)],
 ) {
-    run_with_preparation(app, extensions, menus, catalogs, |_| {});
+    run_with_preparation(app, extensions, menus, catalogs, |_| {}, |_| {});
 }
 
 pub(crate) fn run_with_preparation(
@@ -100,6 +100,7 @@ pub(crate) fn run_with_preparation(
     menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     catalogs: &[(&'static str, &'static str)],
     prepare: fn(Product),
+    setup: fn(&mut App),
 ) {
     let catalogs = catalogs.to_vec();
     let (product, paths) = start_trace(app.product);
@@ -150,6 +151,7 @@ pub(crate) fn run_with_preparation(
         for (locale, catalog) in catalogs {
             let _ = yard_i18n::register(cx, "app", locale, catalog);
         }
+        setup(cx);
         let updater = init_app(
             cx,
             app,

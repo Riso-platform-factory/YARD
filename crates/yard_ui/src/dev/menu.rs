@@ -1,6 +1,9 @@
+use super::popover::popover_contains_point;
 use crate::{
-    Icon, IconId, IconSize, WindowOverlay, close_window_overlay, focus_window_overlay_origin,
-    set_window_overlay, theming::*, window_overlay_origin, window_overlay_origin_for,
+    Icon, IconId, IconSize, WindowOverlay, close_top_window_overlay, close_window_overlay,
+    focus_window_overlay_origin, set_window_overlay, set_window_overlay_above, theming::*,
+    window_overlay_contains_focus, window_overlay_has_child, window_overlay_origin,
+    window_overlay_origin_for,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, Display, Element, ElementId, FocusHandle, GlobalElementId,
@@ -24,6 +27,7 @@ pub type MenuAccessibility = (NodeId, Node, Vec<(NodeId, Node)>);
 
 type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
 type RunItem = Box<dyn FnOnce(&mut Window, &mut App, &tracing::Span)>;
+type ContextMenuContent = (Menu, Option<Bounds<Pixels>>);
 const ROW_HEIGHT: Pixels = px(28.);
 
 enum ItemKind {
@@ -52,6 +56,7 @@ impl Item {
 pub struct Menu {
     id: ElementId,
     items: Vec<Item>,
+    pub(super) text_origin: Option<FocusHandle>,
 }
 
 impl Menu {
@@ -59,6 +64,7 @@ impl Menu {
         Self {
             id: id.into(),
             items: Vec::new(),
+            text_origin: None,
         }
     }
 
@@ -150,7 +156,7 @@ impl Menu {
         );
     }
 
-    fn open_at(
+    pub(super) fn open_at(
         self,
         window: &mut Window,
         cx: &mut App,
@@ -159,8 +165,21 @@ impl Menu {
         trigger: Option<ElementId>,
     ) {
         let _group = tracing::info_span!("menu-open", id = %self.id, via).entered();
-        close_window_overlay(window, cx, "replaced");
-        let previous = window_overlay_origin(window, cx);
+        // Menu buttons retain their overlay replacement behavior.
+        let in_popover = trigger.is_none()
+            && self.text_origin.as_ref().map_or_else(
+                || popover_contains_point(anchor.origin, window, cx),
+                |origin| window_overlay_contains_focus("popover", origin, window, cx),
+            );
+        let previous = if in_popover {
+            if window_overlay_has_child("popover", window, cx) {
+                close_top_window_overlay(window, cx, "replaced");
+            }
+            self.text_origin.clone().or_else(|| window.focused(cx))
+        } else {
+            close_window_overlay(window, cx, "replaced");
+            window_overlay_origin(window, cx)
+        };
         let focus = cx.focus_handle();
         let sub_focus = cx.focus_handle();
         let selected = self.items.iter().position(Item::selectable);
@@ -188,29 +207,30 @@ impl Menu {
             .0
             .insert(window.window_handle().window_id(), Rc::downgrade(&state));
         let closing_focus = focus.clone();
-        set_window_overlay(
-            window,
-            cx,
-            WindowOverlay {
-                owner: "menu",
-                pending: false,
-                origin: previous.clone(),
-                focus: vec![focus.clone(), sub_focus.clone()],
-                render: Some(Rc::new(move |window, cx| draw(&state, window, cx))),
-                close: Rc::new(move |window, cx, reason| {
-                    tracing::debug!(reason, "closed menu");
-                    cx.default_global::<Menus>()
-                        .0
-                        .remove(&window.window_handle().window_id());
-                    if reason != "outside"
-                        && (closing_focus.contains_focused(window, cx)
-                            || sub_focus.contains_focused(window, cx))
-                    {
-                        focus_window_overlay_origin(previous.as_ref(), window, cx);
-                    }
-                }),
-            },
-        );
+        let overlay = WindowOverlay {
+            owner: "menu",
+            pending: false,
+            origin: previous.clone(),
+            focus: vec![focus.clone(), sub_focus.clone()],
+            render: Some(Rc::new(move |window, cx| draw(&state, window, cx))),
+            close: Rc::new(move |window, cx, reason| {
+                tracing::debug!(reason, "closed menu");
+                cx.default_global::<Menus>()
+                    .0
+                    .remove(&window.window_handle().window_id());
+                if reason != "outside"
+                    && (closing_focus.contains_focused(window, cx)
+                        || sub_focus.contains_focused(window, cx))
+                {
+                    focus_window_overlay_origin(previous.as_ref(), window, cx);
+                }
+            }),
+        };
+        if in_popover {
+            set_window_overlay_above(window, cx, "popover", overlay);
+        } else {
+            set_window_overlay(window, cx, overlay);
+        }
         focus.focus(window, cx);
     }
 
@@ -260,6 +280,30 @@ struct OpenMenu {
     sub: Option<(usize, Option<usize>)>,
     hover: usize,
     trigger: Option<ElementId>,
+}
+
+pub(super) fn focused_text_menu(
+    origin: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> Option<[FocusHandle; 2]> {
+    let menu = active(window, cx)?;
+    let menu = menu.borrow();
+    if menu.menu.text_origin.as_ref() == Some(origin)
+        && (menu.focus.contains_focused(window, cx) || menu.sub_focus.contains_focused(window, cx))
+    {
+        Some([menu.focus.clone(), menu.sub_focus.clone()])
+    } else {
+        None
+    }
+}
+
+pub(super) fn menu_contains_point(position: Point<Pixels>, window: &Window, cx: &App) -> bool {
+    active(window, cx).is_some_and(|state| {
+        let state = state.borrow();
+        state.scroll.bounds().contains(&position)
+            || (state.sub.is_some() && state.sub_scroll.bounds().contains(&position))
+    })
 }
 
 fn active(window: &Window, cx: &App) -> Option<Rc<RefCell<OpenMenu>>> {
@@ -428,7 +472,7 @@ fn activate(
     };
     let span = tracing::info_span!("menu-run", id = %id, item = index);
     let _group = span.enter();
-    close_window_overlay(window, cx, "run");
+    close_top_window_overlay(window, cx, "run");
     run(window, cx, &span);
 }
 
@@ -439,8 +483,8 @@ fn key(command: &str, window: &mut Window, cx: &mut App) {
     };
     state.borrow_mut().hover += 1;
     match command {
-        "escape" if state.borrow().sub.is_none() => close_window_overlay(window, cx, "escape"),
-        "tab" => close_window_overlay(window, cx, "tab"),
+        "escape" if state.borrow().sub.is_none() => close_top_window_overlay(window, cx, "escape"),
+        "tab" => close_top_window_overlay(window, cx, "tab"),
         "escape" | "left" => close_sub(&mut state.borrow_mut(), true, window, cx),
         "right" => {
             let mut menu = state.borrow_mut();
@@ -604,7 +648,7 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
     let view = state.borrow();
     if !view.focus.contains_focused(window, cx) && !view.sub_focus.contains_focused(window, cx) {
         drop(view);
-        close_window_overlay(window, cx, "focus-out");
+        close_top_window_overlay(window, cx, "focus-out");
         // Refresh after drawing so already-rendered triggers update expanded state.
         window.defer(cx, |window, _| window.refresh());
         return div().absolute().into_any_element();
@@ -621,7 +665,7 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
     let room = if overlap { available } else { outside };
     if viewport.width <= px(16.) || room <= Pixels::ZERO {
         drop(view);
-        close_window_overlay(window, cx, "no-room");
+        close_top_window_overlay(window, cx, "no-room");
         window.defer(cx, |window, _| window.refresh());
         return div().absolute().into_any_element();
     }
@@ -705,7 +749,7 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
             cx,
         ))
         .children(child);
-    deferred(shell).with_priority(2).into_any_element()
+    deferred(shell).with_priority(3).into_any_element()
 }
 
 fn height(menu: &Menu, available: Pixels) -> Pixels {
@@ -832,8 +876,14 @@ fn surface(
                 {
                     return;
                 }
+                if window_overlay_has_child("popover", window, cx)
+                    && popover_contains_point(event.position, window, cx)
+                    && let Some(origin) = window_overlay_origin(window, cx)
+                {
+                    focus_window_overlay_origin(Some(&origin), window, cx);
+                }
                 drop(view);
-                close_window_overlay(window, cx, "outside");
+                close_top_window_overlay(window, cx, "outside");
             })
         })
         .when(submenu, |surface| {
@@ -944,24 +994,23 @@ pub trait ContextMenuExt: Sized {
 
 impl<T: StatefulInteractiveElement + ParentElement + Styled> ContextMenuExt for T {
     fn context_menu(self, build: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static) -> Self {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let builder = Rc::new(build);
-        let pointer = builder.clone();
-        let keyboard = builder.clone();
-        let keyboard_bounds = bounds.clone();
-        let a11y_bounds = bounds.clone();
-        let accessible = move |w: &mut Window, cx: &mut App| {
-            builder(Menu::new("context-menu"), w, cx).open_at(
-                w,
-                cx,
-                a11y_bounds.get(),
-                "accessibility",
-                None,
-            );
-            cx.stop_propagation();
-        };
-        let open = move |position: Point<Pixels>, window: &mut Window, cx: &mut App| {
-            pointer(Menu::new("context-menu"), window, cx).open_at(
+        attach_context_menu(self, true, move |_, window, cx| {
+            Some((build(Menu::new("context-menu"), window, cx), None))
+        })
+    }
+}
+
+// Padding supplies a pointer target while the editor owns the keyboard and accessibility actions.
+pub(super) fn attach_context_menu<T: StatefulInteractiveElement + ParentElement + Styled>(
+    element: T,
+    full_target: bool,
+    build: impl Fn(Option<Point<Pixels>>, &mut Window, &mut App) -> Option<ContextMenuContent> + 'static,
+) -> T {
+    let builder = Rc::new(build);
+    let pointer = builder.clone();
+    let open = move |position: Point<Pixels>, window: &mut Window, cx: &mut App| {
+        if let Some((menu, _)) = pointer(Some(position), window, cx) {
+            menu.open_at(
                 window,
                 cx,
                 Bounds {
@@ -972,36 +1021,41 @@ impl<T: StatefulInteractiveElement + ParentElement + Styled> ContextMenuExt for 
                 None,
             );
             cx.stop_propagation();
-        };
-        self.child(bounds_probe(bounds))
-            .on_mouse_down(MouseButton::Right, {
-                let open = open.clone();
-                move |event, w, cx| open(event.position, w, cx)
-            })
-            .on_mouse_down(MouseButton::Left, move |event, w, cx| {
-                if cfg!(target_os = "macos") && event.modifiers.control {
-                    w.prevent_default();
-                    open(event.position, w, cx);
-                }
-            })
-            .on_action(move |_: &OpenContextMenu, w, cx| {
-                keyboard(Menu::new("context-menu"), w, cx).open_at(
-                    w,
-                    cx,
-                    keyboard_bounds.get(),
-                    "keyboard",
-                    None,
-                );
-                cx.stop_propagation();
-            })
-            .on_action({
-                let accessible = accessible.clone();
-                move |_: &AccessibleContextMenu, w, cx| accessible(w, cx)
-            })
-            .on_a11y_action(gpui::accesskit::Action::ShowContextMenu, move |_, w, cx| {
-                accessible(w, cx);
-            })
+        }
+    };
+    let element = element
+        .on_mouse_down(MouseButton::Right, {
+            let open = open.clone();
+            move |event, w, cx| {
+                open(event.position, w, cx);
+            }
+        })
+        .on_mouse_down(MouseButton::Left, move |event, w, cx| {
+            if cfg!(target_os = "macos") && event.modifiers.control {
+                w.prevent_default();
+                open(event.position, w, cx);
+            }
+        });
+    if !full_target {
+        return element;
     }
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let anchor = bounds.clone();
+    let open = move |via, w: &mut Window, cx: &mut App| {
+        if let Some((menu, caret)) = builder(None, w, cx) {
+            menu.open_at(w, cx, caret.unwrap_or_else(|| anchor.get()), via, None);
+            cx.stop_propagation();
+        }
+    };
+    let keyboard = open.clone();
+    let accessible = open.clone();
+    element
+        .child(bounds_probe(bounds))
+        .on_action(move |_: &OpenContextMenu, w, cx| keyboard("keyboard", w, cx))
+        .on_action(move |_: &AccessibleContextMenu, w, cx| accessible("accessibility", w, cx))
+        .on_a11y_action(gpui::accesskit::Action::ShowContextMenu, move |_, w, cx| {
+            open("accessibility", w, cx);
+        })
 }
 
 gpui::actions!(yard_context_menu, [AccessibleContextMenu]);
@@ -1060,7 +1114,7 @@ impl RenderOnce for MenuButton {
         let id = self.id.clone();
         let action = move |w: &mut Window, cx: &mut App| {
             if active(w, cx).is_some_and(|state| state.borrow().trigger.as_ref() == Some(&id)) {
-                close_window_overlay(w, cx, "toggle");
+                close_top_window_overlay(w, cx, "toggle");
             } else if let Some(build) = &self.build {
                 let origin = window_overlay_origin_for(&own_focus, w, cx);
                 close_window_overlay(w, cx, "replaced");

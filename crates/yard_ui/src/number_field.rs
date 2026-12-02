@@ -32,6 +32,7 @@ pub enum NumberFieldEvent {
 /// An editable number with a single focus stop.
 pub struct NumberField {
     input: Entity<TextInput>,
+    pub(crate) menu: crate::text_input::context_menu::Options,
     focus: FocusHandle,
     label: Option<SharedString>,
     help: Option<SharedString>,
@@ -49,6 +50,7 @@ pub struct NumberField {
     id: gpui::EntityId,
     button_names: [SharedString; 2],
     _subscriptions: [Subscription; 3],
+    menu_focus: Vec<Subscription>,
 }
 
 impl EventEmitter<NumberFieldEvent> for NumberField {}
@@ -65,7 +67,12 @@ impl NumberField {
         reason = "the builder sets the initial value through value(n)"
     )]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> NumberFieldBuilder {
-        let input = cx.new(|cx| TextInput::new(window, cx).show_focus_ring(false));
+        let menu = crate::text_input::context_menu::Options::default();
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .show_focus_ring(false)
+                .with_menu(menu.clone())
+        });
         let focus = input.focus_handle(cx);
         let subscriptions = [
             cx.subscribe(
@@ -77,17 +84,12 @@ impl NumberField {
             ),
             cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
             cx.on_blur(&focus, window, |field, window, cx| {
-                field.commit(false, cx);
-                // Blur listeners run while GPUI finishes the focus-transition
-                // frame. Notify again outside that draw so observers see the commit.
-                let entity = cx.weak_entity();
-                window.on_next_frame(move |_, cx| {
-                    let _ = entity.update(cx, |_, cx| cx.notify());
-                });
+                field.editor_blurred(window, cx);
             }),
         ];
         NumberFieldBuilder(Self {
             input,
+            menu,
             focus,
             label: None,
             help: None,
@@ -108,7 +110,34 @@ impl NumberField {
                 yard_i18n::t(cx, "yard_ui.increment"),
             ],
             _subscriptions: subscriptions,
+            menu_focus: Vec::new(),
         })
+    }
+
+    fn editor_blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_focus = crate::text_input::context_menu::focused_menu(&self.focus, window, cx)
+            .into_iter()
+            .flatten()
+            .map(|handle| {
+                cx.on_blur(&handle, window, |field, window, cx| {
+                    if !field.focus.is_focused(window) {
+                        field.editor_blurred(window, cx);
+                    }
+                })
+            })
+            .collect();
+        if self.menu_focus.is_empty() {
+            self.commit_on_blur(window, cx);
+        }
+    }
+
+    fn commit_on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(false, cx);
+        // Notify after the focus-transition draw so observers see the commit.
+        let entity = cx.weak_entity();
+        window.on_next_frame(move |_, cx| {
+            let _ = entity.update(cx, |_, cx| cx.notify());
+        });
     }
 
     pub fn value(&self) -> f64 {
@@ -465,18 +494,19 @@ impl Render for NumberField {
             .child(
                 FieldChrome {
                     focus: &self.focus,
+                    menu: &self.menu,
                     label: self.label.clone(),
                     help: self.help.clone(),
                     error: self.error.clone(),
                     disabled: self.disabled,
                 }
-                .render(editor.into_any_element(), window, cx),
+                .render(editor.into_any_element(), &self.input, window, cx),
             )
     }
 }
 
 /// Configures a NumberField before it is rendered.
-pub struct NumberFieldBuilder(NumberField);
+pub struct NumberFieldBuilder(pub(crate) NumberField);
 
 impl NumberFieldBuilder {
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {

@@ -1,12 +1,13 @@
-use super::menu::{WindowPlacement, bounds_probe, surface_min_width};
+use super::menu::{WindowPlacement, bounds_probe, menu_contains_point, surface_min_width};
 use crate::{
     Button, WindowOverlay, close_window_overlay, focus_window_overlay_origin, set_window_overlay,
-    theming::MenuEscape,
+    theming::MenuEscape, window_overlay_has_child,
 };
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, Entity, FocusHandle, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ManagedView, ParentElement,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, WindowId,
+    Pixels, Point, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Window, WindowId,
     accesskit::{HasPopup, Node, Role},
     deferred, div, point, px,
 };
@@ -147,9 +148,16 @@ pub struct Popover<T: PopoverTrigger = Button> {
 
 #[derive(Default)]
 struct Triggers {
+    surfaces: HashMap<WindowId, ScrollHandle>,
     open: HashMap<WindowId, ElementId>,
 }
 impl gpui::Global for Triggers {}
+
+pub(super) fn popover_contains_point(position: Point<Pixels>, window: &Window, cx: &App) -> bool {
+    cx.try_global::<Triggers>()
+        .and_then(|triggers| triggers.surfaces.get(&window.window_handle().window_id()))
+        .is_some_and(|surface| surface.bounds().contains(&position))
+}
 
 impl<T: PopoverTrigger> Popover<T> {
     pub fn new<V: ManagedView>(
@@ -192,6 +200,7 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
             cx.on_window_closed(|cx, window| {
                 let triggers = cx.global_mut::<Triggers>();
                 triggers.open.remove(&window);
+                triggers.surfaces.remove(&window);
             })
             .detach();
         }
@@ -229,6 +238,10 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
             cx.default_global::<Triggers>()
                 .open
                 .insert(window_id, id.clone());
+            let surface = ScrollHandle::new();
+            cx.global_mut::<Triggers>()
+                .surfaces
+                .insert(window_id, surface.clone());
             set_window_overlay(
                 window,
                 cx,
@@ -243,9 +256,17 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                             close_window_overlay(window, cx, "no-room");
                         } else if is_opening
                             || (trigger.is_focused(window) && !window.last_input_was_keyboard())
+                            || window_overlay_has_child("popover", window, cx)
                             || content_focus.contains_focused(window, cx)
                         {
-                            return draw(entity.clone(), &content_focus, anchor, window, cx);
+                            return draw(
+                                entity.clone(),
+                                &content_focus,
+                                anchor,
+                                &surface,
+                                window,
+                                cx,
+                            );
                         } else {
                             close_window_overlay(window, cx, "focus-out");
                         }
@@ -256,7 +277,9 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                     })),
                     close: Rc::new(move |window, cx, reason| {
                         let _keep_subscription = &dismiss;
-                        cx.default_global::<Triggers>().open.remove(&window_id);
+                        let triggers = cx.default_global::<Triggers>();
+                        triggers.open.remove(&window_id);
+                        triggers.surfaces.remove(&window_id);
                         tracing::debug!(reason, "closed popover");
                         if reason != "outside" && surface_focus.contains_focused(window, cx) {
                             focus_window_overlay_origin(Some(&previous), window, cx);
@@ -280,6 +303,7 @@ fn draw(
     entity: gpui::AnyView,
     focus: &FocusHandle,
     anchor: Bounds<Pixels>,
+    surface: &ScrollHandle,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -301,6 +325,7 @@ fn draw(
             .max_w(max_width)
             .max_h(height)
             .overflow_y_scroll()
+            .track_scroll(surface)
             .rounded_md()
             .bg(colors.elevated_surface_background)
             .shadow_md()
@@ -310,7 +335,9 @@ fn draw(
                 cx.stop_propagation();
             })
             .on_mouse_down_out(move |event, window, cx| {
-                if !anchor.contains(&event.position) {
+                if !anchor.contains(&event.position)
+                    && !menu_contains_point(event.position, window, cx)
+                {
                     close_window_overlay(window, cx, "outside");
                 }
             })

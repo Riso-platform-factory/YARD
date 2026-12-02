@@ -41,7 +41,7 @@ const HISTORY: HistoryLimit = HistoryLimit {
     bytes: 4 * 1024 * 1024,
 };
 
-mod actions {
+pub(crate) mod actions {
     use gpui::actions;
     actions!(
         text_area,
@@ -298,6 +298,7 @@ const AUTOSCROLL: Duration = Duration::from_millis(30);
 /// clipboard, undo, and IME composition.
 pub struct TextArea {
     focus: FocusHandle,
+    pub(crate) menu: crate::text_input::context_menu::Options,
     editing: Editing,
     label: Option<SharedString>,
     placeholder: SharedString,
@@ -379,6 +380,7 @@ impl TextArea {
         });
         Self {
             focus,
+            menu: Default::default(),
             editing: Editing::with_history_limit(HISTORY),
             label: None,
             placeholder: SharedString::default(),
@@ -1301,13 +1303,21 @@ impl TextArea {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editable() && self.copy(cx) {
-            self.edit("cut", None, "", Edit::Other, window, cx);
+        if !self.read_only && self.copy(cx) {
+            self.editing.unmark();
+            self.edit(
+                "cut",
+                Some(self.editing.selection()),
+                "",
+                Edit::Other,
+                window,
+                cx,
+            );
         }
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable() {
+        if self.read_only {
             return;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -1368,7 +1378,48 @@ impl TextArea {
         );
     }
 
+    pub(crate) fn prepare_menu(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::text_input::context_menu::PreparedMenu> {
+        let layout = self.layout(window);
+        if let Some(position) = position
+            && let Some(layout) = layout.as_ref()
+        {
+            let (offset, affinity) = self.hit(layout, position);
+            let selection = self.editing.selection();
+            let content_y = position.y - self.inner().top() + self.scroll_y;
+            let row = (content_y.max(Pixels::ZERO) / layout.line_height()).floor() as usize;
+            let inside = !selection.is_empty()
+                && self
+                    .fragments(layout, selection, row..row + 1, 1)
+                    .iter()
+                    .any(|fragment| fragment.contains(&position));
+            if !inside {
+                self.editing.move_to(offset);
+                self.preferred_x = None;
+                self.set_affinity(affinity);
+                window.notify_text_selection_changed(&self.focus);
+                self.show_cursor(cx);
+            }
+        }
+        window.focus(&self.focus, cx);
+        Some(crate::text_input::context_menu::PreparedMenu {
+            focus: self.focus.clone(),
+            enabled: self.editing.menu_items(!self.read_only, false),
+            anchor: layout.map(|layout| {
+                let cursor = self.editing.cursor();
+                self.caret_bounds(&layout, layout.row_of(cursor, self.affinity()), cursor)
+            }),
+        })
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.control_click(event, cx) {
+            return;
+        }
         window.focus(&self.focus, cx);
         let Some(layout) = self.layout(window) else {
             return;
@@ -1805,7 +1856,7 @@ impl Render for TextArea {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll_wheel));
-        on!(area,
+        let editor = on!(area,
             Left => go(Motion::Left, false),
             Right => go(Motion::Right, false),
             SelectLeft => go(Motion::Left, true),
@@ -1879,6 +1930,13 @@ impl Render for TextArea {
         .when(
             self.focus.is_focused(window) && window.last_input_was_keyboard(),
             |area| area.child(crate::button::focus_ring(cx)),
+        );
+        crate::text_input::context_menu::editor_menu(
+            editor,
+            cx.weak_entity(),
+            &self.menu,
+            Self::prepare_menu,
+            cx,
         )
     }
 }

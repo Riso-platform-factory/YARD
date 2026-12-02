@@ -4,7 +4,7 @@ use gpui::{
     Window, div,
 };
 use yard_shell::Extension;
-use yard_ui::{Button, ContextMenuExt, Menu, MenuButton, Popover, TextInput};
+use yard_ui::{Button, ContextMenuExt, Menu, MenuButton, Popover, TextArea, TextField, TextInput};
 
 gpui::actions!(context_menu_tour, [Rename]);
 
@@ -13,11 +13,13 @@ pub fn init(cx: &mut App, extension: &Extension) {
         return;
     }
     let _group = tracing::info_span!("context-menu-tour-init").entered();
-    extension.register(cx, "context_menu_tour.card", &[], |_, _, _, cx| {
+    extension.register(cx, "context_menu_tour.card", &[], |_, _, window, cx| {
         cx.new(|cx| Tour {
             focus: cx.focus_handle().tab_stop(true),
             last: "No menu event",
             by_date: false,
+            field: cx.new(|cx| TextField::new(window, cx).placeholder("Single-line text")),
+            area: cx.new(|cx| TextArea::new(window, cx).placeholder("Multi-line text")),
         })
         .into()
     });
@@ -29,6 +31,8 @@ struct Tour {
     focus: FocusHandle,
     last: &'static str,
     by_date: bool,
+    field: Entity<TextField>,
+    area: Entity<TextArea>,
 }
 
 impl Render for Tour {
@@ -110,6 +114,8 @@ impl Render for Tour {
                     })
                 },
             ))
+            .child(self.field.clone())
+            .child(self.area.clone())
             .child(self.last)
     }
 }

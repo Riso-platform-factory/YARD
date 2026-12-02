@@ -4,6 +4,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed Apache-2.0. That example
 //! supplies the input handler and painting; editing and undo are ported from crew_ui.
 
+pub(crate) mod context_menu;
 pub(crate) mod editing;
 mod failure;
 mod number_keys;
@@ -229,6 +230,7 @@ impl NumericAccessibility {
 /// A borderless single-line input with selection, clipboard, undo and IME composition.
 pub struct TextInput {
     focus: FocusHandle,
+    pub(crate) menu: crate::text_input::context_menu::Options,
     editing: Editing,
     label: Option<SharedString>,
     placeholder: SharedString,
@@ -297,6 +299,7 @@ impl TextInput {
         });
         Self {
             focus,
+            menu: Default::default(),
             editing: Editing::new(),
             label: None,
             placeholder: SharedString::default(),
@@ -319,6 +322,11 @@ impl TextInput {
             _blink: blink,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn with_menu(mut self, menu: crate::text_input::context_menu::Options) -> Self {
+        self.menu = menu;
+        self
     }
 
     pub(crate) fn show_focus_ring(mut self, show: bool) -> Self {
@@ -446,6 +454,10 @@ impl TextInput {
     ) {
         self.numeric_accessibility = Some(numeric);
         cx.notify();
+    }
+
+    pub(crate) fn is_disabled(&self) -> bool {
+        self.disabled
     }
 
     fn editable(&self) -> bool {
@@ -732,6 +744,54 @@ impl TextInput {
         true
     }
 
+    fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable() || !self.copy(cx) {
+            return;
+        }
+        let selection = self.editing.selection();
+        tracing::debug!(length = selection.len(), "cut");
+        let needs_limit = self.editing.marked().is_some()
+            && self.max_length.is_some_and(|limit| {
+                let text = self.text();
+                let too_long = |value: &str| value.graphemes(true).nth(limit).is_some();
+                if too_long(text) {
+                    return true;
+                }
+                // Removing part of a grapheme can split it into several.
+                let mut remaining = String::with_capacity(text.len() - selection.len());
+                remaining.push_str(&text[..selection.start]);
+                remaining.push_str(&text[selection.end..]);
+                too_long(&remaining)
+            });
+        if needs_limit {
+            // Keep the oversized preedit out of the undo history.
+            self.editing.delete_from_composition(selection);
+            if !self.commit_composition(cx) {
+                self.changed(cx);
+            }
+        } else {
+            self.editing.unmark();
+            self.edit(Some(selection), "", Edit::Other, cx);
+        }
+        window.notify_text_input_changed(&self.focus);
+    }
+
+    /// Settles the preedit and reports whether truncation emitted a change.
+    fn commit_composition(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(marked) = self.editing.marked() {
+            let text = self.text()[marked.clone()].to_owned();
+            let limited = self
+                .limit_input(&marked, &text, true, cx)
+                .unwrap_or_default();
+            if text.len() != limited.len() {
+                self.edit(Some(marked), limited, Edit::Other, cx);
+                return true;
+            }
+        }
+        self.editing.unmark();
+        false
+    }
+
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         if self.disabled || self.editing.marked().is_some() {
             return;
@@ -751,8 +811,77 @@ impl TextInput {
         )))
     }
 
-    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn prepare_padding_menu(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::text_input::context_menu::PreparedMenu> {
+        self.prepare_menu_at(position, true, window, cx)
+    }
+
+    pub(crate) fn prepare_menu(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::text_input::context_menu::PreparedMenu> {
+        self.prepare_menu_at(position, false, window, cx)
+    }
+
+    fn prepare_menu_at(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        field_padding: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::text_input::context_menu::PreparedMenu> {
         if self.disabled {
+            return None;
+        }
+        if let Some(position) = position {
+            let selection = self.editing.selection();
+            let inside = self.layout.as_ref().is_some_and(|layout| {
+                if selection.is_empty() {
+                    return false;
+                }
+                let start = layout.position(selection.start).x;
+                let end = layout.position(selection.end).x;
+                let x = position.x - layout.bounds.left() + self.scroll;
+                layout.bounds.contains(&position)
+                    && position.y < layout.bounds.top() + layout.line_height
+                    && (start.min(end)..start.max(end)).contains(&x)
+            });
+            if !inside {
+                let offset = match self.layout.as_ref().filter(|_| field_padding) {
+                    Some(layout) if position.x < layout.bounds.left() => 0,
+                    Some(layout) if position.x >= layout.bounds.right() => self.text().len(),
+                    _ => self.offset_at(position),
+                };
+                self.editing.move_to(offset);
+                window.notify_text_selection_changed(&self.focus);
+                self.show_cursor(cx);
+            }
+        }
+        window.focus(&self.focus, cx);
+        Some(crate::text_input::context_menu::PreparedMenu {
+            focus: self.focus.clone(),
+            enabled: self.editing.menu_items(self.editable(), self.masked),
+            anchor: self.layout.as_ref().map(|layout| {
+                let cursor = layout.position(self.editing.cursor());
+                Bounds::new(
+                    point(
+                        layout.bounds.left() + cursor.x - self.scroll,
+                        layout.bounds.top(),
+                    ),
+                    size(px(2.), layout.line_height),
+                )
+            }),
+        })
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled || self.menu.control_click(event, cx) {
             return;
         }
         window.focus(&self.focus, cx);
@@ -849,17 +978,7 @@ impl EntityInputHandler for TextInput {
         if !self.editable() {
             return;
         }
-        if let Some(marked) = self.editing.marked() {
-            let text = self.text()[marked.clone()].to_owned();
-            let limited = self
-                .limit_input(&marked, &text, true, cx)
-                .unwrap_or_default();
-            if text.len() != limited.len() {
-                self.edit(Some(marked), limited, Edit::Other, cx);
-            } else {
-                self.editing.unmark();
-            }
-        }
+        self.commit_composition(cx);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -1317,7 +1436,7 @@ impl Render for TextInput {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up));
-        on!(input,
+        let editor = on!(input,
             Left => go(Motion::Left, false),
             Right => go(Motion::Right, false),
             WordLeft => go(Motion::WordLeft, false),
@@ -1353,11 +1472,7 @@ impl Render for TextInput {
                 if this.copy(cx) { tracing::debug!(length = this.editing.selection().len(), "copied"); }
             },
             Cut => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if this.editable() && this.copy(cx) {
-                    tracing::debug!(length = this.editing.selection().len(), "cut");
-                    this.edit(None, "", Edit::Other, cx);
-                    window.notify_text_input_changed(&this.focus);
-                }
+                this.cut(window, cx);
             },
             Paste => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if !this.editable() { return; }
@@ -1389,7 +1504,18 @@ impl Render for TextInput {
         .child(TextElement { input: cx.entity() })
         .when(self.show_focus_ring && !self.disabled && self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
             input.child(crate::button::focus_ring(cx))
-        })
+        });
+        if self.is_disabled() {
+            editor
+        } else {
+            crate::text_input::context_menu::editor_menu(
+                editor,
+                cx.weak_entity(),
+                &self.menu,
+                Self::prepare_menu,
+                cx,
+            )
+        }
     }
 }
 

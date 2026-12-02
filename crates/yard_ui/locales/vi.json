@@ -1,4 +1,10 @@
 {
+  "undo": "Hoàn tác",
+  "redo": "Làm lại",
+  "cut": "Cắt",
+  "copy": "Sao chép",
+  "paste": "Dán",
+  "select_all": "Chọn tất cả",
   "decrement": "Giảm",
   "increment": "Tăng",
   "close": "Đóng",

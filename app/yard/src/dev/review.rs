@@ -7,7 +7,12 @@ pub(crate) const UNDER_REVIEW: &[&str] = &[
     "yard_ui/dropdown",
     "yard_ui/menu",
     "yard_ui/modal_layer",
+    "yard_ui/number_field",
     "yard_ui/popover",
+    "yard_ui/text_area",
+    "yard_ui/text_field",
+    "yard_ui/text_input",
+    "yard_ui/text_menu",
     "yard_ui/theming",
 ];
 
@@ -36,11 +41,12 @@ pub fn run() -> bool {
         ("context_menu_tour", context_menu_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
-    yard_app::run_with_catalogs(
+    yard_app::dev::run_with_setup(
         app,
         &extensions,
         crate::menus::menus,
         crate::menus::CATALOGS,
+        yard_app::dev::register_text_menu_provider,
     );
     true
 }

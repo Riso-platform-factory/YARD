@@ -28,9 +28,9 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "a36df82f8091c92a"
+      "crates/yard_app/src/startup.rs": "0dcf0742ec99d1fa"
     },
-    "promoted": "2026-12-02"
+    "promoted": "2026-12-03"
   },
   "yard_build_config/build_script": {
     "files": {
@@ -449,7 +449,7 @@
   },
   "yard_ui/modal_layer": {
     "files": {
-      "crates/yard_ui/src/modal_layer.rs": "fc5d448d2fe3964f"
+      "crates/yard_ui/src/modal_layer.rs": "1d11d4fe2bc691ba"
     },
     "promoted": "2026-12-03"
   },
@@ -461,9 +461,9 @@
   },
   "yard_ui/number_field": {
     "files": {
-      "crates/yard_ui/src/number_field.rs": "695855625e835787"
+      "crates/yard_ui/src/number_field.rs": "8e379dc3fb86b08c"
     },
-    "promoted": "2026-12-02"
+    "promoted": "2026-12-03"
   },
   "yard_ui/radio_group": {
     "files": {
@@ -515,27 +515,28 @@
   },
   "yard_ui/text_area": {
     "files": {
-      "crates/yard_ui/src/text_area.rs": "47ceee0a013d9891",
+      "crates/yard_ui/src/text_area.rs": "0c4e0931228171b4",
       "crates/yard_ui/src/text_area/element.rs": "15eb8c8584b14fd9",
       "crates/yard_ui/src/text_area/layout.rs": "02e9d0d3d9a3eb0b",
       "crates/yard_ui/src/text_area/runs.rs": "887dc9c94a25717d"
     },
-    "promoted": "2026-12-02"
+    "promoted": "2026-12-03"
   },
   "yard_ui/text_field": {
     "files": {
-      "crates/yard_ui/src/text_field.rs": "59a7146a8c597a32"
+      "crates/yard_ui/src/text_field.rs": "a7afd16205e2b3ab"
     },
-    "promoted": "2026-12-02"
+    "promoted": "2026-12-03"
   },
   "yard_ui/text_input": {
     "files": {
-      "crates/yard_ui/src/text_input.rs": "fc5ad2e260db1577",
-      "crates/yard_ui/src/text_input/editing.rs": "44f441558ea467bc",
+      "crates/yard_ui/src/text_input.rs": "f0a808c87d752c15",
+      "crates/yard_ui/src/text_input/context_menu.rs": "5e181a86202e84e2",
+      "crates/yard_ui/src/text_input/editing.rs": "52dd5c8af16ae589",
       "crates/yard_ui/src/text_input/failure.rs": "ac76ae1ac650aa0d",
       "crates/yard_ui/src/text_input/number_keys.rs": "cd71212f9708ab14"
     },
-    "promoted": "2026-12-02"
+    "promoted": "2026-12-03"
   },
   "yard_ui/theme_catalog": {
     "files": {

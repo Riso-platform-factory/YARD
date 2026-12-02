@@ -385,6 +385,7 @@ impl ClosedOverlay {
 #[derive(Default)]
 struct WindowOverlays {
     active: HashMap<gpui::WindowId, WindowOverlay>,
+    underlay: HashMap<gpui::WindowId, WindowOverlay>,
     closed: HashMap<gpui::WindowId, ClosedOverlay>,
     roots: HashMap<gpui::WindowId, gpui::WeakFocusHandle>,
     fallback: HashMap<gpui::WindowId, gpui::WeakFocusHandle>,
@@ -438,6 +439,7 @@ fn window_overlays(cx: &mut App) -> &mut WindowOverlays {
         cx.on_window_closed(|cx, id| {
             let overlays = cx.global_mut::<WindowOverlays>();
             overlays.active.remove(&id);
+            overlays.underlay.remove(&id);
             overlays.closed.remove(&id);
             overlays.roots.remove(&id);
             overlays.fallback.remove(&id);
@@ -476,6 +478,7 @@ pub(crate) fn window_overlay_origin_for(
     Some(focus.clone())
 }
 
+#[allow(dead_code, reason = "Used by the dev overlays")]
 pub(crate) fn focus_window_overlay_origin(
     origin: Option<&FocusHandle>,
     window: &mut Window,
@@ -523,6 +526,56 @@ pub fn set_window_overlay(window: &mut Window, cx: &mut App, overlay: WindowOver
     window.refresh();
 }
 
+#[allow(dead_code, reason = "Used by the dev overlays")]
+pub(crate) fn set_window_overlay_above(
+    window: &mut Window,
+    cx: &mut App,
+    parent: &'static str,
+    overlay: WindowOverlay,
+) {
+    let id = window.window_handle().window_id();
+    let overlays = window_overlays(cx);
+    let entry = overlays
+        .active
+        .remove(&id)
+        .filter(|entry| entry.owner == parent)
+        .expect("the parent overlay must be active");
+    overlays.underlay.insert(id, entry);
+    overlays.active.insert(id, overlay);
+    window.refresh();
+}
+
+#[allow(dead_code, reason = "Used by the dev overlays")]
+pub(crate) fn window_overlay_contains_focus(
+    owner: &'static str,
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    let id = window.window_handle().window_id();
+    cx.try_global::<WindowOverlays>().is_some_and(|overlays| {
+        overlays
+            .active
+            .get(&id)
+            .into_iter()
+            .chain(overlays.underlay.get(&id))
+            .any(|entry| {
+                entry.owner == owner
+                    && entry
+                        .focus
+                        .iter()
+                        .any(|handle| handle.contains(focus, window))
+            })
+    })
+}
+
+#[allow(dead_code, reason = "Used by the dev overlays")]
+pub(crate) fn window_overlay_has_child(owner: &'static str, window: &Window, cx: &App) -> bool {
+    cx.try_global::<WindowOverlays>()
+        .and_then(|overlays| overlays.underlay.get(&window.window_handle().window_id()))
+        .is_some_and(|entry| entry.owner == owner)
+}
+
 #[doc(hidden)]
 pub fn clear_window_overlay(window: &Window, cx: &mut App, owner: &'static str) {
     if !cx.has_global::<WindowOverlays>() {
@@ -542,15 +595,35 @@ pub fn close_window_overlay(window: &mut Window, cx: &mut App, reason: &'static 
     if !cx.has_global::<WindowOverlays>() {
         return;
     }
-    let entry = cx
-        .global_mut::<WindowOverlays>()
-        .active
-        .remove(&window.window_handle().window_id());
-    if let Some(entry) = entry {
-        (entry.close)(window, cx, reason);
-        record_dangling_overlay(entry, window, cx);
-        window.refresh();
+    let id = window.window_handle().window_id();
+    let overlays = cx.global_mut::<WindowOverlays>();
+    let top = overlays.active.remove(&id);
+    let parent = overlays.underlay.remove(&id);
+    for entry in top.into_iter().chain(parent) {
+        finish_close(entry, window, cx, reason);
     }
+}
+
+#[allow(dead_code, reason = "Used by the dev overlays")]
+pub(crate) fn close_top_window_overlay(window: &mut Window, cx: &mut App, reason: &'static str) {
+    if !cx.has_global::<WindowOverlays>() {
+        return;
+    }
+    let id = window.window_handle().window_id();
+    let overlays = cx.global_mut::<WindowOverlays>();
+    let Some(entry) = overlays.active.remove(&id) else {
+        return;
+    };
+    if let Some(parent) = overlays.underlay.remove(&id) {
+        overlays.active.insert(id, parent);
+    }
+    finish_close(entry, window, cx, reason);
+}
+
+fn finish_close(entry: WindowOverlay, window: &mut Window, cx: &mut App, reason: &'static str) {
+    (entry.close)(window, cx, reason);
+    record_dangling_overlay(entry, window, cx);
+    window.refresh();
 }
 
 /// Renders the window overlay. The root must track focus above the window
@@ -580,11 +653,23 @@ pub fn render_menu_overlay(
             }
         });
     }
-    let render = cx
-        .try_global::<WindowOverlays>()
-        .and_then(|overlays| overlays.active.get(&window_id)?.render.clone());
-    match render {
-        Some(render) => render(window, cx),
-        None => div().absolute().into_any_element(),
+    let overlays = cx.global::<WindowOverlays>();
+    let parent = overlays
+        .underlay
+        .get(&window_id)
+        .and_then(|entry| entry.render.clone());
+    let top = overlays
+        .active
+        .get(&window_id)
+        .and_then(|entry| entry.render.clone());
+    match (parent, top) {
+        (Some(parent), Some(top)) => div()
+            .absolute()
+            .inset_0()
+            .child(parent(window, cx))
+            .child(top(window, cx))
+            .into_any_element(),
+        (_, Some(top)) => top(window, cx),
+        _ => div().absolute().into_any_element(),
     }
 }

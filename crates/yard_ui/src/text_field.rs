@@ -19,6 +19,7 @@ struct InputOptions {
 /// A single-line editor with a label and space for help or a validation error.
 pub struct TextField {
     input: Entity<TextInput>,
+    pub(crate) menu: crate::text_input::context_menu::Options,
     focus: FocusHandle,
     text: String,
     label: Option<SharedString>,
@@ -40,7 +41,12 @@ impl Focusable for TextField {
 
 impl TextField {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextInput::new(window, cx).show_focus_ring(false));
+        let menu = crate::text_input::context_menu::Options::default();
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .show_focus_ring(false)
+                .with_menu(menu.clone())
+        });
         let focus = input.focus_handle(cx);
         let subscriptions = [
             cx.subscribe(&input, |field, input, event: &TextInputEvent, cx| {
@@ -54,6 +60,7 @@ impl TextField {
         ];
         Self {
             input,
+            menu,
             focus,
             text: String::new(),
             label: None,
@@ -181,17 +188,24 @@ impl Render for TextField {
         self.configure_input(cx);
         FieldChrome {
             focus: &self.focus,
+            menu: &self.menu,
             label: self.label.clone(),
             help: self.help.clone(),
             error: self.error.clone(),
             disabled: self.disabled,
         }
-        .render(self.input.clone().into_any_element(), window, cx)
+        .render(
+            self.input.clone().into_any_element(),
+            &self.input,
+            window,
+            cx,
+        )
     }
 }
 
 pub(super) struct FieldChrome<'a> {
     pub(super) focus: &'a FocusHandle,
+    pub(super) menu: &'a crate::text_input::context_menu::Options,
     pub(super) label: Option<SharedString>,
     pub(super) help: Option<SharedString>,
     pub(super) error: Option<SharedString>,
@@ -202,11 +216,13 @@ impl FieldChrome<'_> {
     pub(super) fn render(
         self,
         editor: AnyElement,
+        input: &Entity<TextInput>,
         window: &Window,
         cx: &App,
     ) -> impl IntoElement + use<> {
         let Self {
             focus,
+            menu,
             label,
             help,
             error,
@@ -221,6 +237,18 @@ impl FieldChrome<'_> {
         } else {
             colors.border
         };
+        let frame = div()
+            .id("text-field-box")
+            .debug_selector(|| "text-field-box".into())
+            .w_full()
+            .rounded_sm()
+            .border_1()
+            .border_color(border)
+            .bg(colors.editor_background)
+            .px_2()
+            .py_1()
+            .child(editor);
+        let frame = crate::text_input::context_menu::field_padding(frame, input, menu, cx);
         v_flex()
             .w_full()
             .gap_1()
@@ -236,18 +264,7 @@ impl FieldChrome<'_> {
                         }),
                 )
             })
-            .child(
-                div()
-                    .debug_selector(|| "text-field-box".into())
-                    .w_full()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(border)
-                    .bg(colors.editor_background)
-                    .px_2()
-                    .py_1()
-                    .child(editor),
-            )
+            .child(frame)
             .when_some(error.clone(), |field, error| {
                 field.child(
                     div()

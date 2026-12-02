@@ -95,6 +95,7 @@ The selected row scrolls into view in a long menu.
 - Opening one closes the others.
 - Opening a modal closes any of them.
 - A menu opened inside a modal stays above it, and `escape` closes the menu first.
+- A context menu opened from inside a popover (for example, a text field's menu) stays above the popover instead of closing it. `escape` closes the menu first and returns focus into the popover. A click outside both closes both. A menu button inside a popover still replaces the popover with its menu, and `escape` then returns to the popover's trigger.
 
 **Focus:**
 - Focus moves into the menu on open.

@@ -63,5 +63,6 @@
   - [Cache Directory](./development/cache-dir.md)
   - [Keyboard Layouts](./development/keyboard-layouts.md)
   - [Text Area](./development/text-area.md)
+  - [Form Controls](./development/form-controls.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

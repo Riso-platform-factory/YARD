@@ -101,11 +101,14 @@ name.update(cx, |field, cx| field.set_error(Some("Required".into()), cx));
     - the text is drawn as one `•` per grapheme;
     - copy and cut do nothing; paste works, for password managers;
     - word movement and word deletion treat the value as one word, so they reveal nothing.
+    - no input method composes into it, as a native secure field: preedit updates are ignored, only committed text is inserted, and the input handler returns no text for any range, so an input method cannot read the password back.
   - **`max_length(n)`:** at most `n` graphemes, counted as the caret counts them.
     - Typing past the limit inserts nothing.
     - A paste or an accessibility write is cut at a grapheme boundary, to fit.
     - An IME preedit may exceed the limit while composing; the commit is cut to fit.
     - `set_text` is not cut: the caller's value is kept as given.
+    - Fitting a long paste costs time in proportion to the paste, not to the paste times the value.
+  - **Changing a mode while composing:** turning on `disabled`, `read_only`, or `masked` during a composition cancels it and restores the text from before it.
 - **Password fields:**
   - the node's role is `Role::PasswordInput`;
   - its value is the bullets, never the text, because the adapters do not redact it;

@@ -58,6 +58,7 @@ RadioGroup::new("theme-mode", "Appearance")
 ```
 
 - **Selection:** `selected: Option<usize>`. `None` means nothing is checked yet.
+- **The label** is drawn above the options, as a form's group legend. `.show_label(false)` hides it for a group labelled elsewhere; it stays the group's accessible name.
 - **Orientation:** vertical by default; `.horizontal()` lays the options out in a row.
 - **One tab stop for the group:** `tab` enters on the checked option, or on the first enabled option when none is checked, and leaves the group.
 - **Arrows:** all four arrows move, whatever the orientation. `left` and `up` go to the previous enabled option, `right` and `down` to the next. Movement wraps from the last option to the first and back, as WAI-ARIA and HTML do. Moving checks the option it lands on and reports it.
@@ -66,7 +67,10 @@ RadioGroup::new("theme-mode", "Appearance")
 - **Roving:** built on `RovingGroup`, with a new `RovingKind::Radio` that takes all four arrows and wraps. `Tabs` and `List` keep clamping.
 - **Accessibility:**
   - The group is `Role::RadioGroup` with the label as its name and its orientation.
-  - Each option is `Role::RadioButton` with its label, `Toggled::True` or `False` (not `selected`, which Windows and macOS do not read for radios), its position in the set, and the set's size.
+  - Each option is `Role::RadioButton` with its label, its position in the set, and the set's size.
+  - **Toggled:** `Toggled::True` or `False`, which each adapter reads for one radio's checked state.
+  - **Selected:** the same value is also set as `selected`, because the group-level selection APIs read that instead (UIA `SelectionPattern`, `AXSelectedChildren`, and the AT-SPI `Selection` interface).
+  - **Set size on the group:** the group also carries the set's size, because UIA and AT-SPI look for it on an ancestor.
 
 ### `TextField`
 

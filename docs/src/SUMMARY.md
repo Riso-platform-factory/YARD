@@ -65,5 +65,6 @@
   - [Text Area](./development/text-area.md)
   - [Form Controls](./development/form-controls.md)
   - [Context Menu](./development/context-menu.md)
+  - [App Menu Bar](./development/app-menu-bar.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

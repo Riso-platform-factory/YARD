@@ -138,17 +138,14 @@ Leaving the bar logs at `debug` with its reason. Hover and key movement log at `
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_shell/menu_bar`.
-- **Production parts changed,** stamped after review:
-  - `yard_ui/menu` (checked actions, access keys, edge callbacks, availability);
-  - `yard_shell/shell` (`set_menus` redraw and mark removal, the title bar slot, the keys);
-  - `yard_ui/title_bar` (the slot);
-  - `yard_ui/theming` (key bindings), if keys bind there.
+Done. `yard_shell/menu_bar` was written in `src/dev/` and promoted (`5081c94`); the shell registers it in production on Linux and Windows. The production parts it changed (`yard_ui/menu`, `yard_ui/button`, `yard_ui/text`, `yard_ui/title_bar`, `yard_shell/shell`) were stamped after review.
 
 ## Parts
 
 - **A:** the drawn bar: model, placement and collapse, pointer, availability, checked items, redraw on `set_menus`, accessibility, and one overlay.
 - **B:** the keyboard: `f10`, `alt`, access keys and underlines, movement, and focus return.
+
+Both parts are built. The Windows "Underline access keys" setting is read when a window opens or becomes active; a key event that GPUI marks as preferring character input goes to a focused text input, not to an access key.
 
 ## Not in this slice
 

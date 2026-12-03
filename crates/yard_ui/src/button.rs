@@ -220,6 +220,10 @@ impl Button {
         self
     }
 
+    pub(crate) fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
     pub fn toggle_state(mut self, value: bool) -> Self {
         self.toggled = value;
         self.inner = self.inner.toggle_state(value);

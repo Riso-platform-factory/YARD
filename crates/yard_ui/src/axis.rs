@@ -17,8 +17,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
-const DIVIDER_SIZE: f32 = 1.0;
-const HANDLE_HITBOX_SIZE: f32 = 4.0;
+const DIVIDER_SIZE: Pixels = px(1.); // ui-rules: 1 px pane divider
+const HANDLE_HITBOX_SIZE: Pixels = px(4.); // ui-rules: platform resize hit geometry
 
 /// Draws elements along an axis with caller-owned shares and resize handles.
 pub fn axis(
@@ -169,7 +169,7 @@ impl Element for Axis {
             self.shares = Rc::new(RefCell::new(vec![
                 AxisChild {
                     size: AxisSize::Flex(1.),
-                    min: px(0.),
+                    min: Pixels::ZERO,
                     collapsed: false,
                 };
                 count
@@ -255,7 +255,7 @@ impl Element for Axis {
                     if missing > 0. {
                         remaining.max(px(mins[index]))
                     } else {
-                        remaining.max(px(0.))
+                        remaining.max(Pixels::ZERO)
                     }
                 });
             }
@@ -295,7 +295,7 @@ impl Element for Axis {
                     + if forward {
                         child.bounds.size.along(self.axis)
                     } else {
-                        px(0.)
+                        Pixels::ZERO
                     }
             } else {
                 child.bounds.origin.along(self.axis) + child.bounds.size.along(self.axis)
@@ -325,23 +325,23 @@ impl Element for Axis {
                 // line gets its own adjacent strip on the side it opens into.
                 let offset = following_hidden as f32 * hit_size;
                 if forward {
-                    edge + px(offset)
+                    edge + offset
                 } else {
-                    edge - px(offset + hit_size)
+                    edge - (offset + hit_size)
                 }
             } else if following_hidden > 0 {
-                edge - px(HANDLE_HITBOX_SIZE)
+                edge - HANDLE_HITBOX_SIZE
             } else {
-                edge - px(HANDLE_HITBOX_SIZE / 2.)
+                edge - (HANDLE_HITBOX_SIZE / 2.)
             };
             let (hit_start, hit_size) = if outer {
                 let start = bounds.origin.along(self.axis);
                 let end = start + bounds.size.along(self.axis);
-                let hit_end = (hit_start + px(hit_size)).clamp(start, end);
+                let hit_end = (hit_start + hit_size).clamp(start, end);
                 let hit_start = hit_start.clamp(start, end);
                 (hit_start, hit_end - hit_start)
             } else {
-                (hit_start, px(hit_size))
+                (hit_start, hit_size)
             };
             let handle_bounds = Bounds {
                 origin: cross_bounds.origin.apply_along(self.axis, |_| hit_start),
@@ -351,14 +351,15 @@ impl Element for Axis {
                 let start = bounds.origin.along(self.axis);
                 let end = start + bounds.size.along(self.axis);
                 if forward {
-                    (start + px(1.)).min((end - px(DIVIDER_SIZE)).max(start))
+                    // ui-rules: platform geometry for the resize handle’s edge inset
+                    (start + px(1.)).min((end - DIVIDER_SIZE).max(start))
                 } else {
-                    (end - px(1. + DIVIDER_SIZE)).max(start)
+                    // ui-rules: platform geometry for the resize handle’s edge inset
+                    (end - px(1.) - DIVIDER_SIZE).max(start)
                 }
             } else if open.is_some() {
                 edge.min(
-                    bounds.origin.along(self.axis) + bounds.size.along(self.axis)
-                        - px(DIVIDER_SIZE),
+                    bounds.origin.along(self.axis) + bounds.size.along(self.axis) - DIVIDER_SIZE,
                 )
                 .max(bounds.origin.along(self.axis))
             } else {
@@ -369,9 +370,7 @@ impl Element for Axis {
                 open,
                 divider: Bounds {
                     origin: cross_bounds.origin.apply_along(self.axis, |_| divider_edge),
-                    size: cross_bounds
-                        .size
-                        .apply_along(self.axis, |_| px(DIVIDER_SIZE)),
+                    size: cross_bounds.size.apply_along(self.axis, |_| DIVIDER_SIZE),
                 },
             });
         }

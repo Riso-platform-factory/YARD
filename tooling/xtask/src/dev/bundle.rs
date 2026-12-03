@@ -30,6 +30,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::gallery_baseline::{GalleryBaselineArgs, gallery_baseline};
 use super::new_app::{NewAppArgs, new_app};
 use super::update::{UpdateArgs, run_update};
 
@@ -62,6 +63,8 @@ enum Task {
     NewApp(NewAppArgs),
     /// Bring a later YARD into a branch for review.
     Update(UpdateArgs),
+    /// Captures the UI gallery in One Light and One Dark.
+    GalleryBaseline(GalleryBaselineArgs),
     /// What Inno Setup runs to sign the installer and the uninstaller of
     /// `bundle windows`, from what that run gave it.
     #[command(hide = true)]
@@ -372,6 +375,13 @@ pub fn main() -> ExitCode {
     }
     let root = repository();
     match args.task {
+        Task::GalleryBaseline(options) => match gallery_baseline(&root, &options) {
+            Ok(()) => yard_log::exit(0),
+            Err(error) => {
+                eprintln!("gallery-baseline: {error}");
+                yard_log::exit(1)
+            }
+        },
         Task::Update(options) => yard_log::exit(run_update(&root, &options, interrupt).into()),
         Task::NewApp(options) => match new_app(&root, &options) {
             Ok(made) => {

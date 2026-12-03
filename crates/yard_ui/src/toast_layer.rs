@@ -3,16 +3,19 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::{Icon, IconButton, IconButtonShape, IconName, IconSize, TextColor, raised_frame};
+use crate::{
+    Icon, IconButton, IconButtonShape, IconName, IconSize, Space, TextColor, raised_frame,
+};
 use gpui::{
-    App, Context, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live, div, px,
+    AnimationExt, App, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task,
+    Window, accesskit::Live, div,
 };
 use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use ui::{animation::DefaultAnimations, prelude::*};
+use ui::{animation::AnimationDuration, prelude::*};
 
 const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(10);
 const MINIMUM_RESUME_DURATION: Duration = Duration::from_millis(800);
@@ -216,7 +219,7 @@ impl ToastLayer {
     }
 }
 impl Render for ToastLayer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(toast) = &self.active_toast else {
             return div().into_any_element();
         };
@@ -306,7 +309,7 @@ impl Render for ToastLayer {
             .id(container_id.clone())
             .absolute()
             .w_full()
-            .bottom(px(0.))
+            .bottom(Pixels::ZERO)
             .items_center()
             .child(
                 h_flex()
@@ -330,16 +333,29 @@ impl Render for ToastLayer {
                     .child(row),
             );
         self.entrance_snapped |= crate::reduced_motion(cx);
+        let offset = Space::S40.rems(cx).to_pixels(window.rem_size());
+        let entrance_id = ElementId::from((container_id, "animate_from_bottom"));
         let entrance = if self.entrance_snapped {
-            // Reuse Zed’s animation wrapper ID so the live region keeps its identity.
+            // Keep the animation wrapper ID so the live region keeps its identity.
             div()
-                .id(ElementId::from((container_id, "animate_from_bottom")))
+                .id(entrance_id)
                 .absolute()
                 .inset_0()
-                .child(container.bottom(px(40.)))
+                .child(container.bottom(offset))
                 .into_any_element()
         } else {
-            container.animate_in_from_bottom(true).into_any_element()
+            container
+                .with_animation(
+                    entrance_id,
+                    gpui::Animation::new(AnimationDuration::Fast.into())
+                        .with_easing(gpui::ease_out_quint()),
+                    move |element, progress| {
+                        element
+                            .bottom(offset * progress)
+                            .opacity(0.4 + 0.6 * progress)
+                    },
+                )
+                .into_any_element()
         };
         div()
             .absolute()

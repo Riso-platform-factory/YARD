@@ -159,6 +159,7 @@ impl Render for Tour {
                     .child(CardScroll::focus_target(self.field.clone()))
                     .child(CardScroll::focus_target(
                         TextField::frame(self.area.focus_handle(cx).is_focused(window), cx)
+                            .debug_selector(|| "context-menu-tour-text-area-frame".into())
                             .child(self.area.clone()),
                     )),
             ))

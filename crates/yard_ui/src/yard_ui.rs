@@ -3,6 +3,7 @@
 mod a11y_preferences;
 mod axis;
 mod button;
+mod card;
 mod checkbox;
 mod client_decorations;
 mod colors;
@@ -51,6 +52,7 @@ pub use a11y_preferences::{
 pub use a11y_preferences::{reduced_motion, register_accessibility_setting, text_scale};
 pub use axis::*;
 pub use button::*;
+pub use card::*;
 pub use checkbox::*;
 pub use client_decorations::*;
 pub use colors::{
@@ -58,8 +60,6 @@ pub use colors::{
     close_color_namespace_claims, color, color_namespace_status, high_contrast, register_colors,
     register_window_bar_colors, set_high_contrast,
 };
-#[cfg(feature = "dev")]
-pub use dev::*;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;

@@ -4,11 +4,13 @@
 
 use crate::{Platform, WindowControlAction};
 use gpui::{
-    App, Bounds, Corners, CursorStyle, Decorations, Div, Global, HitboxBehavior, Hsla,
+    App, Bounds, Corners, CursorStyle, Decorations, Div, Global, HitboxBehavior,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    ResizeEdge, Stateful, Styled, Tiling, Window, WindowBackgroundAppearance, canvas, div, point,
-    prelude::FluentBuilder, px, size, transparent_black,
+    ResizeEdge, Stateful, Styled, Tiling, Window, WindowBackgroundAppearance, canvas, div,
+    prelude::FluentBuilder, size, transparent_black,
 };
+#[cfg(test)]
+use gpui::{point, px};
 use theme::{
     ActiveTheme, CLIENT_SIDE_DECORATION_BORDER, CLIENT_SIDE_DECORATION_ROUNDING,
     CLIENT_SIDE_DECORATION_SHADOW, ClientDecorationsExt,
@@ -81,7 +83,7 @@ pub fn client_decorations_with_caption_resize(
                 if rounded {
                     CLIENT_SIDE_DECORATION_ROUNDING
                 } else {
-                    px(0.0)
+                    Pixels::ZERO
                 }
             };
             window.set_client_corner_radii(Corners {
@@ -92,7 +94,7 @@ pub fn client_decorations_with_caption_resize(
             });
         }
         Decorations::Server => {
-            window.set_client_inset(px(0.0));
+            window.set_client_inset(Pixels::ZERO);
             window.set_client_corner_radii(Corners::default());
         }
     }
@@ -166,14 +168,9 @@ pub fn client_decorations_with_caption_resize(
                         .when(!tiling.is_tiled(), |div| {
                             div.shadow(vec![
                                 gpui::BoxShadow::new(
-                                    px(0.),
-                                    px(0.),
-                                    Hsla {
-                                        h: 0.,
-                                        s: 0.,
-                                        l: 0.,
-                                        a: 0.4,
-                                    },
+                                    Pixels::ZERO,
+                                    Pixels::ZERO,
+                                    gpui::black().opacity(0.4), // ui-rules: client decoration window shadow, as Zed draws it
                                 )
                                 .blur_radius(CLIENT_SIDE_DECORATION_SHADOW / 2.),
                             ])
@@ -188,10 +185,7 @@ pub fn client_decorations_with_caption_resize(
                 canvas(
                     move |_, window, _| {
                         window.insert_hitbox(
-                            Bounds::new(
-                                point(px(0.0), px(0.0)),
-                                resize_size(window, caption_resize),
-                            ),
+                            Bounds::new(Point::default(), resize_size(window, caption_resize)),
                             HitboxBehavior::Normal,
                         )
                     },
@@ -273,13 +267,13 @@ pub(crate) fn resize_edge(
     }
 
     let corner_size = size(shadow_size * 1.5, shadow_size * 1.5);
-    let top_left_bounds = Bounds::new(Point::new(px(0.), px(0.)), corner_size);
+    let top_left_bounds = Bounds::new(Point::default(), corner_size);
     if !tiling.top && top_left_bounds.contains(&pos) {
         return Some(ResizeEdge::TopLeft);
     }
 
     let top_right_bounds = Bounds::new(
-        Point::new(window_size.width - corner_size.width, px(0.)),
+        Point::new(window_size.width - corner_size.width, Pixels::ZERO),
         corner_size,
     );
     if !tiling.top && top_right_bounds.contains(&pos) {
@@ -287,7 +281,7 @@ pub(crate) fn resize_edge(
     }
 
     let bottom_left_bounds = Bounds::new(
-        Point::new(px(0.), window_size.height - corner_size.height),
+        Point::new(Pixels::ZERO, window_size.height - corner_size.height),
         corner_size,
     );
     if !tiling.bottom && bottom_left_bounds.contains(&pos) {

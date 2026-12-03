@@ -6,7 +6,7 @@ use crate::{h_flex, v_flex};
 use gpui::{
     AnyView, App, AppContext, Context, DismissEvent, ElementId, Entity, FocusHandle,
     InteractiveElement, IntoElement, ManagedView, MouseButton, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use theme::ActiveTheme;
 
@@ -318,7 +318,7 @@ impl Render for ModalLayer {
             )
             .child(
                 v_flex()
-                    .h(px(0.0))
+                    .h(gpui::Pixels::ZERO)
                     .top_20()
                     .items_center()
                     .id(ElementId::View(cx.entity_id()))

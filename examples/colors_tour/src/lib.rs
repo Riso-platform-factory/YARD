@@ -19,12 +19,12 @@ pub fn init(cx: &mut App, ext: &Extension) {
         cx,
         &[
             ColorDefinition::new("accent", "The tour accent color")
-                .light(rgb(0x2563eb))
+                .light(rgb(0x2563eb)) // ui-rules: fixture registers colors
                 .dark(Color::Token("border_focused"))
-                .high_contrast_dark(rgb(0xffffff)),
+                .high_contrast_dark(rgb(0xffffff)), // ui-rules: fixture registers colors
             ColorDefinition::new("badge", "The tour badge background")
-                .light(rgb(0xdbeafe))
-                .dark(rgb(0x1e3a8a)),
+                .light(rgb(0xdbeafe)) // ui-rules: fixture registers colors
+                .dark(rgb(0x1e3a8a)), // ui-rules: fixture registers colors
         ],
     );
     ext.register(cx, "colors_tour.page", &[], |_, _, _, cx| {

@@ -104,6 +104,7 @@ impl Item {
 pub struct Menu {
     id: ElementId,
     from_bar: bool,
+    expand_first_submenu: bool,
     items: Vec<Item>,
     pub(super) text_origin: Option<FocusHandle>,
     dropdown: Option<DropdownMenu>,
@@ -122,6 +123,7 @@ impl Menu {
         Self {
             id: id.into(),
             from_bar: false,
+            expand_first_submenu: false,
             items: Vec::new(),
             text_origin: None,
             dropdown: None,
@@ -203,6 +205,12 @@ impl Menu {
     pub fn submenu(self, label: impl Into<SharedString>, build: impl FnOnce(Menu) -> Menu) -> Self {
         let menu = build(Self::new("submenu"));
         self.push(label, ItemKind::Submenu(menu), false)
+    }
+
+    /// Expands the first enabled submenu when this menu opens.
+    pub fn expand_first_submenu(mut self) -> Self {
+        self.expand_first_submenu = true;
+        self
     }
 
     /// Sets an icon on the preceding item.
@@ -386,6 +394,14 @@ impl Menu {
                     .position(|item| item.check_state() == Some(true) && item.selectable())
             })
             .or_else(|| self.items.iter().position(Item::selectable));
+        let initial_submenu = self
+            .expand_first_submenu
+            .then(|| {
+                self.items
+                    .iter()
+                    .position(|item| !item.disabled && matches!(item.kind, ItemKind::Submenu(_)))
+            })
+            .flatten();
         let state = Rc::new(RefCell::new(OpenMenu {
             menu: self,
             anchor,
@@ -467,6 +483,10 @@ impl Menu {
                     }
                 });
             });
+        } else if let Some(index) = initial_submenu
+            && let Some(state) = opening.upgrade()
+        {
+            open_sub(&mut state.borrow_mut(), index, window, cx);
         } else {
             focus.focus(window, cx);
         }
@@ -1494,6 +1514,7 @@ fn surface(
                         })
                 });
             if matches!(item.kind, ItemKind::Separator) {
+                // ui-rules: 1 px menu separator
                 row.child(div().w_full().h(px(1.)).bg(colors.border_variant))
             } else {
                 let color = if item.disabled {
@@ -1658,6 +1679,17 @@ pub fn show_context_menu_for_element(focus: &FocusHandle, window: &mut Window, c
     focus.dispatch_action(&AccessibleContextMenu, window, cx);
 }
 
+pub(super) fn open_on_mount(
+    id: ElementId,
+    window: &mut Window,
+    cx: &mut App,
+    open: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    window.use_keyed_state((id, "open-on-mount"), cx, |window, cx| {
+        window.defer(cx, open);
+    });
+}
+
 type BuildMenu = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 #[derive(IntoElement)]
@@ -1665,6 +1697,7 @@ pub struct MenuButton {
     id: ElementId,
     label: SharedString,
     build: Option<BuildMenu>,
+    initially_open: bool,
 }
 
 impl MenuButton {
@@ -1673,12 +1706,19 @@ impl MenuButton {
             id: id.into(),
             label: label.into(),
             build: None,
+            initially_open: false,
         }
     }
     pub fn menu(mut self, build: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
         self.build = Some(Rc::new(build));
         self
     }
+    /// Opens the menu after the trigger is first laid out.
+    pub fn initially_open(mut self) -> Self {
+        self.initially_open = true;
+        self
+    }
+
     #[doc(hidden)]
     pub fn a11y_node(&self, window: &Window, cx: &App) -> Node {
         let mut node = Node::new(Role::Button);
@@ -1716,6 +1756,9 @@ impl RenderOnce for MenuButton {
             }
             cx.stop_propagation();
         };
+        if self.initially_open {
+            open_on_mount(self.id.clone(), window, cx, action.clone());
+        }
         div()
             .id(self.id)
             .relative()

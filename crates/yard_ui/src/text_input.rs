@@ -13,6 +13,7 @@ pub(crate) use number_keys::{
     NumberDecrease, NumberIncrease, NumberLargeDecrease, NumberLargeIncrease,
 };
 
+use crate::text::{CARET_WIDTH, editor_text};
 use editing::{Edit, Editing};
 use failure::Failure;
 use gpui::{
@@ -874,7 +875,7 @@ impl TextInput {
                         layout.bounds.left() + cursor.x - self.scroll,
                         layout.bounds.top(),
                     ),
-                    size(px(2.), layout.line_height),
+                    size(CARET_WIDTH, layout.line_height),
                 )
             }),
         })
@@ -1043,10 +1044,12 @@ impl EntityInputHandler for TextInput {
         let range = self.editing.range_from_utf16(&range_utf16);
         let start = layout.position(range.start);
         let end = layout.position(range.end);
+        // ui-rules: platform IME candidate anchor requires nonzero geometry
+        let anchor_width = px(1.);
         let width = if end.y == start.y {
-            (end.x - start.x).max(px(1.))
+            (end.x - start.x).max(anchor_width)
         } else {
-            px(1.)
+            anchor_width
         };
         Some(Bounds::new(
             point(bounds.left() + start.x - self.scroll, bounds.top()),
@@ -1115,7 +1118,7 @@ fn shape(
         background_color: None,
         underline: underlined.then_some(UnderlineStyle {
             color: Some(color),
-            thickness: px(1.),
+            thickness: px(1.), // ui-rules: 1 px IME underline
             wavy: false,
         }),
         strikethrough: None,
@@ -1243,11 +1246,11 @@ impl Element for TextElement {
 
         let cursor = layout.position(input.editing.cursor());
         let width = layout.position(text.len()).x;
-        let max_scroll = (width + px(2.) - bounds.size.width).max(Pixels::ZERO);
+        let max_scroll = (width + CARET_WIDTH - bounds.size.width).max(Pixels::ZERO);
         let mut scroll = input.scroll.clamp(Pixels::ZERO, max_scroll);
         scroll = scroll
             .min(cursor.x)
-            .max(cursor.x + px(2.) - bounds.size.width)
+            .max(cursor.x + CARET_WIDTH - bounds.size.width)
             .clamp(Pixels::ZERO, max_scroll);
         let origin = point(bounds.left() - scroll, bounds.top());
         let selection = input.editing.selection();
@@ -1271,7 +1274,7 @@ impl Element for TextElement {
             fill(
                 Bounds::new(
                     point(origin.x + cursor.x, origin.y),
-                    size(px(2.), layout.line_height),
+                    size(CARET_WIDTH, layout.line_height),
                 ),
                 player.cursor,
             )
@@ -1430,8 +1433,7 @@ impl Render for TextInput {
             .when(!self.disabled, |input| input.cursor(CursorStyle::IBeam))
             .w_full()
             .font(font)
-            .text_size(font_size)
-            .line_height((font_size * line_height).round())
+            .map(|input| editor_text(input, font_size, (font_size * line_height).round()))
             .on_action(cx.listener(Self::enter))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))

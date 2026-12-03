@@ -1,8 +1,10 @@
 use gpui::{
     App, AppContext, Context, IntoElement, ParentElement, Render, ScrollHandle, ScrollStrategy,
-    Styled, UniformListScrollHandle, Window, px, rems,
+    Styled, UniformListScrollHandle, Window, rems,
 };
-use yard_ui::{Button, ButtonStyle, Label, ListItem, ScrollArea, ScrollList, h_flex, v_flex};
+use yard_ui::{
+    Button, ButtonStyle, Label, ListItem, ScrollArea, ScrollList, Space, h_flex, v_flex,
+};
 
 const PARAGRAPH_COUNT: usize = 40;
 const ROW_COUNT: usize = 1000;
@@ -32,10 +34,11 @@ impl Render for ScrollPage {
         tracing::trace!(page = "scroll", "rendering page");
         let palette = yard_ui::palette(cx);
         let page = cx.weak_entity();
+        let viewport_height = Space::S48.rems(cx) * 6. + Space::S12.rems(cx);
 
         let area = ScrollArea::new("scroll-area", &self.area_handle)
             .w_full()
-            .h(px(300.))
+            .h(viewport_height)
             .border_1()
             .border_color(palette.border)
             .child(
@@ -67,7 +70,7 @@ impl Render for ScrollPage {
             },
         )
         .w_full()
-        .h(px(300.))
+        .h(viewport_height)
         .border_1()
         .border_color(palette.border);
 

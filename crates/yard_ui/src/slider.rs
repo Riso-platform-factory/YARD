@@ -8,7 +8,7 @@ use gpui::{
     accesskit::{Action, ActionData, Node, Orientation, Role},
     canvas, div,
     prelude::FluentBuilder,
-    px, relative,
+    relative,
 };
 use std::{cell::Cell, rc::Rc};
 use theme::ActiveTheme;
@@ -388,7 +388,7 @@ impl RenderOnce for Slider {
                         element.child(crate::text_field::control_surface(
                             focused_background,
                             border_focused,
-                            px(2.),
+                            Space::S2.px(window, cx),
                         ))
                     })
                     .on_key_down(move |event, window, cx| {

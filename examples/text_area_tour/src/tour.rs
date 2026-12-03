@@ -131,6 +131,7 @@ impl Render for Card {
                     )
                     .child(CardScroll::focus_target(
                         TextField::frame(self.notes.focus_handle(cx).is_focused(window), cx)
+                            .debug_selector(|| "text-area-tour-notes-frame".into())
                             .child(self.notes.clone()),
                     ))
                     .child(
@@ -175,6 +176,7 @@ impl Render for Card {
                     )
                     .child(CardScroll::focus_target(
                         TextField::frame(self.reader.focus_handle(cx).is_focused(window), cx)
+                            .debug_selector(|| "text-area-tour-reader-frame".into())
                             .child(self.reader.clone()),
                     )),
             ))

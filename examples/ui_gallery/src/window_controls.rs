@@ -10,23 +10,7 @@ pub(super) fn register(cx: &mut App, ext: &yard_shell::Extension) {
     });
 }
 
-pub(super) fn place(cx: &mut App, ext: &yard_shell::Extension) {
-    ext.place(
-        cx,
-        "window-controls",
-        "ui_gallery.window_controls",
-        "root",
-        "children",
-    );
-    tracing::debug!(page = "window-controls", "page placed");
-}
-
 /// Places the page alone as the root, for a capture that shows only it.
-pub(super) fn place_alone(cx: &mut App, ext: &yard_shell::Extension) {
-    ext.place_root(cx, "root", "ui_gallery.window_controls");
-    tracing::debug!(page = "window-controls", "page placed");
-}
-
 struct WindowControlsPage;
 
 fn row(name: &str, buttons: impl IntoElement) -> impl IntoElement {

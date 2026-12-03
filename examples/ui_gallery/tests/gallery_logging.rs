@@ -1,8 +1,40 @@
-use gpui::{AnyWindowHandle, TestAppContext};
+use gpui::{AnyWindowHandle, Bounds, TestAppContext, WindowBounds, point, px, size};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+
+const ALL_PAGES: &[(&str, &str)] = &[
+    ("text", "TAB-text"),
+    ("icon", "TAB-icon"),
+    ("button", "TAB-button"),
+    ("divider", "TAB-divider"),
+    ("modal", "TAB-modal"),
+    ("list", "TAB-list"),
+    ("text-input", "TAB-text-input"),
+    ("scroll", "TAB-scroll"),
+    ("key-hint", "TAB-key-hint"),
+    ("tooltip", "TAB-tooltip"),
+    ("window-controls", "TAB-window-controls"),
+    ("checkbox", "TAB-checkbox"),
+    ("radio-group", "TAB-radio-group"),
+    ("switch", "TAB-switch"),
+    ("slider", "TAB-slider"),
+    ("number-field", "TAB-number-field"),
+    ("text-field", "TAB-text-field"),
+    ("text-area", "TAB-text-area"),
+    ("dropdown", "TAB-dropdown"),
+    ("menu", "TAB-menu"),
+    ("popover", "TAB-popover"),
+    ("toast", "TAB-toast"),
+    ("card", "TAB-card"),
+];
+
+fn tab_selector_for(page: &str) -> Option<&'static str> {
+    ALL_PAGES
+        .iter()
+        .find_map(|&(name, tab)| (name == page).then_some(tab))
+}
 
 #[derive(Default)]
 struct Captured {
@@ -133,7 +165,11 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
         run_child(None);
         run_child(Some(""));
         run_child(Some("all"));
+        run_child(Some("text"));
         run_child(Some("window-controls"));
+        run_child(Some("checkbox"));
+        run_child(Some("text-area"));
+        run_child(Some("card"));
         run_child(Some("unknown"));
         return;
     };
@@ -143,15 +179,21 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
 
     let trace = Trace::default();
+    let mut missing_tabs = Vec::new();
+    let mut unexpected_tab_bar = false;
     tracing::subscriber::with_default(trace.clone(), || {
         cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "ui_gallery").unwrap();
             ui_gallery::init(cx, &ext);
         });
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
-                .unwrap()
-        });
+        let options = gpui::WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(3600.), px(1200.)),
+            ))),
+            ..gpui::WindowOptions::default()
+        };
+        let window = cx.update(|cx| cx.open_window(options, yard_shell::new_shell).unwrap());
         let handle = AnyWindowHandle::from(window);
         handle
             .update(cx, |_, window, cx| {
@@ -160,31 +202,27 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
             })
             .unwrap();
         let mut visual = gpui::VisualTestContext::from_window(handle, cx);
-        let selectors: &[&str] = &[
-            "TAB-icon",
-            "TAB-button",
-            "TAB-divider",
-            "TAB-modal",
-            "TAB-list",
-            "TAB-text-input",
-            "TAB-scroll",
-            "TAB-key-hint",
-            "TAB-tooltip",
-            "TAB-window-controls",
-        ];
-        for &selector in selectors {
-            let bounds = match visual.debug_bounds(selector) {
-                Some(bounds) => bounds,
-                None if mode != "all" => continue,
-                None => panic!("expected gallery tab {selector} to be placed"),
-            };
-            visual.simulate_click(bounds.center(), Default::default());
-            handle
-                .update(&mut visual, |_, window, cx| {
-                    window.refresh();
-                    let _ = window.draw(cx);
-                })
-                .unwrap();
+        if mode == "all" {
+            for &(page, selector) in ALL_PAGES {
+                let Some(bounds) = visual.debug_bounds(selector) else {
+                    missing_tabs.push(selector);
+                    continue;
+                };
+                if page != "text" {
+                    visual.simulate_click(bounds.center(), Default::default());
+                    handle
+                        .update(&mut visual, |_, window, cx| {
+                            window.refresh();
+                            let _ = window.draw(cx);
+                        })
+                        .unwrap();
+                }
+            }
+        } else if let Some(selector) = tab_selector_for(&mode)
+            && (visual.debug_bounds(selector).is_some()
+                || visual.debug_bounds("TAB-text").is_some())
+        {
+            unexpected_tab_bar = true;
         }
     });
 
@@ -211,20 +249,11 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
             );
         }
         "all" => {
-            let expected_pages: &[&str] = &[
-                "text",
-                "icon",
-                "button",
-                "divider",
-                "modal",
-                "list",
-                "text-input",
-                "scroll",
-                "key-hint",
-                "tooltip",
-                "window-controls",
-            ];
-            let expected_span = format!("gallery-build pages={}", expected_pages.len());
+            assert!(
+                missing_tabs.is_empty(),
+                "missing gallery tabs in UI_GALLERY=all: {missing_tabs:?}"
+            );
+            let expected_span = format!("gallery-build pages={}", ALL_PAGES.len());
             assert!(
                 captured.spans.values().any(|span| span == &expected_span),
                 "expected {expected_span}, got {:?}",
@@ -236,16 +265,16 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
                 .filter(|line| !line.contains(": TRACE "))
                 .cloned()
                 .collect();
-            let expected_build_lines: Vec<_> = expected_pages
+            let expected_build_lines: Vec<_> = ALL_PAGES
                 .iter()
-                .map(|page| format!("{expected_span}: DEBUG message=page placed page={page}"))
+                .map(|(page, _)| format!("{expected_span}: DEBUG message=page placed page={page}"))
                 .collect();
             assert_eq!(
                 build_lines, expected_build_lines,
                 "unexpected non-trace lines: {:?}",
                 captured.lines
             );
-            for name in expected_pages {
+            for (name, _) in ALL_PAGES {
                 let page = format!("page={name}");
                 assert!(
                     captured
@@ -256,35 +285,6 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
                     captured.lines
                 );
             }
-            assert!(
-                diagnostics.is_empty(),
-                "unexpected diagnostics: {diagnostics:?}"
-            );
-        }
-        "window-controls" => {
-            let expected_span = "gallery-build pages=1";
-            let build_lines: Vec<_> = captured
-                .lines
-                .iter()
-                .filter(|line| !line.contains(": TRACE "))
-                .cloned()
-                .collect();
-            assert_eq!(
-                build_lines,
-                vec![format!(
-                    "{expected_span}: DEBUG message=page placed page=window-controls"
-                )],
-                "unexpected non-trace lines: {:?}",
-                captured.lines
-            );
-            assert!(
-                captured
-                    .lines
-                    .iter()
-                    .any(|line| line.contains(": TRACE") && line.contains("page=window-controls")),
-                "expected the page's render trace in {:?}",
-                captured.lines
-            );
             assert!(
                 diagnostics.is_empty(),
                 "unexpected diagnostics: {diagnostics:?}"
@@ -313,6 +313,44 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
                 diagnostics[0].starts_with("WARN ") && diagnostics[0].contains("unknown"),
                 "unexpected diagnostic: {}",
                 diagnostics[0]
+            );
+        }
+        page if tab_selector_for(page).is_some() => {
+            assert!(
+                !unexpected_tab_bar,
+                "UI_GALLERY={page} must show the page alone without a tab bar"
+            );
+            let expected_span = "gallery-build pages=1";
+            assert!(
+                captured.spans.values().any(|span| span == expected_span),
+                "UI_GALLERY={page}: expected {expected_span}, got {:?}",
+                captured.spans
+            );
+            let build_lines: Vec<_> = captured
+                .lines
+                .iter()
+                .filter(|line| !line.contains(": TRACE "))
+                .cloned()
+                .collect();
+            assert_eq!(
+                build_lines,
+                vec![format!(
+                    "{expected_span}: DEBUG message=page placed page={page}"
+                )],
+                "UI_GALLERY={page}: unexpected non-trace lines: {:?}",
+                captured.lines
+            );
+            assert!(
+                captured
+                    .lines
+                    .iter()
+                    .any(|line| line.contains(": TRACE") && line.contains(&format!("page={page}"))),
+                "UI_GALLERY={page}: expected render trace in {:?}",
+                captured.lines
+            );
+            assert!(
+                diagnostics.is_empty(),
+                "UI_GALLERY={page}: unexpected diagnostics: {diagnostics:?}"
             );
         }
         other => panic!("unexpected mode {other}"),

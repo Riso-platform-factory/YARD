@@ -41,6 +41,7 @@ pub struct Dropdown {
     selected: Option<usize>,
     on_select: Option<OnSelect>,
     dismiss_on_theme_list_change: bool,
+    initially_open: bool,
 }
 
 impl Dropdown {
@@ -57,12 +58,19 @@ impl Dropdown {
             selected,
             on_select: None,
             dismiss_on_theme_list_change: false,
+            initially_open: false,
         }
     }
 
     /// Closes the popup when the available themes change.
     pub fn dismiss_on_theme_list_change(mut self, enabled: bool) -> Self {
         self.dismiss_on_theme_list_change = enabled;
+        self
+    }
+
+    /// Opens the enabled dropdown after its trigger is first laid out.
+    pub fn initially_open(mut self) -> Self {
+        self.initially_open = true;
         self
     }
 
@@ -153,11 +161,16 @@ impl RenderOnce for Dropdown {
         });
         let expanded = Menu::dropdown_is_open(&focus, window, cx);
         let label = self.label.clone();
+        let initially_open = self.initially_open;
         let open = Rc::new({
             let bounds = bounds.clone();
             let focus = focus.clone();
             move |window: &mut Window, cx: &mut App| self.open_menu(&bounds, &focus, window, cx)
         });
+        if enabled && initially_open {
+            let open = open.clone();
+            super::menu::open_on_mount(id.clone(), window, cx, move |window, cx| open(window, cx));
+        }
         let (label_color, icon_color) = if enabled {
             (ui::Color::Default, TextColor::Default)
         } else {

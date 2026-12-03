@@ -126,7 +126,19 @@ Clicking a button acts on the gallery's own window, so close closes it. On macOS
 
 | Command and action | What to look for |
 |---|---|
-| `UI_GALLERY=all cargo run dev`, open the `window-controls` tab | The page as described. `gallery-build{pages=11}`. |
+| `UI_GALLERY=all cargo run dev`, open the `window-controls` tab | The page as described. `gallery-build{pages=23}`. |
 | `UI_GALLERY=window-controls cargo run dev` | The page alone. `gallery-build{pages=1}`. |
 | Click minimize | `window-control{action=minimize}` with `minimizing`. |
 | `{"theme": {"mode": "light"}}` | The icons and their hover follow the theme. |
+
+## Feature 12: the design rules' kit (#80)
+
+Pages for the components added since the gallery was written, each with its variants and states named, under section headings: `checkbox`, `radio-group`, `switch`, `slider`, `number-field`, `text-field`, `text-area`, `dropdown`, `menu`, `popover`, `toast`, and `card` (Card, SectionHeader, FormRow, ActionRow, StatusLine). Every page also runs alone with `UI_GALLERY=<page>`, and `UI_GALLERY=menu-open`, `popover-open`, or `dropdown-open` opens that surface on the first frame (the menu with a check row, a disabled row, and its submenu).
+
+| Command | What to look for |
+|---|---|
+| `UI_GALLERY=all cargo run dev` | 23 tabs. `gallery-build{pages=23}`, and `page placed` for each. |
+| `UI_GALLERY=checkbox cargo run dev` (any page) | That page alone. `gallery-build{pages=1}`. |
+| `UI_GALLERY=menu-open cargo run dev` | The menu open, with its submenu open beside it. |
+| `cargo xtask gallery-baseline` | 52 images in `examples/ui_gallery/baseline/{light,dark}/`, one per page and open surface. |
+| `UI_GALLERY=nope cargo run dev` | A `WARN` that the case is unknown, and an empty window. |

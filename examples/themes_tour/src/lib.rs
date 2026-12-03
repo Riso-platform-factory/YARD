@@ -20,8 +20,8 @@ pub fn init(cx: &mut App, ext: &Extension) {
     ext.register_colors(
         cx,
         &[ColorDefinition::new("swatch", "The themes tour swatch")
-            .light(rgb(0x888888))
-            .dark(rgb(0x444444))],
+            .light(rgb(0x888888)) // ui-rules: fixture registers colors
+            .dark(rgb(0x444444))], // ui-rules: fixture registers colors
     );
     ext.register_theme(
         cx,

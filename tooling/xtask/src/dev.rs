@@ -8,3 +8,5 @@ pub use new_app::*;
 
 mod update;
 pub use update::*;
+
+mod gallery_baseline;

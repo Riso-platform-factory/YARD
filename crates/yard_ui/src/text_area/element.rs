@@ -6,12 +6,13 @@ use super::{TextArea, layout::Layout};
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseMoveEvent, PaintQuad, Pixels, Point, Style, TextAlign, Window, point, relative,
+    MouseMoveEvent, PaintQuad, Pixels, Point, Size, Style, TextAlign, Window, point, relative,
 };
 use std::{ops::Range, rc::Rc};
 
 pub(super) struct TextAreaElement {
     pub(super) area: Entity<TextArea>,
+    pub(super) padding: Size<Pixels>,
 }
 
 /// What a frame paints, worked out in prepaint.
@@ -77,9 +78,18 @@ impl Element for TextAreaElement {
         let line_height = window.line_height();
         let clip = window.content_mask().bounds;
         let mut frame = self.area.update(cx, |area, cx| {
-            area.prepare_frame(bounds, clip, (font, font_size, line_height), window, cx)
+            area.prepare_frame(
+                bounds,
+                clip,
+                (font, font_size, line_height),
+                self.padding,
+                window,
+                cx,
+            )
         });
-        frame.hitbox = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+        if !self.area.read(cx).disabled {
+            frame.hitbox = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+        }
         frame
     }
 
@@ -93,19 +103,19 @@ impl Element for TextAreaElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let area = self.area.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase == gpui::DispatchPhase::Bubble {
-                area.update(cx, |area, cx| area.drag(event, window, cx));
-            }
-        });
-        let focus = self.area.read(cx).focus.clone();
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.area.clone()),
-            cx,
-        );
         if let Some(hitbox) = &frame.hitbox {
+            let area = self.area.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble {
+                    area.update(cx, |area, cx| area.drag(event, window, cx));
+                }
+            });
+            let focus = self.area.read(cx).focus.clone();
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.area.clone()),
+                cx,
+            );
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
         }
         let Some(layout) = frame.layout.clone() else {

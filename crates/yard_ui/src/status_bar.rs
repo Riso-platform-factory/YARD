@@ -97,6 +97,7 @@ impl RenderOnce for StatusBar {
                     })
                     // The bar covers the frame's border, so that the rounded
                     // corners leave no gap.
+                    // ui-rules: overlap the adjacent 1 px border
                     .mb(px(-1.))
                     .mt({
                         // On Wayland at a fractional scale, a 1px gap shows
@@ -106,9 +107,10 @@ impl RenderOnce for StatusBar {
                             gpui::guess_compositor() == "Wayland" && window.scale_factor() != 1.0;
                         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
                         let needs_gap_fix = false;
-                        if needs_gap_fix { px(-1.) } else { px(0.) }
+                        // ui-rules: overlap the adjacent 1 px border
+                        if needs_gap_fix { px(-1.) } else { Pixels::ZERO }
                     })
-                    .border_b(px(1.))
+                    .border_b_1()
                     .border_color(background),
             });
         if let Some([left, right]) = self.groups {
@@ -275,7 +277,7 @@ impl Element for CenteredSlots {
                 display: Display::Flex,
                 align_items: Some(AlignItems::Center),
                 flex_grow: 1.,
-                min_size: size(px(0.).into(), Length::Auto),
+                min_size: size(Pixels::ZERO.into(), Length::Auto),
                 ..Style::default()
             },
             [center],
@@ -286,7 +288,7 @@ impl Element for CenteredSlots {
                 display: Display::Flex,
                 align_items: Some(AlignItems::Center),
                 size: size(relative(1.).into(), Length::Auto),
-                gap: size(self.gap.into(), px(0.).into()),
+                gap: size(self.gap.into(), Pixels::ZERO.into()),
                 ..Style::default()
             },
             [left, room, right],
@@ -312,7 +314,7 @@ impl Element for CenteredSlots {
             .max(room.left());
         let [left, middle, right] = &mut self.slots;
         left.prepaint(window, cx);
-        window.with_element_offset(point(x - center.left(), px(0.)), |window| {
+        window.with_element_offset(point(x - center.left(), Pixels::ZERO), |window| {
             middle.prepaint(window, cx);
         });
         right.prepaint(window, cx);

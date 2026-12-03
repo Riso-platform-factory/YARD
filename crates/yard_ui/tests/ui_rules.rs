@@ -5,8 +5,9 @@
 mod support;
 
 use gpui::{
-    AppContext, Bounds, Element, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RenderOnce, Size, Styled, TestAppContext, VisualTestContext,
+    AppContext, Bounds, Element, Entity, EntityInputHandler, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, Size, Styled, TestAppContext,
+    VisualTestContext,
     accesskit::{Node, Role},
     div, px, size,
 };
@@ -18,11 +19,14 @@ use std::{
         Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use support::Fixture;
+use theme::ActiveTheme;
 use yard_ui::{
     ActionRow, Card, CheckState, Checkbox, FormRow, Headline, HeadlineSize, Label, LabelSize,
-    NumberField, RadioGroup, SectionHeader, Slider, Space, StatusLine, Switch, TextColor,
+    NumberField, RadioGroup, SectionHeader, Slider, Space, StatusLine, Switch, TextArea, TextColor,
+    TextField, Toast, ToastKind, ToastLayer,
 };
 
 // The trace assertion shares the Label renderer with the control test in this binary.
@@ -643,6 +647,300 @@ fn control_rows_match_their_label_line_height_and_focus_rings_do_not_change_layo
     assert!(
         violations.is_empty(),
         "control row height or focus layout violations: {violations:?}",
+    );
+}
+
+fn painted_cursor_in(fixture: &mut Fixture, within: Bounds<Pixels>) -> Bounds<Pixels> {
+    fixture.visual.update(|window, cx| {
+        let color = gpui::Background::from(cx.theme().players().local().cursor);
+        let scale = window.scale_factor();
+        let within = within.dilate(px(0.5));
+        window
+            .painted_quads()
+            .iter()
+            .filter_map(|quad| {
+                let bounds = quad.bounds.map(|pixel| px(pixel.as_f32() / scale));
+                (quad.background == color
+                    && within.left() <= bounds.left()
+                    && within.top() <= bounds.top()
+                    && within.right() >= bounds.right()
+                    && within.bottom() >= bounds.bottom())
+                .then_some(bounds)
+            })
+            .next()
+            .unwrap_or_else(|| panic!("no painted cursor quad in {within:?}"))
+    })
+}
+
+#[gpui::test]
+fn text_area_inset_matches_rule_13_and_aligns_with_text_field_in_column(cx: &mut TestAppContext) {
+    let _guard = TEXT_RENDER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut app = cx.new_app();
+    let field_slot: Rc<RefCell<Option<Entity<TextField>>>> = Rc::default();
+    let area_slot: Rc<RefCell<Option<Entity<TextArea>>>> = Rc::default();
+    let (field_ref, area_ref) = (field_slot.clone(), area_slot.clone());
+
+    let mut fixture =
+        Fixture::open_sized(&mut app, size(px(640.), px(480.)), move |_, window, cx| {
+            let field = field_ref
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    cx.new(|cx| TextField::new(window, cx).placeholder("Single line"))
+                })
+                .clone();
+            let area = area_ref
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    cx.new(|cx| TextArea::new(window, cx).placeholder("Multi line"))
+                })
+                .clone();
+            let focused = area.focus_handle(cx).is_focused(window);
+            yard_ui::v_flex()
+                .w(px(280.))
+                .gap(Space::S8.rems(cx))
+                .child(field)
+                .child(
+                    TextField::frame(focused, cx)
+                        .debug_selector(|| "rule-text-area-frame".into())
+                        .child(area),
+                )
+                .into_any_element()
+        });
+    let _settings = ThemeFixture::apply(&mut fixture.visual, "default", 16.);
+    fixture.draw();
+
+    let field = field_slot.borrow().clone().expect("TextField created");
+    let area = area_slot.borrow().clone().expect("TextArea created");
+    let (expected_x, expected_y) = fixture
+        .visual
+        .update(|window, cx| (Space::S8.px(window, cx), Space::S4.px(window, cx)));
+    assert_eq!(expected_x, px(8.));
+    assert_eq!(expected_y, px(4.));
+
+    // Focus the empty TextField to read its true painted text origin.
+    fixture.visual.update(|window, cx| {
+        field.focus_handle(cx).focus(window, cx);
+    });
+    fixture.draw();
+    let field_box = fixture.bounds("text-field-box");
+    let field_caret = painted_cursor_in(&mut fixture, field_box);
+    assert_eq!(field_caret.left() - field_box.left(), px(1.) + expected_x);
+    assert_eq!(field_caret.top() - field_box.top(), px(1.) + expected_y);
+
+    // Measure the framed TextArea while empty (placeholder visible).
+    let area_frame = fixture.bounds("rule-text-area-frame");
+    let area_viewport = fixture.bounds("yard-text-area-viewport");
+    let area_placeholder = fixture.bounds("yard-text-area-placeholder");
+    let area_empty_caret = fixture.visual.update(|window, cx| {
+        area.update(cx, |area, cx| {
+            area.bounds_for_range(0..0, area_viewport, window, cx)
+        })
+        .expect("TextArea reports bounds at offset 0")
+    });
+    assert_eq!(area_frame.left(), field_box.left(), "same column");
+
+    let mut issues = Vec::new();
+    let expected_frame_x = px(1.) + expected_x;
+    let expected_frame_y = px(1.) + expected_y;
+    if area_empty_caret.left() - area_frame.left() != expected_frame_x {
+        issues.push(format!(
+            "framed TextArea text horizontal inset from frame: expected {expected_frame_x:?} (1px border + Space::S8), got {:?}",
+            area_empty_caret.left() - area_frame.left()
+        ));
+    }
+    if area_placeholder.left() - area_frame.left() != expected_frame_x {
+        issues.push(format!(
+            "framed TextArea placeholder horizontal inset from frame: expected {expected_frame_x:?} (1px border + Space::S8), got {:?}",
+            area_placeholder.left() - area_frame.left()
+        ));
+    }
+    if area_empty_caret.top() - area_frame.top() != expected_frame_y {
+        issues.push(format!(
+            "framed TextArea text vertical inset from frame: expected {expected_frame_y:?} (1px border + Space::S4), got {:?}",
+            area_empty_caret.top() - area_frame.top()
+        ));
+    }
+    if area_placeholder.top() - area_frame.top() != expected_frame_y {
+        issues.push(format!(
+            "framed TextArea placeholder vertical inset from frame: expected {expected_frame_y:?} (1px border + Space::S4), got {:?}",
+            area_placeholder.top() - area_frame.top()
+        ));
+    }
+    if area_empty_caret.left() != field_caret.left() {
+        issues.push(format!(
+            "TextArea text left ({:?}) does not align with TextField text left ({:?})",
+            area_empty_caret.left(),
+            field_caret.left()
+        ));
+    }
+    if area_placeholder.left() != field_caret.left() {
+        issues.push(format!(
+            "TextArea placeholder left ({:?}) does not align with TextField text left ({:?})",
+            area_placeholder.left(),
+            field_caret.left()
+        ));
+    }
+
+    // Measure again with non-empty text in both controls.
+    fixture.visual.update(|_, cx| {
+        area.update(cx, |area, cx| area.set_text("Hello\nWorld", cx));
+    });
+    fixture.draw();
+    let area_text_start = fixture.visual.update(|window, cx| {
+        area.update(cx, |area, cx| {
+            area.bounds_for_range(0..0, area_viewport, window, cx)
+        })
+        .expect("TextArea reports bounds for non-empty value")
+    });
+    if area_text_start.left() != field_caret.left() {
+        issues.push(format!(
+            "non-empty TextArea text left ({:?}) does not align with TextField text left ({:?})",
+            area_text_start.left(),
+            field_caret.left()
+        ));
+    }
+    if area_text_start.top() - area_frame.top() != expected_frame_y {
+        issues.push(format!(
+            "non-empty TextArea vertical inset from frame: expected {expected_frame_y:?}, got {:?}",
+            area_text_start.top() - area_frame.top()
+        ));
+    }
+
+    // Standalone TextArea viewport inset must also be Space::S8 (8 px) horizontal and Space::S4 (4 px) vertical.
+    let mut standalone_app = cx.new_app();
+    let standalone_slot: Rc<RefCell<Option<Entity<TextArea>>>> = Rc::default();
+    let standalone_ref = standalone_slot.clone();
+    let mut standalone = Fixture::open_sized(
+        &mut standalone_app,
+        size(px(400.), px(240.)),
+        move |_, window, cx| {
+            let area = standalone_ref
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    cx.new(|cx| TextArea::new(window, cx).placeholder("Standalone"))
+                })
+                .clone();
+            div().w(px(280.)).child(area).into_any_element()
+        },
+    );
+    let _standalone_settings = ThemeFixture::apply(&mut standalone.visual, "default", 16.);
+    standalone.draw();
+    let standalone_area = standalone_slot
+        .borrow()
+        .clone()
+        .expect("standalone TextArea");
+    let viewport = standalone.bounds("yard-text-area-viewport");
+    let placeholder = standalone.bounds("yard-text-area-placeholder");
+    let caret = standalone.visual.update(|window, cx| {
+        standalone_area
+            .update(cx, |area, cx| {
+                area.bounds_for_range(0..0, viewport, window, cx)
+            })
+            .expect("standalone TextArea bounds")
+    });
+    if caret.left() - viewport.left() != expected_x {
+        issues.push(format!(
+            "standalone TextArea text left inset: expected {expected_x:?} (Space::S8), got {:?}",
+            caret.left() - viewport.left()
+        ));
+    }
+    if placeholder.left() - viewport.left() != expected_x {
+        issues.push(format!(
+            "standalone TextArea placeholder left inset: expected {expected_x:?} (Space::S8), got {:?}",
+            placeholder.left() - viewport.left()
+        ));
+    }
+    if caret.top() - viewport.top() != expected_y {
+        issues.push(format!(
+            "standalone TextArea text top inset: expected {expected_y:?} (Space::S4), got {:?}",
+            caret.top() - viewport.top()
+        ));
+    }
+    if placeholder.top() - viewport.top() != expected_y {
+        issues.push(format!(
+            "standalone TextArea placeholder top inset: expected {expected_y:?} (Space::S4), got {:?}",
+            placeholder.top() - viewport.top()
+        ));
+    }
+
+    assert!(
+        issues.is_empty(),
+        "TextArea inset / alignment mismatches:\n{}",
+        issues.join("\n")
+    );
+}
+
+#[gpui::test]
+fn toast_entrance_target_offset_uses_space_s40_with_and_without_reduced_motion(
+    cx: &mut TestAppContext,
+) {
+    let _guard = TEXT_RENDER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut app = cx.new_app();
+    app.update(yard_ui::init);
+    let viewport_size = size(px(800.), px(600.));
+    let window = app.open_window(viewport_size, |_, _| ToastLayer::new());
+    let layer = window.root(&mut app).expect("toast layer root");
+    let mut visual = VisualTestContext::from_window(window.into(), &app);
+    let _settings = ThemeFixture::apply(&mut visual, "compact", 20.);
+
+    let expected_offset = visual.update(|window, cx| Space::S40.px(window, cx));
+    assert_eq!(
+        expected_offset,
+        px(45.),
+        "Space::S40 at compact density (36) and 20 px UI font resolves to 45 px"
+    );
+
+    let draw = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    };
+    let show = |visual: &mut VisualTestContext, layer: &Entity<ToastLayer>| {
+        visual.update(|_, cx| {
+            layer.update(cx, |layer, cx| {
+                layer.show_toast(Toast::new(ToastKind::Info, "Settings saved"), cx);
+            });
+        });
+    };
+
+    // Without reduced motion: entrance animation settles at Space::S40 resolved.
+    visual.update(|_, cx| cx.set_reduce_motion(false));
+    show(&mut visual, &layer);
+    draw(&mut visual);
+    app.executor().advance_clock(Duration::from_secs(1));
+    draw(&mut visual);
+    let animated = visual
+        .debug_bounds("TOAST")
+        .expect("animated toast was drawn");
+    let animated_offset = viewport_size.height - animated.bottom();
+
+    // With reduced motion: toast snaps immediately to Space::S40 resolved.
+    visual.update(|_, cx| cx.set_reduce_motion(true));
+    show(&mut visual, &layer);
+    draw(&mut visual);
+    let reduced = visual
+        .debug_bounds("TOAST")
+        .expect("reduced-motion toast was drawn");
+    let reduced_offset = viewport_size.height - reduced.bottom();
+
+    assert!(
+        (reduced_offset - expected_offset).abs() <= px(0.5),
+        "reduced-motion toast bottom offset should be {expected_offset:?} (Space::S40), got {reduced_offset:?} (bounds {reduced:?})"
+    );
+    assert!(
+        (animated_offset - expected_offset).abs() <= px(0.5),
+        "animated toast final bottom offset should be {expected_offset:?} (Space::S40), got {animated_offset:?} (bounds {animated:?})"
+    );
+    assert_eq!(
+        animated, reduced,
+        "animated and reduced-motion toast entrances must end at the same position"
     );
 }
 

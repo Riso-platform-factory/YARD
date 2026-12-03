@@ -1,6 +1,6 @@
 # keys_tour
 
-A test extension for the keymap engine. It declares GPUI actions of its own, binds their keys through its handle, and handles them in two ways: in its component, and for the whole window. When `app/yard/src/dev/review.rs` lists it as `("keys_tour", keys_tour::init)` among the extensions it passes to the startup, and `app/yard/Cargo.toml` depends on it as an optional dependency turned on by `dev`, `cargo run dev` loads it into the running app. Every feature it covers is in production. It is loaded while `ui-design-rules` (#80) moves the tours onto the card template, and taken out again when that review closes.
+A test extension for the keymap engine. It declares GPUI actions of its own, binds their keys through its handle, and handles them in two ways: in its component, and for the whole window. When `app/yard/src/dev/review.rs` lists it as `("keys_tour", keys_tour::init)` among the extensions it passes to the startup, and `app/yard/Cargo.toml` depends on it as an optional dependency turned on by `dev`, `cargo run dev` loads it into the running app. Every feature it covers is in production. It is loaded by `app/yard/src/dev/review.rs` with the other tours, and does nothing without its variable.
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 

@@ -1,3 +1,4 @@
+mod components;
 mod key_hint;
 mod scroll;
 mod text_input;
@@ -55,82 +56,77 @@ const DIVIDER_COLORS: [DividerColor; 3] = [
     DividerColor::BorderVariant,
 ];
 
+const PAGES: &str = include_str!("../pages.txt");
+const OPEN_SURFACES: &str = include_str!("../open-surfaces.txt");
+
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
     let case = std::env::var("UI_GALLERY").unwrap_or_default();
     if case.is_empty() {
         return;
     }
-    match case.as_str() {
-        "all" => {
-            let pages = 11;
-            let _group = tracing::info_span!("gallery-build", pages).entered();
-            ext.register(cx, "ui_gallery.text", &[], |_, _, _, cx| {
-                cx.new(|_| TextPage).into()
-            });
-            ext.register(cx, "ui_gallery.icon", &[], |_, _, _, cx| {
-                cx.new(|_| IconPage).into()
-            });
-            ext.register(cx, "ui_gallery.button", &[], |_, _, _, cx| {
-                cx.new(|_| ButtonPage {
-                    clicks: 0,
-                    toggled: false,
-                })
-                .into()
-            });
-            ext.register(cx, "ui_gallery.divider", &[], |_, _, _, cx| {
-                cx.new(|_| DividerPage).into()
-            });
-            ext.register(cx, "ui_gallery.modal", &[], |_, _, _, cx| {
-                cx.new(|_| ModalPage { dismissals: 0 }).into()
-            });
-            ext.register(cx, "ui_gallery.list", &[], |_, _, _, cx| {
-                cx.new(|_| ListPage::new()).into()
-            });
-            text_input::register(cx, ext);
-            scroll::register(cx, ext);
-            key_hint::register(cx, ext);
-            tooltip::register(cx, ext);
-            window_controls::register(cx, ext);
-            ext.place_root(cx, "root", "yard.tabs");
-            ext.place(cx, "text", "ui_gallery.text", "root", "children");
-            tracing::debug!(page = "text", "page placed");
-            ext.place(cx, "icon", "ui_gallery.icon", "root", "children");
-            tracing::debug!(page = "icon", "page placed");
-            ext.place(cx, "button", "ui_gallery.button", "root", "children");
-            tracing::debug!(page = "button", "page placed");
-            ext.place(cx, "divider", "ui_gallery.divider", "root", "children");
-            tracing::debug!(page = "divider", "page placed");
-            ext.place(cx, "modal", "ui_gallery.modal", "root", "children");
-            tracing::debug!(page = "modal", "page placed");
-            {
-                ext.place(cx, "list", "ui_gallery.list", "root", "children");
-                tracing::debug!(page = "list", "page placed");
-            }
-            {
-                ext.place(
-                    cx,
-                    "text-input",
-                    "ui_gallery.text_input",
-                    "root",
-                    "children",
-                );
-                tracing::debug!(page = "text-input", "page placed");
-            }
-            {
-                ext.place(cx, "scroll", "ui_gallery.scroll", "root", "children");
-                tracing::debug!(page = "scroll", "page placed");
-            }
-            key_hint::place(cx, ext);
-            tooltip::place(cx, ext);
-            window_controls::place(cx, ext);
+    if case == "all" {
+        let pages = PAGES.lines().count();
+        let _group = tracing::info_span!("gallery-build", pages).entered();
+        ext.place_root(cx, "root", "yard.tabs");
+        for page in PAGES.lines() {
+            let component = register_page(cx, ext, page);
+            ext.place(cx, page, &component, "root", "children");
+            tracing::debug!(page, "page placed");
         }
-        "window-controls" => {
-            let _group = tracing::info_span!("gallery-build", pages = 1).entered();
-            window_controls::register(cx, ext);
-            window_controls::place_alone(cx, ext);
-        }
-        _ => log::warn!("unknown UI_GALLERY case {case:?}; known cases: all, window-controls"),
+    } else if let Some(page) = PAGES
+        .lines()
+        .chain(OPEN_SURFACES.lines())
+        .find(|page| *page == case)
+    {
+        let _group = tracing::info_span!("gallery-build", pages = 1).entered();
+        let component = register_page(cx, ext, page);
+        ext.place_root(cx, "root", &component);
+        tracing::debug!(page, "page placed");
+    } else {
+        log::warn!(
+            "unknown UI_GALLERY case {case:?}; known cases: all, {}",
+            PAGES
+                .lines()
+                .chain(OPEN_SURFACES.lines())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
+}
+
+fn register_page(cx: &mut App, ext: &yard_shell::Extension, page: &'static str) -> String {
+    let component = format!("ui_gallery.{}", page.replace('-', "_"));
+    match page {
+        "text" => ext.register(cx, &component, &[], |_, _, _, cx| {
+            cx.new(|_| TextPage).into()
+        }),
+        "icon" => ext.register(cx, &component, &[], |_, _, _, cx| {
+            cx.new(|_| IconPage).into()
+        }),
+        "button" => ext.register(cx, &component, &[], |_, _, _, cx| {
+            cx.new(|_| ButtonPage {
+                clicks: 0,
+                toggled: false,
+            })
+            .into()
+        }),
+        "divider" => ext.register(cx, &component, &[], |_, _, _, cx| {
+            cx.new(|_| DividerPage).into()
+        }),
+        "modal" => ext.register(cx, &component, &[], |_, _, _, cx| {
+            cx.new(|_| ModalPage { dismissals: 0 }).into()
+        }),
+        "list" => ext.register(cx, &component, &[], |_, _, _, cx| {
+            cx.new(|_| ListPage::new()).into()
+        }),
+        "text-input" => text_input::register(cx, ext),
+        "scroll" => scroll::register(cx, ext),
+        "key-hint" => key_hint::register(cx, ext),
+        "tooltip" => tooltip::register(cx, ext),
+        "window-controls" => window_controls::register(cx, ext),
+        _ => components::register(cx, ext, &component, page),
+    }
+    component
 }
 
 struct TextPage;

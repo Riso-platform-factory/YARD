@@ -8,11 +8,11 @@
 //! `parse_button_layout` adapts GPUI's `WindowButtonLayout::parse`, from the
 //! same revision, licensed Apache-2.0. Copyright Zed Industries, Inc.
 
-use crate::{IconId, IconName, h_flex, icon::resolved_svg, icon_registry::replacement};
+use crate::{IconId, IconName, IconSize, h_flex, icon::resolved_svg, icon_registry::replacement};
 use gpui::{
-    AccessibleAction, App, ClickEvent, Decorations, Div, ElementId, Hsla, InteractiveElement,
+    AccessibleAction, App, ClickEvent, Decorations, Div, ElementId, InteractiveElement,
     IntoElement, MAX_BUTTONS_PER_SIDE, MouseButton, ParentElement, Pixels, Point, Rems, RenderOnce,
-    ResizeEdge, Rgba, Role, Stateful, StatefulInteractiveElement, Styled, Window, WindowButton,
+    ResizeEdge, Role, Stateful, StatefulInteractiveElement, Styled, Window, WindowButton,
     WindowButtonLayout, WindowControlArea, WindowControls, div, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
@@ -518,9 +518,10 @@ fn windows_buttons(maximized: bool) -> [Kind; 3] {
 }
 
 /// The height of Zed's title bar on Windows, which the caption buttons fill.
-const WINDOWS_CAPTION_HEIGHT: Pixels = px(32.);
-const WINDOWS_BUTTON_WIDTH: f32 = 36.;
-pub(crate) const WINDOWS_BUTTONS_WIDTH: Pixels = px(3. * WINDOWS_BUTTON_WIDTH);
+const WINDOWS_CAPTION_HEIGHT: Pixels = px(32.); // ui-rules: platform geometry for the Windows caption
+const WINDOWS_BUTTON_WIDTH_PX: f32 = 36.;
+const WINDOWS_BUTTON_WIDTH: Pixels = px(WINDOWS_BUTTON_WIDTH_PX); // ui-rules: native Windows caption button geometry
+pub(crate) const WINDOWS_BUTTONS_WIDTH: Pixels = px(3. * WINDOWS_BUTTON_WIDTH_PX); // ui-rules: native Windows caption geometry
 
 const FLUENT_ICONS: &str = "Segoe Fluent Icons";
 #[cfg(any(target_os = "windows", test))]
@@ -649,13 +650,7 @@ impl RenderOnce for WindowsWindowButtons {
             colors.text,
             colors.text_disabled,
         );
-        let close_red: Hsla = Rgba {
-            r: 232.0 / 255.0,
-            g: 17.0 / 255.0,
-            b: 32.0 / 255.0,
-            a: 1.0,
-        }
-        .into();
+        let close_hover = cx.theme().status().error_background;
         let buttons = windows_buttons(maximized)
             .into_iter()
             .enumerate()
@@ -667,10 +662,10 @@ impl RenderOnce for WindowsWindowButtons {
                 };
                 let (hover_bg, hover_fg, active_bg, active_fg) = match kind {
                     Kind::Close => (
-                        close_red,
-                        gpui::white(),
-                        close_red.opacity(0.8),
-                        gpui::white().opacity(0.8),
+                        close_hover,
+                        cx.theme().status().error,
+                        close_hover.opacity(0.8),
+                        cx.theme().status().error,
                     ),
                     _ => (button_hover, text, button_active, text),
                 };
@@ -687,12 +682,21 @@ impl RenderOnce for WindowsWindowButtons {
                         (true, true) => hover_fg,
                         (true, false) => window.text_style().color,
                     };
-                    resolved_svg(id, bytes, px(10.), color, None, |svg| {
-                        svg.id("caption-icon").when(enabled, |svg| {
-                            svg.group_hover("caption-button", |style| style.text_color(hover_fg))
+                    resolved_svg(
+                        id,
+                        bytes,
+                        IconSize::Indicator.rems().to_pixels(window.rem_size()),
+                        color,
+                        None,
+                        |svg| {
+                            svg.id("caption-icon").when(enabled, |svg| {
+                                svg.group_hover("caption-button", |style| {
+                                    style.text_color(hover_fg)
+                                })
                                 .group_active("caption-button", |style| style.text_color(active_fg))
-                        })
-                    })
+                            })
+                        },
+                    )
                 });
                 let custom_shape = shape.is_some();
                 h_flex()
@@ -703,8 +707,9 @@ impl RenderOnce for WindowsWindowButtons {
                     .justify_center()
                     .content_center()
                     .occlude()
-                    .w(px(WINDOWS_BUTTON_WIDTH))
+                    .w(WINDOWS_BUTTON_WIDTH)
                     .h_full()
+                    // ui-rules: platform geometry for the native Windows caption glyph
                     .text_size(px(10.0))
                     .when(!enabled, |style| style.text_color(text_disabled))
                     .when(hovered, |style| style.bg(hover_bg).text_color(hover_fg))

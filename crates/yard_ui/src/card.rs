@@ -3,7 +3,7 @@ use gpui::{
     AnyElement, AnyView, App, AvailableSpace, Bounds, Context, Display, Div, Element, ElementId,
     FlexWrap, FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
     LayoutId, ListAlignment, ListState, ParentElement, Pixels, Render, RenderOnce, SharedString,
-    Size, Style, StyleRefinement, Styled, Window, list, px, rems, size,
+    Size, Style, StyleRefinement, Styled, Window, list, rems, size,
 };
 
 /// A bounded, start-aligned column for related content.
@@ -63,7 +63,7 @@ impl CardScroll {
     pub fn new(card: impl Into<AnyView>) -> Self {
         Self {
             card: card.into(),
-            scroll: ListState::new(1, ListAlignment::Top, px(0.)),
+            scroll: ListState::new(1, ListAlignment::Top, Pixels::ZERO),
             previous_focus: None,
             previous_viewport: Size::default(),
         }

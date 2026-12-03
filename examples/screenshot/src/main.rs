@@ -6,8 +6,7 @@
 
 use clap::{Parser, ValueEnum};
 use gpui::{
-    AnyWindowHandle, Bounds, HeadlessAppContext, PlatformHeadlessRenderer, WindowBounds, point, px,
-    size,
+    AnyWindowHandle, Bounds, HeadlessAppContext, PlatformHeadlessRenderer, WindowBounds, px, size,
 };
 use std::{cell::RefCell, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 use yard::startup::EXTENSIONS;
@@ -20,6 +19,13 @@ enum View {
     Window,
     /// The same window, with the UI kit's gallery as its content.
     Gallery,
+}
+
+/// The theme appearance applied to the capture.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Appearance {
+    Light,
+    Dark,
 }
 
 /// Renders the window `cargo run` shows into a PNG.
@@ -38,9 +44,15 @@ struct Args {
     #[arg(long, value_enum, default_value_t = View::Window)]
     view: View,
     /// The gallery's case, as `UI_GALLERY` names it, with `--view gallery`:
-    /// `all`, or `window-controls` for that page alone.
+    /// `all`, or the name of a single page.
     #[arg(long, default_value = "all")]
     gallery: String,
+    /// The appearance to capture.
+    #[arg(long, value_enum, default_value_t = Appearance::Light)]
+    appearance: Appearance,
+    /// Apply the selected theme without opening a window or writing a PNG.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 fn main() -> ExitCode {
@@ -57,6 +69,16 @@ fn main() -> ExitCode {
     }
     let (product, paths) = yard_app::start_logs(app.product);
     let app = yard_app::Application { product, ..app };
+    let mode = match args.appearance {
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+    };
+    let settings = paths.settings_file();
+    let contents = format!(r#"{{"theme":{{"mode":"{mode}"}}}}"#);
+    if let Err(error) = yard_paths::write_atomic(&settings, contents.as_bytes()) {
+        tracing::error!("could not write capture settings: {error}");
+        return ExitCode::FAILURE;
+    }
     // The group covers the renderer and the capture; the app's own startup
     // between them shows in the trace as the app's startup does.
     let group = tracing::info_span!(
@@ -64,13 +86,19 @@ fn main() -> ExitCode {
         width = args.width,
         height = args.height,
         out = %args.out.display(),
-        view = ?args.view
+        view = ?args.view,
+        appearance = mode
     );
-    let Some(renderer) = group.in_scope(start_renderer) else {
-        return ExitCode::FAILURE;
+    let renderer = if args.dry_run {
+        None
+    } else {
+        let Some(renderer) = group.in_scope(start_renderer) else {
+            return ExitCode::FAILURE;
+        };
+        Some(renderer)
     };
-    // The window is the only one opened, so it takes the renderer.
-    let renderer = RefCell::new(Some(renderer));
+    // The captured window takes the renderer when it opens.
+    let renderer = RefCell::new(renderer);
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
         Arc::new(yard_ui::Assets),
@@ -87,8 +115,13 @@ fn main() -> ExitCode {
             &RefCell::default(),
         )
     });
+    if args.dry_run {
+        yard_log::startup_finished();
+        return ExitCode::SUCCESS;
+    }
+
     let bounds = Bounds {
-        origin: point(px(0.), px(0.)),
+        origin: gpui::Point::default(),
         size: size(px(args.width as f32), px(args.height as f32)),
     };
     let window =

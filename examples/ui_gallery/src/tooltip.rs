@@ -7,11 +7,6 @@ pub(super) fn register(cx: &mut App, ext: &yard_shell::Extension) {
     });
 }
 
-pub(super) fn place(cx: &mut App, ext: &yard_shell::Extension) {
-    ext.place(cx, "tooltip", "ui_gallery.tooltip", "root", "children");
-    tracing::debug!(page = "tooltip", "page placed");
-}
-
 struct TooltipPage;
 
 impl Render for TooltipPage {

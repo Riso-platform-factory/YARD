@@ -2,9 +2,20 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use gpui::{App, Hsla, IntoElement, Rems, RenderOnce, SharedString, Window, rems};
+use gpui::{
+    App, Hsla, IntoElement, Pixels, Rems, RenderOnce, SharedString, Styled, Window, px, rems,
+};
 use theme::ActiveTheme;
 use ui::LabelCommon;
+
+/// Insertion caret stroke width, shared by both editors at every UI font size.
+pub(crate) const CARET_WIDTH: Pixels = px(2.); // ui-rules: text caret, 2 px as Zed's editor
+
+pub(crate) fn editor_text<E: Styled>(editor: E, font_size: Pixels, line_height: Pixels) -> E {
+    editor
+        .text_size(font_size) // ui-rules: editor typography supports the UI role and caller-supplied editor styles
+        .line_height(line_height)
+}
 
 /// The size of a [`Label`], in rems.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

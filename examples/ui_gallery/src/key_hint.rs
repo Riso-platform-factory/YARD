@@ -9,11 +9,6 @@ pub(crate) fn register(cx: &mut App, ext: &yard_shell::Extension) {
     });
 }
 
-pub(crate) fn place(cx: &mut App, ext: &yard_shell::Extension) {
-    ext.place(cx, "key-hint", "ui_gallery.key_hint", "root", "children");
-    tracing::debug!(page = "key-hint", "page placed");
-}
-
 struct KeyHintPage;
 
 impl Render for KeyHintPage {

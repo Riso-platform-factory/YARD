@@ -25,6 +25,7 @@ pub fn titlebar_options(title: impl Into<SharedString>) -> TitlebarOptions {
     TitlebarOptions {
         title: Some(title.into()),
         appears_transparent: true,
+        // ui-rules: platform geometry for the native macOS traffic lights
         traffic_light_position: Some(point(px(9.), px(9.))),
     }
 }

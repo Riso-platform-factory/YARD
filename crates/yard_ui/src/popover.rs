@@ -24,6 +24,11 @@ struct Content {
 /// A control that can be used as a popover trigger.
 pub trait PopoverTrigger: IntoElement + Sized + 'static {
     fn popover_label(&self) -> SharedString;
+    /// Whether the trigger can open the popover on mount. Disabled controls override this.
+    fn popover_enabled(&self) -> bool {
+        true
+    }
+
     /// Returns the focus handle tracked by the rendered control.
     fn popover_focus(&self, window: &mut Window, cx: &mut App) -> FocusHandle;
     /// Renders the control with dialog popup metadata and its normal activation behavior.
@@ -39,6 +44,10 @@ pub trait PopoverTrigger: IntoElement + Sized + 'static {
 impl PopoverTrigger for Button {
     fn popover_label(&self) -> SharedString {
         self.label()
+    }
+
+    fn popover_enabled(&self) -> bool {
+        !self.is_disabled()
     }
 
     fn popover_focus(&self, window: &mut Window, cx: &mut App) -> FocusHandle {
@@ -143,6 +152,7 @@ pub struct Popover<T: PopoverTrigger = Button> {
     id: ElementId,
     trigger: T,
     build: BuildView,
+    initially_open: bool,
 }
 
 #[derive(Default)]
@@ -167,6 +177,7 @@ impl<T: PopoverTrigger> Popover<T> {
         Self {
             id: id.into(),
             trigger,
+            initially_open: false,
             build: Rc::new(move |window, cx| {
                 let entity = build(window, cx);
                 let focus = entity.read(cx).focus_handle(cx);
@@ -181,6 +192,12 @@ impl<T: PopoverTrigger> Popover<T> {
                 }
             }),
         }
+    }
+
+    /// Opens the popover after its enabled trigger is first laid out.
+    pub fn initially_open(mut self) -> Self {
+        self.initially_open = true;
+        self
     }
 }
 
@@ -286,6 +303,9 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                 },
             );
         };
+        if self.initially_open && self.trigger.popover_enabled() {
+            super::menu::open_on_mount(self.id.clone(), window, cx, open.clone());
+        }
         div()
             .id(self.id)
             .relative()

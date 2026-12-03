@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = ["dev"]
-dev = ["yard_ui/dev"]
+dev = []
 
 [dependencies]
 dirs.workspace = true

@@ -27,14 +27,14 @@ use std::{
 use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::TextInputEvent;
+use crate::{
+    Space, TextInputEvent,
+    text::{CARET_WIDTH, editor_text},
+};
 
 const KEY_CONTEXT: &str = "TextArea";
 const BLINK: Duration = Duration::from_millis(500);
 const DEFAULT_ROWS: usize = 3;
-const PADDING_X: Pixels = px(2.);
-const PADDING_Y: Pixels = px(4.);
-const CARET_WIDTH: Pixels = px(2.);
 /// At most 100 undo entries, holding at most 4 MiB of text together.
 const HISTORY: HistoryLimit = HistoryLimit {
     entries: 100,
@@ -304,6 +304,7 @@ pub struct TextArea {
     placeholder: SharedString,
     rows: usize,
     read_only: bool,
+    disabled: bool,
     /// The x that vertical movement keeps across short rows.
     preferred_x: Option<Pixels>,
     scroll_y: Pixels,
@@ -386,6 +387,7 @@ impl TextArea {
             placeholder: SharedString::default(),
             rows: DEFAULT_ROWS,
             read_only: false,
+            disabled: false,
             preferred_x: None,
             scroll_y: Pixels::ZERO,
             reveal: false,
@@ -436,6 +438,13 @@ impl TextArea {
     /// The viewport's height in lines. The default is 3.
     pub fn rows(mut self, rows: usize) -> Self {
         self.rows = rows.max(1);
+        self
+    }
+
+    /// Refuses user input and removes this editor from tab traversal.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self.focus = self.focus.tab_stop(!disabled);
         self
     }
 
@@ -617,6 +626,9 @@ impl TextArea {
         if self.read_only {
             parent.set_read_only();
         }
+        if self.disabled {
+            parent.set_disabled();
+        }
         let mut nodes = Vec::new();
         let published = self.a11y.borrow_mut().nodes(|key| {
             let mut hasher = std::hash::DefaultHasher::new();
@@ -651,6 +663,9 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.disabled {
+            return false;
+        }
         self.current_a11y(window);
         let resolved = {
             let mut a11y = self.a11y.borrow_mut();
@@ -690,6 +705,9 @@ impl TextArea {
         cx: &mut Context<Self>,
     ) -> bool {
         let _group = tracing::info_span!("text-area-a11y-selection").entered();
+        if self.disabled {
+            return false;
+        }
         self.current_a11y(window);
         let resolved = {
             let mut a11y = self.a11y.borrow_mut();
@@ -806,7 +824,7 @@ impl TextArea {
     }
 
     fn editable(&self) -> bool {
-        !self.read_only && self.editing.marked().is_none()
+        !self.disabled && !self.read_only && self.editing.marked().is_none()
     }
 
     /// The UTF-16 index of the current revision, built on first use.
@@ -1035,6 +1053,7 @@ impl TextArea {
             }
             fragments.push(Bounds::new(
                 point(origin.x + left, origin.y),
+                // ui-rules: 1 px selection line for an empty fragment
                 size((right - left).max(px(1.)), layout.line_height()),
             ));
         }
@@ -1047,23 +1066,26 @@ impl TextArea {
         bounds: Bounds<Pixels>,
         clip: Bounds<Pixels>,
         style: (Font, Pixels, Pixels),
+        padding: gpui::Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Frame {
         let (font, font_size, line_height) = style;
+        let (padding_x, padding_y) = (padding.width, padding.height);
         // The viewport is what is on screen: the bounds given, clipped by the
         // parents, without the padding.
         let viewport = bounds.intersect(&clip);
-        let top = bounds.top().max(clip.top()) + PADDING_Y;
-        let bottom = (bounds.bottom().min(clip.bottom()) - PADDING_Y).max(top);
+        let top = bounds.top().max(clip.top()) + padding_y;
+        let bottom = (bounds.bottom().min(clip.bottom()) - padding_y).max(top);
         let inner = Bounds::from_corners(
-            point(bounds.left() + PADDING_X, top),
+            point(bounds.left() + padding_x, top),
             point(
-                (bounds.right() - PADDING_X).max(bounds.left() + PADDING_X),
+                (bounds.right() - padding_x).max(bounds.left() + padding_x),
                 bottom,
             ),
         );
-        let width = (bounds.size.width - PADDING_X * 2. - CARET_WIDTH).max(px(1.));
+        let width =
+            (bounds.size.width - padding_x * 2. - CARET_WIDTH).max(Space::S2.px(window, cx));
         if self
             .metrics
             .as_ref()
@@ -1077,12 +1099,16 @@ impl TextArea {
             font,
             font_size,
             line_height,
-            color: colors.editor_foreground,
+            color: if self.disabled {
+                colors.text_disabled
+            } else {
+                colors.editor_foreground
+            },
             width,
             viewport,
             // Rows are placed from the on-screen inner top, so a parent that
             // clips the top still lets the first rows scroll into view.
-            text_origin: point(bounds.left() + PADDING_X, inner.top()),
+            text_origin: point(bounds.left() + padding_x, inner.top()),
             inner,
         });
         self.fragments_computed = 0;
@@ -1116,7 +1142,7 @@ impl TextArea {
 
         let player = cx.theme().players().local();
         let selection = self.editing.selection();
-        let selection_quads = if selection.is_empty() {
+        let selection_quads = if self.disabled || selection.is_empty() {
             Vec::new()
         } else {
             let fragments = self.fragments(&layout, selection, visible_rows.clone(), usize::MAX);
@@ -1126,13 +1152,14 @@ impl TextArea {
                 .map(|fragment| fill(fragment, player.selection))
                 .collect()
         };
-        let caret = (self.editing.selection().is_empty()
+        let caret = (!self.disabled
+            && self.editing.selection().is_empty()
             && self.focused
             && (self.blink_on || crate::reduced_motion(cx)))
         .then(|| fill(self.caret_bounds(&layout, caret_row, cursor), player.cursor));
         self.sync_a11y(layout.clone());
         Frame {
-            origin: point(bounds.left() + PADDING_X, inner.top() - self.scroll_y),
+            origin: point(bounds.left() + padding_x, inner.top() - self.scroll_y),
             clip: inner,
             layout: Some(layout),
             visible_rows,
@@ -1317,7 +1344,7 @@ impl TextArea {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.read_only || self.disabled {
             return;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -1349,7 +1376,11 @@ impl TextArea {
         }
     }
 
-    fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+    /// Selects the entire editable or read-only value.
+    pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         let end = self.text().len();
         self.editing.select(0..end);
         self.set_affinity(Affinity::Upstream);
@@ -1517,11 +1548,11 @@ impl TextArea {
             self.scroll_y = (self.scroll_y + past).clamp(Pixels::ZERO, self.max_scroll(layout));
             tracing::trace!(scroll_y = f32::from(self.scroll_y), "text area drag scroll");
         }
+        // Keep the pointer inside the viewport’s exclusive lower edge.
+        let last_y = Pixels::from(f32::from(inner.bottom()).next_down());
         let held = point(
             position.x,
-            position
-                .y
-                .clamp(inner.top(), (inner.bottom() - px(0.01)).max(inner.top())),
+            position.y.clamp(inner.top(), last_y.max(inner.top())),
         );
         let (offset, affinity) = self.hit(layout, held);
         self.editing.select_to(offset);
@@ -1634,7 +1665,7 @@ impl EntityInputHandler for TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.read_only || self.disabled {
             return;
         }
         let composing = self.editing.marked().is_some();
@@ -1663,7 +1694,7 @@ impl EntityInputHandler for TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.read_only || self.disabled {
             return;
         }
         let _group = tracing::info_span!("text-area-edit", kind = "ime").entered();
@@ -1759,7 +1790,7 @@ impl EntityInputHandler for TextArea {
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        !self.read_only
+        !self.disabled && !self.read_only
     }
 }
 
@@ -1772,9 +1803,17 @@ impl Render for TextArea {
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let font = crate::ui_font(cx);
-        let font_size = crate::ui_font_size(cx) * 0.875;
+        let font_size = crate::LabelSize::Default
+            .rems()
+            .to_pixels(crate::ui_font_size(cx));
         let line_height = (font_size * 1.618).round();
-        let height = line_height * self.rows as f32 + PADDING_Y * 2.;
+        let padding = if crate::text_field::frame_owns_inset() {
+            gpui::Size::default()
+        } else {
+            size(Space::S8.px(window, cx), Space::S4.px(window, cx))
+        };
+        let (padding_x, padding_y) = (padding.width, padding.height);
+        let height = line_height * self.rows as f32 + padding_y * 2.;
         let go = |motion: Motion, select: bool| {
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.go(motion, select, window, cx)
@@ -1790,12 +1829,13 @@ impl Render for TextArea {
         }
         let view = cx.weak_entity();
         let read_only = self.read_only;
+        let disabled = self.disabled;
         let show_placeholder = self.text().is_empty() && !self.placeholder.is_empty();
         let area = div()
             .id(ElementId::View(cx.entity_id()))
             .debug_selector(|| "yard-text-area".into())
             .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus)
+            .when(!disabled, |area| area.track_focus(&self.focus))
             .relative()
             .role(Role::MultilineTextInput)
             .aria_label(self.accessible_name())
@@ -1803,7 +1843,7 @@ impl Render for TextArea {
                 area.aria_placeholder(self.placeholder.clone())
             })
             .aria_value(self.a11y_value())
-            .when(!read_only, |area| {
+            .when(!read_only && !disabled, |area| {
                 area.on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
                     if let Some(ActionData::Value(value)) = data {
                         let _ = view.update(cx, |area, cx| {
@@ -1817,6 +1857,9 @@ impl Render for TextArea {
                 move |builder| {
                     if read_only {
                         builder.parent_node().set_read_only();
+                    }
+                    if disabled {
+                        builder.parent_node().set_disabled();
                     }
                     // Only copies the prepared run nodes.
                     let published = a11y
@@ -1832,6 +1875,44 @@ impl Render for TextArea {
                     }
                 }
             })
+            .w_full()
+            .font(font)
+            .map(|area| editor_text(area, font_size, line_height))
+            .child(
+                div()
+                    .debug_selector(|| "yard-text-area-viewport".into())
+                    .relative()
+                    .w_full()
+                    .h(height)
+                    .overflow_hidden()
+                    .child(TextAreaElement {
+                        area: cx.entity(),
+                        padding,
+                    })
+                    .when(show_placeholder, |viewport| {
+                        let colors = cx.theme().colors();
+                        viewport.child(
+                            div()
+                                .debug_selector(|| "yard-text-area-placeholder".into())
+                                .absolute()
+                                .top(padding_y)
+                                .left(padding_x)
+                                .right(padding_x)
+                                .text_color(if disabled {
+                                    colors.text_disabled
+                                } else {
+                                    colors.text_placeholder
+                                })
+                                .child(self.placeholder.clone()),
+                        )
+                    }),
+            );
+        if disabled {
+            return area
+                .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                .on_a11y_action(AccessibleAction::Focus, |_, _, _| {});
+        }
+        let area = area
             .on_a11y_action(AccessibleAction::SetTextSelection, {
                 let view = cx.weak_entity();
                 move |data, window, cx| {
@@ -1843,15 +1924,11 @@ impl Render for TextArea {
                     }
                 }
             })
-            .w_full()
-            .font(font)
-            .text_size(font_size)
-            .line_height(line_height)
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(|this, _: &SelectAll, window, cx| this.select_all(window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -1905,27 +1982,6 @@ impl Render for TextArea {
             Redo => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.history(false, window, cx)
             },
-        )
-        .child(
-            div()
-                .debug_selector(|| "yard-text-area-viewport".into())
-                .relative()
-                .w_full()
-                .h(height)
-                .overflow_hidden()
-                .child(TextAreaElement { area: cx.entity() })
-                .when(show_placeholder, |viewport| {
-                    viewport.child(
-                        div()
-                            .debug_selector(|| "yard-text-area-placeholder".into())
-                            .absolute()
-                            .top(PADDING_Y)
-                            .left(PADDING_X)
-                            .right(PADDING_X)
-                            .text_color(cx.theme().colors().text_placeholder)
-                            .child(self.placeholder.clone()),
-                    )
-                }),
         )
         .when(
             self.focus.is_focused(window) && window.last_input_was_keyboard(),

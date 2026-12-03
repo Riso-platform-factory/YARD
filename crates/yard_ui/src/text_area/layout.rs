@@ -71,7 +71,7 @@ impl Layout {
             background_color: None,
             underline: underlined.then_some(UnderlineStyle {
                 color: Some(key.color),
-                thickness: px(1.),
+                thickness: px(1.), // ui-rules: 1 px IME underline
                 wavy: false,
             }),
             strikethrough: None,

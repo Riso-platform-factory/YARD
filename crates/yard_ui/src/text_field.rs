@@ -1,14 +1,123 @@
 //! The labelled, bordered form field around a single-line editor.
 
-use crate::{Label, TextColor, TextInput, TextInputEvent, v_flex};
+use crate::{Label, Space, TextColor, TextInput, TextInputEvent, v_flex};
 use gpui::{
-    AnyElement, App, AppContext, BorderStyle, Context, Corners, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div,
-    prelude::FluentBuilder, px, quad,
+    AnyElement, App, AppContext, BorderStyle, Bounds, Context, Corners, Div, Element, ElementId,
+    Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId,
+    InteractiveElement, Interactivity, IntoElement, LayoutId, ParentElement, Pixels, Render,
+    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription,
+    Window, canvas, div, prelude::FluentBuilder, px, quad,
 };
+use std::cell::Cell;
 use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
+
+thread_local! {
+    static FRAME_OWNS_INSET: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn frame_owns_inset() -> bool {
+    FRAME_OWNS_INSET.get()
+}
+
+/// The padded field frame, also usable around a multiline editor.
+#[derive(IntoElement)]
+pub struct TextFieldFrame(Div);
+
+impl InteractiveElement for TextFieldFrame {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.0.interactivity()
+    }
+}
+
+impl Styled for TextFieldFrame {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.0.style()
+    }
+}
+
+impl ParentElement for TextFieldFrame {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.0.extend(
+            elements
+                .into_iter()
+                .map(|element| FramedEditor(element).into_any_element()),
+        );
+    }
+}
+
+impl RenderOnce for TextFieldFrame {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.0
+    }
+}
+
+struct FramedEditor(AnyElement);
+
+impl IntoElement for FramedEditor {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for FramedEditor {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        // The editor reads this while rendering and carries the resolved inset
+        // into prepaint. Restore the scope before laying out sibling elements.
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                FRAME_OWNS_INSET.set(self.0);
+            }
+        }
+        let _restore = Restore(FRAME_OWNS_INSET.replace(true));
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}
 
 #[derive(Default)]
 struct InputOptions {
@@ -80,8 +189,8 @@ impl TextField {
     }
 
     /// The shared frame for text editors that provide their own editing surface.
-    pub fn frame(focused: bool, cx: &App) -> Div {
-        Self::frame_with_error(focused, false, cx)
+    pub fn frame(focused: bool, cx: &App) -> TextFieldFrame {
+        TextFieldFrame(Self::frame_with_error(focused, false, cx))
     }
 
     fn frame_with_error(focused: bool, invalid: bool, cx: &App) -> Div {
@@ -98,8 +207,9 @@ impl TextField {
             .relative()
             .w_full()
             .border_1()
-            .px_2()
-            .py_1()
+            .px(Space::S8.rems(cx))
+            .py(Space::S4.rems(cx))
+            // ui-rules: 1 px field frame
             .child(control_surface(colors.editor_background, border, px(1.)))
     }
 

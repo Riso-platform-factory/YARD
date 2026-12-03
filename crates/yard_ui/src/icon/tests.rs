@@ -3,26 +3,34 @@ use crate::{TextColor, v_flex};
 use gpui::{AppContext, AssetSource, IntoElement, ParentElement};
 use std::sync::Arc;
 
-const PATHS: [(IconName, &str); 16] = [
+const PATHS: [(IconName, &str); 18] = [
     (IconName::Check, "icons/check.svg"),
     (IconName::ChevronDown, "icons/chevron_down.svg"),
     (IconName::ChevronRight, "icons/chevron_right.svg"),
     (IconName::Close, "icons/close.svg"),
+    (IconName::Dash, "icons/dash.svg"),
     (IconName::GenericClose, "icons/generic_close.svg"),
     (IconName::GenericMaximize, "icons/generic_maximize.svg"),
     (IconName::GenericMinimize, "icons/generic_minimize.svg"),
     (IconName::GenericRestore, "icons/generic_restore.svg"),
     (IconName::Info, "icons/info.svg"),
+    (IconName::Menu, "icons/menu.svg"),
     (IconName::Plus, "icons/plus.svg"),
-    (IconName::SideBarLeftOpen, "icons/side_bar_left_open.svg"),
     (
-        IconName::SideBarLeftClosed,
-        "icons/side_bar_left_closed.svg",
+        IconName::ThreadsSidebarLeftOpen,
+        "icons/threads_sidebar_left_open.svg",
     ),
-    (IconName::SideBarRightOpen, "icons/side_bar_right_open.svg"),
     (
-        IconName::SideBarRightClosed,
-        "icons/side_bar_right_closed.svg",
+        IconName::ThreadsSidebarLeftClosed,
+        "icons/threads_sidebar_left_closed.svg",
+    ),
+    (
+        IconName::ThreadsSidebarRightOpen,
+        "icons/threads_sidebar_right_open.svg",
+    ),
+    (
+        IconName::ThreadsSidebarRightClosed,
+        "icons/threads_sidebar_right_closed.svg",
     ),
     (IconName::Warning, "icons/warning.svg"),
     (IconName::XCircle, "icons/x_circle.svg"),

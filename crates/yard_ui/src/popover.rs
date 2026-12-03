@@ -1,7 +1,7 @@
 use super::menu::{WindowPlacement, bounds_probe, menu_contains_point, surface_min_width};
 use crate::{
-    Button, WindowOverlay, close_window_overlay, focus_window_overlay_origin, set_window_overlay,
-    theming::MenuEscape, window_overlay_has_child,
+    Button, Space, WindowOverlay, close_window_overlay, focus_window_overlay_origin, raised_frame,
+    set_window_overlay, theming::MenuEscape, window_overlay_has_child,
 };
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, Entity, FocusHandle, GlobalElementId,
@@ -9,10 +9,9 @@ use gpui::{
     Pixels, Point, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Window, WindowId,
     accesskit::{HasPopup, Node, Role},
-    deferred, div, point, px,
+    deferred, div, point,
 };
 use std::{cell::Cell, collections::HashMap, rc::Rc};
-use theme::ActiveTheme;
 
 type BuildView = Rc<dyn Fn(&mut Window, &mut App) -> Content>;
 
@@ -185,11 +184,10 @@ impl<T: PopoverTrigger> Popover<T> {
     }
 }
 
-const MARGIN: Pixels = px(8.);
-
-fn has_room(window: &Window) -> bool {
+fn has_room(window: &Window, cx: &App) -> bool {
     let viewport = window.viewport_size();
-    viewport.width > MARGIN * 2. && viewport.height > MARGIN * 2.
+    let margins = Space::S8.px(window, cx) * 2.;
+    viewport.width > margins && viewport.height > margins
 }
 
 impl<T: PopoverTrigger> RenderOnce for Popover<T> {
@@ -215,7 +213,7 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                 close_window_overlay(window, cx, "toggle");
                 return;
             }
-            if !has_room(window) {
+            if !has_room(window, cx) {
                 return;
             }
             let _group = tracing::info_span!("popover-open", id = %id).entered();
@@ -252,7 +250,7 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                     focus: vec![surface_focus.clone()],
                     render: Some(Rc::new(move |window, cx| {
                         let is_opening = first_draw.replace(false);
-                        if !has_room(window) {
+                        if !has_room(window, cx) {
                             close_window_overlay(window, cx, "no-room");
                         } else if is_opening
                             || (trigger.is_focused(window) && !window.last_input_was_keyboard())
@@ -308,45 +306,47 @@ fn draw(
     cx: &App,
 ) -> AnyElement {
     let viewport = window.viewport_size();
-    let colors = cx.theme().colors();
-    let margin = MARGIN;
-    let min_width = surface_min_width(viewport);
+    let margin = Space::S8.px(window, cx);
+    let gap = Space::S2.px(window, cx);
     let max_width = viewport.width - margin * 2.;
-    let height = (viewport.height - anchor.bottom() - px(10.))
-        .max(anchor.top() - px(10.))
-        .max(px(1.))
+    let min_width = surface_min_width(window, cx);
+    let height = (viewport.height - anchor.bottom() - margin - gap)
+        .max(anchor.top() - margin - gap)
+        .max(Pixels::ZERO)
         .min(viewport.height - margin * 2.);
     deferred(WindowPlacement::new(
         div()
-            .id("yard-popover")
-            .track_focus(focus)
-            .key_context("YardOverlay")
-            .min_w(min_width)
-            .max_w(max_width)
-            .max_h(height)
-            .overflow_y_scroll()
-            .track_scroll(surface)
-            .rounded_md()
-            .bg(colors.elevated_surface_background)
-            .shadow_md()
-            .occlude()
-            .on_action(|_: &MenuEscape, window, cx| {
-                close_window_overlay(window, cx, "escape");
-                cx.stop_propagation();
-            })
-            .on_mouse_down_out(move |event, window, cx| {
-                if !anchor.contains(&event.position)
-                    && !menu_contains_point(event.position, window, cx)
-                {
-                    close_window_overlay(window, cx, "outside");
-                }
-            })
-            .child(entity),
+            .relative()
+            .child(raised_frame(div(), cx).absolute().inset_0())
+            .child(
+                div()
+                    .id("yard-popover")
+                    .track_focus(focus)
+                    .key_context("YardOverlay")
+                    .min_w(min_width)
+                    .max_w(max_width)
+                    .max_h(height)
+                    .overflow_y_scroll()
+                    .track_scroll(surface)
+                    .occlude()
+                    .on_action(|_: &MenuEscape, window, cx| {
+                        close_window_overlay(window, cx, "escape");
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down_out(move |event, window, cx| {
+                        if !anchor.contains(&event.position)
+                            && !menu_contains_point(event.position, window, cx)
+                        {
+                            close_window_overlay(window, cx, "outside");
+                        }
+                    })
+                    .child(entity),
+            ),
         move |size, viewport| {
             let right = viewport.width - margin;
             let bottom = viewport.height - margin;
-            let below = anchor.bottom() + px(2.);
-            let above = anchor.top() - px(2.) - size.height;
+            let below = anchor.bottom() + gap;
+            let above = anchor.top() - gap - size.height;
             let overflow = |y: Pixels| {
                 (margin - y).max(Pixels::ZERO) + (y + size.height - bottom).max(Pixels::ZERO)
             };

@@ -10,6 +10,8 @@ use std::{
 };
 use yard_ui::{Assets, Dropdown};
 
+const PRODUCT_CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 8L8 2L14 8L8 14Z"/></svg>"#;
+
 gpui::actions!(dropdown_test, [DismissHost]);
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -44,21 +46,29 @@ fn init_logger() {
 }
 
 #[derive(Clone, Default)]
-struct AssetTrace(Arc<Mutex<Vec<String>>>);
+struct AssetTrace {
+    paths: Arc<Mutex<Vec<String>>>,
+    painted_icons: Arc<Mutex<Vec<String>>>,
+}
 
 #[derive(Default)]
-struct PathVisitor(Option<String>);
+struct AssetVisitor {
+    path: Option<String>,
+    id: Option<String>,
+}
 
-impl tracing::field::Visit for PathVisitor {
+impl tracing::field::Visit for AssetVisitor {
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "path" {
-            self.0 = Some(value.to_owned());
+        match field.name() {
+            "path" => self.path = Some(value.to_owned()),
+            "id" => self.id = Some(value.to_owned()),
+            _ => {}
         }
     }
 
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "path" {
-            self.0 = Some(format!("{value:?}").trim_matches('"').to_owned());
+        if matches!(field.name(), "path" | "id") {
+            self.record_str(field, format!("{value:?}").trim_matches('"'));
         }
     }
 }
@@ -86,10 +96,15 @@ impl tracing::Subscriber for AssetTrace {
         if !event.metadata().target().starts_with("yard_ui") {
             return;
         }
-        let mut visitor = PathVisitor::default();
+        let mut visitor = AssetVisitor::default();
         event.record(&mut visitor);
-        if let Some(path) = visitor.0 {
-            self.0.lock().unwrap().push(path);
+        if let Some(path) = visitor.path {
+            self.paths.lock().unwrap().push(path);
+        }
+        if event.metadata().target() == "yard_ui::icon::paint"
+            && let Some(id) = visitor.id
+        {
+            self.painted_icons.lock().unwrap().push(id);
         }
     }
 
@@ -527,6 +542,13 @@ fn clicking_option_over_clickable_element_fires_only_the_option(cx: &mut TestApp
 fn draw_open_dropdown_with_assets(selected: Option<usize>) -> (Vec<String>, Vec<String>) {
     DIAGNOSTICS.lock().unwrap().clear();
     let trace = AssetTrace::default();
+    let settings =
+        std::env::temp_dir().join(format!("yard-dropdown-icons-{}.json", std::process::id()));
+    std::fs::write(
+        &settings,
+        r#"{"theme":{"product_icon_theme":"Dropdown Test Icons"}}"#,
+    )
+    .unwrap();
 
     tracing::subscriber::with_default(trace.clone(), || {
         tracing::callsite::rebuild_interest_cache();
@@ -534,7 +556,23 @@ fn draw_open_dropdown_with_assets(selected: Option<usize>) -> (Vec<String>, Vec<
             Arc::new(gpui::NoopTextSystem),
             Arc::new(Assets),
         );
-        headless.update(yard_ui::init);
+        headless.update(|cx| {
+            yard_ui::init(cx);
+            yard_settings::init(cx);
+            yard_settings::load(cx, settings.clone());
+            let owner = yard_ui::claim_color_namespace(cx, "dropdown-test").unwrap();
+            owner.with_icon_init(cx, |cx| {
+                yard_ui::register_owned_product_icon_theme(
+                    cx,
+                    "dropdown-test",
+                    Some(&owner),
+                    yard_ui::ProductIconTheme::new("Dropdown Test Icons")
+                        .icon("yard.check", PRODUCT_CHECK),
+                );
+            });
+            yard_ui::apply_theme_setting(cx);
+        });
+        std::fs::remove_file(settings).unwrap();
         let asset_window = headless
             .open_window(size(px(600.), px(400.)), move |_, cx| {
                 cx.new(|_| DropdownAssetView { selected })
@@ -566,17 +604,66 @@ fn draw_open_dropdown_with_assets(selected: Option<usize>) -> (Vec<String>, Vec<
                     window.refresh();
                     window.draw(cx).clear(cx);
                 }
+
+                let (_, _, options) = yard_ui::Menu::a11y_nodes(window, cx)
+                    .expect("the dropdown menu must be open when recording its icons");
+                assert_eq!(options.len(), 2);
+                for (index, (_, option)) in options.iter().enumerate() {
+                    use gpui::accesskit::Toggled;
+                    assert_eq!(
+                        option.toggled(),
+                        Some(if selected == Some(index) {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                    );
+                }
+
+                #[cfg(feature = "test-support")]
+                {
+                    yard_ui::clear_icon_draws_for_test(cx);
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let draws = yard_ui::icon_draws_for_test(cx);
+                    assert!(
+                        draws
+                            .iter()
+                            .any(|draw| draw.id.as_str() == "yard.chevron_down")
+                    );
+                    let checks: Vec<_> = draws
+                        .iter()
+                        .filter(|draw| draw.id.as_str() == "yard.check")
+                        .map(|draw| draw.bytes)
+                        .collect();
+                    assert_eq!(
+                        checks,
+                        selected
+                            .map(|_| PRODUCT_CHECK)
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                    );
+                }
             })
             .unwrap();
     });
-
-    let loaded = trace.0.lock().unwrap().clone();
+    let loaded = trace.paths.lock().unwrap().clone();
+    let painted = trace.painted_icons.lock().unwrap();
+    assert!(
+        painted.iter().any(|id| id == "yard.chevron_down"),
+        "the trigger must paint its chevron: {painted:?}"
+    );
+    assert_eq!(
+        painted.iter().any(|id| id == "yard.check"),
+        selected.is_some(),
+        "only a selected option paints a YARD check: {painted:?}"
+    );
     let diagnostics = DIAGNOSTICS.lock().unwrap().clone();
     (loaded, diagnostics)
 }
 
 #[gpui::test]
-fn open_menu_uses_embedded_chevron_and_loads_the_checked_icon_without_warning(
+fn open_menu_paints_the_product_check_only_for_a_selected_option_without_warning(
     _cx: &mut TestAppContext,
 ) {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -608,8 +695,8 @@ fn open_menu_uses_embedded_chevron_and_loads_the_checked_icon_without_warning(
         "the trigger chevron uses embedded SVG bytes, got asset requests: {checked_loaded:?}"
     );
     assert!(
-        checked_loaded.iter().any(|path| path == "icons/check.svg"),
-        "rendering the open menu with a chosen option must load the bundled check icon, got: {checked_loaded:?}"
+        !checked_loaded.iter().any(|path| path == "icons/check.svg"),
+        "the selected option must paint the embedded product check instead of requesting the stock GPUI asset: {checked_loaded:?}"
     );
     assert!(
         checked_diagnostics.is_empty(),

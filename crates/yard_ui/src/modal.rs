@@ -215,7 +215,7 @@ impl Section {
     }
 
     pub fn header(mut self, header: SectionHeader) -> Self {
-        self.inner = self.inner.header(header.inner);
+        self.inner = self.inner.header(ui::SectionHeader::new(header.label));
         self
     }
 }
@@ -232,16 +232,23 @@ impl RenderOnce for Section {
     }
 }
 
-/// A small section label.
+/// A section heading, usable on its own or in a modal section.
+#[derive(IntoElement)]
 pub struct SectionHeader {
-    inner: ui::SectionHeader,
+    label: SharedString,
 }
 
 impl SectionHeader {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
-            inner: ui::SectionHeader::new(label),
+            label: label.into(),
         }
+    }
+}
+
+impl RenderOnce for SectionHeader {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        crate::Label::new(self.label).size(crate::LabelSize::Large)
     }
 }
 

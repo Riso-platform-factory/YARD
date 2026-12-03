@@ -1,6 +1,6 @@
 //! A controlled horizontal slider with pointer, keyboard and accessibility input.
 
-use crate::{button::control_focus, h_flex};
+use crate::{Space, button::control_focus, h_flex};
 use gpui::{
     App, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
@@ -8,7 +8,7 @@ use gpui::{
     accesskit::{Action, ActionData, Node, Orientation, Role},
     canvas, div,
     prelude::FluentBuilder,
-    px, relative,
+    relative,
 };
 use std::{cell::Cell, rc::Rc};
 use theme::ActiveTheme;
@@ -286,19 +286,22 @@ impl RenderOnce for Slider {
         let fraction = self.fraction();
         let slider = Rc::new(self);
         let track_bounds = Rc::new(Cell::new(gpui::Bounds::default()));
+        let height = Space::S20.rems(cx);
+        let rail = Space::S4.rems(cx);
+        let thumb = Space::S12.rems(cx);
         let track = div()
             .id("slider-track")
             .debug_selector(|| "slider-track".into())
             .relative()
             .w_full()
-            .h(px(20.))
+            .h(height)
             .child(
                 div()
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(8.))
-                    .h(px(4.))
+                    .top((height - rail) / 2.)
+                    .h(rail)
                     .rounded_full()
                     .bg(colors.border),
             )
@@ -306,9 +309,9 @@ impl RenderOnce for Slider {
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(8.))
+                    .top((height - rail) / 2.)
                     .w(relative(fraction))
-                    .h(px(4.))
+                    .h(rail)
                     .rounded_full()
                     .bg(colors.text_accent),
             )
@@ -316,10 +319,10 @@ impl RenderOnce for Slider {
                 div()
                     .debug_selector(|| "slider-thumb".into())
                     .absolute()
-                    .top(px(4.))
+                    .top((height - thumb) / 2.)
                     .left(relative(fraction))
-                    .ml(px(-6.))
-                    .size(px(12.))
+                    .ml(thumb * -0.5)
+                    .size(thumb)
                     .rounded_full()
                     .bg(colors.text_accent),
             )
@@ -332,7 +335,7 @@ impl RenderOnce for Slider {
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         let bounds = track_bounds.get();
-                        if bounds.size.width <= px(0.) {
+                        if bounds.size.width <= Pixels::ZERO {
                             return;
                         }
                         window.focus(&focus, cx);
@@ -362,9 +365,9 @@ impl RenderOnce for Slider {
             .track_focus(&focus)
             .role(Role::Slider)
             .w_full()
-            .min_w(px(40.))
+            .min_w(Space::S40.rems(cx))
             .relative()
-            .px_2()
+            .px(Space::S8.rems(cx))
             .rounded_sm()
             .border_2()
             .border_color(colors.border_transparent)
@@ -431,7 +434,7 @@ fn drag_listener(
                     return;
                 };
                 let bounds = track_bounds.get();
-                if bounds.size.width <= px(0.) {
+                if bounds.size.width <= Pixels::ZERO {
                     return;
                 }
                 let fraction = (event.position.x - bounds.left()) / bounds.size.width;

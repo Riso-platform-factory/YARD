@@ -3,7 +3,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::{Icon, IconButton, IconButtonShape, IconName, IconSize, TextColor};
+use crate::{Icon, IconButton, IconButtonShape, IconName, IconSize, TextColor, raised_frame};
 use gpui::{
     App, Context, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live, div, px,
@@ -241,17 +241,14 @@ impl Render for ToastLayer {
             .gap_2()
             .child(Icon::new(icon).size(IconSize::Small).color(color))
             .child(Label::new(text).color(Color::Default));
-        let mut row = h_flex()
+        let mut row = raised_frame(h_flex(), cx)
             .id("toast")
             .debug_selector(|| "TOAST".into())
-            .elevation_3(cx)
             .gap_2()
             .py_1p5()
             .pl_2p5()
             .pr_1p5()
             .flex_none()
-            .bg(cx.theme().colors().surface_background)
-            .shadow_lg()
             .child(message);
         if let Some((label, handler)) = &toast.action {
             let label = label(cx);

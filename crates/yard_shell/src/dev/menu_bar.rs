@@ -4,14 +4,15 @@ use gpui::{
     accesskit::{Action, HasPopup, Node, NodeId, Orientation, Role},
     canvas, div,
     prelude::FluentBuilder,
-    px,
 };
 use std::{cell::Cell, collections::HashMap, rc::Rc};
-use yard_ui::{Menu, TitleBar, close_window_overlay, window_overlay_origin};
+use yard_ui::{
+    ButtonSize, Icon, IconName, Label, LabelSize, Menu, Space, TextColor, TitleBar,
+    close_window_overlay, window_overlay_origin,
+};
 
 const BAR_ID: &str = "yard-menu-bar";
 const OVERFLOW_ID: &str = "yard-menu-bar-overflow";
-const BUTTON_PADDING: Pixels = px(5.);
 
 #[derive(Default)]
 struct MenuBar {
@@ -201,7 +202,9 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
     let controls = bar_state.buttons.clone();
     let menus = bar_state.normalized.clone();
 
-    let font_size = window.rem_size() * 0.875;
+    let font_size = LabelSize::Small.rems().to_pixels(window.rem_size());
+    let padding = Space::S4.px(window, cx);
+    let gap = Space::S4.px(window, cx);
     let style = window.text_style();
     let desired: Pixels = menus
         .iter()
@@ -213,9 +216,10 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
                 &[style.to_run(label.len())],
                 None,
             );
-            px(line.width().as_f32().ceil()) + BUTTON_PADDING * 2.
+            line.width().ceil() + padding * 2.
         })
-        .sum();
+        .sum::<Pixels>()
+        + gap * menus.len().saturating_sub(1) as f32;
 
     let count = controls.len();
     // TODO(app-menu-bar): Bind keyboard entry and movement in part B.
@@ -226,11 +230,12 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
         .flex_none()
         .h_full()
         .items_center()
+        .gap(gap)
         .role(Role::MenuBar)
         .aria_label(label.clone())
         .aria_orientation(Orientation::Horizontal)
         .children(controls.into_iter().enumerate().map(|(index, button)| {
-            button_element(button, index, count, menus.clone(), font_size, window, cx)
+            button_element(button, index, count, menus.clone(), window, cx)
         }));
 
     bar.left_prefix(root, move |room, window, cx| {
@@ -290,7 +295,6 @@ fn button_element(
     index: usize,
     count: usize,
     menus: Rc<[OwnedMenu]>,
-    font_size: Pixels,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement + use<> {
@@ -299,11 +303,6 @@ fn button_element(
     let disabled = button.disabled;
     let overflow = button.overflow;
     let label = button.label.clone();
-    let content = if overflow {
-        "☰".into()
-    } else {
-        label.clone()
-    };
     let bounds = Rc::<Cell<Bounds<Pixels>>>::default();
     let probe = bounds.clone();
     let activate = move |action, via, window: &mut Window, cx: &mut App| match action {
@@ -327,7 +326,7 @@ fn button_element(
         .id(selector.clone())
         .debug_selector(move || selector)
         .flex_none()
-        .h_full()
+        .h(ButtonSize::Default.rems())
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
@@ -340,15 +339,16 @@ fn button_element(
                 .flex()
                 .h_full()
                 .items_center()
-                .px(BUTTON_PADDING)
-                .text_size(font_size)
+                .px(Space::S4.rems(cx))
+                .rounded_sm()
                 .role(Role::MenuItem)
                 .aria_label(label.clone())
                 .when(overflow, |button| {
                     button
                         .w(gpui::rems(1.75))
                         .justify_center()
-                        .tooltip(yard_ui::Tooltip::text(label))
+                        .tooltip(yard_ui::Tooltip::text(label.clone()))
+                        .child(Icon::new(IconName::Menu))
                 })
                 .aria_position_in_set(index)
                 .aria_size_of_set(count)
@@ -360,22 +360,26 @@ fn button_element(
                         node.set_disabled();
                     }
                 })
-                .when(open, |button| {
-                    button.when_some(
-                        yard_ui::color("ghost_element_selected", cx),
-                        |button, color| button.bg(color),
-                    )
-                })
-                .when(disabled, |button| {
-                    button.when_some(yard_ui::color("text_disabled", cx), |button, color| {
-                        button.text_color(color)
-                    })
-                })
+                .when_some(
+                    yard_ui::color(
+                        if open {
+                            "ghost_element_selected"
+                        } else {
+                            "ghost_element_background"
+                        },
+                        cx,
+                    ),
+                    |button, color| button.bg(color),
+                )
                 .when(!disabled, |button| {
                     button
                         .when_some(
                             yard_ui::color("ghost_element_hover", cx),
                             |button, color| button.hover(|style| style.bg(color)),
+                        )
+                        .when_some(
+                            yard_ui::color("ghost_element_active", cx),
+                            |button, color| button.active(|style| style.bg(color)),
                         )
                         .on_click(move |_, window, cx| {
                             click(Action::Click, "pointer", window, cx);
@@ -397,7 +401,13 @@ fn button_element(
                             activate(Action::Collapse, "accessibility", window, cx);
                         })
                 })
-                .child(content),
+                .when(!overflow, |button| {
+                    button.child(Label::new(label).size(LabelSize::Small).color(if disabled {
+                        TextColor::Disabled
+                    } else {
+                        TextColor::Default
+                    }))
+                }),
         )
         .child(
             canvas(move |rect, _, _| probe.set(rect), |_, (), _, _| {})

@@ -16,16 +16,18 @@ pub enum IconName {
     ChevronDown,
     ChevronRight,
     Close,
+    Dash,
     GenericClose,
     GenericMaximize,
     GenericMinimize,
     GenericRestore,
     Info,
+    Menu,
     Plus,
-    SideBarLeftOpen,
-    SideBarLeftClosed,
-    SideBarRightOpen,
-    SideBarRightClosed,
+    ThreadsSidebarLeftOpen,
+    ThreadsSidebarLeftClosed,
+    ThreadsSidebarRightOpen,
+    ThreadsSidebarRightClosed,
     Warning,
     XCircle,
 }
@@ -36,16 +38,18 @@ impl IconName {
         Self::ChevronDown,
         Self::ChevronRight,
         Self::Close,
+        Self::Dash,
         Self::GenericClose,
         Self::GenericMaximize,
         Self::GenericMinimize,
         Self::GenericRestore,
         Self::Info,
+        Self::Menu,
         Self::Plus,
-        Self::SideBarLeftOpen,
-        Self::SideBarLeftClosed,
-        Self::SideBarRightOpen,
-        Self::SideBarRightClosed,
+        Self::ThreadsSidebarLeftOpen,
+        Self::ThreadsSidebarLeftClosed,
+        Self::ThreadsSidebarRightOpen,
+        Self::ThreadsSidebarRightClosed,
         Self::Warning,
         Self::XCircle,
     ];
@@ -56,16 +60,18 @@ impl IconName {
             Self::ChevronDown => "icons/chevron_down.svg",
             Self::ChevronRight => "icons/chevron_right.svg",
             Self::Close => "icons/close.svg",
+            Self::Dash => "icons/dash.svg",
             Self::GenericClose => "icons/generic_close.svg",
             Self::GenericMaximize => "icons/generic_maximize.svg",
             Self::GenericMinimize => "icons/generic_minimize.svg",
             Self::GenericRestore => "icons/generic_restore.svg",
             Self::Info => "icons/info.svg",
+            Self::Menu => "icons/menu.svg",
             Self::Plus => "icons/plus.svg",
-            Self::SideBarLeftOpen => "icons/side_bar_left_open.svg",
-            Self::SideBarLeftClosed => "icons/side_bar_left_closed.svg",
-            Self::SideBarRightOpen => "icons/side_bar_right_open.svg",
-            Self::SideBarRightClosed => "icons/side_bar_right_closed.svg",
+            Self::ThreadsSidebarLeftOpen => "icons/threads_sidebar_left_open.svg",
+            Self::ThreadsSidebarLeftClosed => "icons/threads_sidebar_left_closed.svg",
+            Self::ThreadsSidebarRightOpen => "icons/threads_sidebar_right_open.svg",
+            Self::ThreadsSidebarRightClosed => "icons/threads_sidebar_right_closed.svg",
             Self::Warning => "icons/warning.svg",
             Self::XCircle => "icons/x_circle.svg",
         }
@@ -77,16 +83,18 @@ impl IconName {
             Self::ChevronDown => "yard.chevron_down",
             Self::ChevronRight => "yard.chevron_right",
             Self::Close => "yard.close",
+            Self::Dash => "yard.dash",
             Self::GenericClose => "yard.generic_close",
             Self::GenericMaximize => "yard.generic_maximize",
             Self::GenericMinimize => "yard.generic_minimize",
             Self::GenericRestore => "yard.generic_restore",
             Self::Info => "yard.info",
+            Self::Menu => "yard.menu",
             Self::Plus => "yard.plus",
-            Self::SideBarLeftOpen => "yard.side_bar_left_open",
-            Self::SideBarLeftClosed => "yard.side_bar_left_closed",
-            Self::SideBarRightOpen => "yard.side_bar_right_open",
-            Self::SideBarRightClosed => "yard.side_bar_right_closed",
+            Self::ThreadsSidebarLeftOpen => "yard.threads_sidebar_left_open",
+            Self::ThreadsSidebarLeftClosed => "yard.threads_sidebar_left_closed",
+            Self::ThreadsSidebarRightOpen => "yard.threads_sidebar_right_open",
+            Self::ThreadsSidebarRightClosed => "yard.threads_sidebar_right_closed",
             Self::Warning => "yard.warning",
             Self::XCircle => "yard.x_circle",
         }
@@ -136,6 +144,7 @@ pub struct Icon {
     id: IconId,
     size: IconSize,
     color: TextColor,
+    tint: Option<Hsla>,
 }
 
 impl Icon {
@@ -144,6 +153,7 @@ impl Icon {
             id: id.into(),
             size: IconSize::default(),
             color: TextColor::default(),
+            tint: None,
         }
     }
 
@@ -154,6 +164,12 @@ impl Icon {
 
     pub fn color(mut self, color: TextColor) -> Self {
         self.color = color;
+        self.tint = None;
+        self
+    }
+
+    pub(crate) fn tint(mut self, color: Hsla) -> Self {
+        self.tint = Some(color);
         self
     }
 }
@@ -161,14 +177,14 @@ impl Icon {
 impl RenderOnce for Icon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size.rems().to_pixels(window.rem_size());
-        let color = self.color.hsla(cx);
+        let color = self.tint.unwrap_or_else(|| self.color.hsla(cx));
         let bytes = self.id.bytes(cx);
         resolved_svg(
             self.id,
             bytes,
             size,
             color,
-            Some((self.size, self.color)),
+            self.tint.is_none().then_some((self.size, self.color)),
             std::convert::identity,
         )
     }
@@ -282,6 +298,7 @@ const FILES: &[(&str, &[u8])] = &[
         "icons/close.svg",
         include_bytes!("../assets/icons/close.svg"),
     ),
+    ("icons/dash.svg", include_bytes!("../assets/icons/dash.svg")),
     (
         "icons/generic_close.svg",
         include_bytes!("../assets/icons/generic_close.svg"),
@@ -299,22 +316,23 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/generic_restore.svg"),
     ),
     ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
+    ("icons/menu.svg", include_bytes!("../assets/icons/menu.svg")),
     ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
     (
-        "icons/side_bar_left_open.svg",
-        include_bytes!("../assets/icons/side_bar_left_open.svg"),
+        "icons/threads_sidebar_left_open.svg",
+        include_bytes!("../assets/icons/threads_sidebar_left_open.svg"),
     ),
     (
-        "icons/side_bar_left_closed.svg",
-        include_bytes!("../assets/icons/side_bar_left_closed.svg"),
+        "icons/threads_sidebar_left_closed.svg",
+        include_bytes!("../assets/icons/threads_sidebar_left_closed.svg"),
     ),
     (
-        "icons/side_bar_right_open.svg",
-        include_bytes!("../assets/icons/side_bar_right_open.svg"),
+        "icons/threads_sidebar_right_open.svg",
+        include_bytes!("../assets/icons/threads_sidebar_right_open.svg"),
     ),
     (
-        "icons/side_bar_right_closed.svg",
-        include_bytes!("../assets/icons/side_bar_right_closed.svg"),
+        "icons/threads_sidebar_right_closed.svg",
+        include_bytes!("../assets/icons/threads_sidebar_right_closed.svg"),
     ),
     (
         "icons/warning.svg",

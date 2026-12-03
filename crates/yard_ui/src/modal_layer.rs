@@ -497,6 +497,13 @@ pub(crate) fn focus_window_overlay_origin(
     window.blur(cx);
 }
 
+pub(crate) fn has_window_overlay_root(window: &Window, cx: &App) -> bool {
+    cx.try_global::<WindowOverlays>()
+        .and_then(|overlays| overlays.roots.get(&window.window_handle().window_id()))
+        .and_then(gpui::WeakFocusHandle::upgrade)
+        .is_some()
+}
+
 fn overlay_focus_is_mounted(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
     cx.try_global::<WindowOverlays>()
         .and_then(|overlays| overlays.roots.get(&window.window_handle().window_id()))

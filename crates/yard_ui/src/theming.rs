@@ -5,7 +5,12 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+mod raised_frame;
+mod spacing;
 pub(crate) mod themes;
+
+pub use raised_frame::raised_frame;
+pub use spacing::Space;
 
 use gpui::{App, Font, Global, Hsla, Pixels, SharedString, font, px};
 use std::borrow::Cow;

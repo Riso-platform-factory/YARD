@@ -2,7 +2,7 @@
 
 use super::text_field::FieldChrome;
 use crate::{
-    Icon, IconName, IconSize, TextInput, TextInputEvent, h_flex,
+    Icon, IconName, IconSize, Space, TextInput, TextInputEvent, Tooltip, h_flex,
     text_input::{
         NumberDecrease, NumberIncrease, NumberLargeDecrease, NumberLargeIncrease,
         NumericAccessibility,
@@ -15,7 +15,7 @@ use gpui::{
     accesskit::{Action, ActionData, Invalid, Node, Role},
     div,
     prelude::FluentBuilder,
-    px,
+    rems,
 };
 use std::rc::Rc;
 use theme::ActiveTheme;
@@ -395,28 +395,35 @@ impl NumberField {
         let disabled = self.step_disabled(increase);
         let delta = if increase { self.step } else { -self.step };
         let label = self.button_names[usize::from(increase)].clone();
-        let color = cx.theme().colors().text;
+        let colors = cx.theme().colors();
+        let icon = if increase {
+            IconName::Plus
+        } else {
+            IconName::Dash
+        };
+        let color = if disabled {
+            colors.icon_disabled
+        } else {
+            colors.icon
+        };
         h_flex()
             .id(id)
             .debug_selector(move || id.into())
             .role(Role::Button)
-            .aria_label(label)
-            .size(px(22.))
+            .aria_label(label.clone())
+            .tooltip(Tooltip::text(label))
+            .size(Space::S20.rems(cx) + rems(0.125))
             .flex_none()
             .justify_center()
-            .when(increase, |button| {
-                button.child(Icon::new(IconName::Plus).size(IconSize::Small))
-            })
-            .when(!increase, |button| {
-                button.child(div().w(px(10.)).h(px(2.)).bg(color))
-            })
+            .child(Icon::new(icon).size(IconSize::Small).tint(color))
             .when(disabled, |button| {
-                button
-                    .opacity(0.4)
-                    .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
+                button.a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
             })
             .when(!disabled, |button| {
                 button
+                    .rounded_sm()
+                    .hover(|style| style.bg(colors.ghost_element_hover))
+                    .active(|style| style.bg(colors.ghost_element_active))
                     .cursor_pointer()
                     .on_click(cx.listener(move |field, _, _, cx| field.move_by(delta, cx)))
             })
@@ -469,7 +476,7 @@ impl Render for NumberField {
             .update(cx, |input, cx| input.set_numeric_accessibility(numeric, cx));
         let editor = h_flex()
             .w_full()
-            .gap_1()
+            .gap(Space::S4.rems(cx))
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .child(self.button(false, cx))
             .child(self.button(true, cx));

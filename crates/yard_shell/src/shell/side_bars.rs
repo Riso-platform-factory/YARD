@@ -499,10 +499,10 @@ pub(super) fn toggle_control(cx: &mut App, side: SideBar) -> Option<gpui::Statef
         SideBar::Right => "yard_shell.window_bars.toggle_right",
     };
     let icon = match (side, open) {
-        (SideBar::Left, true) => IconName::SideBarLeftOpen,
-        (SideBar::Left, false) => IconName::SideBarLeftClosed,
-        (SideBar::Right, true) => IconName::SideBarRightOpen,
-        (SideBar::Right, false) => IconName::SideBarRightClosed,
+        (SideBar::Left, true) => IconName::ThreadsSidebarLeftOpen,
+        (SideBar::Left, false) => IconName::ThreadsSidebarLeftClosed,
+        (SideBar::Right, true) => IconName::ThreadsSidebarRightOpen,
+        (SideBar::Right, false) => IconName::ThreadsSidebarRightClosed,
     };
     Some(
         control(

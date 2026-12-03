@@ -1,7 +1,7 @@
 //! A controlled checkbox with an optional mixed state.
 
 use crate::{
-    Icon, IconName, IconSize, Label, TextColor, button::control_focus, h_flex,
+    Icon, IconName, IconSize, Label, Space, TextColor, button::control_focus, h_flex,
     toolbar::toolbar_control,
 };
 use gpui::{
@@ -10,7 +10,6 @@ use gpui::{
     accesskit::{Action, Node, Role, Toggled},
     div,
     prelude::FluentBuilder,
-    px,
 };
 use std::rc::Rc;
 use theme::ActiveTheme;
@@ -145,9 +144,19 @@ impl RenderOnce for Checkbox {
         let colors = theme.colors();
         let border_focused = colors.border_focused;
         let state = self.state;
+        let icon = match state {
+            CheckState::Unchecked => None,
+            CheckState::Checked => Some(IconName::Check),
+            CheckState::Indeterminate => Some(IconName::Dash),
+        };
+        let icon_color = if enabled {
+            colors.icon
+        } else {
+            colors.icon_disabled
+        };
         let indicator = h_flex()
             .debug_selector(|| "checkbox-indicator".into())
-            .size(px(18.))
+            .size(Space::S16.rems(cx))
             .flex_none()
             .justify_center()
             .rounded_sm()
@@ -158,12 +167,7 @@ impl RenderOnce for Checkbox {
             } else {
                 colors.element_selected
             })
-            .when(state == CheckState::Checked, |indicator| {
-                indicator.child(Icon::new(IconName::Check).size(IconSize::Small))
-            })
-            .when(state == CheckState::Indeterminate, |indicator| {
-                indicator.child(div().w(px(9.)).h(px(2.)).rounded_full().bg(colors.text))
-            });
+            .children(icon.map(|icon| Icon::new(icon).size(IconSize::Small).tint(icon_color)));
         let label = self.label.clone();
         let checkbox = Rc::new(self);
         let element = h_flex()
@@ -179,7 +183,7 @@ impl RenderOnce for Checkbox {
                 let checkbox = checkbox.clone();
                 move |_, window, cx| checkbox.a11y_click(window, cx)
             })
-            .gap_2()
+            .gap(Space::S6.rems(cx))
             .p_1()
             .rounded_sm()
             .border_2()

@@ -1,7 +1,7 @@
 //! A controlled group of mutually exclusive choices.
 
 use crate::{
-    Label, TextColor,
+    Label, Space, TextColor,
     button::control_focus,
     h_flex,
     toolbar::{Activate, RovingGroup, RovingKind, roving_member},
@@ -13,7 +13,6 @@ use gpui::{
     accesskit::{Action, Node, Orientation, Role, Toggled},
     div,
     prelude::FluentBuilder,
-    px,
 };
 use std::rc::Rc;
 use theme::ActiveTheme;
@@ -168,7 +167,7 @@ impl RadioGroup {
 }
 
 impl RenderOnce for RadioGroup {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let entry = self
             .selected
             .filter(|index| {
@@ -181,7 +180,7 @@ impl RenderOnce for RadioGroup {
         let options = v_flex()
             .items_start()
             .when(group.horizontal, |options| options.flex_row())
-            .gap_2()
+            .gap(Space::S8.rems(cx))
             .children((0..group.options.len()).map(|index| RadioOption {
                 group: group.clone(),
                 index,
@@ -196,7 +195,7 @@ impl RenderOnce for RadioGroup {
                 move |builder| group.write_group_a11y(builder.parent_node())
             })
             .items_start()
-            .gap_2()
+            .gap(Space::S8.rems(cx))
             .when(group.show_label, |element| {
                 element.child(
                     div()
@@ -270,7 +269,7 @@ impl RenderOnce for RadioOption {
                     activate(window, cx);
                 }
             })
-            .gap_2()
+            .gap(Space::S6.rems(cx))
             .p_1()
             .rounded_sm()
             .border_2()
@@ -307,7 +306,7 @@ impl RenderOnce for RadioOption {
             })
             .child(
                 h_flex()
-                    .size(px(18.))
+                    .size(Space::S16.rems(cx))
                     .flex_none()
                     .justify_center()
                     .rounded_full()
@@ -315,7 +314,12 @@ impl RenderOnce for RadioOption {
                     .border_color(colors.border)
                     .bg(colors.element_background)
                     .when(selected, |indicator| {
-                        indicator.child(div().size(px(8.)).rounded_full().bg(colors.text_accent))
+                        indicator.child(
+                            div()
+                                .size(Space::S8.rems(cx))
+                                .rounded_full()
+                                .bg(colors.text_accent),
+                        )
                     }),
             )
             .child(

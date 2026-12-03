@@ -2342,3 +2342,354 @@ fn leaving_submenu_row_for_disabled_row_cancels_pending_submenu_open(cx: &mut Te
     assert_eq!(child_hits.get(), 1);
     assert_closed(&mut fixture);
 }
+
+// A dropdown currently accepts plain options. Compare the entry geometry it
+// actually renders with the context menu, which exercises all three row kinds.
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn context_and_dropdown_rows_scale_and_share_drawn_hit_and_accessibility_bounds(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{Bounds, Pixels, accesskit::Rect, size};
+    use std::{cell::Cell, rc::Rc};
+
+    let mut heights = Vec::new();
+    for (density, font) in [
+        ("compact", 16.),
+        ("default", 16.),
+        ("comfortable", 16.),
+        ("default", 24.),
+    ] {
+        let chosen = Rc::new(Cell::new(None));
+        let selected = chosen.clone();
+        let mut app = cx.new_app();
+        let mut fixture =
+            Fixture::open_sized(&mut app, size(px(630.), px(420.)), move |host, _, _| {
+                let selected = selected.clone();
+                let dropdown_selection = selected.clone();
+                div()
+                    .child(
+                        div()
+                            .id("metric-context")
+                            .debug_selector(|| "metric-context".into())
+                            .absolute()
+                            .top(px(30.))
+                            .left(px(25.))
+                            .w(px(145.))
+                            .h(px(30.))
+                            .track_focus(&host.target)
+                            .context_menu(move |_, _, _| {
+                                let selected = selected.clone();
+                                Menu::new("metric-menu")
+                                    .header("Group")
+                                    .entry("First", move |_, _| selected.set(Some(0)))
+                                    .separator()
+                                    .entry("Second", |_, _| {})
+                            }),
+                    )
+                    .child(
+                        div().absolute().top(px(30.)).left(px(230.)).child(
+                            yard_ui::Dropdown::new(
+                                "metric-dropdown",
+                                "Options",
+                                vec!["First".into(), "Second".into()],
+                                None,
+                            )
+                            .on_select(move |index, _, _| dropdown_selection.set(Some(index))),
+                        ),
+                    )
+                    .into_any_element()
+            });
+
+        let path = std::env::temp_dir().join(format!(
+            "yard-menu-metrics-{}-{density}-{font}.json",
+            std::process::id()
+        ));
+        let settings = serde_json::json!({
+            "theme": { "ui_density": density, "ui_font_size": font, "mode": "dark" }
+        });
+        std::fs::write(&path, settings.to_string()).unwrap();
+        fixture.visual.update(|window, cx| {
+            yard_settings::init(cx);
+            yard_settings::load(cx, path.clone());
+            yard_ui::apply_theme_setting(cx);
+            let font_size = yard_ui::ui_font_size(cx);
+            assert_eq!(font_size, px(font));
+            window.set_rem_size(font_size);
+        });
+        std::fs::remove_file(path).unwrap();
+        fixture.draw();
+
+        let context = fixture.bounds("metric-context").center();
+        fixture.right_click(context, Modifiers::default());
+        let selectors = ["menu-row-0", "menu-row-1", "menu-row-2", "menu-row-3"];
+        let drawn = selectors.map(|selector| fixture.bounds(selector));
+        let [header, entry, separator, second] = drawn;
+        assert_eq!(entry.size.height, second.size.height);
+        if density == "default" && font == 16. {
+            assert_eq!(entry.size.height, px(28.));
+        }
+        assert!(
+            px(0.) < separator.size.height && separator.size.height < entry.size.height,
+            "{density}, {font}: {separator:?}, {entry:?}",
+        );
+        for pair in drawn.windows(2) {
+            assert_eq!(pair[0].bottom(), pair[1].top(), "{density}, {font}");
+        }
+        heights.push([header.size.height, entry.size.height]);
+
+        let expected_rect = |bounds: Bounds<Pixels>, scale: f32| {
+            let at = |value: Pixels| f64::from(value.as_f32() * scale);
+            Rect::new(
+                at(bounds.left()),
+                at(bounds.top()),
+                at(bounds.right()),
+                at(bounds.bottom()),
+            )
+        };
+        let scale = fixture.visual.update(|window, _| window.scale_factor());
+        let (_, _, rows) = nodes(&mut fixture);
+        assert_eq!(rows.len(), drawn.len());
+        for ((_, node), bounds) in rows.iter().zip(drawn) {
+            assert_eq!(
+                node.bounds(),
+                Some(expected_rect(bounds, scale)),
+                "{density}, {font}: {:?}",
+                node.role(),
+            );
+        }
+
+        // Probe both sides of the boundary between the entry and separator.
+        for (y, expected) in [
+            (header.center().y, None),
+            (separator.top() + px(0.5), None),
+            (entry.bottom() - px(0.5), Some(0)),
+        ] {
+            fixture
+                .visual
+                .simulate_click(point(entry.center().x, y), Modifiers::default());
+            fixture.draw();
+            assert_eq!(chosen.get(), expected, "{density}, {font}, y={y:?}");
+        }
+        assert_closed(&mut fixture);
+
+        chosen.set(None);
+        fixture.click("metric-dropdown");
+        let options = [fixture.bounds("menu-row-0"), fixture.bounds("menu-row-1")];
+        let (_, _, rows) = nodes(&mut fixture);
+        assert_eq!(rows.len(), options.len());
+        for ((_, node), bounds) in rows.iter().zip(options) {
+            assert_eq!(bounds.size.height, entry.size.height, "{density}, {font}");
+            assert_eq!(node.bounds(), Some(expected_rect(bounds, scale)));
+        }
+        fixture.visual.simulate_click(
+            point(options[1].center().x, options[1].top() + px(0.5)),
+            Modifiers::default(),
+        );
+        fixture.draw();
+        assert_eq!(chosen.get(), Some(1), "{density}, {font}");
+    }
+
+    for (index, kind) in ["header", "entry"].into_iter().enumerate() {
+        let [compact, default, comfortable, large] = [
+            heights[0][index],
+            heights[1][index],
+            heights[2][index],
+            heights[3][index],
+        ];
+        assert!(
+            compact < default && default < comfortable,
+            "{kind}: {heights:?}"
+        );
+        assert!(default < large, "{kind}: {heights:?}");
+    }
+}
+
+fn open_fractional_submenu(
+    cx: &mut TestAppContext,
+    width: f32,
+    fill: impl FnOnce(Menu) -> Menu,
+) -> (Fixture, gpui::Bounds<gpui::Pixels>) {
+    let mut fixture = Fixture::open_sized(cx, gpui::size(px(width), px(420.)), |_, _, _| {
+        div().into_any_element()
+    });
+    fixture.visual.update(|window, cx| {
+        window.set_rem_size(px(16.3));
+        Menu::new("fractional-submenu-parent")
+            .submenu("More", fill)
+            .open(window, cx, point(px(30.), px(40.)));
+    });
+    fixture.draw();
+    let row = fixture.bounds("menu-row-0");
+    fixture.key("right");
+    (fixture, row)
+}
+
+#[gpui::test]
+fn viewport_height_submenu_places_beside_its_parent_at_fractional_scale(cx: &mut TestAppContext) {
+    let (mut fixture, parent_row) = open_fractional_submenu(cx, 760., |menu| {
+        (0..30).fold(menu, |menu, index| {
+            menu.entry(format!("Choice {index}"), |_, _| {})
+        })
+    });
+    let submenu = fixture.bounds("menu-submenu");
+    assert!(submenu.left() >= parent_row.right(), "{submenu:?}");
+    assert!(
+        submenu.size.height > px(400.) && submenu.bottom() <= px(420.),
+        "{submenu:?}"
+    );
+}
+
+#[gpui::test]
+fn viewport_width_submenu_stacks_below_its_parent_at_fractional_scale(cx: &mut TestAppContext) {
+    let (mut fixture, parent_row) =
+        open_fractional_submenu(cx, 320., |menu| menu.entry(WIDE_SUBMENU_LABEL, |_, _| {}));
+    let submenu = fixture.bounds("menu-submenu");
+    assert!(submenu.top() >= parent_row.bottom(), "{submenu:?}");
+    assert!(
+        submenu.size.width > px(300.) && submenu.right() <= px(320.),
+        "{submenu:?}"
+    );
+}
+
+#[gpui::test]
+fn open_dropdown_follows_its_trigger_when_the_layout_moves(cx: &mut TestAppContext) {
+    let left = std::rc::Rc::new(std::cell::Cell::new(px(40.)));
+    let layout = left.clone();
+    let mut fixture = Fixture::open_sized(cx, gpui::size(px(760.), px(420.)), move |_, _, _| {
+        div()
+            .absolute()
+            .top(px(30.))
+            .left(layout.get())
+            .child(
+                yard_ui::Dropdown::new("moving-dropdown", "Choice", vec!["First".into()], None)
+                    .on_select(|_, _, _| {}),
+            )
+            .into_any_element()
+    });
+    fixture.click("moving-dropdown");
+    let before = fixture.bounds("menu-surface").left() - fixture.bounds("moving-dropdown").left();
+
+    left.set(px(200.));
+    fixture
+        .root
+        .update(&mut fixture.visual, |_, cx| cx.notify());
+    fixture.draw();
+    fixture.draw();
+
+    let trigger = fixture.bounds("moving-dropdown");
+    assert_eq!(trigger.left(), px(200.));
+    assert_eq!(
+        fixture.bounds("menu-surface").left() - trigger.left(),
+        before
+    );
+}
+
+#[gpui::test]
+fn removing_a_focused_dropdown_trigger_dismisses_its_menu(cx: &mut TestAppContext) {
+    let show = std::rc::Rc::new(std::cell::Cell::new(true));
+    let layout = show.clone();
+    let mut fixture = Fixture::open(cx, move |_, _, _| {
+        div()
+            .children(layout.get().then(|| {
+                yard_ui::Dropdown::new("removed-dropdown", "Choice", vec!["First".into()], None)
+                    .on_select(|_, _, _| {})
+            }))
+            .into_any_element()
+    });
+    fixture.click("removed-dropdown");
+    focus_open_dropdown(&mut fixture);
+    fixture.bounds("menu-surface");
+
+    show.set(false);
+    fixture
+        .root
+        .update(&mut fixture.visual, |_, cx| cx.notify());
+    fixture.draw();
+    fixture.draw();
+
+    assert!(fixture.visual.debug_bounds("removed-dropdown").is_none());
+    assert_closed(&mut fixture);
+}
+
+fn focus_open_dropdown(fixture: &mut Fixture) {
+    for _ in 0..3 {
+        fixture
+            .visual
+            .update(|window, cx| window.simulate_next_frame(cx));
+        fixture.draw();
+    }
+}
+
+#[gpui::test]
+fn selected_accessibility_bounds_follow_scrolled_context_and_dropdown_rows(
+    cx: &mut TestAppContext,
+) {
+    use gpui::accesskit::Rect;
+
+    const LAST: usize = 39;
+    let mut fixture = Fixture::open(cx, |_, _, _| {
+        div()
+            .absolute()
+            .left(px(35.))
+            .top(px(40.))
+            .child(
+                yard_ui::Dropdown::new(
+                    "scrolling-dropdown",
+                    "Options",
+                    (0..=LAST)
+                        .map(|index| format!("Option {index}").into())
+                        .collect(),
+                    Some(LAST),
+                )
+                .on_select(|_, _, _| {}),
+            )
+            .into_any_element()
+    });
+    fixture.visual.update(|window, cx| {
+        window.set_rem_size(px(20.));
+        (0..=LAST)
+            .fold(Menu::new("scrolling-context"), |menu, index| {
+                menu.entry(format!("Option {index}"), |_, _| {})
+            })
+            .open(window, cx, point(px(35.), px(40.)));
+    });
+    fixture.draw();
+    let (_, root, rows) = nodes(&mut fixture);
+    assert_eq!(root.active_descendant(), Some(rows[0].0));
+    assert!(rows[LAST].1.bounds().is_none());
+    fixture.key("end");
+
+    let assert_bounds = |fixture: &mut Fixture| {
+        let drawn = fixture.bounds("menu-row-39");
+        let surface = fixture.bounds("menu-surface");
+        assert!(
+            surface.contains(&drawn.center()),
+            "{drawn:?} outside {surface:?}"
+        );
+        let scale = fixture.visual.update(|window, _| window.scale_factor());
+        let screen = |position: gpui::Pixels| f64::from(position.as_f32() * scale);
+        let (_, root, rows) = nodes(fixture);
+        assert_eq!(root.active_descendant(), Some(rows[LAST].0));
+        assert_eq!(rows[LAST].1.label(), Some("Option 39"));
+        assert_eq!(
+            rows[LAST].1.bounds(),
+            Some(Rect::new(
+                screen(drawn.left()),
+                screen(drawn.top()),
+                screen(drawn.right()),
+                screen(drawn.bottom())
+            )),
+        );
+        assert!(
+            rows[0].1.bounds().is_none(),
+            "first row remains outside the viewport"
+        );
+    };
+    assert_bounds(&mut fixture);
+    fixture.key("escape");
+
+    fixture.click("scrolling-dropdown");
+    focus_open_dropdown(&mut fixture);
+    assert_bounds(&mut fixture);
+}

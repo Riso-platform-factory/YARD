@@ -120,12 +120,24 @@ pub struct Label {
 }
 
 impl Label {
+    /// Secondary text at the caption size.
+    pub fn caption(text: impl Into<SharedString>) -> Self {
+        Self::new(text)
+            .size(LabelSize::Small)
+            .color(TextColor::Muted)
+    }
+
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self {
             inner: ui::Label::new(text),
             size: LabelSize::default(),
             color: TextColor::default(),
         }
+    }
+
+    pub(crate) fn truncate(mut self) -> Self {
+        self.inner = self.inner.single_line().truncate();
+        self
     }
 
     pub fn size(mut self, size: LabelSize) -> Self {

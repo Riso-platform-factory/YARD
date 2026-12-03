@@ -1199,7 +1199,8 @@ fn oversized_window_title_does_not_clip_collapsed_menu_bar_trigger(cx: &mut Test
 
 #[derive(Clone, Default)]
 struct RecordingTextSystem {
-    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    lines: std::sync::Arc<std::sync::Mutex<Vec<(String, Pixels)>>>,
+    glyphs: std::sync::Arc<std::sync::Mutex<Vec<(gpui::GlyphId, Pixels)>>>,
 }
 
 impl RecordingTextSystem {
@@ -1209,6 +1210,10 @@ impl RecordingTextSystem {
     }
 
     fn snapshot(&self) -> Vec<String> {
+        self.shaped().into_iter().map(|(text, _)| text).collect()
+    }
+
+    fn shaped(&self) -> Vec<(String, Pixels)> {
         self.lines.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
@@ -1250,6 +1255,10 @@ impl gpui::PlatformTextSystem for RecordingTextSystem {
         &self,
         params: &gpui::RenderGlyphParams,
     ) -> gpui::Result<Bounds<gpui::DevicePixels>> {
+        self.glyphs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((params.glyph_id, params.font_size));
         gpui::NoopTextSystem.glyph_raster_bounds(params)
     }
 
@@ -1270,8 +1279,12 @@ impl gpui::PlatformTextSystem for RecordingTextSystem {
         self.lines
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(text.to_owned());
-        gpui::NoopTextSystem.layout_line(text, font_size, runs)
+            .push((text.to_owned(), font_size));
+        let mut line = gpui::NoopTextSystem.layout_line(text, font_size, runs);
+        for glyph in line.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
+            glyph.id = gpui::GlyphId(u32::from(text[glyph.index..].chars().next().unwrap()));
+        }
+        line
     }
 
     fn recommended_rendering_mode(
@@ -1396,4 +1409,425 @@ fn drawn_bar_localizes_window_menu_in_vi_locale() {
             "non-macOS bar must keep caller \"Window\" title even when forced"
         );
     }
+}
+
+#[gpui::test]
+fn app_menu_bar_rows_share_context_menu_geometry_and_hit_bounds(cx: &mut TestAppContext) {
+    use gpui::accesskit::Rect;
+
+    for (density, font) in [
+        ("compact", 16.),
+        ("default", 16.),
+        ("comfortable", 16.),
+        ("default", 24.),
+    ] {
+        let mut app = cx.new_app();
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        let settings = serde_json::json!({
+            "theme": { "ui_density": density, "ui_font_size": font, "mode": "dark" }
+        });
+        std::fs::write(&path, settings.to_string()).unwrap();
+        let hits = Rc::new(Cell::new(0));
+        let action_hits = hits.clone();
+        let mut harness = setup(&mut app, |cx, _| {
+            yard_settings::init(cx);
+            yard_settings::load(cx, path);
+            yard_ui::apply_theme_setting(cx);
+            assert_eq!(yard_ui::ui_font_size(cx), px(font));
+            cx.on_action(move |_: &FirstAction, _| action_hits.set(action_hits.get() + 1));
+            cx.on_action(|_: &SecondAction, _| {});
+            yard_shell::set_menus(
+                cx,
+                vec![gpui::Menu::new("File").items(vec![
+                    gpui::MenuItem::action("First", FirstAction),
+                    gpui::MenuItem::separator(),
+                    gpui::MenuItem::action("Second", SecondAction),
+                ])],
+            );
+        });
+
+        let visual = &mut harness.visual;
+        let selectors = ["menu-row-0", "menu-row-1", "menu-row-2"];
+        visual.update(|window, cx| {
+            Menu::new("metric-context-reference")
+                .entry("First", |_, _| {})
+                .separator()
+                .entry("Second", |_, _| {})
+                .open(window, cx, point(px(40.), px(130.)));
+        });
+        draw(visual);
+        let reference = selectors.map(|selector| bounds(visual, selector).size.height);
+        press_key(visual, "escape");
+
+        click(visual, "app-menu-0");
+        let rows = selectors.map(|selector| bounds(visual, selector));
+        assert_eq!(
+            rows.map(|row| row.size.height),
+            reference,
+            "{density}, {font}"
+        );
+        assert!(rows[1].size.height < rows[0].size.height, "{rows:?}");
+        let scale = visual.update(|window, _| window.scale_factor());
+        let scaled = |value: Pixels| f64::from(value.as_f32() * scale);
+        let (_, _, nodes) = menu_a11y(visual);
+        assert_eq!(nodes.len(), rows.len());
+        for ((_, node), row) in nodes.iter().zip(rows) {
+            assert_eq!(
+                node.bounds(),
+                Some(Rect::new(
+                    scaled(row.left()),
+                    scaled(row.top()),
+                    scaled(row.right()),
+                    scaled(row.bottom()),
+                )),
+                "{density}, {font}: {:?}",
+                node.role(),
+            );
+        }
+
+        let [entry, separator, _] = rows;
+        for (y, expected) in [
+            (separator.top() + px(0.5), 0),
+            (entry.bottom() - px(0.5), 1),
+        ] {
+            visual.simulate_click(point(entry.center().x, y), Modifiers::default());
+            draw(visual);
+            assert_eq!(hits.get(), expected, "{density}, {font}, y={y:?}");
+        }
+    }
+}
+
+#[test]
+fn top_level_menu_buttons_draw_small_subtle_labels_with_four_pixel_gaps() {
+    let recorder = RecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        std::sync::Arc::new(recorder.clone()),
+    );
+    let labels = ["♠File", "♣Edit", "♦View"];
+    let mut harness = setup(&mut cx, |cx, _| {
+        yard_shell::set_menus(
+            cx,
+            labels
+                .map(|name| {
+                    gpui::Menu::new(name).items(vec![gpui::MenuItem::action("New", FirstAction)])
+                })
+                .into(),
+        );
+    });
+    let visual = &mut harness.visual;
+    let selectors = ["app-menu-0", "app-menu-1", "app-menu-2"];
+    let buttons = selectors.map(|selector| bounds(visual, selector));
+    let drawn = recorder
+        .glyphs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for (label, trigger) in labels.into_iter().zip(buttons) {
+        // The distinctive first glyph is unique to its visible menu label. The
+        // overflow measurement shapes this text but never requests a raster.
+        let marker = gpui::GlyphId(u32::from(label.chars().next().unwrap()));
+        let sizes: Vec<_> = drawn
+            .iter()
+            .filter_map(|(glyph, size)| (*glyph == marker).then_some(*size))
+            .collect();
+        assert!(
+            !sizes.is_empty() && sizes.iter().all(|size| *size == px(12.)),
+            "{label} requested glyph rasters at {sizes:?}",
+        );
+        let expected =
+            gpui::PlatformTextSystem::layout_line(&gpui::NoopTextSystem, label, px(12.), &[]).width;
+        let visible_width = trigger.size.width - px(8.);
+        assert!(
+            (visible_width - expected).as_f32().abs() <= 1.,
+            "{label} occupies {visible_width:?} inside {trigger:?}, wanted {expected:?}"
+        );
+    }
+    for pair in buttons.windows(2) {
+        assert_eq!(pair[1].left() - pair[0].right(), px(4.), "{pair:?}");
+    }
+
+    let fill = |visual: &mut VisualTestContext| {
+        visual.update(|window, _| {
+            window.painted_quads().into_iter().find_map(|quad| {
+                let area = quad
+                    .bounds
+                    .map(|pixel| px(pixel.as_f32() / window.scale_factor()));
+                (area.left() == buttons[0].left()
+                    && area.right() == buttons[0].right()
+                    && area.contains(&buttons[0].center())
+                    && !quad.background.is_transparent())
+                .then_some(quad.background)
+            })
+        })
+    };
+
+    visual.simulate_mouse_move(point(px(800.), px(400.)), None, Modifiers::default());
+    draw(visual);
+    assert!(fill(visual).is_none(), "Subtle rests without a fill");
+    hover(visual, selectors[0]);
+    let hovered = visual.read(|cx| yard_ui::color("ghost_element_hover", cx).unwrap());
+    assert_eq!(fill(visual), Some(gpui::Background::from(hovered)));
+}
+
+#[gpui::test]
+fn top_level_menu_buttons_paint_the_theme_subtle_resting_fill(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("settings.json");
+    std::fs::write(&path, r##"{"theme":{"mode":"dark","color_customizations":{"ghost_element_background":"#277455"}}}"##).unwrap();
+    let mut harness = setup(cx, |cx, _| {
+        yard_settings::init(cx);
+        yard_settings::load(cx, path);
+        yard_ui::apply_theme_setting(cx);
+        yard_shell::set_menus(
+            cx,
+            vec![gpui::Menu::new("File").items(vec![gpui::MenuItem::action("New", FirstAction)])],
+        );
+    });
+    let visual = &mut harness.visual;
+    visual.simulate_mouse_move(point(px(800.), px(400.)), None, Modifiers::default());
+    draw(visual);
+    let button = bounds(visual, "app-menu-0");
+    visual.update(|window, cx| {
+        let resting = yard_ui::color("ghost_element_background", cx).unwrap();
+        assert_eq!(resting, gpui::rgb(0x277455).into());
+        let scale = window.scale_factor();
+        assert!(
+            window.painted_quads().into_iter().any(|quad| {
+                let painted = quad.bounds.map(|pixel| px(pixel.as_f32() / scale));
+                painted == button && quad.background == gpui::Background::from(resting)
+            }),
+            "resting Subtle fill {resting:?} was not painted in {button:?}"
+        );
+    });
+}
+
+#[derive(Clone, Default)]
+struct RecordShadows {
+    shadows: Rc<RefCell<Vec<gpui::Shadow>>>,
+    atlas: std::sync::Arc<gpui::HeadlessAtlas>,
+}
+
+impl gpui::PlatformHeadlessRenderer for RecordShadows {
+    fn render_scene_to_image(
+        &mut self,
+        scene: &gpui::Scene,
+        _: Size<gpui::DevicePixels>,
+    ) -> gpui::Result<image::RgbaImage> {
+        self.shadows.replace(scene.shadows.clone());
+        Ok(image::RgbaImage::new(1, 1))
+    }
+
+    fn render_scene(&mut self, _: &gpui::Scene, _: Size<gpui::DevicePixels>) -> gpui::Result<()> {
+        Ok(())
+    }
+
+    fn sprite_atlas(&self) -> std::sync::Arc<dyn gpui::PlatformAtlas> {
+        self.atlas.clone()
+    }
+}
+
+struct RaisedSurfaces {
+    root: FocusHandle,
+    toast: Entity<yard_ui::ToastLayer>,
+}
+
+impl Render for RaisedSurfaces {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .relative()
+            .track_focus(&self.root)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(12.))
+                    .left(px(40.))
+                    .child(Popover::new(
+                        "frame-popover",
+                        Button::new("frame-trigger", "Preview"),
+                        |_, cx| cx.new(|cx| Surface::new("frame-popover-content", cx)),
+                    )),
+            )
+            .child(
+                div().absolute().top(px(12.)).left(px(230.)).child(
+                    yard_ui::Dropdown::new(
+                        "frame-dropdown",
+                        "Choice",
+                        vec!["First".into(), "Second".into()],
+                        None,
+                    )
+                    .on_select(|_, _, _| {}),
+                ),
+            )
+            .child(
+                yard_ui::raised_frame(div(), cx)
+                    .absolute()
+                    .top(px(120.))
+                    .left(px(550.))
+                    .w(px(110.))
+                    .h(px(70.)),
+            )
+            .child(self.toast.clone())
+            .child(yard_ui::render_menu_overlay(&self.root, window, cx))
+    }
+}
+
+fn click_surface_trigger(window: &mut Window, cx: &mut App, x: f32) {
+    let position = point(px(x), px(22.));
+    window.dispatch_event(
+        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+#[test]
+fn menu_popover_dropdown_and_toast_paint_the_same_level_two_frame() {
+    let recorder = RecordShadows::default();
+    let capture = recorder.clone();
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        std::sync::Arc::new(gpui::NoopTextSystem),
+        std::sync::Arc::new(()),
+        move || Ok(Some(Box::new(capture.clone()))),
+    );
+    cx.update(|cx| {
+        yard_ui::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let window = cx
+        .open_window(size(px(730.), px(490.)), |_, cx| {
+            cx.new(|cx| RaisedSurfaces {
+                root: cx.focus_handle(),
+                toast: cx.new(|_| yard_ui::ToastLayer::new()),
+            })
+        })
+        .unwrap();
+
+    let frame =
+        |window: &mut Window, cx: &mut App, name: &str, in_region: fn(Bounds<Pixels>) -> bool| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.render_to_image().unwrap();
+            let scale = window.scale_factor();
+            let background = yard_ui::color("elevated_surface_background", cx).unwrap();
+            let border = yard_ui::color("border_variant", cx).unwrap();
+            let quads = window.painted_quads();
+            let surface = quads
+                .iter()
+                .find(|quad| {
+                    in_region(quad.bounds.map(|pixel| px(pixel.as_f32() / scale)))
+                        && quad.background == gpui::Background::from(background)
+                })
+                .unwrap_or_else(|| panic!("{name} must paint the elevated surface background"));
+            let edge = quads
+                .iter()
+                .find(|quad| quad.bounds == surface.bounds && quad.border_color == border)
+                .unwrap_or_else(|| panic!("{name} must paint a border_variant outline"));
+            assert_eq!(edge.corner_radii, surface.corner_radii, "{name}");
+            for width in [
+                edge.border_widths.top,
+                edge.border_widths.right,
+                edge.border_widths.bottom,
+                edge.border_widths.left,
+            ] {
+                assert_eq!(width.as_f32() / scale, 1., "{name}");
+            }
+            let shadows: Vec<_> = recorder
+                .shadows
+                .borrow()
+                .iter()
+                .filter(|shadow| {
+                    // GPUI covers the shadow bounds and rounds the quad bounds.
+                    let outer = shadow.element_bounds;
+                    let inner = surface.bounds;
+                    outer.left() <= inner.left()
+                        && outer.top() <= inner.top()
+                        && outer.right() >= inner.right()
+                        && outer.bottom() >= inner.bottom()
+                        && (outer.size.width - inner.size.width).as_f32() <= 2.
+                        && (outer.size.height - inner.size.height).as_f32() <= 2.
+                })
+                .map(|shadow| {
+                    let offset = (shadow.bounds.origin - shadow.element_bounds.origin)
+                        .map(|coordinate| coordinate.as_f32() / scale);
+                    assert_eq!(shadow.bounds.size, shadow.element_bounds.size, "{name}");
+                    assert_eq!(shadow.corner_radii, surface.corner_radii, "{name}");
+                    (
+                        offset,
+                        shadow.blur_radius.as_f32() / scale,
+                        shadow.color,
+                        shadow.inset,
+                    )
+                })
+                .collect();
+            (surface.corner_radii, shadows)
+        };
+
+    let toast = window
+        .update(&mut cx, |host, window, cx| {
+            window.activate_window();
+            window.set_rem_size(yard_ui::ui_font_size(cx));
+            host.root.focus(window, cx);
+            host.toast.clone()
+        })
+        .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        let reference = frame(window, cx, "raised_frame", |area| area.left() >= px(550.));
+        assert_eq!(reference.0.top_left.as_f32() / window.scale_factor(), 8.);
+        assert_eq!(
+            reference.1,
+            [
+                (point(0., 2.), 3., gpui::hsla(0., 0., 0., 0.12), 0),
+                (point(0., 1.), 0., gpui::hsla(0., 0., 0., 0.06), 0),
+            ],
+        );
+
+        Menu::new("frame-menu")
+            .entry("Open", |_, _| {})
+            .open(window, cx, point(px(40.), px(130.)));
+        let upper_left = |area: Bounds<Pixels>| area.left() < px(180.) && area.top() < px(300.);
+        assert_eq!(frame(window, cx, "menu", upper_left), reference);
+        yard_ui::close_window_overlay(window, cx, "test");
+
+        window.refresh();
+        window.draw(cx).clear(cx);
+        click_surface_trigger(window, cx, 55.);
+        assert_eq!(frame(window, cx, "popover", upper_left), reference);
+        yard_ui::close_window_overlay(window, cx, "test");
+
+        window.refresh();
+        window.draw(cx).clear(cx);
+        click_surface_trigger(window, cx, 245.);
+        assert_eq!(
+            frame(window, cx, "dropdown", |area| area.left() >= px(180.)
+                && area.left() < px(550.)
+                && area.top() < px(300.)),
+            reference,
+        );
+
+        toast.update(cx, |layer, cx| {
+            layer.show_toast(yard_ui::Toast::new(yard_ui::ToastKind::Info, "Saved"), cx)
+        });
+        assert_eq!(
+            frame(window, cx, "toast", |area| area.top() >= px(350.)),
+            reference
+        );
+    })
+    .unwrap();
 }

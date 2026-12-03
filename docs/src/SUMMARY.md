@@ -66,5 +66,6 @@
   - [Form Controls](./development/form-controls.md)
   - [Context Menu](./development/context-menu.md)
   - [App Menu Bar](./development/app-menu-bar.md)
+  - [UI Design Rules](./development/ui-design-rules.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

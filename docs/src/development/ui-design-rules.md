@@ -1,0 +1,163 @@
+# UI design rules
+
+YARD draws its UI with GPUI and wraps parts of Zed's `ui` crate, but its own parts and its tours do not follow the visual rules that make Zed look coherent. The result looks unfinished:
+- cards stretch across the window;
+- titles, instructions, and results share one text size;
+- menus and popovers use their own sizes and shadows;
+- custom controls use fixed pixels.
+
+This page is the set of rules every YARD part and every tour follows. It is written from Zed's `ui` crate at the pin (`ddb90e5`): `crates/ui/src/styles` (spacing, typography, color, elevation, animation) and the components and screens built on them (`settings_ui`, `title_bar`, `command_palette`, `picker`, `project_panel`, `welcome`, `onboarding`). The research behind it, with a source for every value, is kept by the lead. Zed's crate is GPL: YARD follows its rules and reuses its components only through `yard_ui`.
+
+## Rules
+
+### Scale
+
+1. **Spacing comes from a named scale, never from raw pixels.**
+   - Whitespace, gutters, and gaps use YARD's spacing steps (`yard_ui::Space`). These follow Zed's `DynamicSpacing`: base 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48, which move with the UI density (compact, default, comfortable) and the UI font size.
+   - Raw `px(..)` is allowed only for:
+     - a 1 px line;
+     - platform geometry (caption buttons, hit zones, client decorations);
+     - test fixtures that measure placement.
+2. **Text uses the UI font and the type scale.**
+   - Body and control labels are 14 px.
+   - A prominent line or section title is 16 px.
+   - Captions, hints, and status are 12 px.
+   - Short metadata is 10 px.
+   - A page or card title is a `Headline`, usually the small size. A section heading is a large `Label`. Everything else is a `Label`, never a raw string in a `div`.
+   - IBM Plex Sans stays YARD's UI font. A code font role is added with the first code surface.
+3. **Icons use the named sizes:** 10, 12, 14, 16 (default), and 48, with the hit box sized separately from the glyph.
+
+### Color and surfaces
+
+4. **Colors come from theme tokens, by role.**
+   - **Text:** `text`, `text_muted`, `text_placeholder`, `text_disabled`, and `text_accent`.
+   - **Status:** the error, warning, success, and info triplets (foreground, background, border).
+   - **Controls:**
+     - `element_*` for filled controls;
+     - `ghost_element_*` for resting-transparent rows and chrome;
+     - hover, active, selected, and disabled each from their own token.
+   - **Lines:** `border` for structure, `border_variant` for quiet separators and raised outlines, and `border_focused` for focus.
+   - **No raw hex or RGB in drawing code.** Literal colors belong only in theme and palette definitions, and in fixtures that register them.
+5. **Surfaces have three levels:**
+   - **The window and its panels:** no shadow.
+   - **Menus, popovers, and tooltips:** level 2. They use the elevated surface, a large radius, a 1 px `border_variant`, and the level-2 shadow stack.
+   - **Dialogs:** level 3, above the optional wash.
+
+   All raised surfaces share one frame (`yard_ui::raised_frame`). Menu, Dropdown, Popover, and Toast do not invent their own radius or shadow.
+
+### Components
+
+6. **Choose a component by purpose.**
+   - **Buttons:**
+     - `Button` for a named action;
+     - `IconButton` for a compact recognizable action, with an accessible label and a tooltip;
+     - `ButtonLike` only for a genuinely custom control.
+   - **Button styles:**
+     - Subtle is the default;
+     - Filled marks the one principal action of a group;
+     - Transparent is for quiet utility chrome;
+     - Tinted shows a selected emphasis or a meaning.
+   - **Button sizes:** 22 px by default, 18 compact, 28 medium, 32 large. Buttons take their content's width unless a bounded column calls for full width.
+7. **Repeated rows are lists.** Selectable entries use `ListItem` with its start and end slots, `ListHeader`, and `ListSeparator`; never hand-built rows in `div`s.
+8. **Menus share one row specification.** The context menu, the app menu bar's menus, and the dropdown use the same entry, header, and separator metrics, scaled with density and UI font. That single specification serves drawing, hit testing, scrolling, accessibility bounds, and submenu placement.
+   - Rows are dense, with an inset hover treatment, and have reserved leading and trailing slots.
+   - Key hints come from the live keymap in the row's focus context.
+   - The app menu bar's top-level buttons are Small Subtle buttons with 4 px gaps, as in Zed's title bar.
+9. **The control matches the value.**
+   - Checkbox for independent or mixed choices.
+   - Switch for a binary setting in a settings row.
+   - A toggle-button group for a few adjacent modes.
+   - Radio group for exclusive choices.
+   - Dropdown for many options.
+   - Custom controls (Checkbox, Radio, Slider, NumberField steppers) draw their marks, tracks, and thumbs from the scale, not from fixed pixels, and keep YARD's keyboard focus rings.
+10. **Messages use the right signal.**
+    - An `Indicator` is a small mark.
+    - A banner or callout is a persistent message near its cause.
+    - A toast announces a transient event.
+
+### Layout
+
+11. **Rows and groups have a rhythm.**
+    - 2–4 px around related chrome controls.
+    - 4 px between a caption and its control, or a result and its label.
+    - 8 px between neighbouring controls.
+    - 12–16 px between groups.
+    - 24 px between sections.
+
+    `h_flex` and `v_flex` add no gap, so every stack names its gap.
+12. **Content is bounded.**
+    - A card or form is a start-aligned column of bounded width, and does not stretch across the window.
+    - Text and viewports take the flexible space.
+    - Fields are as wide as they need to be inside that column.
+    - At narrow widths, rows wrap and columns stack; the main action stays reachable.
+13. **Forms and settings put a label beside or above its control.**
+    - **Settings row:** a label block (with a small muted description under it) and a trailing intrinsic control.
+    - **Text entry:** the caption, field, and hint stacked together.
+    - **Fields:** framed, with the shared field height, an 8 px horizontal and 4 px vertical inset, and the focused border.
+14. **Dialogs and pickers keep their header and footer visible and scroll only the body.**
+
+### States and motion
+
+15. **States are distinct.**
+    - Hover, pressed, selected, keyboard focus, and disabled each look different.
+    - Selection does not depend on focus.
+    - Disabled controls are drawn disabled, refuse activation, and are marked disabled for screen readers.
+    - YARD keeps its keyboard focus rings, which are stronger than Zed's default.
+16. **Motion is short and optional.** Animations last 50, 150, or 300 ms, and an entrance takes 150 ms with ease-out. With reduced motion, nothing animates.
+
+## A tour card
+
+Every tour in `examples/` draws its card the same way:
+1. **The card:** a start-aligned card in the region it belongs to. It has a 16 px inset and a bounded width, and draws a quiet `border_variant` edge only when the card needs a boundary.
+2. **The title:** a small `Headline` naming the feature. At most one small muted line says what to do.
+3. **Groups:** each case group has a large `Label` heading, its controls in an intrinsic row or a bounded column, and its result in a small muted status line next to it.
+4. **Spacing:** 12–16 px between groups and 8 px between controls. A tour has at most one Filled button.
+5. **Test-only parts:** test fixtures, diagnostics, and deliberately odd states sit in their own labelled group, and keep their parameters, side effects, selectors, and accessibility.
+
+`yard_ui` provides the pieces for this: a card, a section header, a form row, an action row, and a status line. They are built on `Headline`, `Label`, and the spacing steps, so a tour composes them instead of styling `div`s.
+
+## Review checklist
+
+A reviewer of any YARD screen answers these questions:
+- Does the screen have one clear title, with instructions, hints, and status quieter than it?
+- Do the spacing and text sizes come from the scale, and do they follow the UI font and density?
+- Are padding within a row, between rows, and between groups clearly different?
+- Do labels, controls, and trailing slots stay aligned when text gets longer, for example in Vietnamese?
+- Do controls take their content's width, or fill a deliberately bounded column?
+- Does a narrow window wrap or scroll, with the main action still reachable?
+- Are repeated entries lists, menus, or tabs?
+- Do colors come from tokens by role, with no raw hex?
+- Do menus and popovers, dialogs, and panels read as different levels?
+- Are icon sizes named, with hit boxes, accessible names, and tooltips?
+- Is there at most one principal action, with the rest quiet?
+- Are hover, pressed, selected, focus, and disabled distinct, and is disabled also refused and announced?
+- Are shortcuts from the live keymap, in a trailing slot?
+- Was the screen looked at in One Dark and One Light, at a larger UI font, and with the keyboard only?
+
+## Checks
+
+- **A source check** runs over `examples/` and `yard_ui`'s drawing code (`cargo test -p yard --test ui_rules`). It refuses:
+  - raw `px(<number>)`;
+  - hex, RGB, or HSLA colors;
+  - ad hoc text sizes.
+
+  It allows the documented exceptions, which are marked in the code with `// ui-rules: <reason>`.
+- **Layout tests** check the menu row, separator, and submenu metrics, and the card template, at compact, default, and comfortable density, and at a larger UI font.
+- **Screenshots:** `examples/ui_gallery` shows each component's variants and states. Its captures in One Dark and One Light are the visual baseline for review.
+
+## Work
+
+This is roadmap row #80, `ui-design-rules`. It has three parts:
+- **A, the kit:**
+  - the spacing and type roles in `yard_ui`;
+  - the shared raised frame;
+  - the single menu row specification;
+  - custom controls drawn from the scale;
+  - the card pieces.
+- **B, the tours:** every tour moved to the card template, starting with `context_menu`, `app_menu_bar`, and `form_controls`.
+- **C, the check:** the source check and the gallery baseline.
+
+## Not in this slice
+
+- A code font role, until the first code surface needs one.
+- New components that no screen uses yet, such as Banner and Callout. They are added when a screen needs one.

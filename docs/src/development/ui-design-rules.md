@@ -23,7 +23,9 @@ This page is the set of rules every YARD part and every tour follows. It is writ
    - A prominent line or section title is 16 px.
    - Captions, hints, and status are 12 px.
    - Short metadata is 10 px.
-   - A page or card title is a `Headline`, usually the small size. A section heading is a large `Label`. Everything else is a `Label`, never a raw string in a `div`.
+   - A page or card title is a `Headline`, usually the small size.
+   - A section heading is drawn as Zed's settings section header (`SettingsSectionHeader`): a small (12 px) muted `Label` with a quiet `border_variant` divider under it, and the heading role. It is quieter than the title, so the title stays the one largest line.
+   - Everything else is a `Label`, never a raw string in a `div`.
    - IBM Plex Sans stays YARD's UI font. A code font role is added with the first code surface.
 3. **Icons use the named sizes:** 10, 12, 14, 16 (default), and 48, with the hit box sized separately from the glyph. Which icons to draw is the next section.
 
@@ -152,9 +154,10 @@ Zed draws every icon from one set: `assets/icons/*.svg` with `IconName` in `crat
 Every tour in `examples/` draws its card the same way:
 1. **The card:** a start-aligned card in the region it belongs to. It has a 16 px inset and a bounded width, and draws a quiet `border_variant` edge only when the card needs a boundary.
 2. **The title:** a small `Headline` naming the feature. At most one small muted line says what to do.
-3. **Groups:** each case group has a large `Label` heading, its controls in an intrinsic row or a bounded column, and its result in a small muted status line next to it.
+3. **Groups:** each case group has a section heading (rule 2), its controls in an intrinsic row or a bounded column, and its result in a small muted status line next to it.
 4. **Spacing:** 12–16 px between groups and 8 px between controls. A tour has at most one Filled button.
 5. **Test-only parts:** test fixtures, diagnostics, and deliberately odd states sit in their own labelled group, and keep their parameters, side effects, selectors, and accessibility.
+6. **Length:** a card taller than its region scrolls inside the region. When a control takes keyboard focus, its whole group (heading, controls, and status line) is scrolled into view, or the control itself when the group is taller than the region. A group's status line sits with its group, so it is seen while its controls are used.
 
 `yard_ui` provides the pieces for this: a card, a section header, a form row, an action row, and a status line. They are built on `Headline`, `Label`, and the spacing steps, so a tour composes them instead of styling `div`s.
 

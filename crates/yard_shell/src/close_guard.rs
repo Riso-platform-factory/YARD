@@ -329,7 +329,7 @@ async fn answer_prompt(
                 let _ = closed.send(());
             }
         });
-        window.activate_window();
+        crate::activate_window(window, cx);
         owner.prompt(prompt, window, cx, move |answer, _| {
             let _ = sender.send(answer);
         });

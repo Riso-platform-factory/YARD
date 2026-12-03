@@ -9,6 +9,7 @@ use gpui::{
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 use yard_shell::{Bar, Bars, Click, Extension, Item, Side};
 use yard_ui::{Menu, TextColor, TextInput};
@@ -154,6 +155,7 @@ fn setup_with(
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.update(|window, _| window.activate_window());
     draw(&mut visual);
+    cx.executor().advance_clock(Duration::from_millis(250));
     let body = body_slot
         .borrow()
         .clone()

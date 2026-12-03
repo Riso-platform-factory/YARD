@@ -11,6 +11,7 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    time::{Duration, Instant},
 };
 use yard_ui::{
     ButtonSize, Icon, IconName, Label, LabelSize, Menu, MenuAccessKey, MenuBarNavigation, Space,
@@ -19,6 +20,7 @@ use yard_ui::{
 
 const BAR_ID: &str = "yard-menu-bar";
 const OVERFLOW_ID: &str = "yard-menu-bar-overflow";
+const ACTIVATION_ALT_GUARD: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct MenuBar {
@@ -27,6 +29,7 @@ struct MenuBar {
     underline_override: Option<bool>,
     menus: Rc<[OwnedMenu]>,
     windows: HashMap<WindowId, WindowBar>,
+    activated_at: HashMap<WindowId, Instant>,
 }
 
 impl Global for MenuBar {}
@@ -43,6 +46,7 @@ struct WindowBar {
     focus: Option<FocusHandle>,
     entered: Option<Entered>,
     alt_tap: bool,
+    activation_alt: bool,
     tap_modifiers: Modifiers,
 }
 
@@ -91,7 +95,9 @@ fn state(cx: &mut App) -> &mut MenuBar {
             ..MenuBar::default()
         });
         cx.on_window_closed(|cx, id| {
-            cx.global_mut::<MenuBar>().windows.remove(&id);
+            let bar = cx.global_mut::<MenuBar>();
+            bar.windows.remove(&id);
+            bar.activated_at.remove(&id);
         })
         .detach();
     }
@@ -107,7 +113,28 @@ fn read_keyboard_cues(cx: &App) -> bool {
         .map_or_else(system_always_underline, |cues| cues.0)
 }
 
-fn refresh_keyboard_cues(cx: &mut App) {
+pub(crate) fn restart_activation_guard(window: &Window, cx: &mut App) {
+    if cx.has_global::<MenuBar>() {
+        let now = cx.background_executor().now();
+        let id = window.window_handle().window_id();
+        let bar = cx.global_mut::<MenuBar>();
+        bar.activated_at.insert(id, now);
+        if let Some(window_bar) = bar.windows.get_mut(&id) {
+            window_bar.alt_tap = false;
+        }
+    }
+}
+
+pub(crate) fn disarm_alt_tap(window: &Window, cx: &mut App) {
+    if let Some(bar) = window_bar_mut(window, cx) {
+        bar.alt_tap = false;
+    }
+}
+
+fn window_activated(window: &Window, cx: &mut App) {
+    if window.is_window_active() {
+        restart_activation_guard(window, cx);
+    }
     let current = read_keyboard_cues(cx);
     let bar = state(cx);
     if bar.always_underline != current {
@@ -164,7 +191,7 @@ pub fn register_menu_bar(cx: &mut App) {
             attach,
             attach_input,
             menus_changed,
-            refresh_keyboard_cues,
+            window_activated,
         });
         // GPUI updates Window::modifiers before dispatch, but a bound Alt
         // release can skip the raw modifier listener entirely.
@@ -173,6 +200,9 @@ pub fn register_menu_bar(cx: &mut App) {
                 && let Some(bar) = window_bar_mut(window, cx)
             {
                 bar.tap_modifiers = window.modifiers();
+                if !bar.tap_modifiers.alt {
+                    bar.activation_alt = false;
+                }
                 window.refresh();
             }
         })
@@ -231,6 +261,7 @@ pub fn menu_bar_a11y_nodes(window: &Window, cx: &App) -> Option<yard_ui::MenuAcc
     let mut root = Node::new(Role::MenuBar);
     root.set_label(bar.label.to_string());
     root.set_orientation(Orientation::Horizontal);
+    root.set_size_of_set(bar.buttons.len());
     let children: Vec<_> = bar
         .buttons
         .iter()
@@ -324,8 +355,9 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
         .as_ref()
         .filter(|_| !modal)
         .map(|entered| entered.index);
-    let show_keys =
-        always_underline || !modal && (selected.is_some() || is_alt(window.modifiers()));
+    let show_alt_keys =
+        bar_state.tap_modifiers.alt && !bar_state.activation_alt && is_alt(window.modifiers());
+    let show_keys = always_underline || !modal && (selected.is_some() || show_alt_keys);
 
     let font_size = LabelSize::Small.rems().to_pixels(window.rem_size());
     let padding = Space::S4.px(window, cx);
@@ -358,6 +390,7 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
         .role(Role::MenuBar)
         .aria_label(label.clone())
         .aria_orientation(Orientation::Horizontal)
+        .aria_size_of_set(count)
         .track_focus(&focus)
         .children(controls.into_iter().enumerate().map(|(index, button)| {
             let selected = selected == Some(index) && focus.is_focused(window);
@@ -615,15 +648,31 @@ fn is_alt(modifiers: Modifiers) -> bool {
     modifiers.alt && !modifiers.control && !modifiers.platform && !modifiers.function
 }
 
+fn is_activation_alt(window: &Window, cx: &App) -> bool {
+    // GPUI can deliver the activation Alt before its active-status callback.
+    !window.is_window_active()
+        || cx
+            .global::<MenuBar>()
+            .activated_at
+            .get(&window.window_handle().window_id())
+            .is_some_and(|started| cx.background_executor().now() - *started < ACTIVATION_ALT_GUARD)
+}
+
 fn attach_input(root: Div) -> Div {
     root.capture_key_down(key_down)
         .on_modifiers_changed(|event, window, cx| {
             let modal = crate::has_modal(window, cx);
+            let activation_alt = event.modifiers.alt
+                && window_bar(window, cx).is_some_and(|bar| !bar.tap_modifiers.alt)
+                && is_activation_alt(window, cx);
             let Some(bar) = window_bar_mut(window, cx) else {
                 return;
             };
+            if !bar.tap_modifiers.alt || !event.modifiers.alt {
+                bar.activation_alt = activation_alt;
+            }
             if event.modifiers == Modifiers::alt() && bar.tap_modifiers == Modifiers::default() {
-                bar.alt_tap = !modal;
+                bar.alt_tap = !modal && !bar.activation_alt;
             } else if event.modifiers != Modifiers::default()
                 && event.modifiers != bar.tap_modifiers
             {

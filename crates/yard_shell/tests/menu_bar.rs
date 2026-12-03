@@ -1058,6 +1058,51 @@ fn accessibility_exposes_menu_bar_and_top_level_items(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn accessibility_exposes_top_level_menu_set_size_through_its_container(cx: &mut TestAppContext) {
+    let mut harness = setup(cx, |cx, _| {
+        cx.on_action(|_: &FirstAction, _| {});
+        yard_shell::set_menus(
+            cx,
+            ["File", "Edit", "View"]
+                .into_iter()
+                .map(|name| {
+                    gpui::Menu::new(name).items(vec![gpui::MenuItem::action("Run", FirstAction)])
+                })
+                .collect(),
+        );
+    });
+
+    let mut container_sizes = Vec::new();
+    for (width, expected_names) in [
+        (1000., &["File", "Edit", "View"][..]),
+        (100., &["Application menu"][..]),
+    ] {
+        cx.simulate_window_resize(harness.window.into(), size(px(width), px(600.)));
+        draw(&mut harness.visual);
+        let (_, root, items) = bar_a11y(&mut harness.visual);
+        assert_eq!(items.len(), expected_names.len());
+        for (index, ((id, node), name)) in items.iter().zip(expected_names).enumerate() {
+            assert_eq!(root.children()[index], *id);
+            assert_eq!(node.role(), Role::MenuItem);
+            assert_eq!(node.label(), Some(*name));
+            // AccessKit stores zero-based positions. Its UIA adapter adds one.
+            assert_eq!(
+                node.position_in_set().map(|position| position + 1),
+                Some(index + 1)
+            );
+            assert_eq!(node.size_of_set(), Some(expected_names.len()));
+        }
+        container_sizes.push(root.size_of_set());
+    }
+    // The pinned UIA adapter reads SizeOfSet from an ancestor of the item.
+    assert_eq!(
+        container_sizes,
+        [Some(3), Some(1)],
+        "expanded and collapsed menu bars"
+    );
+}
+
+#[gpui::test]
 fn collapsed_menu_bar_accessibility_exposes_expand_collapse_through_file_submenu_to_command(
     cx: &mut TestAppContext,
 ) {

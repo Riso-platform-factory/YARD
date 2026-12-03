@@ -645,7 +645,7 @@ pub fn open_window(
             if let Some(file) = window_file {
                 yard_shell::track_window_bounds(window, cx, file);
             }
-            window.activate_window();
+            yard_shell::activate_window(window, cx);
         })
         .unwrap_or_else(|error| panic!("{} window is open: {error}", app.product.name));
     cx.activate(true);
@@ -683,7 +683,7 @@ fn open_session_window(
             if let Some(file) = window_file {
                 yard_shell::track_window_bounds(window, cx, file);
             }
-            window.activate_window();
+            yard_shell::activate_window(window, cx);
         })
         .unwrap_or_else(|error| panic!("{} window is open: {error}", app.product.name));
     cx.activate(true);

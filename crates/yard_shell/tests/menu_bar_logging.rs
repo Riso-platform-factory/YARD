@@ -1,12 +1,14 @@
 use gpui::{
-    AppContext, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Render, Styled,
-    SystemMenuType, TestAppContext, VisualTestContext, Window, div, px, size,
+    AppContext, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent,
+    PlatformInput, Render, Styled, SystemMenuType, TestAppContext, VisualTestContext, Window, div,
+    px, size,
 };
 use std::{
     cell::Cell,
     collections::BTreeMap,
     rc::Rc,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tracing::{
     Level, Metadata, Subscriber,
@@ -165,6 +167,14 @@ fn setup_window(
     cx: &mut TestAppContext,
     counter: Rc<Cell<usize>>,
 ) -> (gpui::WindowHandle<Shell>, VisualTestContext) {
+    configure_shell(cx, counter);
+    let (window, mut visual) = open_window(cx);
+    activate(&mut visual);
+    cx.executor().advance_clock(Duration::from_millis(250));
+    (window, visual)
+}
+
+fn configure_shell(cx: &mut TestAppContext, counter: Rc<Cell<usize>>) {
     cx.update(|cx| {
         yard_ui::init(cx);
         yard_shell::init(cx);
@@ -186,15 +196,20 @@ fn setup_window(
             "children",
         );
     });
+}
+
+fn open_window(cx: &mut TestAppContext) -> (gpui::WindowHandle<Shell>, VisualTestContext) {
     let window: gpui::WindowHandle<Shell> = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
             .unwrap()
     });
     cx.simulate_window_resize(window.into(), size(px(1000.), px(600.)));
-    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    (window, VisualTestContext::from_window(window.into(), cx))
+}
+
+fn activate(visual: &mut VisualTestContext) {
     visual.update(|window, _| window.activate_window());
-    draw(&mut visual);
-    (window, visual)
+    draw(visual);
 }
 
 fn record_mentions(record: &Record, needle: &str) -> bool {
@@ -487,6 +502,168 @@ fn press_alt_char(visual: &mut VisualTestContext, key: &str, ch: &str) {
     visual.simulate_event(KeyUpEvent { keystroke });
     visual.simulate_modifiers_change(Modifiers::default());
     draw(visual);
+}
+
+fn menu_bar_enter_vias(trace: &Trace) -> Vec<String> {
+    trace
+        .0
+        .lock()
+        .unwrap()
+        .spans
+        .iter()
+        .filter(|span| span.name == "menu-bar-enter")
+        .map(|span| {
+            assert_eq!(span.level, Level::INFO);
+            span.field("via").expect("entry source").to_owned()
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn activation_alt_does_not_enter_bar_or_show_access_keys(cx: &mut TestAppContext) {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    configure_shell(cx, Rc::new(Cell::new(0)));
+    cx.update(|cx| {
+        yard_shell::set_menu_bar_always_underline(cx, false);
+        yard_shell::set_menus(
+            cx,
+            vec![gpui::Menu::new("&File").items(vec![gpui::MenuItem::action("Run", SecretRun)])],
+        );
+    });
+    let (_, mut visual) = open_window(cx);
+    draw(&mut visual);
+
+    let trace = Trace::default();
+    tracing::subscriber::with_default(trace.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+        visual.update(|window, cx| {
+            assert!(!window.is_window_active());
+            window.activate_window();
+            // GPUI's Windows backend reports VK_MENU as modifier changes. Dispatch
+            // before TestPlatform delivers the queued active-status callback.
+            assert!(!window.is_window_active());
+            for modifiers in [Modifiers::alt(), Modifiers::default()] {
+                window.dispatch_event(
+                    PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers,
+                        capslock: Default::default(),
+                    }),
+                    cx,
+                );
+            }
+        });
+        draw(&mut visual);
+        let bar = visual.debug_bounds("yard-menu-bar").expect("menu bar");
+        let (entered, underlined) = visual.update(|window, cx| {
+            assert!(window.is_window_active());
+            let (_, root, _) = yard_shell::menu_bar_a11y_nodes(window, cx).expect("menu bar nodes");
+            let scale = window.scale_factor();
+            let underlined = window.painted_underlines().iter().any(|underline| {
+                let rect = underline.bounds.map(|pixel| px(pixel.as_f32() / scale));
+                rect.left() < bar.right()
+                    && rect.right() > bar.left()
+                    && rect.top() < bar.bottom()
+                    && rect.bottom() > bar.top()
+            });
+            (root.active_descendant().is_some(), underlined)
+        });
+        assert_eq!(
+            (entered, underlined, menu_bar_enter_vias(&trace)),
+            (false, false, vec![]),
+            "activation Alt must leave the bar idle with no access-key underlines or entry logs"
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(249));
+        tap_alt(&mut visual);
+        visual.update(|window, cx| {
+            let (_, root, _) = yard_shell::menu_bar_a11y_nodes(window, cx).expect("menu bar nodes");
+            assert_eq!(root.active_descendant(), None);
+        });
+        assert!(menu_bar_enter_vias(&trace).is_empty());
+
+        cx.executor().advance_clock(Duration::from_millis(1));
+        tap_alt(&mut visual);
+        visual.update(|window, cx| {
+            let (_, root, items) =
+                yard_shell::menu_bar_a11y_nodes(window, cx).expect("menu bar nodes");
+            assert_eq!(root.active_descendant(), Some(items[0].0));
+        });
+        assert_eq!(menu_bar_enter_vias(&trace), ["alt"]);
+
+        let (_, mut fresh_window) = open_window(cx);
+        activate(&mut fresh_window);
+        click(&mut fresh_window, "app-menu-0");
+        assert_eq!(menu_bar_enter_vias(&trace), ["alt", "pointer"]);
+    });
+}
+
+fn setup_alt_activation_window(cx: &mut TestAppContext) -> VisualTestContext {
+    let (_, mut visual) = setup_window(cx, Rc::new(Cell::new(0)));
+    cx.update(|cx| {
+        yard_shell::set_menus(
+            cx,
+            vec![gpui::Menu::new("&File").items(vec![gpui::MenuItem::action("Run", SecretRun)])],
+        );
+    });
+    draw(&mut visual);
+    visual
+}
+
+fn assert_bar_idle(visual: &mut VisualTestContext) {
+    visual.update(|window, cx| {
+        assert!(window.is_window_active());
+        let (_, root, _) = yard_shell::menu_bar_a11y_nodes(window, cx).expect("menu bar nodes");
+        assert_eq!(
+            root.active_descendant(),
+            None,
+            "expected the menu bar to remain idle"
+        );
+    });
+}
+
+#[gpui::test]
+fn instance_activation_guard_restarts_even_when_window_is_already_active(cx: &mut TestAppContext) {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut visual = setup_alt_activation_window(cx);
+    assert_bar_idle(&mut visual);
+
+    let (send, receive) = futures::channel::mpsc::unbounded();
+    cx.update(|cx| yard_shell::handle_instance_requests(cx, receive, "test"));
+    send.unbounded_send(yard_shell::encode_request(&[]).unwrap())
+        .unwrap();
+    draw(&mut visual);
+
+    // Reactivating the active test window produces no active-status callback.
+    // Deliver the modifier pair that Windows GPUI sends for the handoff anyway.
+    tap_alt(&mut visual);
+    assert_bar_idle(&mut visual);
+}
+
+#[gpui::test]
+fn alt_tap_is_disarmed_when_another_window_gets_focus(cx: &mut TestAppContext) {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut first = setup_alt_activation_window(cx);
+    let (_, mut second) = open_window(cx);
+    assert_bar_idle(&mut first);
+
+    first.simulate_modifiers_change(Modifiers::alt());
+    draw(&mut first);
+    activate(&mut second);
+    assert_bar_idle(&mut second);
+    second.simulate_modifiers_change(Modifiers::default());
+
+    first.update(|window, cx| {
+        assert!(!window.is_window_active());
+        window.activate_window();
+        // WM_ACTIVATE sends the current modifiers before GPUI reports A active.
+        assert!(!window.is_window_active());
+        window.dispatch_event(
+            PlatformInput::ModifiersChanged(ModifiersChangedEvent::default()),
+            cx,
+        );
+    });
+    draw(&mut first);
+    assert_bar_idle(&mut first);
 }
 
 #[gpui::test]

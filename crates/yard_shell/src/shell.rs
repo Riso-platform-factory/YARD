@@ -744,10 +744,16 @@ pub(crate) struct TitleMenuProvider {
     pub attach: fn(yard_ui::TitleBar, &Window, &mut App) -> yard_ui::TitleBar,
     pub attach_input: fn(gpui::Div) -> gpui::Div,
     pub menus_changed: fn(Rc<[gpui::OwnedMenu]>, &mut App),
-    pub refresh_keyboard_cues: fn(&mut App),
+    pub window_activated: fn(&Window, &mut App),
 }
 
 impl gpui::Global for TitleMenuProvider {}
+
+/// Requests window activation and suppresses the menu bar's Alt tap during it.
+pub fn activate_window(window: &Window, cx: &mut App) {
+    crate::menu_bar::restart_activation_guard(window, cx);
+    window.activate_window();
+}
 
 struct TitleBarFrame {
     node: NodeId,
@@ -8223,7 +8229,7 @@ pub fn new_session_shell(
 fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>) -> Entity<Shell> {
     init(cx);
     if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
-        (provider.refresh_keyboard_cues)(cx);
+        (provider.window_activated)(window, cx);
     }
     let id = window.window_handle().window_id();
     let owned_state = {
@@ -8389,13 +8395,15 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
                 if window.is_window_active() {
                     remember_active(cx.global::<Registry>(), window.window_handle().window_id());
                     if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
-                        (provider.refresh_keyboard_cues)(cx);
+                        (provider.window_activated)(window, cx);
                     }
                 } else {
+                    crate::menu_bar::disarm_alt_tap(window, cx);
                     side_bars::end_drag(window, cx);
                 }
             }),
             _focus_lost: cx.on_focus_lost(window, |shell: &mut Shell, window, cx| {
+                crate::menu_bar::disarm_alt_tap(window, cx);
                 let _window_scope = window_scope(window, cx);
                 let focus = shell.modal_layer.read(cx).focus_target_on_loss(window, cx);
                 focus.as_ref().unwrap_or(&shell.handle).focus(window, cx);

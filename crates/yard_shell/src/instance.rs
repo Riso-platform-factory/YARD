@@ -436,7 +436,7 @@ fn activate_main_window(cx: &mut App) {
         return;
     };
     if window
-        .update(cx, |_, window, _| window.activate_window())
+        .update(cx, |_, window, cx| crate::activate_window(window, cx))
         .is_err()
     {
         tracing::debug!("the main window closed meanwhile");

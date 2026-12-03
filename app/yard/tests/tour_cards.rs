@@ -1,6 +1,6 @@
 #![cfg(feature = "dev")]
 
-mod window_bars_support;
+mod tour_cards_support;
 
 use gpui::{
     AnyWindowHandle, App, Background, Bounds, Element, FocusHandle, Hsla, IntoElement, Menu,
@@ -10,7 +10,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use window_bars_support::{BODY, TextRecorder, bounds, draw, resize};
+use tour_cards_support::window_bars_support::{BODY, TextRecorder, bounds, draw, resize};
 use yard_product::Product;
 use yard_test::{TestApp, press_key};
 use yard_ui::{
@@ -615,6 +615,7 @@ fn verify_env_gate_and_wide_card(spec: TourSpec) {
         spec.name,
         card.size.width,
     );
+    tour_cards_support::verify_no_card_fill(spec.name, spec.card_selector, &mut visual, card);
 }
 
 fn verify_typography_and_filled_buttons(spec: TourSpec) {
@@ -733,6 +734,17 @@ fn verify_typography_and_filled_buttons(spec: TourSpec) {
         distinct_16,
         vec![spec.title.to_owned()],
         "{}: title {:?} must be the only 16 px text in the card; 16 px texts={distinct_16:?}",
+        spec.name,
+        spec.title,
+    );
+    assert_ne!(
+        spec.title, spec.name,
+        "{}: card title must name the feature, not the crate name ({:?})",
+        spec.name, spec.name,
+    );
+    assert!(
+        spec.title.chars().count() > 1,
+        "{}: card title {:?} must name the feature and be longer than one character",
         spec.name,
         spec.title,
     );
@@ -1298,6 +1310,16 @@ fn context_menu_tour_text_entries_are_framed() {
         find_1px_border_frame(&mut visual, area, border_focused, px(12.)).is_some(),
         "context_menu_tour: focused multi-line text fixture (yard-text-area {area:?}) must draw a 1 px `border_focused` field frame",
     );
+
+    let card = bounds(&mut visual, CONTEXT_MENU_TOUR.card_selector);
+    let window: AnyWindowHandle = tour.app.window().into();
+    tour_cards_support::verify_text_entries_framed(
+        CONTEXT_MENU_TOUR.name,
+        &mut visual,
+        window,
+        &mut tour.cx,
+        card,
+    );
 }
 
 #[test]
@@ -1365,6 +1387,16 @@ fn app_menu_bar_tour_text_entry_is_framed() {
         find_1px_border_frame(&mut visual, field_box, border_focused, px(1.)).is_some(),
         "app_menu_bar_tour: focused text field must draw a 1 px `border_focused` frame around {field_box:?}",
     );
+
+    let card = bounds(&mut visual, APP_MENU_BAR_TOUR.card_selector);
+    let window: AnyWindowHandle = tour.app.window().into();
+    tour_cards_support::verify_text_entries_framed(
+        APP_MENU_BAR_TOUR.name,
+        &mut visual,
+        window,
+        &mut tour.cx,
+        card,
+    );
 }
 
 #[test]
@@ -1390,6 +1422,76 @@ fn form_controls_tour_spacing_and_narrow_wrap() {
 #[test]
 fn form_controls_tour_inset_and_gaps_scale_with_rem() {
     verify_rem_scaling(FORM_CONTROLS_TOUR);
+}
+
+#[test]
+fn form_controls_tour_text_entries_are_framed() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tour = BootedTour::open(FORM_CONTROLS_TOUR, true, 16., 1400., 2400.);
+    let window: AnyWindowHandle = tour.app.window().into();
+    let mut visual = tour.visual();
+    let card = bounds(&mut visual, FORM_CONTROLS_TOUR.card_selector);
+    tour_cards_support::verify_text_entries_framed(
+        FORM_CONTROLS_TOUR.name,
+        &mut visual,
+        window,
+        &mut tour.cx,
+        card,
+    );
+}
+
+fn verify_overflowing_card_keyboard_reveal(spec: TourSpec) {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tour = tour_cards_support::BootedTour::open_custom(
+        &[(spec.name, spec.init)],
+        Some((spec.env_var, "1")),
+        &[],
+        16.,
+        1400.,
+        2400.,
+    );
+    let mut visual = tour.visual();
+    let groups: Vec<(&'static str, &'static str, Option<&'static str>)> = spec
+        .headings
+        .iter()
+        .enumerate()
+        .map(|(index, &(heading_sel, _))| {
+            let group_sel = spec.group_selectors[index];
+            let status_sel = spec
+                .card_selector
+                .strip_suffix("-card")
+                .map(|prefix| format!("{prefix}-group-{index}-status"))
+                .and_then(|sel| {
+                    let leaked: &'static str = Box::leak(sel.into_boxed_str());
+                    visual.debug_bounds(leaked).map(|_| leaked)
+                });
+            (group_sel, heading_sel, status_sel)
+        })
+        .collect();
+    drop(visual);
+    tour_cards_support::verify_keyboard_reveal_in_overflowing_card(
+        spec.name,
+        spec.card_selector,
+        &groups,
+        &[],
+        true,
+        &mut tour,
+    );
+}
+
+#[test]
+fn context_menu_tour_overflowing_card_keyboard_reveal() {
+    verify_overflowing_card_keyboard_reveal(CONTEXT_MENU_TOUR);
+}
+
+#[test]
+fn app_menu_bar_tour_overflowing_card_keyboard_reveal() {
+    verify_overflowing_card_keyboard_reveal(APP_MENU_BAR_TOUR);
+}
+
+#[test]
+fn form_controls_tour_overflowing_card_keyboard_reveal() {
+    verify_overflowing_card_keyboard_reveal(FORM_CONTROLS_TOUR);
 }
 
 #[test]

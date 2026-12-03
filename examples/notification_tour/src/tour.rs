@@ -1,11 +1,14 @@
 use gpui::{
-    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, SystemNotification,
-    SystemNotificationAction, Window,
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    SystemNotification, SystemNotificationAction, Window, div,
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use tracing::Instrument;
 use yard_shell::Extension;
-use yard_ui::{Button, Label, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
+    StatusLine, v_flex,
+};
 
 const CASES: &[&str] = &["simple", "actions", "replace", "dismiss", "away"];
 
@@ -40,12 +43,12 @@ pub fn init(cx: &mut App, ext: &Extension) {
     });
     let card_ext = ext.clone();
     ext.register(cx, "notification_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|_| Card {
+        let card = cx.new(|_| Card {
             ext: card_ext.clone(),
             case,
             state: state.clone(),
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "root", "notification_tour.card");
 }
@@ -180,18 +183,33 @@ fn notification(
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering notification card");
-        let palette = palette(cx);
         let state = self.state.borrow();
         let response = state.response.as_deref().unwrap_or("none");
-        v_flex()
-            .size_full()
-            .p_2()
-            .gap_1()
-            .bg(palette.background)
-            .border_1()
-            .border_color(palette.border)
-            .children(self.buttons())
-            .child(Label::new(format!("last response: {response}")))
-            .children(state.status.clone().map(Label::new))
+        TourCard::new()
+            .debug_selector(|| "notification-tour-card".into())
+            .child(
+                div()
+                    .debug_selector(|| "notification-tour-title".into())
+                    .child(Headline::new("Notifications").size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "notification-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("System notification")
+                            .debug_selector("notification-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .children(self.buttons().into_iter().map(CardScroll::focus_target)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "notification-tour-group-0-status".into())
+                            .child(StatusLine::new(format!("last response: {response}"))),
+                    )
+                    .children(state.status.clone().map(StatusLine::new)),
+            ))
     }
 }

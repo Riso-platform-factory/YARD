@@ -1,5 +1,12 @@
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
+use gpui::{
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div,
+};
 use yard_settings::{Settings, get};
+use yard_ui::{
+    Button, Card as TourCard, CardScroll, Headline, HeadlineSize, Label, SectionHeader, Space,
+    StatusLine, h_flex, v_flex,
+};
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -36,7 +43,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
             ext.register_settings::<TourSettings>(cx);
             let write = case == "write";
             ext.register(cx, "settings_tour.card", &[], move |_, _, _, cx| {
-                cx.new(|cx| {
+                let card = cx.new(|cx| {
                     let card = cx.weak_entity();
                     let subscription = yard_settings::observe::<TourSettings>(cx, move |cx| {
                         let _ = card.update(cx, |_, cx| cx.notify());
@@ -45,8 +52,8 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                         write,
                         _subscription: subscription,
                     }
-                })
-                .into()
+                });
+                cx.new(|_| CardScroll::new(card)).into()
             });
             if case == "twice" {
                 ext.register_settings::<TourSettings>(cx);
@@ -77,37 +84,60 @@ impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering card");
         let settings = get::<TourSettings>(cx);
-        let palette = yard_ui::palette(cx);
-        let card = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .p_2()
-            .gap_1()
-            .font(yard_ui::ui_font(cx))
-            .text_size(yard_ui::ui_font_size(cx))
-            .text_color(palette.text)
-            .bg(palette.background)
-            .border_1()
-            .border_color(palette.border)
-            .child("settings_tour")
-            .child(format!("greeting: {}", settings.greeting))
-            .child(format!("size: {}", settings.size))
-            .child(format!("enabled: {}", settings.enabled));
-        if self.write {
-            let size = settings.size;
-            card.child(
-                yard_ui::Button::new("size-plus-one", "size +1").on_click(move |_, cx| {
-                    yard_settings::write::<TourSettings>(cx, "size", serde_json::json!(size + 1));
-                }),
-            )
+        TourCard::new()
+            .debug_selector(|| "settings-tour-card".into())
             .child(
-                yard_ui::Button::new("wrong-type", "wrong type").on_click(|_, cx| {
-                    yard_settings::write::<TourSettings>(cx, "size", serde_json::json!("big"));
-                }),
+                div()
+                    .debug_selector(|| "settings-tour-title".into())
+                    .child(Headline::new("Settings").size(HeadlineSize::Small)),
             )
-        } else {
-            card
-        }
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "settings-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Values")
+                            .debug_selector("settings-tour-group-0-heading"),
+                    )
+                    .child(Label::new(format!("greeting: {}", settings.greeting)))
+                    .children(self.write.then(|| {
+                        let size = settings.size;
+                        h_flex().child(CardScroll::focus_target(
+                            Button::new("size-plus-one", "size +1").on_click(move |_, cx| {
+                                yard_settings::write::<TourSettings>(
+                                    cx,
+                                    "size",
+                                    serde_json::json!(size + 1),
+                                );
+                            }),
+                        ))
+                    }))
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-tour-group-0-status".into())
+                            .child(StatusLine::new(format!("size: {}", settings.size))),
+                    )
+                    .child(StatusLine::new(format!("enabled: {}", settings.enabled))),
+            ))
+            .children(self.write.then(|| {
+                CardScroll::reveal_group(
+                    v_flex()
+                        .debug_selector(|| "settings-tour-group-1".into())
+                        .gap(Space::S8.rems(cx))
+                        .child(
+                            SectionHeader::new("Invalid write")
+                                .debug_selector("settings-tour-group-1-heading"),
+                        )
+                        .child(h_flex().child(CardScroll::focus_target(
+                            Button::new("wrong-type", "wrong type").on_click(|_, cx| {
+                                yard_settings::write::<TourSettings>(
+                                    cx,
+                                    "size",
+                                    serde_json::json!("big"),
+                                );
+                            }),
+                        ))),
+                )
+            }))
     }
 }

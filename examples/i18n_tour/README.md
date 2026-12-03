@@ -2,6 +2,8 @@
 
 Run `I18N_TOUR=1 cargo run -p yard dev` to open the tour card. Use a test profile if you want to keep your usual language setting. The tour writes `language.locale` to `settings.json`.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 1. Click **Change language** until the card shows English (`en`). Check the greeting, the personalized greeting with Linh, and the counts `0 items`, `1 item`, `2 items`, and `5 items`.
 2. Click again to select Vietnamese (`vi`). The card redraws immediately. Check **Xin chào**, **Chào mừng Linh!**, and the counts `0 mục`, `1 mục`, `2 mục`, and `5 mục`.
 3. Open **Tệp** and **Xem** and check items such as **Cửa sổ mới**. Open the command palette with Command–Shift–P or Ctrl–Shift–P. Check **Chạy lệnh…**, then type an unmatched query and check **Không có kết quả**.

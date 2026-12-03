@@ -2,6 +2,8 @@
 
 Run `TOGGLE_TOUR=on cargo run dev`. **Toggle note**, **Hide aside**, and **Extension toggle** appear side by side. Press **Ctrl+Alt+C** (Ctrl+Option+C on macOS). The card's count increases by one per press. A plain `cargo run dev` with `TOGGLE_TOUR` unset leaves the tour inactive.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 On macOS with the sample product, edit `~/.config/yard/settings.json`. If you set an absolute `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/yard/settings.json`. To isolate the tour, prefix every run with `YARD_HOME=/tmp/yard-toggle` and edit `/tmp/yard-toggle/config/settings.json`. Keep any other entries in the settings file. The sample product writes `yard.log` and `lifecycle.jsonl` under `~/Library/Logs/yard/`, or under `/tmp/yard-toggle/logs/` with the isolated home. On Windows PowerShell, set `$env:TOGGLE_TOUR = "on"` before running `cargo run dev`.
 
 ## Keep layout edits across restarts

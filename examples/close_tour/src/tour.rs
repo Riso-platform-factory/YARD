@@ -1,11 +1,14 @@
 use gpui::{
-    App, AppContext, Context, IntoElement, ParentElement, PromptLevel, Render, Styled, Task,
-    WeakEntity, Window,
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
+    Styled, Task, WeakEntity, Window, div,
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
 use tracing::Instrument as _;
 use yard_shell::{CloseDecision, CloseIntent, CloseOutcome, Extension, NewWindow, Prompt};
-use yard_ui::{Button, Label, h_flex, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
+    StatusLine, v_flex,
+};
 
 pub fn init(cx: &mut App, ext: &Extension) {
     let case = std::env::var("CLOSE_TOUR").unwrap_or_default();
@@ -39,7 +42,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
         cards_on_open
             .borrow_mut()
             .insert(window.window_handle().window_id(), card.downgrade());
-        card.into()
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "close-tour-card", "close_tour.card");
     ext.on_close_request(cx, move |intent, window, cx| {
@@ -137,38 +140,55 @@ impl Render for Card {
         tracing::trace!("rendering close tour card");
         let edit = cx.weak_entity();
         let save = edit.clone();
-        let palette = palette(cx);
-        v_flex()
-            .size_full()
-            .p_2()
-            .gap_1()
-            .bg(palette.background)
-            .border_1()
-            .border_color(palette.border)
+        TourCard::new()
+            .debug_selector(|| "close-tour-card".into())
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(Button::new("edit", "Edit").on_click(move |window, cx| {
-                        let _group = tracing::info_span!("close-tour-edit").entered();
-                        let _ = edit.update(cx, |card, cx| {
-                            card.set_status(Status::Edited, window, cx);
-                        });
-                    }))
-                    .child(Button::new("save", "Save").on_click(move |window, cx| {
-                        let _group =
-                            tracing::info_span!("close-tour-save", delayed = false).entered();
-                        let _ = save.update(cx, |card, cx| {
-                            card.set_status(Status::Saved, window, cx);
-                        });
-                    }))
-                    .child(
-                        Button::new("new-window", "New window").on_click(|window, cx| {
-                            let _group = tracing::info_span!("close-tour-new-window").entered();
-                            tracing::debug!("requesting a window");
-                            window.dispatch_action(Box::new(NewWindow), cx);
-                        }),
-                    ),
+                div()
+                    .debug_selector(|| "close-tour-title".into())
+                    .child(Headline::new("Close protection").size(HeadlineSize::Small)),
             )
-            .child(Label::new(self.label()))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "close-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Edit and close")
+                            .debug_selector("close-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .child(CardScroll::focus_target(
+                                Button::new("edit", "Edit").on_click(move |window, cx| {
+                                    let _group = tracing::info_span!("close-tour-edit").entered();
+                                    let _ = edit.update(cx, |card, cx| {
+                                        card.set_status(Status::Edited, window, cx);
+                                    });
+                                }),
+                            ))
+                            .child(CardScroll::focus_target(
+                                Button::new("save", "Save").on_click(move |window, cx| {
+                                    let _group =
+                                        tracing::info_span!("close-tour-save", delayed = false)
+                                            .entered();
+                                    let _ = save.update(cx, |card, cx| {
+                                        card.set_status(Status::Saved, window, cx);
+                                    });
+                                }),
+                            ))
+                            .child(CardScroll::focus_target(
+                                Button::new("new-window", "New window").on_click(|window, cx| {
+                                    let _group =
+                                        tracing::info_span!("close-tour-new-window").entered();
+                                    tracing::debug!("requesting a window");
+                                    window.dispatch_action(Box::new(NewWindow), cx);
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "close-tour-group-0-status".into())
+                            .child(StatusLine::new(self.label())),
+                    ),
+            ))
     }
 }

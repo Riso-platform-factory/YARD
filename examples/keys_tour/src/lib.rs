@@ -1,8 +1,13 @@
+#![cfg(feature = "dev")]
+
 use gpui::{
     App, AppContext, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, rems,
+    StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
-use yard_ui::{Label, palette, v_flex};
+use yard_ui::{
+    Card as TourCard, CardScroll, Headline, HeadlineSize, Label, SectionHeader, Space, StatusLine,
+    v_flex,
+};
 
 gpui::actions!(keys_tour, [Increment, Ping]);
 
@@ -21,12 +26,12 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
             cx.set_global(Pings::default());
             ext.register(cx, "keys_tour.card", &[], |node, _, _, cx| {
                 let node = node.to_string();
-                cx.new(|cx| Card {
+                let card = cx.new(|cx| Card {
                     node,
                     count: 0,
                     _pings: cx.observe_global::<Pings>(|_, cx| cx.notify()),
-                })
-                .into()
+                });
+                cx.new(|_| CardScroll::new(card)).into()
             });
             ext.bind_keys(
                 cx,
@@ -57,17 +62,9 @@ struct Card {
 impl Render for Card {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!(node = %self.node, "rendering card");
-        let palette = palette(cx);
         let pings = cx.try_global::<Pings>().map_or(0, |pings| pings.0);
         let mut focused = false;
-        let mut card = v_flex()
-            .debug_selector(|| format!("CARD-{}", self.node))
-            .size_full()
-            .p(rems(0.5))
-            .gap(rems(0.25))
-            .bg(palette.background)
-            .border_1()
-            .border_color(palette.border);
+        let mut card = v_flex().debug_selector(|| format!("CARD-{}", self.node));
         if let Some(handle) = yard_shell::focus_handle(cx, &self.node) {
             focused = handle.is_focused(window);
             card = card
@@ -79,11 +76,28 @@ impl Render for Card {
                     cx.notify();
                 }));
         }
-        card.id("keys-tour-card")
-            .role(Role::Group)
-            .child(Label::new(self.node.clone()))
-            .child(Label::new(format!("count: {}", self.count)))
-            .child(Label::new(format!("pings: {pings}")))
-            .children(focused.then(|| Label::new("focused")))
+        card.id("keys-tour-card").role(Role::Group).child(
+            TourCard::new()
+                .debug_selector(|| "keys-tour-card".into())
+                .child(div().debug_selector(|| "keys-tour-title".into()).child(
+                    Headline::new(format!("Key bindings: {}", self.node)).size(HeadlineSize::Small),
+                ))
+                .child(CardScroll::reveal_group(
+                    v_flex()
+                        .debug_selector(|| "keys-tour-group-0".into())
+                        .gap(Space::S8.rems(cx))
+                        .child(
+                            SectionHeader::new("Key actions")
+                                .debug_selector("keys-tour-group-0-heading"),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "keys-tour-group-0-status".into())
+                                .child(StatusLine::new(format!("count: {}", self.count))),
+                        )
+                        .child(StatusLine::new(format!("pings: {pings}")))
+                        .children(focused.then(|| Label::new("focused"))),
+                )),
+        )
     }
 }

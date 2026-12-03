@@ -1,8 +1,14 @@
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window};
+use gpui::{
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div,
+};
 use std::{cell::Cell, rc::Rc};
 use tracing::Instrument as _;
 use yard_shell::{Extension, MAX_SECRET_BYTES, SecretError};
-use yard_ui::{Button, Label, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
+    StatusLine, v_flex,
+};
 
 const KEY: &str = "tour-key";
 const FIRST_VALUE: &[u8] = b"first tour value";
@@ -36,10 +42,11 @@ pub fn init(cx: &mut App, ext: &Extension) {
         wrote_secret,
         status: "Deleting any existing tour entry…".into(),
         pending: true,
+        diagnostic: false,
     });
     let view = card.downgrade();
-    ext.register(cx, "secrets_tour.card", &[], move |_, _, _, _| {
-        card.clone().into()
+    ext.register(cx, "secrets_tour.card", &[], move |_, _, _, cx| {
+        cx.new(|_| CardScroll::new(card.clone())).into()
     });
     ext.place_root(cx, "secrets-tour-card", "secrets_tour.card");
     tracing::debug!("placed the secrets tour card");
@@ -75,6 +82,7 @@ impl Action {
             return;
         }
         card.pending = true;
+        card.diagnostic = matches!(self, Self::Oversized | Self::InvalidKey);
         card.status = "Working…".into();
         cx.notify();
 
@@ -132,6 +140,7 @@ struct Card {
     wrote_secret: Rc<Cell<bool>>,
     status: String,
     pending: bool,
+    diagnostic: bool,
 }
 
 impl Card {
@@ -144,9 +153,8 @@ impl Card {
 
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = palette(cx);
         let view = cx.weak_entity();
-        let buttons = [
+        let [set, get, overwrite, delete, oversized, invalid] = [
             ("secrets-tour-set", "Set", Action::Set),
             ("secrets-tour-get", "Get", Action::Get),
             ("secrets-tour-overwrite", "Overwrite", Action::Overwrite),
@@ -171,13 +179,51 @@ impl Render for Card {
                 })
         });
 
-        v_flex()
-            .size_full()
-            .p_2()
-            .gap_2()
-            .border_1()
-            .border_color(colors.border)
-            .children(buttons)
-            .children((!self.status.is_empty()).then(|| Label::new(self.status.clone())))
+        let storage = [set, get, overwrite, delete];
+        let validation = [oversized, invalid];
+        TourCard::new()
+            .debug_selector(|| "secrets-tour-card".into())
+            .child(
+                div()
+                    .debug_selector(|| "secrets-tour-title".into())
+                    .child(Headline::new("Secrets").size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "secrets-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Secret storage")
+                            .debug_selector("secrets-tour-group-0-heading"),
+                    )
+                    .child(ActionRow::new().children(storage.map(CardScroll::focus_target)))
+                    .children((!self.diagnostic).then(|| {
+                        div()
+                            .debug_selector(|| "secrets-tour-group-0-status".into())
+                            .child(StatusLine::new(
+                                if self.status.is_empty() {
+                                    "Ready"
+                                } else {
+                                    &self.status
+                                }
+                                .to_owned(),
+                            ))
+                    })),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "secrets-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Validation")
+                            .debug_selector("secrets-tour-group-1-heading"),
+                    )
+                    .child(ActionRow::new().children(validation.map(CardScroll::focus_target)))
+                    .children(self.diagnostic.then(|| {
+                        div()
+                            .debug_selector(|| "secrets-tour-group-1-status".into())
+                            .child(StatusLine::new(self.status.clone()))
+                    })),
+            ))
     }
 }

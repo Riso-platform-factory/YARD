@@ -2,6 +2,8 @@
 
 The tour is enabled by `AUTOSTART_TOUR=1`. It reads the application's login setting on startup and shows it with **Enable**, **Disable**, and **Refresh**. The setting belongs to the product identifier in the build configuration. Use a separate review product when checking a bundle.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 | Action | Expected result |
 | --- | --- |
 | Click **Enable** twice | **Enabled** on both clicks when the system allows the change. |

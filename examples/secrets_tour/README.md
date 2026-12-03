@@ -2,6 +2,8 @@
 
 From the repository root, run `SECRETS_TOUR=1 cargo run dev`. In PowerShell, use `$env:SECRETS_TOUR = '1'; cargo run dev`. With any other setting or no setting, the tour does nothing.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 The buttons become available after the tour attempts to delete `tour-key`. It requests deletion at quit if it successfully wrote the entry during that run. GPUI gives quit work 200 ms, so a slow store can leave the entry for the next startup cleanup. If the system prompts for access, allow it to exercise the success cases. The card shows any startup cleanup error and lets you try the buttons.
 
 | Action | Expected result |

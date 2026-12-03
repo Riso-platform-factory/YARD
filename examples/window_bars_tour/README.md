@@ -2,6 +2,8 @@
 
 This tour exercises `window-bars` (#54): the window's regions, side bar views, toggles, view icons, how the bars meet the side bars, items with popups, and a page that claims the middle of the bars.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 Without `WINDOW_BARS_TOUR` it registers nothing, so plain `cargo run -p yard dev` shows only what the application itself contributes.
 
 To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YARD_HOME=$(mktemp -d)`. The session is then written to `$YARD_HOME/data/session.json`. Logs go to `$YARD_HOME/logs/`, or to the terminal when `RUST_LOG=info` is set.

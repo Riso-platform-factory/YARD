@@ -5,6 +5,10 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+default = ["dev"]
+dev = ["yard_ui/dev"]
+
 [dependencies]
 gpui.workspace = true
 serde.workspace = true

@@ -7,6 +7,8 @@
 
 //! `SETTINGS_TOUR=themes cargo run dev`: a card choosing the registered theme.
 
+#![cfg(feature = "dev")]
+
 mod themes;
 mod tour;
 pub use themes::init;

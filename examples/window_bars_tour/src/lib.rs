@@ -1,3 +1,5 @@
+#![cfg(feature = "dev")]
+
 use gpui::{
     App, AppContext, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, rems,
@@ -6,7 +8,10 @@ use std::time::Duration;
 use yard_shell::{
     Bar, Click, End, Extension, Item, Page, PageBars, Side, SideBar, Tab, Tabs, View,
 };
-use yard_ui::{Button, IconName, Label, LabelSize, List, ListHeader, ListItem};
+use yard_ui::{
+    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, IconName, Label, List, ListHeader,
+    ListItem, SectionHeader, Space, StatusLine, v_flex,
+};
 
 gpui::actions!(window_bars_tour, [OpenWorkspace]);
 
@@ -202,7 +207,8 @@ fn register_workspace(cx: &mut App, ext: &Extension) {
         Page::new(WORKSPACE).title("Workspace"),
         move |window, cx| {
             let ext = page_ext.clone();
-            let view = cx.new(|_| WorkspacePage { ext: ext.clone() });
+            let card = cx.new(|_| WorkspacePage { ext: ext.clone() });
+            let view = cx.new(|_| CardScroll::new(card));
             // The page claims the bars as its view is built, also when the
             // session restores it.
             claim_bars(&ext, window, cx);
@@ -283,23 +289,42 @@ struct WorkspacePage {
 
 impl Render for WorkspacePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = cx.global::<Workspace>().selected;
+        let workspace = cx.global::<Workspace>();
+        let selected = workspace.selected;
+        let tab_count = workspace.tabs.len();
         let ext = self.ext.clone();
-        yard_ui::v_flex()
-            .size_full()
-            .p_4()
-            .gap_2()
-            .child(Label::new("Workspace").size(LabelSize::Large))
-            .child(Label::new(if selected.is_empty() {
-                "No tab".to_owned()
-            } else {
-                format!("Tab: {selected}")
-            }))
+        Card::new()
+            .debug_selector(|| "window-bars-tour-card".into())
             .child(
-                div().child(
-                    Button::new("close-workspace", "Close page")
-                        .on_click(move |window, cx| ext.close_page(window, cx, WORKSPACE)),
-                ),
+                div()
+                    .debug_selector(|| "window-bars-tour-title".into())
+                    .child(Headline::new("Workspace").size(HeadlineSize::Small)),
             )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "window-bars-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Page controls")
+                            .debug_selector("window-bars-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new().child(CardScroll::focus_target(
+                            Button::new("close-workspace", "Close page")
+                                .on_click(move |window, cx| ext.close_page(window, cx, WORKSPACE)),
+                        )),
+                    )
+                    .child(
+                        v_flex()
+                            .debug_selector(|| "window-bars-tour-group-0-status".into())
+                            .gap(Space::S4.rems(cx))
+                            .child(StatusLine::new(if selected.is_empty() {
+                                "No tab".to_owned()
+                            } else {
+                                format!("Tab: {selected}")
+                            }))
+                            .child(StatusLine::new(format!("Open tabs: {tab_count}"))),
+                    ),
+            ))
     }
 }

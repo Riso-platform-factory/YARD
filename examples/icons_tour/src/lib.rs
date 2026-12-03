@@ -1,8 +1,14 @@
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window};
+#![cfg(feature = "dev")]
+
+use gpui::{
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div,
+};
 use yard_shell::Extension;
 use yard_ui::{
-    Button, Dropdown, Icon, IconButton, IconId, IconName, Label, ProductIconTheme, Tab, TextColor,
-    Toast, ToastKind, h_flex, v_flex,
+    ActionRow, Button, Card as TourCard, CardScroll, Dropdown, Headline, HeadlineSize, Icon,
+    IconButton, IconId, IconName, ProductIconTheme, SectionHeader, Space, Tab, TextColor, Toast,
+    ToastKind, Tooltip, h_flex, v_flex,
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
@@ -28,14 +34,14 @@ pub fn init(cx: &mut App, ext: &Extension) {
     );
     let extension = ext.clone();
     ext.register(cx, "icons_tour.panel", &[], move |_, _, _, cx| {
-        cx.new(|_| Panel {
+        let card = cx.new(|_| Panel {
             beacon: beacon.clone(),
             orbit: orbit.clone(),
             extension: extension.clone(),
             show_tab: true,
             selected: 0,
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "icons-tour", "icons_tour.panel");
     tracing::debug!("registered the tour");
@@ -83,61 +89,99 @@ impl Render for Panel {
         ];
         let samples = colors.map(|color| {
             h_flex()
-                .gap_3()
+                .gap(Space::S8.rems(cx))
                 .child(Icon::new(self.beacon.clone()).color(color))
                 .child(Icon::new(self.orbit.clone()).color(color))
                 .child(Icon::new(IconName::Plus).color(color))
                 .child(Icon::new(IconName::Close).color(color))
         });
-        v_flex()
-            .p_4()
-            .gap_3()
-            .child(Label::new("Product icons"))
-            .children(samples)
+        TourCard::new()
+            .debug_selector(|| "icons-tour-card".into())
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
+                div()
+                    .debug_selector(|| "icons-tour-title".into())
+                    .child(Headline::new("Product icons").size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "icons-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
                     .child(
-                        IconButton::new("toggle-tab", self.orbit.clone())
-                            .aria_label(if show_tab {
-                                "Hide beacon tab"
-                            } else {
-                                "Show beacon tab"
-                            })
-                            .on_click(toggle_tab),
+                        SectionHeader::new("Color samples")
+                            .debug_selector("icons-tour-group-0-heading"),
                     )
-                    .children(tab),
-            )
-            .child(
-                Dropdown::new(
-                    "icon-choice",
-                    "Choose an icon",
-                    vec!["Beacon".into(), "Orbit".into()],
-                    Some(self.selected),
-                )
-                .on_select(move |selected, _, cx| {
-                    let _ = view.update(cx, |panel, cx| {
-                        panel.selected = selected;
-                        cx.notify();
-                    });
-                }),
-            )
-            .child(
-                Button::new("show-toast", "Show toast")
-                    .start_icon(IconName::Plus)
-                    .end_icon(if self.selected == 0 {
-                        self.beacon.clone()
-                    } else {
-                        self.orbit.clone()
-                    })
-                    .on_click(move |window, cx| {
-                        extension.show_toast(
-                            Toast::new(ToastKind::Info, "Product icons are active"),
-                            window,
-                            cx,
-                        );
-                    }),
-            )
+                    .children(samples),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "icons-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Tab visibility")
+                            .debug_selector("icons-tour-group-1-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .child(CardScroll::focus_target(
+                                IconButton::new("toggle-tab", self.orbit.clone())
+                                    .aria_label(if show_tab {
+                                        "Hide beacon tab"
+                                    } else {
+                                        "Show beacon tab"
+                                    })
+                                    .tooltip(Tooltip::text(if show_tab {
+                                        "Hide beacon tab"
+                                    } else {
+                                        "Show beacon tab"
+                                    }))
+                                    .on_click(toggle_tab),
+                            ))
+                            .children(tab.map(CardScroll::focus_target)),
+                    ),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "icons-tour-group-2".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Toast icon")
+                            .debug_selector("icons-tour-group-2-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .child(CardScroll::focus_target(
+                                Dropdown::new(
+                                    "icon-choice",
+                                    "Choose an icon",
+                                    vec!["Beacon".into(), "Orbit".into()],
+                                    Some(self.selected),
+                                )
+                                .on_select(
+                                    move |selected, _, cx| {
+                                        let _ = view.update(cx, |panel, cx| {
+                                            panel.selected = selected;
+                                            cx.notify();
+                                        });
+                                    },
+                                ),
+                            ))
+                            .child(CardScroll::focus_target(
+                                Button::new("show-toast", "Show toast")
+                                    .start_icon(IconName::Plus)
+                                    .end_icon(if self.selected == 0 {
+                                        self.beacon.clone()
+                                    } else {
+                                        self.orbit.clone()
+                                    })
+                                    .on_click(move |window, cx| {
+                                        extension.show_toast(
+                                            Toast::new(ToastKind::Info, "Product icons are active"),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            )),
+                    ),
+            ))
     }
 }

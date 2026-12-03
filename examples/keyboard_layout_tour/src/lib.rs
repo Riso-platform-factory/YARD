@@ -5,12 +5,17 @@
 //! the number of bindings, and the last action one of them fired. The card
 //! updates when the layout changes.
 
+#![cfg(feature = "dev")]
+
 use gpui::{
-    Action, App, AppContext, Context, Global, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window,
+    Action, App, AppContext, Context, Global, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Window, div,
 };
 use yard_shell::Extension;
-use yard_ui::{Label, LabelSize, palette, v_flex};
+use yard_ui::{
+    Card as TourCard, CardScroll, Headline, HeadlineSize, Label, SectionHeader, Space, StatusLine,
+    v_flex,
+};
 
 gpui::actions!(keyboard_layout_tour, [Bracket, ShiftZ, Backtick]);
 
@@ -45,7 +50,8 @@ pub fn init(cx: &mut App, ext: &Extension) {
     ext.on_action(cx, |action: &ShiftZ, _, cx| fired(action, cx));
     ext.on_action(cx, |action: &Backtick, _, cx| fired(action, cx));
     ext.register(cx, "keyboard_layout_tour.card", &[], |_, _, _, cx| {
-        cx.new(Card::new).into()
+        let card = cx.new(Card::new);
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "keyboard-layout-tour-card", "keyboard_layout_tour.card");
     tracing::debug!("placed the keyboard layout tour card");
@@ -93,20 +99,33 @@ impl Render for Card {
         let layout = cx.keyboard_layout();
         let bindings = cx.key_bindings().borrow().bindings().count();
         let last = cx.global::<LastAction>().0.unwrap_or("none yet");
-        v_flex()
-            .size_full()
-            .p_2()
-            .gap_2()
-            .border_1()
-            .border_color(palette(cx).border)
-            .child(Label::new("Keyboard layout").size(LabelSize::Large))
-            .child(Label::new(format!("Layout id: {}", layout.id())))
-            .child(Label::new(format!("Layout name: {}", layout.name())))
-            .child(Label::new(format!("Bindings: {bindings}")))
-            .child(Label::new(format!(
-                "Shortcuts: {}",
-                SHORTCUTS.join("  ·  ")
-            )))
-            .child(Label::new(format!("Last action: {last}")))
+        TourCard::new()
+            .debug_selector(|| "keyboard-layout-tour-card".into())
+            .child(
+                div()
+                    .debug_selector(|| "keyboard-layout-tour-title".into())
+                    .child(Headline::new("Keyboard layout").size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "keyboard-layout-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Current layout")
+                            .debug_selector("keyboard-layout-tour-group-0-heading"),
+                    )
+                    .child(Label::new(format!("Layout id: {}", layout.id())))
+                    .child(Label::new(format!("Layout name: {}", layout.name())))
+                    .child(Label::new(format!("Bindings: {bindings}")))
+                    .child(Label::new(format!(
+                        "Shortcuts: {}",
+                        SHORTCUTS.join("  ·  ")
+                    )))
+                    .child(
+                        div()
+                            .debug_selector(|| "keyboard-layout-tour-group-0-status".into())
+                            .child(StatusLine::new(format!("Last action: {last}"))),
+                    ),
+            ))
     }
 }

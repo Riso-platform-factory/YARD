@@ -2,6 +2,8 @@
 
 Without `NOTIFICATION_TOUR`, the extension contributes nothing.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 With a case, a root card shows that case's buttons and, below them, `last response: none` until a notification is clicked. A click on the body shows `last response: body, tag <tag>`; a click on a button shows its id, for example `last response: reply, tag message`.
 
 ## Running

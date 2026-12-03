@@ -1,9 +1,13 @@
 use gpui::{
-    App, AppContext, Context, IntoElement, ParentElement, PathPromptOptions, Render, Styled, Window,
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
+    Render, Styled, Window, div,
 };
 use std::path::PathBuf;
 use yard_shell::Extension;
-use yard_ui::{Button, Label, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
+    StatusLine, v_flex,
+};
 
 pub fn init(cx: &mut App, ext: &Extension) {
     let case = std::env::var("FILE_DIALOG_TOUR").unwrap_or_default();
@@ -26,13 +30,13 @@ pub fn init(cx: &mut App, ext: &Extension) {
     };
     let ext_for_card = ext.clone();
     ext.register(cx, "file_dialog_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|_| Card {
+        let card = cx.new(|_| Card {
             ext: ext_for_card.clone(),
             label,
             options,
             result: Vec::new(),
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "root", "file_dialog_tour.card");
 }
@@ -50,51 +54,76 @@ impl Render for Card {
         let card = cx.weak_entity();
         let ext = self.ext.clone();
         let options = self.options;
-        let palette = palette(cx);
-        v_flex()
-            .size_full()
-            .p_2()
-            .gap_1()
-            .bg(palette.background)
-            .border_1()
-            .border_color(palette.border)
+        TourCard::new()
+            .debug_selector(|| "file-dialog-tour-card".into())
             .child(
-                Button::new("choose-path", self.label).on_click(move |_, cx| {
-                    let card = card.clone();
-                    let show_result = move |paths: Option<Vec<PathBuf>>, cx: &mut App| {
-                        let _ = card.update(cx, |card, cx| {
-                            card.result = match paths {
-                                Some(paths) if paths.is_empty() => vec!["(no paths)".into()],
-                                Some(paths) => paths
-                                    .into_iter()
-                                    .map(|path| path.display().to_string())
-                                    .collect(),
-                                None => vec!["cancelled".into()],
-                            };
-                            cx.notify();
-                        });
-                    };
-                    if let Some((files, directories, multiple)) = options {
-                        ext.choose_paths(
-                            PathPromptOptions {
-                                files,
-                                directories,
-                                multiple,
-                                prompt: None,
-                            },
-                            cx,
-                            show_result,
-                        );
-                    } else if let Some(home) = dirs::home_dir() {
-                        ext.choose_new_path(&home, Some("Untitled.txt"), cx, move |path, cx| {
-                            show_result(path.map(|path| vec![path]), cx);
-                        });
-                    } else {
-                        log::error!("could not find the home directory for the save tour");
-                        show_result(None, cx);
-                    }
-                }),
+                div()
+                    .debug_selector(|| "file-dialog-tour-title".into())
+                    .child(Headline::new("File dialogs").size(HeadlineSize::Small)),
             )
-            .children(self.result.iter().cloned().map(Label::new))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "file-dialog-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Path selection")
+                            .debug_selector("file-dialog-tour-group-0-heading"),
+                    )
+                    .child(ActionRow::new().child(CardScroll::focus_target(
+                        Button::new("choose-path", self.label).on_click(move |_, cx| {
+                            let card = card.clone();
+                            let show_result = move |paths: Option<Vec<PathBuf>>, cx: &mut App| {
+                                let _ = card.update(cx, |card, cx| {
+                                    card.result = match paths {
+                                        Some(paths) if paths.is_empty() => {
+                                            vec!["(no paths)".into()]
+                                        }
+                                        Some(paths) => paths
+                                            .into_iter()
+                                            .map(|path| path.display().to_string())
+                                            .collect(),
+                                        None => vec!["cancelled".into()],
+                                    };
+                                    cx.notify();
+                                });
+                            };
+                            if let Some((files, directories, multiple)) = options {
+                                ext.choose_paths(
+                                    PathPromptOptions {
+                                        files,
+                                        directories,
+                                        multiple,
+                                        prompt: None,
+                                    },
+                                    cx,
+                                    show_result,
+                                );
+                            } else if let Some(home) = dirs::home_dir() {
+                                ext.choose_new_path(
+                                    &home,
+                                    Some("Untitled.txt"),
+                                    cx,
+                                    move |path, cx| {
+                                        show_result(path.map(|path| vec![path]), cx);
+                                    },
+                                );
+                            } else {
+                                log::error!("could not find the home directory for the save tour");
+                                show_result(None, cx);
+                            }
+                        }),
+                    )))
+                    .child(
+                        v_flex()
+                            .debug_selector(|| "file-dialog-tour-group-0-status".into())
+                            .gap(Space::S4.rems(cx))
+                            .children(
+                                self.result
+                                    .is_empty()
+                                    .then(|| StatusLine::new("No paths chosen yet")),
+                            )
+                            .children(self.result.iter().cloned().map(StatusLine::new)),
+                    ),
+            ))
     }
 }

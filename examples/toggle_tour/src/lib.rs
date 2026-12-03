@@ -1,10 +1,15 @@
+#![cfg(feature = "dev")]
+
 use gpui::{
     App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use std::{cell::RefCell, rc::Rc};
 use yard_shell::{Extension, Slots};
-use yard_ui::{Button, Label, palette, v_flex};
+use yard_ui::{
+    Button, Card as TourCard, CardScroll, Headline, HeadlineSize, Label, SectionHeader, Space,
+    StatusLine, palette, v_flex,
+};
 
 gpui::actions!(toggle_tour, [Count]);
 
@@ -69,11 +74,11 @@ pub fn init(cx: &mut App, ext: &Extension) {
     });
 
     ext.register(cx, "toggle_tour.card", &["body"], move |_, slots, _, cx| {
-        cx.new(|_| Card {
+        let card = cx.new(|_| Card {
             slots,
             state: state.clone(),
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place(
         cx,
@@ -98,32 +103,58 @@ impl Render for Card {
         let colors = palette(cx);
         let drop_target = colors.drop_target;
 
-        v_flex()
-            .size_full()
-            .p_2()
-            .gap_2()
-            .child(Label::new("Extension toggle"))
-            .child(Label::new(format!("count: {}", state.count)))
-            .child(Label::new(format!(
-                "last URL: {}",
-                state.url.as_deref().unwrap_or("none")
-            )))
+        TourCard::new()
+            .debug_selector(|| "toggle-tour-card".into())
             .child(
-                v_flex()
-                    .id("toggle-card-body")
-                    .flex_1()
-                    .p_2()
-                    .border_1()
-                    .border_color(colors.border)
-                    .drag_over::<DraggedNote>(move |style, _, _, _| style.border_color(drop_target))
-                    .on_drop::<DraggedNote>(|dragged, _, cx| {
-                        dragged
-                            .0
-                            .move_node(cx, "toggle-note", "toggle-card", "body", 0);
-                    })
-                    .children(views.is_empty().then(|| Label::new("Drop note here")))
-                    .children(views),
+                div()
+                    .debug_selector(|| "toggle-tour-title".into())
+                    .child(Headline::new("Extension toggle").size(HeadlineSize::Small)),
             )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "toggle-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Extension activity")
+                            .debug_selector("toggle-tour-group-0-heading"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "toggle-tour-group-0-status".into())
+                            .child(StatusLine::new(format!("count: {}", state.count))),
+                    )
+                    .child(StatusLine::new(format!(
+                        "last URL: {}",
+                        state.url.as_deref().unwrap_or("none")
+                    ))),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "toggle-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Drop target")
+                            .debug_selector("toggle-tour-group-1-heading"),
+                    )
+                    .child(
+                        v_flex()
+                            .id("toggle-card-body")
+                            .min_h(Space::S48.rems(cx))
+                            .p(Space::S8.rems(cx))
+                            .border_1()
+                            .border_color(colors.border)
+                            .drag_over::<DraggedNote>(move |style, _, _, _| {
+                                style.border_color(drop_target)
+                            })
+                            .on_drop::<DraggedNote>(|dragged, _, cx| {
+                                dragged
+                                    .0
+                                    .move_node(cx, "toggle-note", "toggle-card", "body", 0);
+                            })
+                            .children(views.is_empty().then(|| Label::new("Drop note here")))
+                            .children(views),
+                    ),
+            ))
     }
 }
 

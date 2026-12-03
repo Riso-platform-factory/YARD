@@ -2,6 +2,8 @@
 
 Run from the repository root. Use a fresh settings directory so saved layouts and extension settings do not affect the tour.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 ```sh
 export YARD_HOME="$(mktemp -d)"
 YARD_LIFECYCLE=info,yard_shell=debug,external_open_tour=debug EXTERNAL_OPEN_TOUR=1 cargo run dev

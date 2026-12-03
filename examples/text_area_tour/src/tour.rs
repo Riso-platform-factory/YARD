@@ -8,11 +8,14 @@
 //! promoted.
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
-    Window, div,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Window, div,
 };
 use yard_shell::Extension;
-use yard_ui::{Button, Label, LabelSize, TextArea, TextInputEvent, h_flex, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
+    StatusLine, TextArea, TextField, TextInputEvent, v_flex,
+};
 
 /// The size of each sample, in bytes.
 const SAMPLE_BYTES: usize = 100 * 1024;
@@ -29,7 +32,8 @@ pub fn init(cx: &mut App, ext: &Extension) {
     }
     let _group = tracing::info_span!("text-area-tour-init").entered();
     ext.register(cx, "text_area_tour.card", &[], |_, _, window, cx| {
-        cx.new(|cx| Card::new(window, cx)).into()
+        let card = cx.new(|cx| Card::new(window, cx));
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "text-area-tour-card", "text_area_tour.card");
     tracing::debug!("placed the text area tour card");
@@ -107,47 +111,72 @@ fn load(notes: &Entity<TextArea>, sample: &'static str, text: String, cx: &mut A
 }
 
 impl Render for Card {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = palette(cx).border;
-        let framed = |area: Entity<TextArea>| {
-            div()
-                .w_full()
-                .border_1()
-                .border_color(border)
-                .rounded_sm()
-                .child(area)
-        };
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (lines, paragraph, clear) =
             (self.notes.clone(), self.notes.clone(), self.notes.clone());
-        v_flex()
-            .size_full()
-            .p_4()
-            .gap_2()
-            .child(Label::new("Notes").size(LabelSize::Large))
-            .child(framed(self.notes.clone()))
-            .child(Label::new(format!(
-                "Changed: {} · Confirmed: {}",
-                self.changed, self.confirmed
-            )))
-            .child(Label::new("Read-only sample").size(LabelSize::Large))
-            .child(framed(self.reader.clone()))
+        TourCard::new()
+            .debug_selector(|| "text-area-tour-card".into())
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("load-lines", "Load 100 KB (lines)")
-                            .on_click(move |_, cx| load(&lines, "lines", lines_sample(), cx)),
-                    )
-                    .child(
-                        Button::new("load-paragraph", "Load 100 KB (paragraph)").on_click(
-                            move |_, cx| load(&paragraph, "paragraph", paragraph_sample(), cx),
-                        ),
-                    )
-                    .child(Button::new("clear", "Clear").on_click(move |_, cx| {
-                        let _group = tracing::info_span!("text-area-tour-clear").entered();
-                        clear.update(cx, |notes, cx| notes.set_text("", cx));
-                        tracing::debug!("cleared");
-                    })),
+                div()
+                    .debug_selector(|| "text-area-tour-title".into())
+                    .child(Headline::new("Text area").size(HeadlineSize::Small)),
             )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "text-area-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Notes")
+                            .debug_selector("text-area-tour-group-0-heading"),
+                    )
+                    .child(CardScroll::focus_target(
+                        TextField::frame(self.notes.focus_handle(cx).is_focused(window), cx)
+                            .child(self.notes.clone()),
+                    ))
+                    .child(
+                        ActionRow::new()
+                            .child(CardScroll::focus_target(
+                                Button::new("load-lines", "Load 100 KB (lines)").on_click(
+                                    move |_, cx| load(&lines, "lines", lines_sample(), cx),
+                                ),
+                            ))
+                            .child(CardScroll::focus_target(
+                                Button::new("load-paragraph", "Load 100 KB (paragraph)").on_click(
+                                    move |_, cx| {
+                                        load(&paragraph, "paragraph", paragraph_sample(), cx)
+                                    },
+                                ),
+                            ))
+                            .child(CardScroll::focus_target(
+                                Button::new("clear", "Clear").on_click(move |_, cx| {
+                                    let _group =
+                                        tracing::info_span!("text-area-tour-clear").entered();
+                                    clear.update(cx, |notes, cx| notes.set_text("", cx));
+                                    tracing::debug!("cleared");
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "text-area-tour-group-0-status".into())
+                            .child(StatusLine::new(format!(
+                                "Changed: {} · Confirmed: {}",
+                                self.changed, self.confirmed
+                            ))),
+                    ),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "text-area-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Read-only sample")
+                            .debug_selector("text-area-tour-group-1-heading"),
+                    )
+                    .child(CardScroll::focus_target(
+                        TextField::frame(self.reader.focus_handle(cx).is_focused(window), cx)
+                            .child(self.reader.clone()),
+                    )),
+            ))
     }
 }

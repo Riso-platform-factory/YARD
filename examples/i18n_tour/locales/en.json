@@ -1,4 +1,7 @@
 {
+  "title": "Localization",
+  "messages": "Messages and counts",
+  "language_settings": "Language settings",
   "greeting": "Hello",
   "welcome": "Welcome, {name}!",
   "items": {

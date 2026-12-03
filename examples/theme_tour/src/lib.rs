@@ -1,4 +1,13 @@
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
+#![cfg(feature = "dev")]
+
+use gpui::{
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div,
+};
+use yard_ui::{
+    Card as TourCard, CardScroll, FormRow, Headline, HeadlineSize, Label, SectionHeader, Space,
+    StatusLine, v_flex,
+};
 
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
     let case = std::env::var("THEME_TOUR").unwrap_or_default();
@@ -9,7 +18,8 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
     match case.as_str() {
         "card" => {
             ext.register(cx, "theme_tour.card", &[], |_, _, _, cx| {
-                cx.new(|_| Card).into()
+                let card = cx.new(|_| Card);
+                cx.new(|_| CardScroll::new(card)).into()
             });
             ext.place_root(cx, "root", "theme_tour.card");
         }
@@ -36,34 +46,44 @@ impl Render for Card {
             yard_ui::Tab::new("a", "a").selected(true),
             yard_ui::Tab::new("b", "b"),
         ]);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .p_2()
-            .gap_1()
-            .font(font)
-            .text_size(font_size)
-            .text_color(palette.text)
-            .bg(palette.background)
-            .border_1()
-            .border_color(palette.border)
-            .child(tabs)
-            .child(yard_ui::active_theme(cx))
-            .children(swatches.into_iter().map(|(name, color)| {
+        TourCard::new()
+            .debug_selector(|| "theme-tour-card".into())
+            .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                    .debug_selector(|| "theme-tour-title".into())
+                    .child(Headline::new("Theme").size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "theme-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
                     .child(
-                        div()
-                            .size_4()
+                        SectionHeader::new("Active theme")
+                            .debug_selector("theme-tour-group-0-heading"),
+                    )
+                    .child(CardScroll::focus_target(tabs))
+                    .child(Label::new(yard_ui::active_theme(cx))),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "theme-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Palette").debug_selector("theme-tour-group-1-heading"),
+                    )
+                    .children(swatches.into_iter().map(|(name, color)| {
+                        let swatch = div()
+                            .size(Space::S16.rems(cx))
                             .bg(color)
                             .border_1()
-                            .border_color(palette.border),
-                    )
-                    .child(name)
-            }))
-            .child(font_label)
+                            .border_color(palette.border);
+                        FormRow::new(name, swatch)
+                    }))
+                    .child(
+                        div()
+                            .debug_selector(|| "theme-tour-group-1-status".into())
+                            .child(StatusLine::new(font_label)),
+                    ),
+            ))
     }
 }

@@ -1,4 +1,7 @@
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window};
+use gpui::{
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div,
+};
 use std::time::Instant;
 use tracing::Instrument as _;
 use yard_shell::{
@@ -8,7 +11,10 @@ use yard_shell::{
         read_limited,
     },
 };
-use yard_ui::{Button, Label, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
+    StatusLine, v_flex,
+};
 
 pub fn init(cx: &mut App, ext: &Extension) {
     let Ok(url) = std::env::var("HTTP_TOUR") else {
@@ -20,13 +26,13 @@ pub fn init(cx: &mut App, ext: &Extension) {
     let _group = tracing::info_span!("http-tour-init").entered();
     let extension = ext.clone();
     ext.register(cx, "http_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|_| Card {
+        let card = cx.new(|_| Card {
             extension: extension.clone(),
             url: url.clone(),
             status: String::new(),
             pending: false,
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "http-tour-card", "http_tour.card");
     tracing::debug!("placed the HTTP tour card");
@@ -86,21 +92,42 @@ impl Card {
 
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = palette(cx);
         let view = cx.weak_entity();
-        v_flex()
-            .size_full()
-            .p_2()
-            .gap_2()
-            .border_1()
-            .border_color(colors.border)
+        TourCard::new()
+            .debug_selector(|| "http-tour-card".into())
             .child(
-                Button::new("http-tour-fetch", "Fetch")
-                    .disabled(self.pending)
-                    .on_click(move |_, cx| {
-                        let _ = view.update(cx, |card, cx| card.fetch(cx));
-                    }),
+                div()
+                    .debug_selector(|| "http-tour-title".into())
+                    .child(Headline::new("HTTP").size(HeadlineSize::Small)),
             )
-            .children((!self.status.is_empty()).then(|| Label::new(self.status.clone())))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "http-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Request").debug_selector("http-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new().child(CardScroll::focus_target(
+                            Button::new("http-tour-fetch", "Fetch")
+                                .disabled(self.pending)
+                                .on_click(move |_, cx| {
+                                    let _ = view.update(cx, |card, cx| card.fetch(cx));
+                                }),
+                        )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "http-tour-group-0-status".into())
+                            .child(StatusLine::new(
+                                if self.status.is_empty() {
+                                    "Ready to fetch"
+                                } else {
+                                    self.status.as_str()
+                                }
+                                .to_owned(),
+                            )),
+                    ),
+            ))
     }
 }

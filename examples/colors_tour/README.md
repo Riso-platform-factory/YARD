@@ -2,6 +2,8 @@
 
 A test extension for `theme-color-registry`. When `app/yard/src/dev/review.rs` lists it as `("colors_tour", colors_tour::init)`, `cargo run -p yard dev` loads it into the running app.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 Without `COLORS_TOUR` it does nothing, so a plain `cargo run -p yard dev` shows only what the app really does. With `COLORS_TOUR=on`, it registers two colors and shows a swatch for each, plus one for the built-in `border_focused`:
 
 - `colors_tour.accent`:

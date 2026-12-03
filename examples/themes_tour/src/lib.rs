@@ -1,8 +1,14 @@
+#![cfg(feature = "dev")]
+
 use gpui::{
-    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, rgb,
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div, rgb,
 };
 use yard_shell::Extension;
-use yard_ui::{ColorDefinition, Label, ThemeAsset, color, h_flex};
+use yard_ui::{
+    Card, CardScroll, ColorDefinition, FormRow, Headline, HeadlineSize, SectionHeader, Space,
+    ThemeAsset, color, v_flex,
+};
 
 const SWATCH: &str = "themes_tour.swatch";
 
@@ -27,7 +33,8 @@ pub fn init(cx: &mut App, ext: &Extension) {
     );
     ext.register_theme(cx, ThemeAsset::zed(include_bytes!("../themes/zed.json")));
     ext.register(cx, "themes_tour.page", &[], |_, _, _, cx| {
-        cx.new(|_| TourPage).into()
+        let card = cx.new(|_| TourPage);
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "themes-tour", "themes_tour.page");
     tracing::debug!("registered the themes and swatch");
@@ -39,8 +46,8 @@ impl Render for TourPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering the themes tour swatch");
         let swatch = div()
-            .w_16()
-            .h_8()
+            .w(Space::S32.rems(cx))
+            .h(Space::S24.rems(cx))
             .rounded_md()
             .border_1()
             .border_color(yard_ui::palette(cx).border);
@@ -48,11 +55,22 @@ impl Render for TourPage {
             Some(color) => swatch.bg(color),
             None => swatch,
         };
-        h_flex()
-            .items_center()
-            .p_4()
-            .gap_3()
-            .child(swatch)
-            .child(Label::new(SWATCH))
+        Card::new()
+            .debug_selector(|| "themes-tour-card".into())
+            .child(
+                div()
+                    .debug_selector(|| "themes-tour-title".into())
+                    .child(Headline::new("Registered themes").size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "themes-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Color override")
+                            .debug_selector("themes-tour-group-0-heading"),
+                    )
+                    .child(FormRow::new(SWATCH, swatch)),
+            ))
     }
 }

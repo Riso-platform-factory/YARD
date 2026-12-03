@@ -2,6 +2,8 @@
 
 The test extension for [`icon-registry`](../../docs/src/development/icon-registry.md): icons an extension registers, and product icon themes.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 Without `ICONS_TOUR` it does nothing, so a plain `cargo run -p yard dev` shows the application as it is.
 
 With `ICONS_TOUR=on` it registers:

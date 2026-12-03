@@ -2,6 +2,8 @@
 
 Run `A11Y_TOUR=1 cargo run dev` from the repository root. In Windows PowerShell, run `$env:A11Y_TOUR = '1'` followed by `cargo run dev`. Run without `A11Y_TOUR` to verify the tour card and its status bar item are absent.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 | Action | What to check |
 | --- | --- |
 | Inspect the window | The root carries the application title. Open another window and check its title too. |

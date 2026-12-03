@@ -2,6 +2,8 @@
 
 This tour exercises `cache-dir` (#32), the folder where an application and its extensions keep files they can rebuild.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 Without `CACHE_TOUR` it does nothing. A plain `cargo run -p yard dev` therefore shows only what the application itself does.
 
 ## Cases

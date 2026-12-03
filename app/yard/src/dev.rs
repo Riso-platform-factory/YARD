@@ -1,3 +1,3 @@
 mod review;
 
-pub use review::run;
+pub use review::{extensions, run};

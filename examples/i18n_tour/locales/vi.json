@@ -1,4 +1,7 @@
 {
+  "title": "Bản địa hóa",
+  "messages": "Thông điệp và số lượng",
+  "language_settings": "Cài đặt ngôn ngữ",
   "greeting": "Xin chào",
   "welcome": "Chào mừng {name}!",
   "items": {

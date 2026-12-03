@@ -1,7 +1,13 @@
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window};
+use gpui::{
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div,
+};
 use std::{cell::RefCell, rc::Rc};
 use yard_shell::{AutostartError, AutostartStatus, Extension};
-use yard_ui::{Button, Label, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
+    StatusLine, v_flex,
+};
 
 type Status = Result<AutostartStatus, AutostartError>;
 
@@ -31,11 +37,11 @@ pub fn init(cx: &mut App, ext: &Extension) {
 
     let extension = ext.clone();
     ext.register(cx, "autostart_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|_| Card {
+        let card = cx.new(|_| Card {
             extension: extension.clone(),
             state: state.clone(),
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "autostart-tour-card", "autostart_tour.card");
     tracing::debug!("placed the autostart tour card");
@@ -85,7 +91,6 @@ impl Card {
 
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = palette(cx);
         let view = cx.weak_entity();
         let buttons = [
             ("autostart-tour-enable", "Enable", Command::Enable),
@@ -102,13 +107,27 @@ impl Render for Card {
             Ok(status) => format!("Launch at login: {status:?}"),
             Err(error) => format!("Launch at login: {error:?} · {error}"),
         };
-        v_flex()
-            .size_full()
-            .gap_2()
-            .p_2()
-            .border_1()
-            .border_color(colors.border)
-            .child(Label::new(status))
-            .children(buttons)
+        TourCard::new()
+            .debug_selector(|| "autostart-tour-card".into())
+            .child(
+                div()
+                    .debug_selector(|| "autostart-tour-title".into())
+                    .child(Headline::new("Autostart").size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "autostart-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Launch at login")
+                            .debug_selector("autostart-tour-group-0-heading"),
+                    )
+                    .child(ActionRow::new().children(buttons.map(CardScroll::focus_target)))
+                    .child(
+                        div()
+                            .debug_selector(|| "autostart-tour-group-0-status".into())
+                            .child(StatusLine::new(status)),
+                    ),
+            ))
     }
 }

@@ -1,8 +1,16 @@
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window};
+#![cfg(feature = "dev")]
+
+use gpui::{
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div,
+};
 use serde_json::{Value, json};
 use yard_i18n::{LanguageSettings, t, t_count, t_with};
 use yard_shell::Extension;
-use yard_ui::{Button, Label, Toast, ToastKind, h_flex, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, Label, SectionHeader,
+    Space, StatusLine, Toast, ToastKind, v_flex,
+};
 
 pub fn init(cx: &mut App, ext: &Extension) {
     if std::env::var("I18N_TOUR").as_deref() != Ok("1") {
@@ -18,7 +26,8 @@ pub fn init(cx: &mut App, ext: &Extension) {
     }
     let extension = ext.clone();
     ext.register(cx, "i18n_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|_| Card(extension.clone())).into()
+        let card = cx.new(|_| Card(extension.clone()));
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "i18n-tour", "i18n_tour.card");
     tracing::debug!("registered the tour");
@@ -38,50 +47,81 @@ impl Render for Card {
             None => t(cx, "i18n_tour.system"),
         };
         let resolved = yard_i18n::locale(cx);
-        v_flex()
-            .p_4()
-            .gap_2()
-            .child(Label::new(t(cx, "i18n_tour.greeting")))
-            .child(Label::new(t_with(
-                cx,
-                "i18n_tour.welcome",
-                &[("name", "Linh")],
-            )))
-            .children([0, 1, 2, 5].map(|count| Label::new(t_count(cx, "i18n_tour.items", count))))
-            .child(Label::new(t_with(
-                cx,
-                "i18n_tour.language",
-                &[("choice", &choice), ("resolved", &resolved)],
-            )))
+        TourCard::new()
+            .debug_selector(|| "i18n-tour-card".into())
             .child(
-                h_flex()
-                    .gap_2()
+                div()
+                    .debug_selector(|| "i18n-tour-title".into())
+                    .child(Headline::new(t(cx, "i18n_tour.title")).size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "i18n-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
                     .child(
-                        Button::new("cycle-locale", t(cx, "i18n_tour.switch")).on_click(|_, cx| {
-                            let next = match yard_settings::get::<LanguageSettings>(cx)
-                                .locale
-                                .as_deref()
-                            {
-                                Some("en") => json!("vi"),
-                                Some("vi") => Value::Null,
-                                _ => json!("en"),
-                            };
-                            let _ = yard_settings::write_value(cx, "language", "locale", next);
-                        }),
+                        SectionHeader::new(t(cx, "i18n_tour.messages"))
+                            .debug_selector("i18n-tour-group-0-heading"),
+                    )
+                    .child(Label::new(t(cx, "i18n_tour.greeting")))
+                    .child(Label::new(t_with(
+                        cx,
+                        "i18n_tour.welcome",
+                        &[("name", "Linh")],
+                    )))
+                    .children(
+                        [0, 1, 2, 5].map(|count| Label::new(t_count(cx, "i18n_tour.items", count))),
+                    ),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "i18n-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new(t(cx, "i18n_tour.language_settings"))
+                            .debug_selector("i18n-tour-group-1-heading"),
                     )
                     .child(
-                        Button::new("show-toast", t(cx, "i18n_tour.show_toast")).on_click(
-                            move |window, cx| {
-                                extension.show_toast(
-                                    Toast::localized(ToastKind::Info, |cx| {
-                                        t(cx, "i18n_tour.toast")
-                                    }),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        ),
+                        ActionRow::new()
+                            .child(CardScroll::focus_target(
+                                Button::new("cycle-locale", t(cx, "i18n_tour.switch")).on_click(
+                                    |_, cx| {
+                                        let next = match yard_settings::get::<LanguageSettings>(cx)
+                                            .locale
+                                            .as_deref()
+                                        {
+                                            Some("en") => json!("vi"),
+                                            Some("vi") => Value::Null,
+                                            _ => json!("en"),
+                                        };
+                                        let _ = yard_settings::write_value(
+                                            cx, "language", "locale", next,
+                                        );
+                                    },
+                                ),
+                            ))
+                            .child(CardScroll::focus_target(
+                                Button::new("show-toast", t(cx, "i18n_tour.show_toast")).on_click(
+                                    move |window, cx| {
+                                        extension.show_toast(
+                                            Toast::localized(ToastKind::Info, |cx| {
+                                                t(cx, "i18n_tour.toast")
+                                            }),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "i18n-tour-group-1-status".into())
+                            .child(StatusLine::new(t_with(
+                                cx,
+                                "i18n_tour.language",
+                                &[("choice", &choice), ("resolved", &resolved)],
+                            ))),
                     ),
-            )
+            ))
     }
 }

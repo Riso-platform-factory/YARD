@@ -2,6 +2,8 @@
 
 This tour exercises `text-area` (#55): `yard_ui::TextArea`, the multi-line text input.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 Without `TEXT_AREA_TOUR`, it does nothing. `yard_app/startup` binds the `TextArea` keys.
 
 ## Running it

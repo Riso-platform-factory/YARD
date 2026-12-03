@@ -2,6 +2,8 @@
 
 From the repository root, run `YARD_HOME=/tmp/yard-close CLOSE_TOUR=on cargo run dev`. Each new window starts with a card showing **Edit**, **Save**, **New window**, and `ready`. Run `cargo run dev` without `CLOSE_TOUR` for the ordinary dev window.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 Read `/tmp/yard-close/logs/lifecycle.jsonl` before restarting. To include DEBUG steps from the tour, set `YARD_LIFECYCLE=info,close_tour=debug,yard_shell=debug,yard_ui=debug`.
 
 On Windows, set `$env:YARD_HOME = "$env:TEMP\yard-close"` and `$env:CLOSE_TOUR = "on"` in PowerShell before running `cargo run dev`. Use that home for the paths below. On Linux and Windows, use **Ctrl+Q** for Quit and the title bar's close button for the close cases.

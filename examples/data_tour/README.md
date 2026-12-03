@@ -2,6 +2,8 @@
 
 The **Data tour** card exercises extension migrations, note reads and writes, and the database file under `YARD_HOME`. An unset or unrecognized `DATA_TOUR` leaves both tour extensions inactive.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 The commands use isolated homes. Leave `TOGGLE_TOUR` unset so the data tour can place its root. For the first four cases, read `/tmp/yard-data/logs/yard.log` for diagnostics and `/tmp/yard-data/logs/lifecycle.jsonl` for the current run's trace. Inspect or save the trace before restarting. The database is at `/tmp/yard-data/data/data.sqlite`.
 
 ```sh

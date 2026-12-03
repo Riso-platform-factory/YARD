@@ -1,10 +1,13 @@
 use gpui::{
-    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window,
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div,
 };
 use std::{fs, io, path::PathBuf};
 use yard_shell::{Extension, ExternalOpenError};
-use yard_ui::{Button, Label, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
+    StatusLine, v_flex,
+};
 
 pub fn init(cx: &mut App, ext: &Extension, scheme: &str) {
     if std::env::var("EXTERNAL_OPEN_TOUR").as_deref() != Ok("1") {
@@ -60,7 +63,7 @@ pub fn init(cx: &mut App, ext: &Extension, scheme: &str) {
     ];
     let extension = ext.clone();
     ext.register(cx, "external_open_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|_| Card {
+        let card = cx.new(|_| Card {
             extension: extension.clone(),
             cases: cases
                 .iter()
@@ -70,8 +73,8 @@ pub fn init(cx: &mut App, ext: &Extension, scheme: &str) {
                     result: String::new(),
                 })
                 .collect(),
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "external-open-tour-card", "external_open_tour.card");
     tracing::debug!("placed the external open tour card");
@@ -149,34 +152,84 @@ struct Card {
 
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = palette(cx);
-        v_flex()
+        TourCard::new()
             .id("external-open-tour")
-            .size_full()
-            .p_2()
-            .gap_2()
-            .border_1()
-            .border_color(colors.border)
-            .overflow_y_scroll()
-            .children(self.cases.iter().enumerate().map(|(index, case)| {
-                let view = cx.weak_entity();
-                v_flex()
-                    .flex_none()
-                    .child(
-                        Button::new(("external-open-case", index), case.label).on_click(
-                            move |_, cx| {
-                                let _ = view.update(cx, |card, cx| {
-                                    let case = &mut card.cases[index];
-                                    case.result = match case.action.run(&card.extension, cx) {
-                                        Ok(()) => "opened".into(),
-                                        Err(error) => error.to_string(),
-                                    };
-                                    cx.notify();
-                                });
-                            },
-                        ),
+            .debug_selector(|| "external-open-tour-card".into())
+            .child(
+                div()
+                    .debug_selector(|| "external-open-tour-title".into())
+                    .child(Headline::new("Open externally").size(HeadlineSize::Small)),
+            )
+            .children(
+                [
+                    (
+                        "Open links and files",
+                        "external-open-tour-group-0-heading",
+                        0..5,
+                    ),
+                    (
+                        "Refused requests",
+                        "external-open-tour-group-1-heading",
+                        5..9,
+                    ),
+                    (
+                        "Other file cases",
+                        "external-open-tour-group-2-heading",
+                        9..13,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(group, (heading, heading_selector, cases))| {
+                    let first_result = cases
+                        .clone()
+                        .find(|&index| !self.cases[index].result.is_empty());
+                    let status_selector = || format!("external-open-tour-group-{group}-status");
+                    CardScroll::reveal_group(
+                        v_flex()
+                            .debug_selector(|| format!("external-open-tour-group-{group}"))
+                            .gap(Space::S8.rems(cx))
+                            .child(SectionHeader::new(heading).debug_selector(heading_selector))
+                            .children(cases.map(|index| {
+                                let case = &self.cases[index];
+                                let view = cx.weak_entity();
+                                v_flex()
+                                    .gap(Space::S4.rems(cx))
+                                    .child(
+                                        ActionRow::new().child(CardScroll::focus_target(
+                                            Button::new(("external-open-case", index), case.label)
+                                                .on_click(move |_, cx| {
+                                                    let _ = view.update(cx, |card, cx| {
+                                                        let case = &mut card.cases[index];
+                                                        case.result = match case
+                                                            .action
+                                                            .run(&card.extension, cx)
+                                                        {
+                                                            Ok(()) => "opened".into(),
+                                                            Err(error) => error.to_string(),
+                                                        };
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )),
+                                    )
+                                    .children((!case.result.is_empty()).then(|| {
+                                        let line =
+                                            div().child(StatusLine::new(case.result.clone()));
+                                        if Some(index) == first_result {
+                                            line.debug_selector(status_selector)
+                                        } else {
+                                            line
+                                        }
+                                    }))
+                            }))
+                            .children(first_result.is_none().then(|| {
+                                div()
+                                    .debug_selector(status_selector)
+                                    .child(StatusLine::new("No requests yet"))
+                            })),
                     )
-                    .child(Label::new(case.result.clone()))
-            }))
+                }),
+            )
     }
 }

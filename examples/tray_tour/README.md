@@ -2,6 +2,8 @@
 
 From the repository root, run `TRAY_TOUR=1 cargo run dev`. In PowerShell, run `$env:TRAY_TOUR = '1'; cargo run dev`. The tour does nothing unless `TRAY_TOUR` is set to `1`.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 | Action | Expected result |
 | --- | --- |
 | Click **Show tray** | A diamond appears in the system tray. Hover to see **YARD tray tour** when the desktop supports tooltips. |

@@ -1,11 +1,15 @@
 use std::{cell::RefCell, io::Cursor, rc::Rc};
 
 use gpui::{
-    App, AppContext, Context, IntoElement, Menu, MenuItem, ParentElement, Render, Styled, Window,
+    App, AppContext, Context, InteractiveElement, IntoElement, Menu, MenuItem, ParentElement,
+    Render, Styled, Window, div,
 };
 use image::{ImageFormat, Rgba, RgbaImage};
 use yard_shell::{Extension, NewWindow, Quit, Tray, TrayError, TrayIcon};
-use yard_ui::{Button, Label, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
+    StatusLine, v_flex,
+};
 
 gpui::actions!(tray_tour, [SayHello, Inner, Again]);
 
@@ -15,6 +19,7 @@ struct State {
     inner: usize,
     activations: usize,
     result: String,
+    invalid_result: String,
 }
 
 pub fn init(cx: &mut App, ext: &Extension) {
@@ -68,12 +73,12 @@ pub fn init(cx: &mut App, ext: &Extension) {
 
     let extension = ext.clone();
     ext.register(cx, "tray_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|_| Card {
+        let card = cx.new(|_| Card {
             extension: extension.clone(),
             png: png.clone(),
             state: state.clone(),
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "tray-tour-card", "tray_tour.card");
     tracing::debug!("placed the tray tour card");
@@ -129,10 +134,16 @@ impl Command {
                 .set_tray(Tray::new(TrayIcon::png(b"invalid PNG")), cx)
                 .map(|()| "Tray shown"),
         };
-        card.state.borrow_mut().result = match result {
+        let status = match result {
             Ok(message) => message.into(),
             Err(error) => format!("{error:?} · {error}"),
         };
+        let mut state = card.state.borrow_mut();
+        if matches!(self, Self::Invalid) {
+            state.invalid_result = status;
+        } else {
+            state.result = status;
+        }
         cx.refresh_windows();
     }
 }
@@ -145,9 +156,8 @@ struct Card {
 
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = palette(cx);
         let view = cx.weak_entity();
-        let buttons = [
+        let [show, change_menu, remove, invalid] = [
             ("tray-tour-show", "Show tray", Command::Show),
             ("tray-tour-change", "Change menu", Command::ChangeMenu),
             ("tray-tour-remove", "Remove tray", Command::Remove),
@@ -160,17 +170,51 @@ impl Render for Card {
             })
         });
         let state = self.state.borrow();
-        v_flex()
-            .size_full()
-            .gap_2()
-            .p_2()
-            .border_1()
-            .border_color(colors.border)
-            .children(buttons)
-            .child(Label::new(format!(
-                "Say hello: {} · Inner: {} · Activations: {}",
-                state.hello, state.inner, state.activations
-            )))
-            .children((!state.result.is_empty()).then(|| Label::new(state.result.clone())))
+        TourCard::new()
+            .debug_selector(|| "tray-tour-card".into())
+            .child(
+                div()
+                    .debug_selector(|| "tray-tour-title".into())
+                    .child(Headline::new("System tray").size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "tray-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Tray and menu")
+                            .debug_selector("tray-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .children([show, change_menu, remove].map(CardScroll::focus_target)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "tray-tour-group-0-status".into())
+                            .child(StatusLine::new(format!(
+                                "Say hello: {} · Inner: {} · Activations: {}",
+                                state.hello, state.inner, state.activations
+                            ))),
+                    )
+                    .children(
+                        (!state.result.is_empty()).then(|| StatusLine::new(state.result.clone())),
+                    ),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "tray-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Icon validation")
+                            .debug_selector("tray-tour-group-1-heading"),
+                    )
+                    .child(ActionRow::new().child(CardScroll::focus_target(invalid)))
+                    .children((!state.invalid_result.is_empty()).then(|| {
+                        div()
+                            .debug_selector(|| "tray-tour-group-1-status".into())
+                            .child(StatusLine::new(state.invalid_result.clone()))
+                    })),
+            ))
     }
 }

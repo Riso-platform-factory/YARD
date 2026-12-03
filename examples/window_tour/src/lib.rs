@@ -8,14 +8,19 @@
 //! `WINDOW_TOUR=prompts cargo run dev`: a root card with buttons asking one or two questions.
 
 use gpui::{
-    App, AppContext, Bounds, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size, Styled, WeakEntity,
-    Window, canvas, div, rems,
+    AnyElement, AnyView, App, AppContext, Bounds, Context, DismissEvent, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
+    Styled, WeakEntity, Window, canvas, div,
 };
 use yard_shell::{Bar, Click, Item, Side};
 use yard_ui::{
     Button, ButtonStyle, ElevationIndex, Label, Modal, ModalFooter, ModalHeader, ModalView,
-    Section, palette, v_flex,
+    Section, Space, v_flex,
+};
+
+#[cfg(feature = "dev")]
+use yard_ui::{
+    ActionRow, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, StatusLine,
 };
 
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
@@ -29,7 +34,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
             let status = case != "title-bar";
             let card_ext = ext.clone();
             ext.register(cx, "window_tour.card", &[], move |node, _, _, cx| {
-                cx.new(|_| Card {
+                let card = cx.new(|_| Card {
                     status,
                     modals: false,
                     toasts: false,
@@ -37,8 +42,8 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                     ext: card_ext.clone(),
                     node: node.to_string(),
                     size: Size::default(),
-                })
-                .into()
+                });
+                CardRegion::wrap(card, cx)
             });
             if case != "status-items" {
                 ext.place_root(cx, "root", "window_tour.card");
@@ -62,7 +67,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
             let toasts = case == "toasts";
             let card_ext = ext.clone();
             ext.register(cx, "window_tour.card", &[], move |node, _, _, cx| {
-                cx.new(|_| Card {
+                let card = cx.new(|_| Card {
                     status: false,
                     modals,
                     toasts,
@@ -70,15 +75,15 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                     ext: card_ext.clone(),
                     node: node.to_string(),
                     size: Size::default(),
-                })
-                .into()
+                });
+                CardRegion::wrap(card, cx)
             });
             ext.place_root(cx, "root", "window_tour.card");
         }
         "prompts" => {
             let card_ext = ext.clone();
             ext.register(cx, "window_tour.card", &[], move |node, _, _, cx| {
-                cx.new(|_| Card {
+                let card = cx.new(|_| Card {
                     status: false,
                     modals: false,
                     toasts: false,
@@ -86,8 +91,8 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                     ext: card_ext.clone(),
                     node: node.to_string(),
                     size: Size::default(),
-                })
-                .into()
+                });
+                CardRegion::wrap(card, cx)
             });
             ext.place_root(cx, "root", "window_tour.card");
         }
@@ -274,17 +279,15 @@ impl Render for Card {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = format!("{} × {}", self.size.width, self.size.height);
         tracing::trace!(node = %self.node, size = %size, "rendering card");
-        let palette = palette(cx);
-        let entity = cx.entity().downgrade();
         let focused = yard_shell::node_focus_handle(cx, &self.node)
             .is_some_and(|handle| handle.is_focused(window));
-        let mut card = v_flex();
+        let mut actions = Vec::new();
         if self.status {
             let hidden = cx
                 .try_global::<StatusItemsHidden>()
                 .is_some_and(|items| items.0);
             let ext = self.ext.clone();
-            card = card.child(
+            actions.push(
                 div()
                     .debug_selector(|| "STATUS-VISIBILITY".into())
                     .self_start()
@@ -314,7 +317,7 @@ impl Render for Card {
                 ("error", yard_ui::ToastKind::Error, "An error message."),
             ] {
                 let ext = self.ext.clone();
-                card = card.child(
+                actions.push(
                     div()
                         .debug_selector(move || format!("SHOW-TOAST-{label}"))
                         .self_start()
@@ -332,100 +335,189 @@ impl Render for Card {
         if self.modals {
             let open_ext = self.ext.clone();
             let dimmed_ext = self.ext.clone();
-            card = card
-                .child(
-                    div()
-                        .debug_selector(|| "OPEN-MODAL".into())
-                        .self_start()
-                        .child(Button::new("open-modal", "open modal").on_click(
+            actions.extend([
+                div()
+                    .debug_selector(|| "OPEN-MODAL".into())
+                    .self_start()
+                    .child(
+                        Button::new("open-modal", "open modal").on_click(move |window, cx| {
+                            open_ext.toggle_modal(window, cx, |_, cx| TourModal::new(cx));
+                        }),
+                    ),
+                div()
+                    .debug_selector(|| "OPEN-DIMMED-MODAL".into())
+                    .self_start()
+                    .child(
+                        Button::new("open-dimmed-modal", "open dimmed modal").on_click(
                             move |window, cx| {
-                                open_ext.toggle_modal(window, cx, |_, cx| TourModal::new(cx));
+                                dimmed_ext
+                                    .toggle_modal(window, cx, |_, cx| DimmedTourModal::new(cx));
                             },
-                        )),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "OPEN-DIMMED-MODAL".into())
-                        .self_start()
-                        .child(
-                            Button::new("open-dimmed-modal", "open dimmed modal").on_click(
-                                move |window, cx| {
-                                    dimmed_ext
-                                        .toggle_modal(window, cx, |_, cx| DimmedTourModal::new(cx));
-                                },
-                            ),
                         ),
-                );
+                    ),
+            ]);
         }
         if self.prompts {
             let ask_ext = self.ext.clone();
             let twice_ext = self.ext.clone();
-            card = card
-                .child(
-                    div()
-                        .debug_selector(|| "ASK-PROMPT".into())
-                        .self_start()
-                        .child(Button::new("ask", "ask").on_click(move |window, cx| {
-                            const ANSWERS: &[&str] = &["Save", "Don't Save", "Cancel"];
-                            ask_ext.prompt(
+            actions.extend([
+                div()
+                    .debug_selector(|| "ASK-PROMPT".into())
+                    .self_start()
+                    .child(Button::new("ask", "ask").on_click(move |window, cx| {
+                        const ANSWERS: &[&str] = &["Save", "Don't Save", "Cancel"];
+                        ask_ext.prompt(
+                            yard_shell::Prompt::new(
+                                gpui::PromptLevel::Warning,
+                                "Save changes?",
+                                ANSWERS,
+                            )
+                            .detail("Your changes will be lost if you don't save them."),
+                            window,
+                            cx,
+                            |answer, _| log_answer(ANSWERS, answer),
+                        );
+                    })),
+                div()
+                    .debug_selector(|| "ASK-TWICE".into())
+                    .self_start()
+                    .child(
+                        Button::new("ask-twice", "ask twice").on_click(move |window, cx| {
+                            const FIRST: &[&str] = &["OK"];
+                            const SECOND: &[&str] = &["Yes", "No"];
+                            twice_ext.prompt(
                                 yard_shell::Prompt::new(
-                                    gpui::PromptLevel::Warning,
-                                    "Save changes?",
-                                    ANSWERS,
-                                )
-                                .detail("Your changes will be lost if you don't save them."),
+                                    gpui::PromptLevel::Info,
+                                    "First question",
+                                    FIRST,
+                                ),
                                 window,
                                 cx,
-                                |answer, _| log_answer(ANSWERS, answer),
+                                |answer, _| log_answer(FIRST, answer),
                             );
-                        })),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "ASK-TWICE".into())
-                        .self_start()
-                        .child(Button::new("ask-twice", "ask twice").on_click(
-                            move |window, cx| {
-                                const FIRST: &[&str] = &["OK"];
-                                const SECOND: &[&str] = &["Yes", "No"];
-                                twice_ext.prompt(
-                                    yard_shell::Prompt::new(
-                                        gpui::PromptLevel::Info,
-                                        "First question",
-                                        FIRST,
-                                    ),
-                                    window,
-                                    cx,
-                                    |answer, _| log_answer(FIRST, answer),
-                                );
-                                twice_ext.prompt(
-                                    yard_shell::Prompt::new(
-                                        gpui::PromptLevel::Info,
-                                        "Second question",
-                                        SECOND,
-                                    ),
-                                    window,
-                                    cx,
-                                    |answer, _| log_answer(SECOND, answer),
-                                );
-                            },
-                        )),
-                );
+                            twice_ext.prompt(
+                                yard_shell::Prompt::new(
+                                    gpui::PromptLevel::Info,
+                                    "Second question",
+                                    SECOND,
+                                ),
+                                window,
+                                cx,
+                                |answer, _| log_answer(SECOND, answer),
+                            );
+                        }),
+                    ),
+            ]);
         }
-        card.debug_selector(|| format!("CARD-{}", self.node))
-            .relative()
+        self.render_content(actions, size, focused, cx)
+    }
+}
+
+impl Card {
+    #[cfg(feature = "dev")]
+    fn render_content(
+        &self,
+        actions: Vec<Div>,
+        size: String,
+        focused: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let heading = if self.toasts {
+            "Toast actions"
+        } else if self.modals {
+            "Modal launchers"
+        } else if self.prompts {
+            "Prompt actions"
+        } else {
+            "Window details"
+        };
+        TourCard::new()
+            .debug_selector(|| "window-tour-card".into())
+            .child(
+                div()
+                    .debug_selector(|| "window-tour-title".into())
+                    .child(Headline::new("Window").size(HeadlineSize::Small)),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "window-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new(heading).debug_selector("window-tour-group-0-heading"),
+                    )
+                    .children((!actions.is_empty()).then(|| {
+                        ActionRow::new().children(actions.into_iter().map(CardScroll::focus_target))
+                    }))
+                    .child(Label::new(self.node.clone()))
+                    .child(
+                        div()
+                            .debug_selector(|| "window-tour-group-0-status".into())
+                            .child(StatusLine::new(size)),
+                    )
+                    .children(focused.then(|| Label::new("focused"))),
+            ))
+            .into_any_element()
+    }
+
+    // The title bar logging test also exercises this tour with dev disabled.
+    #[cfg(not(feature = "dev"))]
+    fn render_content(
+        &self,
+        actions: Vec<Div>,
+        size: String,
+        focused: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let palette = yard_ui::palette(cx);
+        v_flex()
             .size_full()
-            .p(rems(0.5))
-            .gap(rems(0.25))
+            .p(Space::S8.rems(cx))
+            .gap(Space::S4.rems(cx))
             .bg(palette.background)
             .border_1()
             .border_color(palette.border)
+            .children(actions)
             .child(Label::new(self.node.clone()))
             .child(Label::new(size))
             .children(focused.then(|| Label::new("focused")))
+            .into_any_element()
+    }
+}
+
+struct CardRegion {
+    node: String,
+    card: WeakEntity<Card>,
+    content: AnyView,
+}
+
+impl CardRegion {
+    fn wrap(card: Entity<Card>, cx: &mut App) -> AnyView {
+        let node = card.read(cx).node.clone();
+        let weak = card.downgrade();
+        #[cfg(feature = "dev")]
+        let content = cx.new(|_| CardScroll::new(card)).into();
+        #[cfg(not(feature = "dev"))]
+        let content = card.into();
+        cx.new(|_| Self {
+            node,
+            card: weak,
+            content,
+        })
+        .into()
+    }
+}
+
+impl Render for CardRegion {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let entity = self.card.clone();
+        v_flex()
+            .debug_selector(|| format!("CARD-{}", self.node))
+            .relative()
+            .size_full()
+            .child(self.content.clone())
             .child(
                 canvas(
-                    move |bounds, window, cx| Self::prepaint(entity, bounds, window, cx),
+                    move |bounds, window, cx| Card::prepaint(entity, bounds, window, cx),
                     |_, _, _, _| {},
                 )
                 .absolute()

@@ -1,10 +1,13 @@
 use gpui::{
     App, AppContext, AsyncApp, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window,
+    Styled, Window, div,
 };
 use tracing::Instrument;
 use yard_shell::{DataError, Db, Extension, rusqlite};
-use yard_ui::{Button, Label, palette, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, Label, SectionHeader,
+    Space, StatusLine, v_flex,
+};
 
 const MIGRATIONS: &[&str] = &[
     r#"CREATE TABLE "data_tour.notes" (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"#,
@@ -55,18 +58,18 @@ pub fn init(cx: &mut App, ext: &Extension) {
 
     let tour = ext.clone();
     ext.register(cx, "data_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|cx| {
+        let card = cx.new(|cx| {
             let mut card = Card {
                 extension: tour.clone(),
                 notes: Vec::new(),
                 status: String::from("loading"),
                 pending: false,
-                can_peek: matches!(mode, Mode::Peek),
+                peek_status: matches!(mode, Mode::Peek).then(|| "No requests yet".into()),
             };
             card.request(Action::Load, cx);
             card
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     ext.place_root(cx, "data-tour-card", "data_tour.card");
     tracing::debug!("placed the data tour card");
@@ -171,7 +174,7 @@ struct Card {
     notes: Vec<Note>,
     status: String,
     pending: bool,
-    can_peek: bool,
+    peek_status: Option<String>,
 }
 
 impl Card {
@@ -190,7 +193,7 @@ impl Card {
                 tracing::debug!(ok = result.is_ok(), "request finished");
                 let _ = view.update(cx, |card, cx| {
                     card.pending = false;
-                    card.status = match result {
+                    let status = match result {
                         Ok(notes) => {
                             if let Some(notes) = notes {
                                 card.notes = notes;
@@ -199,6 +202,10 @@ impl Card {
                         }
                         Err(error) => error_status(error),
                     };
+                    match action {
+                        Action::Peek => card.peek_status = Some(status),
+                        _ => card.status = status,
+                    }
                     cx.notify();
                 });
             }
@@ -227,7 +234,6 @@ fn error_status(error: DataError) -> String {
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering the data tour card");
-        let colors = palette(cx);
         let button = |id, label, action| {
             let view = cx.weak_entity();
             Button::new(id, label)
@@ -236,30 +242,75 @@ impl Render for Card {
                     let _ = view.update(cx, |card, cx| card.request(action, cx));
                 })
         };
-        v_flex()
-            .size_full()
-            .p_2()
-            .gap_2()
-            .border_1()
-            .border_color(colors.border)
-            .child(Label::new("Data tour"))
-            .child(Label::new(self.status.clone()))
-            .child(button("data-tour-add", "Add note", Action::Add))
-            .child(button("data-tour-done", "Mark done", Action::Done))
-            .children(
-                self.can_peek
-                    .then(|| button("data-tour-peek", "Peek", Action::Peek)),
-            )
+        TourCard::new()
+            .debug_selector(|| "data-tour-card".into())
             .child(
-                v_flex()
-                    .id("data-tour-notes")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(self.notes.iter().map(|note| {
-                        let done = if note.done { "done" } else { "not done" };
-                        Label::new(format!("{} ({done})", note.text))
-                    })),
+                div()
+                    .debug_selector(|| "data-tour-title".into())
+                    .child(Headline::new("Data store").size(HeadlineSize::Small)),
             )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "data-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Database actions")
+                            .debug_selector("data-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .child(CardScroll::focus_target(button(
+                                "data-tour-add",
+                                "Add note",
+                                Action::Add,
+                            )))
+                            .child(CardScroll::focus_target(button(
+                                "data-tour-done",
+                                "Mark done",
+                                Action::Done,
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "data-tour-group-0-status".into())
+                            .child(StatusLine::new(self.status.clone())),
+                    ),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "data-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(SectionHeader::new("Notes").debug_selector("data-tour-group-1-heading"))
+                    .child(
+                        v_flex()
+                            .id("data-tour-notes")
+                            .gap(Space::S4.rems(cx))
+                            .children(self.notes.iter().map(|note| {
+                                let done = if note.done { "done" } else { "not done" };
+                                Label::new(format!("{} ({done})", note.text))
+                            })),
+                    ),
+            ))
+            .children(self.peek_status.as_ref().map(|status| {
+                CardScroll::reveal_group(
+                    v_flex()
+                        .debug_selector(|| "data-tour-group-2".into())
+                        .gap(Space::S8.rems(cx))
+                        .child(
+                            SectionHeader::new("Extension isolation")
+                                .debug_selector("data-tour-group-2-heading"),
+                        )
+                        .child(ActionRow::new().child(CardScroll::focus_target(button(
+                            "data-tour-peek",
+                            "Peek",
+                            Action::Peek,
+                        ))))
+                        .child(
+                            div()
+                                .debug_selector(|| "data-tour-group-2-status".into())
+                                .child(StatusLine::new(status.clone())),
+                        ),
+                )
+            }))
     }
 }

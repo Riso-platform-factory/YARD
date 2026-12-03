@@ -2,6 +2,8 @@
 
 A test extension for `vscode-themes`. When `app/yard/src/dev/review.rs` lists it as `("themes_tour", themes_tour::init)`, `cargo run -p yard dev` loads it into the running app.
 
+Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
+
 Without `THEMES_TOUR` it does nothing, so a plain `cargo run -p yard dev` shows only what the app really does. With `THEMES_TOUR=on`, it:
 
 - registers the color `themes_tour.swatch` (light `#888888`, dark `#444444`);

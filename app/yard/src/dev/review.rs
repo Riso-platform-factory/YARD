@@ -25,6 +25,11 @@ pub fn run() -> bool {
         // SAFETY: the logger and GPUI have not started any threads yet.
         unsafe { std::env::set_var(variable, filter) };
     }
+    yard_app::run_with_catalogs(app, &extensions(), menus, crate::menus::CATALOGS);
+    true
+}
+
+pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
     let mut extensions: Vec<(&'static str, yard_app::Init)> = vec![
         ("review", announce),
         ("toggle_host", toggle_tour::host),
@@ -32,10 +37,44 @@ pub fn run() -> bool {
         ("app_menu_bar_tour", app_menu_bar_tour::init),
         ("context_menu_tour", context_menu_tour::init),
         ("form_controls_tour", form_controls_tour::init),
+        ("a11y_prefs_tour", a11y_prefs_tour::init),
+        ("a11y_tour", init_a11y_tour),
+        ("autostart_tour", autostart_tour::init),
+        ("cache_tour", cache_tour::init),
+        ("close_tour", close_tour::init),
+        ("colors_tour", colors_tour::init),
+        ("data_peer", data_tour::peer),
+        ("data_tour", data_tour::init),
+        ("external_open_tour", init_external_open_tour),
+        ("file_dialog_tour", file_dialog_tour::init),
+        ("http_tour", http_tour::init),
+        ("i18n_tour", i18n_tour::init),
+        ("icons_tour", icons_tour::init),
+        ("keyboard_layout_tour", keyboard_layout_tour::init),
+        ("keyboard_nav_tour", keyboard_nav_tour::init),
+        ("keys_tour", keys_tour::init),
+        ("layout_tour", layout_tour::init),
+        ("notification_tour", notification_tour::init),
+        ("secrets_tour", secrets_tour::init),
+        ("settings_tour", settings_tour::init),
+        ("settings_guest", settings_tour::guest_init),
+        ("text_area_tour", text_area_tour::init),
+        ("theme_tour", theme_tour::init),
+        ("themes_tour", themes_tour::init),
+        ("tray_tour", tray_tour::init),
+        ("window_bars_tour", window_bars_tour::init),
+        ("window_tour", window_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
-    yard_app::run_with_catalogs(app, &extensions, menus, crate::menus::CATALOGS);
-    true
+    extensions
+}
+
+fn init_a11y_tour(cx: &mut gpui::App, extension: &yard_shell::Extension) {
+    a11y_tour::init(cx, extension, crate::startup::application().product);
+}
+
+fn init_external_open_tour(cx: &mut gpui::App, extension: &yard_shell::Extension) {
+    external_open_tour::init(cx, extension, crate::startup::application().url_scheme);
 }
 
 fn menus(product: &yard_product::Product, cx: &gpui::App) -> Vec<gpui::Menu> {

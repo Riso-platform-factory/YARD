@@ -1,13 +1,16 @@
+#![cfg(feature = "dev")]
+
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement, Render, Role, Styled, Window,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, Styled, Window, div,
 };
 use std::path::{Path, PathBuf};
 use yard_product::Product;
 use yard_shell::{Bar, Extension, Item, Side};
 use yard_ui::{
-    Button, IconButton, IconName, Label, List, ListItem, Modal, ModalFooter, ModalHeader,
-    ModalView, Section, Tab, TabBar, TextInput, Toast, ToastKind, h_flex, v_flex,
+    ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, IconButton, IconName,
+    Label, List, ListItem, Modal, ModalFooter, ModalHeader, ModalView, Section, SectionHeader,
+    Space, Tab, TabBar, TextField, Toast, ToastKind, Tooltip, v_flex,
 };
 
 pub fn init(cx: &mut App, extension: &Extension, product: Product) {
@@ -20,19 +23,21 @@ pub fn init(cx: &mut App, extension: &Extension, product: Product) {
         .join("a11y-tree.json");
     let extension_for_card = extension.clone();
     extension.register(cx, "a11y_tour.card", &[], move |_, _, window, cx| {
-        cx.new(|cx| Card {
+        let card = cx.new(|cx| Card {
             extension: extension_for_card.clone(),
             dump_path: dump_path.clone(),
             input: cx.new(|cx| {
-                TextInput::new(window, cx)
-                    .label("Name")
-                    .placeholder("Your name")
+                let field = TextField::new(window, cx).placeholder("Your name");
+                field
+                    .input()
+                    .update(cx, |input, cx| input.set_label("Name", cx));
+                field
             }),
             tab: 0,
             details_open: true,
             row: 0,
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     extension.place_root(cx, "a11y-tour-card", "a11y_tour.card");
     tracing::debug!("placed the accessibility tour card");
@@ -48,7 +53,7 @@ pub fn init(cx: &mut App, extension: &Extension, product: Product) {
 struct Card {
     extension: Extension,
     dump_path: PathBuf,
-    input: Entity<TextInput>,
+    input: Entity<TextField>,
     tab: usize,
     details_open: bool,
     row: usize,
@@ -58,7 +63,6 @@ const ROWS: [&str; 3] = ["First choice", "Second choice", "Third choice"];
 
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = yard_ui::palette(cx);
         let tabs = ["Overview", "Details"]
             .into_iter()
             .enumerate()
@@ -114,6 +118,7 @@ impl Render for Card {
         let view = cx.weak_entity();
         let refresh = IconButton::new("refresh", IconName::GenericRestore)
             .aria_label("Refresh")
+            .tooltip(Tooltip::text("Refresh"))
             .on_click(move |_, cx| {
                 let _ = view.update(cx, |card, cx| {
                     card.tab = 0;
@@ -152,23 +157,62 @@ impl Render for Card {
             })
         });
 
-        v_flex()
-            .size_full()
-            .gap_2()
-            .p_2()
-            .border_1()
-            .border_color(colors.border)
-            .child(h_flex().gap_2().child(select_next).child(refresh))
-            .child(self.input.clone())
-            .child(TabBar::new("tour-tabs").tabs(tabs))
-            .child(List::new().id("tour-choices").children(rows))
+        TourCard::new()
+            .debug_selector(|| "a11y-tour-card".into())
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(about)
-                    .children(toast_buttons)
-                    .child(dump_button(self.dump_path.clone())),
+                div()
+                    .debug_selector(|| "a11y-tour-title".into())
+                    .child(Headline::new("Accessibility").size(HeadlineSize::Small)),
             )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "a11y-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Selection and input")
+                            .debug_selector("a11y-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .child(CardScroll::focus_target(select_next))
+                            .child(CardScroll::focus_target(refresh)),
+                    )
+                    .child(CardScroll::focus_target(self.input.clone()))
+                    .child(CardScroll::focus_target(
+                        TabBar::new("tour-tabs").tabs(tabs),
+                    ))
+                    .child(
+                        List::new()
+                            .id("tour-choices")
+                            .children(rows.map(CardScroll::focus_target)),
+                    ),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "a11y-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Dialogs and notifications")
+                            .debug_selector("a11y-tour-group-1-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .child(CardScroll::focus_target(about))
+                            .children(toast_buttons.map(CardScroll::focus_target)),
+                    ),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "a11y-tour-group-2".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Diagnostics")
+                            .debug_selector("a11y-tour-group-2-heading"),
+                    )
+                    .child(ActionRow::new().child(CardScroll::focus_target(dump_button(
+                        self.dump_path.clone(),
+                    )))),
+            ))
     }
 }
 

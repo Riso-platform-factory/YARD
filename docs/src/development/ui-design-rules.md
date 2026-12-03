@@ -25,7 +25,49 @@ This page is the set of rules every YARD part and every tour follows. It is writ
    - Short metadata is 10 px.
    - A page or card title is a `Headline`, usually the small size. A section heading is a large `Label`. Everything else is a `Label`, never a raw string in a `div`.
    - IBM Plex Sans stays YARD's UI font. A code font role is added with the first code surface.
-3. **Icons use the named sizes:** 10, 12, 14, 16 (default), and 48, with the hit box sized separately from the glyph.
+3. **Icons use the named sizes:** 10, 12, 14, 16 (default), and 48, with the hit box sized separately from the glyph. Which icons to draw is the next section.
+
+### Icons
+
+Zed draws every icon from one set: `assets/icons/*.svg` with `IconName` in `crates/icons`. These are mostly Lucide icons that Zed's designers have redrawn to its guidelines (`crates/icons/README.md`). YARD uses the same set.
+
+1. **An icon is a `yard_ui::Icon` (or `IconButton`) with a `yard_ui::IconName`, never anything else.** That rules out:
+   - text glyphs standing in for icons, such as `›`, `✓`, `×`, `☰`, `−`, `…`, arrows, and emoji;
+   - shapes drawn with `div`s (a bar for a minus, a box for a check);
+   - an SVG made up for the occasion.
+2. **The glyph comes from Zed's set at the pin.**
+   - `yard_ui` bundles Zed's `assets/icons/<name>.svg`, byte for byte, for every `IconName` it offers. Zed's assets are GPL, so only `yard_ui` holds them.
+   - To add an icon, copy Zed's file and add its `IconName`.
+   - Use Zed's name for the same meaning. Typical ones:
+
+     | Meaning | Zed icon |
+     |---|---|
+     | Submenu | `ChevronRight` |
+     | Checked | `Check` |
+     | Mixed | `Dash` |
+     | Collapsed menu | `Menu` |
+     | More | `Ellipsis` |
+     | Close | `Close` |
+     | Add | `Plus` |
+     | Remove or decrement | `Dash` |
+     | Expand | `ChevronDown` |
+     | Info | `Info` |
+     | Warning | `Warning` |
+     | Error | `XCircle` |
+
+   - The side bar toggles use Zed's dock and side bar icons, not YARD's own drawings.
+3. **A meaning Zed's set does not have** gets a new icon drawn to Zed's guidelines:
+   - a 16×16 view box;
+   - 1.2 px strokes for outlined icons;
+   - the shape kept inside a 12×12 area;
+   - `filled` and `outlined` for variants;
+   - snake_case file names, and PascalCase `IconName`s.
+
+   Lucide is the first source. The lead approves it in the review, with a screenshot beside Zed icons.
+4. **Every glyph goes through the product icon theme** (`icon-registry`), so a theme that replaces `yard.check` replaces every check.
+5. **Color comes from the `icon*` tokens by role:** `icon`, `icon_muted`, `icon_disabled`, `icon_accent`, and status colors. Use them with the sizes in rule 3.
+6. **An icon-only control** has an accessible label and a tooltip.
+7. **Fixtures:** tours that test icon registration (`icons_tour`) may ship their own SVGs, and these follow rule 3.
 
 ### Color and surfaces
 
@@ -128,6 +170,7 @@ A reviewer of any YARD screen answers these questions:
 - Are repeated entries lists, menus, or tabs?
 - Do colors come from tokens by role, with no raw hex?
 - Do menus and popovers, dialogs, and panels read as different levels?
+- Is every icon a Zed icon through `yard_ui::Icon`, with no text glyph, emoji, or drawn shape in its place?
 - Are icon sizes named, with hit boxes, accessible names, and tooltips?
 - Is there at most one principal action, with the rest quiet?
 - Are hover, pressed, selected, focus, and disabled distinct, and is disabled also refused and announced?
@@ -139,7 +182,9 @@ A reviewer of any YARD screen answers these questions:
 - **A source check** runs over `examples/` and `yard_ui`'s drawing code (`cargo test -p yard --test ui_rules`). It refuses:
   - raw `px(<number>)`;
   - hex, RGB, or HSLA colors;
-  - ad hoc text sizes.
+  - ad hoc text sizes;
+  - text glyphs used as icons (`›`, `✓`, `×`, `☰`, `−`, and similar), outside text content;
+  - SVG files in `yard_ui`'s icon assets that differ from Zed's file of the same name at the pin.
 
   It allows the documented exceptions, which are marked in the code with `// ui-rules: <reason>`.
 - **Layout tests** check the menu row, separator, and submenu metrics, and the card template, at compact, default, and comfortable density, and at a larger UI font.
@@ -153,7 +198,8 @@ This is roadmap row #80, `ui-design-rules`. It has three parts:
   - the shared raised frame;
   - the single menu row specification;
   - custom controls drawn from the scale;
-  - the card pieces.
+  - the card pieces;
+  - the icons: the glyphs in menus (`›`, `✓`) and the collapsed menu bar (`☰`) and the drawn stepper dash become Zed icons, and the four side bar toggles drawn for YARD become Zed's.
 - **B, the tours:** every tour moved to the card template, starting with `context_menu`, `app_menu_bar`, and `form_controls`.
 - **C, the check:** the source check and the gallery baseline.
 

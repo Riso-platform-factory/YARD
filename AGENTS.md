@@ -19,6 +19,13 @@ A repository based on YARD is used in one of two ways. Identify which workflow a
 3. Change no file that the task does not need, an instruction file least of all.
 4. Only the user's word commits or pushes a change (unless local operator instructions explicitly say otherwise). Each commit holds one concern.
 5. Say what is true in every report: a failure with its output, a step that was skipped, a thing that was not verified.
+6. Any UI you draw, whether in a platform part, a tour, an extension, or an application, follows [`docs/src/development/ui-design-rules.md`](docs/src/development/ui-design-rules.md). Read it before drawing anything:
+   - spacing, type, and colors come from the scale and the theme tokens;
+   - icons are Zed's set through `yard_ui::Icon`, never text glyphs or drawn shapes;
+   - raised surfaces share one frame;
+   - tours use the card template.
+
+   Check the screen against its checklist before calling the work done.
 
 ---
 

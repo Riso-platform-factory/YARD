@@ -2,7 +2,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::{IconButton, IconName, IconSize, h_flex, v_flex};
+use crate::{Divider, IconButton, IconName, IconSize, Label, Space, h_flex, v_flex};
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Rems, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -236,19 +236,37 @@ impl RenderOnce for Section {
 #[derive(IntoElement)]
 pub struct SectionHeader {
     label: SharedString,
+    selector: Option<&'static str>,
 }
 
 impl SectionHeader {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
+            selector: None,
         }
+    }
+
+    pub fn debug_selector(mut self, selector: &'static str) -> Self {
+        self.selector = Some(selector);
+        self
     }
 }
 
 impl RenderOnce for SectionHeader {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        crate::Label::new(self.label).size(crate::LabelSize::Large)
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        v_flex()
+            .id(self.label.clone())
+            .role(Role::Heading)
+            .aria_level(2)
+            .aria_label(self.label.clone())
+            .when_some(self.selector, |heading, selector| {
+                heading.debug_selector(|| selector.into())
+            })
+            .w_full()
+            .gap(Space::S6.rems(cx))
+            .child(Label::caption(self.label))
+            .child(Divider::horizontal())
     }
 }
 

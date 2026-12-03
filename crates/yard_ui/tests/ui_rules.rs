@@ -5,8 +5,10 @@
 mod support;
 
 use gpui::{
-    AppContext, Bounds, InteractiveElement, IntoElement, ParentElement, Pixels, Size, Styled,
-    TestAppContext, VisualTestContext, div, px, size,
+    AppContext, Bounds, Element, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Size, Styled, TestAppContext, VisualTestContext,
+    accesskit::{Node, Role},
+    div, px, size,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -20,7 +22,7 @@ use std::{
 use support::Fixture;
 use yard_ui::{
     ActionRow, Card, CheckState, Checkbox, FormRow, Headline, HeadlineSize, Label, LabelSize,
-    NumberField, RadioGroup, SectionHeader, Slider, Space, StatusLine,
+    NumberField, RadioGroup, SectionHeader, Slider, Space, StatusLine, Switch, TextColor,
 };
 
 // The trace assertion shares the Label renderer with the control test in this binary.
@@ -213,10 +215,6 @@ fn typography_measures_the_default_scale_and_uses_muted_caption_and_status(
         );
     }
 
-    let (section, roles) = measured_text(cx, move || SectionHeader::new(text).into_any_element());
-    assert!((section.as_f32() - large).abs() <= 1., "{section:?}");
-    assert!(roles.iter().any(|(size, _)| size == "Large"), "{roles:?}");
-
     let (caption, caption_roles) =
         measured_text(cx, move || Label::caption(text).into_any_element());
     let (status, status_roles) =
@@ -231,6 +229,74 @@ fn typography_measures_the_default_scale_and_uses_muted_caption_and_status(
             "{kind} must draw a muted Label: {roles:?}",
         );
     }
+
+    let (section, section_roles) =
+        measured_text(cx, move || SectionHeader::new(text).into_any_element());
+    let mut section_issues = Vec::new();
+    if (section.as_f32() - small).abs() > 1. {
+        section_issues.push(format!(
+            "expected 12px Small width (~{small}px), got {section:?}"
+        ));
+    }
+    if section_roles.is_empty()
+        || !section_roles
+            .iter()
+            .all(|(size, color)| size == "Small" && color == "Muted")
+    {
+        section_issues.push(format!(
+            "expected Small Muted (text_muted) Label trace, got {section_roles:?}"
+        ));
+    }
+
+    let mut app = cx.new_app();
+    let mut heading_fixture = Fixture::open(&mut app, move |_, _, _| {
+        yard_ui::v_flex()
+            .w(px(240.))
+            .debug_selector(|| "rule-section-heading".into())
+            .child(SectionHeader::new(text))
+            .into_any_element()
+    });
+    let heading = heading_fixture.bounds("rule-section-heading");
+    heading_fixture.visual.update(|window, cx| {
+        assert_eq!(
+            TextColor::Muted.hsla(cx),
+            yard_ui::color("text_muted", cx).expect("text_muted"),
+        );
+        let border_variant = yard_ui::color("border_variant", cx).expect("border_variant");
+        let scale = window.scale_factor();
+        let has_divider = window.painted_quads().iter().any(|quad| {
+            let bounds = quad.bounds.map(|pixel| px(pixel.as_f32() / scale));
+            quad.background == gpui::Background::from(border_variant)
+                && bounds.size.height >= px(0.5)
+                && bounds.size.height <= px(1.5)
+                && bounds.size.width >= heading.size.width - px(2.)
+                && bounds.left() >= heading.left() - px(0.5)
+                && bounds.right() <= heading.right() + px(0.5)
+                && bounds.top() >= heading.top() + px(10.)
+                && bounds.bottom() <= heading.bottom() + px(0.5)
+        });
+        if !has_divider {
+            section_issues.push(format!(
+                "missing border_variant divider under text in {heading:?}"
+            ));
+        }
+
+        let element = RenderOnce::render(SectionHeader::new(text), window, cx).into_element();
+        let has_id = element.id().is_some();
+        let role = element.a11y_role();
+        let mut node = Node::new(Role::Heading);
+        element.write_a11y_info(&mut node);
+        let name = node.label().map(str::to_owned);
+        if !has_id || role != Some(Role::Heading) || name.as_deref() != Some(text) {
+            section_issues.push(format!(
+                "expected Heading role with id and label {text:?}, got id={has_id} role={role:?} label={name:?}"
+            ));
+        }
+    });
+    assert!(
+        section_issues.is_empty(),
+        "SectionHeader mismatches: {section_issues:?}",
+    );
 }
 
 fn sample(selector: &'static str, width: f32) -> gpui::Div {
@@ -462,6 +528,121 @@ fn custom_control_marks_scale_with_font_and_density_and_keep_keyboard_rings(
     assert!(
         mismatches.is_empty(),
         "expected compact < default < larger UI font: {mismatches:?}",
+    );
+}
+
+#[gpui::test]
+fn control_rows_match_their_label_line_height_and_focus_rings_do_not_change_layout(
+    cx: &mut TestAppContext,
+) {
+    let _guard = TEXT_RENDER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut app = cx.new_app();
+    let [check_outer, radio_outer, switch_outer] = [(); 3].map(|_| Rc::new(Cell::default()));
+    let (check_box, radio_box, switch_box) = (
+        check_outer.clone(),
+        radio_outer.clone(),
+        switch_outer.clone(),
+    );
+    let mut fixture = Fixture::open_sized(&mut app, size(px(640.), px(480.)), move |host, _, _| {
+        yard_ui::v_flex()
+            .key_context("UiRulesControlRows")
+            .on_action(|_: &NextRuleControl, window, cx| window.focus_next(cx))
+            .items_start()
+            .gap_3()
+            .child(div().id("row-control-start").track_focus(&host.target))
+            .child(
+                div()
+                    .debug_selector(|| "rule-row-label".into())
+                    .child(Label::new("Enable")),
+            )
+            .child(measure_child(
+                div(),
+                Checkbox::new("rule-row-check", "Enable", CheckState::Unchecked)
+                    .on_change(|_, _, _| {}),
+                check_box.clone(),
+            ))
+            .child(measure_child(
+                div(),
+                RadioGroup::new("rule-row-radios", "Mode")
+                    .show_label(false)
+                    .option("rule-row-radio", "Automatic")
+                    .selected(Some(0))
+                    .on_change(|_, _, _| {}),
+                radio_box.clone(),
+            ))
+            .child(measure_child(
+                div(),
+                Switch::new("rule-row-switch", "Notifications", false)
+                    .show_label(true)
+                    .on_toggle(|_, _, _| {}),
+                switch_box.clone(),
+            ))
+            .into_any_element()
+    });
+    let _settings = ThemeFixture::apply(&mut fixture.visual, "default", 16.);
+    fixture.visual.update(|window, cx| {
+        cx.bind_keys([gpui::KeyBinding::new("tab", NextRuleControl, None)]);
+        window.refresh();
+    });
+    fixture.draw();
+
+    let label_height = fixture.bounds("rule-row-label").size.height;
+    assert!(
+        (label_height - px(22.5)).abs() <= px(1.),
+        "expected ~22.5px label line height at default density and rem 16, got {label_height:?}",
+    );
+    let min_height = label_height - px(0.5);
+    let max_height = label_height + px(2.);
+
+    let controls = [
+        ("Checkbox", "rule-row-check", &check_outer),
+        ("RadioOption", "rule-row-radio", &radio_outer),
+        ("Switch", "rule-row-switch", &switch_outer),
+    ];
+    let unfocused: Vec<_> = controls
+        .iter()
+        .map(|(name, selector, outer)| {
+            assert!(
+                !fixture.ring(selector),
+                "{name} must not show focus ring before Tab"
+            );
+            (fixture.bounds(selector), outer.get())
+        })
+        .collect();
+
+    let mut violations = Vec::new();
+    for ((name, selector, outer), (unfocused_row, unfocused_outer)) in
+        controls.iter().zip(unfocused)
+    {
+        fixture.key("tab");
+        assert!(
+            fixture.ring(selector),
+            "{name} must draw a keyboard focus ring"
+        );
+        let focused_row = fixture.bounds(selector);
+        let focused_outer = outer.get();
+        if focused_row != unfocused_row || focused_outer != unfocused_outer {
+            violations.push(format!(
+                "{name} focus changed layout: unfocused=({unfocused_row:?}, outer={unfocused_outer:?}), focused=({focused_row:?}, outer={focused_outer:?})"
+            ));
+        }
+        let unfocused_height = unfocused_row.size.height.max(unfocused_outer.size.height);
+        let focused_height = focused_row.size.height.max(focused_outer.size.height);
+        if unfocused_row.size.height < min_height
+            || unfocused_height > max_height
+            || focused_row.size.height < min_height
+            || focused_height > max_height
+        {
+            violations.push(format!(
+                "{name} row height unfocused={unfocused_height:?} focused={focused_height:?} outside {min_height:?}..={max_height:?} (label={label_height:?})"
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "control row height or focus layout violations: {violations:?}",
     );
 }
 

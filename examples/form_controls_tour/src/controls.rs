@@ -1,11 +1,12 @@
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
-    Window, div,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, Subscription, Window, div,
 };
 use yard_shell::Extension;
 use yard_ui::{
-    Button, CheckState, Checkbox, Label, LabelSize, NumberField, NumberFieldEvent, RadioGroup,
-    Slider, Switch, TextField, TextInputEvent, h_flex, v_flex,
+    ActionRow, Button, Card, CardScroll, CheckState, Checkbox, FormRow, Headline, HeadlineSize,
+    NumberField, NumberFieldEvent, RadioGroup, SectionHeader, Slider, Space, StatusLine, Switch,
+    TextField, TextInputEvent, v_flex,
 };
 
 pub fn init(cx: &mut App, extension: &Extension) {
@@ -14,17 +15,18 @@ pub fn init(cx: &mut App, extension: &Extension) {
     }
     let _span = tracing::info_span!("form-controls-tour-init").entered();
     extension.register(cx, "form_controls_tour.card", &[], |_, _, window, cx| {
-        cx.new(|cx| Card::new(window, cx)).into()
+        let card = cx.new(|cx| Tour::new(window, cx));
+        cx.new(|_| CardScroll::new(card)).into()
     });
     extension.place_root(cx, "form-controls-tour-card", "form_controls_tour.card");
     tracing::debug!("placed the form controls tour card");
 }
 
-struct Card {
+struct Tour {
     checks: [CheckState; 3],
     switches: [bool; 2],
     radios: [Option<usize>; 2],
-    last_event: String,
+    status: [String; 4],
     fields: Fields,
     numbers: [Entity<NumberField>; 2],
     volume: f64,
@@ -41,7 +43,7 @@ struct Fields {
     _events: [Subscription; 5],
 }
 
-impl Card {
+impl Tour {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
             TextField::new(window, cx)
@@ -64,15 +66,21 @@ impl Card {
             field
         });
         let events = [
-            ("Name", &name),
-            ("Password", &password),
-            ("Code", &code),
-            ("Read-only", &read_only),
-            ("Disabled", &disabled),
+            ("Name", &name, 1),
+            ("Password", &password, 1),
+            ("Code", &code, 1),
+            ("Read-only", &read_only, 3),
+            ("Disabled", &disabled, 3),
         ]
-        .map(|(label, field)| {
+        .map(|(label, field, group)| {
+            let mut awaiting_initial_change = !field.read(cx).text().is_empty();
             cx.subscribe(field, move |card, _, event: &TextInputEvent, cx| {
-                card.last_event = format!("{label}: {event:?}");
+                // GPUI delivers the prefill event after the tour subscribes.
+                if *event == TextInputEvent::Changed && std::mem::take(&mut awaiting_initial_change)
+                {
+                    return;
+                }
+                card.status[group] = format!("{label}: {event:?}");
                 cx.notify();
             })
         });
@@ -96,7 +104,7 @@ impl Card {
         let number_events =
             [("Font size", &font_size), ("Line height", &line_height)].map(|(label, number)| {
                 cx.subscribe(number, move |card, _, event: &NumberFieldEvent, cx| {
-                    card.last_event = format!("{label}: {event:?}");
+                    card.status[2] = format!("{label}: {event:?}");
                     cx.notify();
                 })
             });
@@ -112,7 +120,7 @@ impl Card {
             ],
             switches: [false, true],
             radios: [Some(0), None],
-            last_event: "No changes yet".into(),
+            status: [(); 4].map(|_| "No changes yet".into()),
             fields: Fields {
                 name,
                 password,
@@ -128,118 +136,144 @@ impl Card {
     fn text_fields(&self, cx: &Context<Self>) -> impl IntoElement {
         let card = cx.entity().downgrade();
         let count = self.fields.code.read(cx).grapheme_count();
-        v_flex()
-            .gap_3()
-            .child(self.fields.name.clone())
-            .child(
-                Button::new("toggle-name-error", "Toggle required error").on_click(move |_, cx| {
-                    let _ = card.update(cx, |card, cx| {
-                        card.fields.show_error = !card.fields.show_error;
-                        card.fields.name.update(cx, |field, cx| {
-                            field.set_error(card.fields.show_error.then(|| "Required".into()), cx);
-                        });
-                        cx.notify();
-                    });
-                }),
-            )
-            .child(self.fields.password.clone())
-            .child(self.fields.code.clone())
-            .child(Label::new(format!("{count}/6 characters")))
-            .child(self.fields.read_only.clone())
-            .child(self.fields.disabled.clone())
+        CardScroll::reveal_group(
+            v_flex()
+                .debug_selector(|| "form-controls-tour-group-1".into())
+                .gap(Space::S8.rems(cx))
+                .child(
+                    SectionHeader::new("Text fields")
+                        .debug_selector("form-controls-tour-group-1-heading"),
+                )
+                .child(CardScroll::focus_target(self.fields.name.clone()))
+                .child(ActionRow::new().child(CardScroll::focus_target(
+                    Button::new("toggle-name-error", "Toggle required error").on_click(
+                        move |_, cx| {
+                            let _ = card.update(cx, |card, cx| {
+                                card.fields.show_error = !card.fields.show_error;
+                                card.fields.name.update(cx, |field, cx| {
+                                    field.set_error(
+                                        card.fields.show_error.then(|| "Required".into()),
+                                        cx,
+                                    );
+                                });
+                                cx.notify();
+                            });
+                        },
+                    ),
+                )))
+                .child(CardScroll::focus_target(self.fields.password.clone()))
+                .child(
+                    v_flex()
+                        .gap(Space::S4.rems(cx))
+                        .child(CardScroll::focus_target(self.fields.code.clone()))
+                        .child(StatusLine::new(format!("{count}/6 characters"))),
+                )
+                .child(self.group_status(1)),
+        )
     }
 
     fn numeric_controls(&self, cx: &Context<Self>) -> impl IntoElement {
         let live = cx.entity().downgrade();
         let commit = live.clone();
-        v_flex()
-            .gap_3()
-            .children(self.numbers.iter().cloned())
-            .child(Label::new(format!("Volume: {:.0}", self.volume)))
-            .child(
-                Slider::new("tour-volume", "Volume", self.volume)
-                    .range(0., 100.)
-                    .on_change(move |value, _, cx| {
-                        let _ = live.update(cx, |card, cx| {
-                            card.volume = value;
-                            card.last_event = format!("Volume changed: {value:.0}");
-                            cx.notify();
-                        });
-                    })
-                    .on_change_end(move |value, _, cx| {
-                        let _ = commit.update(cx, |card, cx| {
-                            card.last_event = format!("Volume committed: {value:.0}");
-                            cx.notify();
-                        });
-                    }),
-            )
-            .child(Label::new("Disabled slider"))
-            .child(Slider::new("tour-disabled-slider", "Disabled slider", 25.).disabled(true))
+        CardScroll::reveal_group(
+            v_flex()
+                .debug_selector(|| "form-controls-tour-group-2".into())
+                .gap(Space::S8.rems(cx))
+                .child(
+                    SectionHeader::new("Numbers and sliders")
+                        .debug_selector("form-controls-tour-group-2-heading"),
+                )
+                .children(self.numbers.iter().cloned().map(CardScroll::focus_target))
+                .child(
+                    v_flex()
+                        .gap(Space::S4.rems(cx))
+                        .child(StatusLine::new(format!("Volume: {:.0}", self.volume)))
+                        .child(CardScroll::focus_target(
+                            Slider::new("tour-volume", "Volume", self.volume)
+                                .range(0., 100.)
+                                .on_change(move |value, _, cx| {
+                                    let _ = live.update(cx, |card, cx| {
+                                        card.volume = value;
+                                        card.status[2] = format!("Volume changed: {value:.0}");
+                                        cx.notify();
+                                    });
+                                })
+                                .on_change_end(move |value, _, cx| {
+                                    let _ = commit.update(cx, |card, cx| {
+                                        card.status[2] = format!("Volume committed: {value:.0}");
+                                        cx.notify();
+                                    });
+                                }),
+                        )),
+                )
+                .child(self.group_status(2)),
+        )
+    }
+
+    fn checkbox(&self, index: usize, label: &'static str, cx: &Context<Self>) -> Checkbox {
+        let card = cx.entity().downgrade();
+        Checkbox::new(("tour-checkbox", index), label, self.checks[index]).on_change(
+            move |next, _, cx| {
+                let _ = card.update(cx, |card, cx| {
+                    card.checks[index] = next;
+                    let group = if index == 2 { 3 } else { 0 };
+                    card.status[group] = format!("{label}: {next:?}");
+                    cx.notify();
+                });
+            },
+        )
     }
 
     fn choices(&self, cx: &Context<Self>) -> impl IntoElement {
         let card = cx.entity().downgrade();
-        v_flex()
-            .gap_3()
-            .children(
-                ["Wrap lines", "Include headings", "Select all"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, label)| {
-                        let card = card.clone();
-                        Checkbox::new(("tour-checkbox", index), label, self.checks[index])
-                            .on_change(move |next, _, cx| {
-                                let _ = card.update(cx, |card, cx| {
-                                    card.checks[index] = next;
-                                    card.last_event = format!("{label}: {next:?}");
-                                    cx.notify();
-                                });
-                            })
-                    }),
-            )
-            .child(
-                Checkbox::new("tour-checkbox-disabled", "Locked", CheckState::Unchecked)
-                    .disabled(true),
-            )
-            .children(
-                ["Show whitespace", "Notifications"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, label)| {
-                        let card = card.clone();
-                        Switch::new(("tour-switch", index), label, self.switches[index])
-                            .show_label(index == 0)
-                            .on_toggle(move |next, _, cx| {
-                                let _ = card.update(cx, |card, cx| {
-                                    card.switches[index] = next;
-                                    card.last_event =
-                                        format!("{label}: {}", if next { "On" } else { "Off" });
-                                    cx.notify();
-                                });
-                            })
-                    }),
-            )
-            .child(
-                Switch::new("tour-switch-disabled", "Sync disabled", true)
-                    .show_label(true)
-                    .disabled(true),
-            )
-            .children(
-                ["Appearance", "Density"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, label)| {
+        CardScroll::reveal_group(
+            v_flex()
+                .debug_selector(|| "form-controls-tour-group-0".into())
+                .gap(Space::S8.rems(cx))
+                .child(
+                    SectionHeader::new("Choices")
+                        .debug_selector("form-controls-tour-group-0-heading"),
+                )
+                .child(
+                    ActionRow::new()
+                        .child(
+                            div()
+                                .debug_selector(|| "form-controls-tour-row-item-0".into())
+                                .child(CardScroll::focus_target(self.checkbox(
+                                    0,
+                                    "Wrap lines",
+                                    cx,
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "form-controls-tour-row-item-1".into())
+                                .child(CardScroll::focus_target(self.checkbox(
+                                    1,
+                                    "Include headings",
+                                    cx,
+                                ))),
+                        ),
+                )
+                .child(ActionRow::new().child(CardScroll::focus_target(self.switch(
+                    0,
+                    "Show whitespace",
+                    true,
+                    cx,
+                ))))
+                .children(["Appearance", "Density"].into_iter().enumerate().map(
+                    |(index, label)| {
                         let card = card.clone();
                         let group = RadioGroup::new(("tour-radio", index), label)
                             .selected(self.radios[index])
                             .on_change(move |next, _, cx| {
                                 let _ = card.update(cx, |card, cx| {
                                     card.radios[index] = Some(next);
-                                    card.last_event = format!("{label}: option {}", next + 1);
+                                    card.status[0] = format!("{label}: option {}", next + 1);
                                     cx.notify();
                                 });
                             });
-                        if index == 0 {
+                        CardScroll::focus_target(if index == 0 {
                             group
                                 .option("tour-light", "Light")
                                 .option("tour-dark", "Dark")
@@ -249,26 +283,96 @@ impl Card {
                                 .horizontal()
                                 .option("tour-comfortable", "Comfortable")
                                 .option("tour-compact", "Compact")
-                        }
-                    }),
-            )
+                        })
+                    },
+                ))
+                .child(self.group_status(0)),
+        )
+    }
+
+    fn fixtures(&self, cx: &Context<Self>) -> impl IntoElement {
+        CardScroll::reveal_group(
+            v_flex()
+                .debug_selector(|| "form-controls-tour-group-3".into())
+                .gap(Space::S8.rems(cx))
+                .child(
+                    SectionHeader::new("State fixtures")
+                        .debug_selector("form-controls-tour-group-3-heading"),
+                )
+                .child(
+                    ActionRow::new()
+                        .child(CardScroll::focus_target(self.checkbox(2, "Select all", cx)))
+                        .child(CardScroll::focus_target(self.switch(
+                            1,
+                            "Notifications",
+                            false,
+                            cx,
+                        )))
+                        .child(
+                            Checkbox::new(
+                                "tour-checkbox-disabled",
+                                "Locked",
+                                CheckState::Unchecked,
+                            )
+                            .disabled(true),
+                        )
+                        .child(
+                            Switch::new("tour-switch-disabled", "Sync disabled", true)
+                                .show_label(true)
+                                .disabled(true),
+                        ),
+                )
+                .child(CardScroll::focus_target(self.fields.read_only.clone()))
+                .child(self.fields.disabled.clone())
+                .child(FormRow::new(
+                    "Disabled slider",
+                    Slider::new("tour-disabled-slider", "Disabled slider", 25.).disabled(true),
+                ))
+                .child(self.group_status(3)),
+        )
+    }
+
+    fn switch(
+        &self,
+        index: usize,
+        label: &'static str,
+        show_label: bool,
+        cx: &Context<Self>,
+    ) -> Switch {
+        let card = cx.entity().downgrade();
+        Switch::new(("tour-switch", index), label, self.switches[index])
+            .show_label(show_label)
+            .on_toggle(move |next, _, cx| {
+                let _ = card.update(cx, |card, cx| {
+                    card.switches[index] = next;
+                    let group = if show_label { 0 } else { 3 };
+                    card.status[group] = format!("{label}: {}", if next { "On" } else { "Off" });
+                    cx.notify();
+                });
+            })
+    }
+
+    fn group_status(&self, index: usize) -> impl IntoElement {
+        div()
+            .debug_selector(|| format!("form-controls-tour-group-{index}-status"))
+            .child(StatusLine::new(self.status[index].clone()))
     }
 }
 
-impl Render for Card {
+impl Render for Tour {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .p_4()
-            .gap_3()
-            .child(Label::new("Form controls").size(LabelSize::Large))
+        Card::new()
+            .id("form-controls-tour-card")
+            .debug_selector(|| "form-controls-tour-card".into())
+            .flex_none()
             .child(
-                h_flex()
-                    .items_start()
-                    .gap_6()
-                    .child(div().flex_1().child(self.choices(cx)))
-                    .child(div().flex_1().child(self.text_fields(cx)))
-                    .child(div().flex_1().child(self.numeric_controls(cx))),
+                div()
+                    .debug_selector(|| "form-controls-tour-title".into())
+                    .child(Headline::new("Form controls").size(HeadlineSize::Small)),
             )
-            .child(Label::new(self.last_event.clone()))
+            .child(self.choices(cx))
+            .child(self.text_fields(cx))
+            .child(self.numeric_controls(cx))
+            .child(self.fixtures(cx))
     }
 }

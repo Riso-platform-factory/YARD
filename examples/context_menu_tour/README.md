@@ -12,11 +12,14 @@ CONTEXT_MENU_TOUR=1 YARD_LIFECYCLE=debug cargo run -p yard dev
 
 ## The card
 
-- **"Right-click for file actions":** a target with a right-click menu. Its node is a button named "File actions".
-- **"Actions":** a menu button that opens the same menu.
-- **"Preview":** a popover with a text input ("Preview text") and a "Done" button.
-- **"Single-line text":** a `TextField`, and **"Multi-line text":** a `TextArea`, each with its default menu.
-- **The last event,** under them, starting at "No menu event".
+The card follows the tour card template (`docs/src/development/ui-design-rules.md`): the title "Context menu", then two groups.
+
+- **File actions:**
+  - **"Right-click for file actions":** a target with a right-click menu. Its node is a button named "File actions".
+  - **"Actions":** a menu button that opens the same menu.
+  - **"Preview":** a popover with a text input ("Preview text") and a "Done" button.
+  - **The last event,** in the group's status line, starting at "No menu event".
+- **Text menu fixtures:** **"Single-line text",** a framed `TextField`, and **"Multi-line text",** a `TextArea` in the same frame, each with its default menu.
 
 The menu holds, in order:
 - "Rename", an action run in the target's focus context;

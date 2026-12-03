@@ -1,4 +1,7 @@
 {
+  "title": "App menu bar",
+  "fixtures": "Edit and language fixtures",
+  "sample_commands": "Sample commands",
   "review": "&Review",
   "run": "Run Sample",
   "blocked": "Unavailable Command",

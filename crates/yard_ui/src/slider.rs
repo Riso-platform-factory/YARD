@@ -8,7 +8,7 @@ use gpui::{
     accesskit::{Action, ActionData, Node, Orientation, Role},
     canvas, div,
     prelude::FluentBuilder,
-    relative,
+    px, relative,
 };
 use std::{cell::Cell, rc::Rc};
 use theme::ActiveTheme;
@@ -283,6 +283,8 @@ impl RenderOnce for Slider {
         let theme = cx.theme();
         let colors = theme.colors();
         let border_focused = colors.border_focused;
+        let focused_background = colors.element_background;
+        let focused = enabled && focus.is_focused(window) && window.last_input_was_keyboard();
         let fraction = self.fraction();
         let slider = Rc::new(self);
         let track_bounds = Rc::new(Cell::new(gpui::Bounds::default()));
@@ -368,9 +370,7 @@ impl RenderOnce for Slider {
             .min_w(Space::S40.rems(cx))
             .relative()
             .px(Space::S8.rems(cx))
-            .rounded_sm()
             .border_2()
-            .border_color(colors.border_transparent)
             .a11y_synthetic_children({
                 let slider = slider.clone();
                 move |builder| slider.write_a11y(builder.parent_node())
@@ -384,7 +384,13 @@ impl RenderOnce for Slider {
             .when(enabled, |element| {
                 let keys = slider.clone();
                 let element = element
-                    .focus_visible(move |style| style.border_color(border_focused))
+                    .when(focused, |element| {
+                        element.child(crate::text_field::control_surface(
+                            focused_background,
+                            border_focused,
+                            px(2.),
+                        ))
+                    })
                     .on_key_down(move |event, window, cx| {
                         if !focus.is_focused(window) || event.keystroke.modifiers.modified() {
                             return;

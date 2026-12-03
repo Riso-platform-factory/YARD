@@ -1,8 +1,9 @@
 use crate::{Label, Space, TextColor, h_flex, v_flex};
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Display, Div, Element, ElementId, FlexWrap,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
-    Pixels, RenderOnce, SharedString, Style, StyleRefinement, Styled, Window, rems, size,
+    AnyElement, AnyView, App, AvailableSpace, Bounds, Context, Display, Div, Element, ElementId,
+    FlexWrap, FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
+    LayoutId, ListAlignment, ListState, ParentElement, Pixels, Render, RenderOnce, SharedString,
+    Size, Style, StyleRefinement, Styled, Window, list, px, rems, size,
 };
 
 /// A bounded, start-aligned column for related content.
@@ -12,6 +13,16 @@ pub struct Card(Div);
 impl Card {
     pub fn new() -> Self {
         Self(v_flex().self_start().w_full().max_w(rems(36.)))
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.0.interactivity().element_id = Some(id.into());
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl FnOnce() -> String) -> Self {
+        self.0 = self.0.debug_selector(selector);
+        self
     }
 }
 
@@ -37,6 +48,146 @@ impl RenderOnce for Card {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!("rendering card");
         self.0.p(Space::S16.rems(cx)).gap(Space::S12.rems(cx))
+    }
+}
+
+/// The scrollable region for a card with keyboard focus targets.
+pub struct CardScroll {
+    card: AnyView,
+    scroll: ListState,
+    previous_focus: Option<FocusHandle>,
+    previous_viewport: Size<Pixels>,
+}
+
+impl CardScroll {
+    pub fn new(card: impl Into<AnyView>) -> Self {
+        Self {
+            card: card.into(),
+            scroll: ListState::new(1, ListAlignment::Top, px(0.)),
+            previous_focus: None,
+            previous_viewport: Size::default(),
+        }
+    }
+
+    /// Mark the bounds to reveal when keyboard focus enters this control.
+    pub fn focus_target(control: impl IntoElement) -> impl IntoElement {
+        FocusTarget {
+            child: control.into_any_element(),
+            kind: Reveal::Control,
+        }
+    }
+
+    /// Reveal the whole group if it fits, otherwise reveal its focused control.
+    pub fn reveal_group(group: impl IntoElement) -> impl IntoElement {
+        FocusTarget {
+            child: group.into_any_element(),
+            kind: Reveal::Group,
+        }
+    }
+}
+
+impl Render for CardScroll {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus = window.focused(cx);
+        let viewport = window.viewport_size();
+        // Wheel scrolling can move a focused control out of view until focus changes again.
+        let reveal = window.last_input_was_keyboard()
+            && (focus != self.previous_focus || viewport != self.previous_viewport);
+        self.previous_focus = focus;
+        self.previous_viewport = viewport;
+        let card = self.card.clone();
+        v_flex().relative().size_full().child(
+            list(self.scroll.clone(), move |_, _, _| {
+                v_flex()
+                    .w_full()
+                    .child(card.clone())
+                    .on_children_prepainted(move |_, window, _| {
+                        if !reveal {
+                            window.take_autoscroll();
+                        }
+                    })
+                    .into_any_element()
+            })
+            .absolute()
+            .inset_0(),
+        )
+    }
+}
+
+enum Reveal {
+    Control,
+    Group,
+}
+
+struct FocusTarget {
+    child: AnyElement,
+    kind: Reveal,
+}
+
+impl IntoElement for FocusTarget {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for FocusTarget {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.child.prepaint(window, cx).is_none() {
+            return;
+        }
+        match self.kind {
+            Reveal::Control => window.request_autoscroll(bounds.dilate(Space::S2.px(window, cx))),
+            // GPUI clips prepaint to the list viewport. Leave the child's request in place
+            // when that viewport cannot contain the group.
+            Reveal::Group if bounds.size.height <= window.content_mask().bounds.size.height => {
+                window.request_autoscroll(bounds);
+            }
+            Reveal::Group => {}
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
     }
 }
 

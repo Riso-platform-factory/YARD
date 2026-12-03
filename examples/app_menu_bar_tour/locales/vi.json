@@ -1,4 +1,7 @@
 {
+  "title": "Thanh menu ứng dụng",
+  "fixtures": "Mẫu chỉnh sửa và đổi ngôn ngữ",
+  "sample_commands": "Lệnh mẫu",
   "review": "&Kiểm tra",
   "run": "Chạy mẫu",
   "blocked": "Lệnh không khả dụng",

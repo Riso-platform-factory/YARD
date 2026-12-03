@@ -15,6 +15,8 @@ dev = [
     "yard_build_config/dev",
     "settings_editor/dev",
     "dep:app_menu_bar_tour",
+    "dep:context_menu_tour",
+    "dep:form_controls_tour",
     "dep:toggle_tour",
     "yard_i18n/dev",
     "yard_test/dev",
@@ -34,6 +36,8 @@ command_palette = { workspace = true, default-features = false }
 settings_editor = { workspace = true, default-features = false }
 
 app_menu_bar_tour = { path = "../../examples/app_menu_bar_tour", optional = true }
+context_menu_tour = { path = "../../examples/context_menu_tour", optional = true }
+form_controls_tour = { path = "../../examples/form_controls_tour", optional = true }
 toggle_tour = { path = "../../examples/toggle_tour", optional = true }
 
 [dev-dependencies]

@@ -5,7 +5,7 @@ use crate::{
     toolbar::toolbar_control,
 };
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, Node, Role, Toggled},
     div,
@@ -13,6 +13,15 @@ use gpui::{
 };
 use std::rc::Rc;
 use theme::ActiveTheme;
+
+pub(crate) fn control_row_focus_ring(cx: &App) -> Div {
+    let outset = -Space::S2.rems(cx);
+    crate::button::focus_ring(cx)
+        .top(outset)
+        .bottom(outset)
+        .left(outset)
+        .right(outset)
+}
 
 /// The value supplied by the checkbox's owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -142,7 +151,6 @@ impl RenderOnce for Checkbox {
             toolbar_control(control_focus(&self.id, window, cx), enabled, window, cx);
         let theme = cx.theme();
         let colors = theme.colors();
-        let border_focused = colors.border_focused;
         let state = self.state;
         let icon = match state {
             CheckState::Unchecked => None,
@@ -184,13 +192,7 @@ impl RenderOnce for Checkbox {
                 move |_, window, cx| checkbox.a11y_click(window, cx)
             })
             .gap(Space::S6.rems(cx))
-            .p_1()
-            .rounded_sm()
-            .border_2()
-            .border_color(colors.border_transparent)
-            .when(enabled, |element| {
-                element.focus_visible(move |style| style.border_color(border_focused))
-            })
+            .relative()
             .when(!enabled, |element| {
                 element
                     .opacity(0.5)
@@ -217,6 +219,10 @@ impl RenderOnce for Checkbox {
                 div()
                     .debug_selector(|| "checkbox-label".into())
                     .child(Label::new(label).when(!enabled, |label| label.color(TextColor::Muted))),
+            )
+            .when(
+                enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
+                |element| element.child(control_row_focus_ring(cx)),
             )
             .when(enabled && checkbox.on_change.is_some(), |element| {
                 element.cursor_pointer().on_click(move |_, window, cx| {

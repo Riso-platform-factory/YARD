@@ -1,10 +1,15 @@
+#![cfg(feature = "dev")]
+
 use gpui::{
-    App, AppContext, Context, Entity, Global, IntoElement, Menu, MenuItem, ParentElement, Render,
-    Styled, Window,
+    App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, Menu, MenuItem,
+    ParentElement, Render, Styled, Window, div, rems,
 };
 use yard_i18n::t;
 use yard_shell::Extension;
-use yard_ui::{Button, Label, TextInput, v_flex};
+use yard_ui::{
+    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, Label, SectionHeader, Space,
+    StatusLine, TextField, v_flex,
+};
 
 gpui::actions!(app_menu_bar_tour, [RunSample]);
 
@@ -33,18 +38,18 @@ pub fn init(cx: &mut App, extension: &Extension) {
     });
     extension.bind_keys(cx, &[("f8", Box::new(RunSample), "Shell")]);
     extension.register(cx, "app_menu_bar_tour.card", &[], |_, _, window, cx| {
-        cx.new(|cx| {
+        let card = cx.new(|cx| {
             cx.observe_global::<SampleRuns>(|_, cx| cx.notify())
                 .detach();
-            Card {
+            Tour {
                 input: cx.new(|cx| {
-                    let mut input = TextInput::new(window, cx);
+                    let mut input = TextField::new(window, cx);
                     input.set_text(t(cx, "app_menu_bar_tour.sample_text").to_string(), cx);
                     input
                 }),
             }
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     extension.place_root(cx, "app-menu-bar-tour", "app_menu_bar_tour.card");
     tracing::debug!("placed the app menu bar tour card");
@@ -73,41 +78,85 @@ pub fn append_menus(cx: &App, menus: &mut Vec<Menu>) {
     ]);
 }
 
-struct Card {
-    input: Entity<TextInput>,
+struct Tour {
+    input: Entity<TextField>,
 }
 
-impl Render for Card {
+impl Render for Tour {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let runs = cx.global::<SampleRuns>().0.to_string();
-        v_flex()
-            .p_4()
-            .gap_2()
-            .child(Label::new(t(cx, "app_menu_bar_tour.edit_instructions")))
-            .child(self.input.clone())
-            .child(
-                Button::new(
-                    "app-menu-bar-tour-language",
-                    t(cx, "app_menu_bar_tour.switch"),
-                )
-                .on_click(|_, cx| {
-                    let next = if yard_i18n::locale(cx).as_ref() == "vi" {
-                        "en"
-                    } else {
-                        "vi"
-                    };
-                    let _ = yard_settings::write_value(
-                        cx,
-                        "language",
-                        "locale",
-                        serde_json::Value::String(next.into()),
-                    );
-                }),
-            )
-            .child(Label::new(yard_i18n::t_with(
+        let language = Button::new(
+            "app-menu-bar-tour-language",
+            t(cx, "app_menu_bar_tour.switch"),
+        )
+        .on_click(|_, cx| {
+            let next = if yard_i18n::locale(cx).as_ref() == "vi" {
+                "en"
+            } else {
+                "vi"
+            };
+            let _ = yard_settings::write_value(
                 cx,
-                "app_menu_bar_tour.runs",
-                &[("count", &runs)],
-            )))
+                "language",
+                "locale",
+                serde_json::Value::String(next.into()),
+            );
+        });
+        Card::new()
+            .id("app-menu-bar-tour-card")
+            .debug_selector(|| "app-menu-bar-tour-card".into())
+            .flex_none()
+            .child(
+                v_flex()
+                    .gap(Space::S4.rems(cx))
+                    .child(
+                        div()
+                            .debug_selector(|| "app-menu-bar-tour-title".into())
+                            .child(
+                                Headline::new(t(cx, "app_menu_bar_tour.title"))
+                                    .size(HeadlineSize::Small),
+                            ),
+                    )
+                    .child(Label::caption(t(cx, "app_menu_bar_tour.edit_instructions"))),
+            )
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "app-menu-bar-tour-group-0".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new(t(cx, "app_menu_bar_tour.fixtures"))
+                            .debug_selector("app-menu-bar-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .child(
+                                div()
+                                    .debug_selector(|| "app-menu-bar-tour-row-item-0".into())
+                                    .w(rems(15.))
+                                    .max_w_full()
+                                    .min_w_0()
+                                    .child(CardScroll::focus_target(self.input.clone())),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "app-menu-bar-tour-row-item-1".into())
+                                    .child(CardScroll::focus_target(language)),
+                            ),
+                    ),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "app-menu-bar-tour-group-1".into())
+                    .gap(Space::S4.rems(cx))
+                    .child(
+                        SectionHeader::new(t(cx, "app_menu_bar_tour.sample_commands"))
+                            .debug_selector("app-menu-bar-tour-group-1-heading"),
+                    )
+                    .child(StatusLine::new(yard_i18n::t_with(
+                        cx,
+                        "app_menu_bar_tour.runs",
+                        &[("count", &runs)],
+                    ))),
+            ))
     }
 }

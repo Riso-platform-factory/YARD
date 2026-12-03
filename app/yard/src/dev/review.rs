@@ -30,6 +30,8 @@ pub fn run() -> bool {
         ("toggle_host", toggle_tour::host),
         ("toggle_tour", toggle_tour::init),
         ("app_menu_bar_tour", app_menu_bar_tour::init),
+        ("context_menu_tour", context_menu_tour::init),
+        ("form_controls_tour", form_controls_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
     yard_app::run_with_catalogs(app, &extensions, menus, crate::menus::CATALOGS);

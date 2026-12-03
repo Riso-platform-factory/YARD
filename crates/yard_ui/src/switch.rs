@@ -7,7 +7,6 @@ use gpui::{
     accesskit::{Action, Node, Toggled},
     div,
     prelude::FluentBuilder,
-    px,
 };
 use std::rc::Rc;
 use theme::ActiveTheme;
@@ -136,7 +135,6 @@ impl RenderOnce for Switch {
         } else {
             0.5
         };
-        let border_focused = colors.border_focused;
         let group = format!("switch_group_{:?}", self.id);
         let on = self.on;
 
@@ -191,12 +189,8 @@ impl RenderOnce for Switch {
             })
             .track_focus(&focus)
             .group(group.clone())
-            .p(px(1.))
-            .when(control.show_label, |switch| switch.rounded_sm().gap_2())
-            .when(!control.show_label, |switch| switch.rounded_full())
-            .border_2()
-            .border_color(colors.border_transparent)
-            .focus_visible(|style| style.border_color(border_focused))
+            .relative()
+            .when(control.show_label, |switch| switch.gap_2())
             .when(enabled, |switch| {
                 let control = control.clone();
                 switch.cursor_pointer().on_click(move |_, window, cx| {
@@ -231,7 +225,14 @@ impl RenderOnce for Switch {
                         label.color(crate::TextColor::Muted)
                     }),
                 ))
-            });
+            })
+            .when(
+                enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
+                |switch| {
+                    let ring = crate::checkbox::control_row_focus_ring(cx);
+                    switch.child(ring.when(!control.show_label, |ring| ring.rounded_full()))
+                },
+            );
         toolbar.wrap(
             div()
                 .debug_selector(|| control.id.to_string())

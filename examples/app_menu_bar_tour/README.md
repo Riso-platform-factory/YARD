@@ -18,11 +18,9 @@ APP_MENU_BAR_TOUR=1 YARD_LIFECYCLE=debug cargo run -p yard dev
   - a separator;
   - a submenu "Samples" with "Run Nested Sample".
 - **A menu "Unavailable",** disabled as a whole.
-- **A card** with:
-  - a text field holding "Select and copy this text.";
-  - the hint "Focus the text field to enable Cut, Copy, and Paste in the Edit menu.";
-  - a button "Switch to Vietnamese" ("Chuyển sang tiếng Anh" in Vietnamese), which writes the language setting;
-  - the number of sample runs.
+- **A card**, on the tour card template (`docs/src/development/ui-design-rules.md`): the title "App menu bar" and the hint "Focus the text field to enable Cut, Copy, and Paste in the Edit menu.", then two groups:
+  - **Edit and language fixtures:** a framed text field holding "Select and copy this text.", and a button "Switch to Vietnamese" ("Chuyển sang tiếng Anh" in Vietnamese), which writes the language setting;
+  - **Sample commands:** the number of sample runs.
 
 ## Cases
 

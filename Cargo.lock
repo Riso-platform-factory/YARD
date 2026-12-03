@@ -8319,6 +8319,8 @@ version = "0.1.0"
 dependencies = [
  "app_menu_bar_tour",
  "command_palette",
+ "context_menu_tour",
+ "form_controls_tour",
  "gpui",
  "log",
  "serde_json",

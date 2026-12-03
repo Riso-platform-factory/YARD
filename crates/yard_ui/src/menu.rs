@@ -1746,7 +1746,7 @@ impl RenderOnce for MenuButton {
             .on_a11y_action(gpui::accesskit::Action::Click, move |_, w, cx| {
                 action(w, cx)
             })
-            .child(self.label)
+            .child(Label::new(self.label))
             .child(bounds_probe(probe))
             .when(
                 focus.is_focused(window) && window.last_input_was_keyboard(),

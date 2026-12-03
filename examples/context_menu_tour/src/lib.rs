@@ -1,10 +1,15 @@
+#![cfg(feature = "dev")]
+
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
     Window, div,
 };
 use yard_shell::Extension;
-use yard_ui::{Button, ContextMenuExt, Menu, MenuButton, Popover, TextArea, TextField, TextInput};
+use yard_ui::{
+    ActionRow, Button, Card, CardScroll, ContextMenuExt, Headline, HeadlineSize, Label, Menu,
+    MenuButton, Popover, SectionHeader, Space, StatusLine, TextArea, TextField, TextInput, v_flex,
+};
 
 gpui::actions!(context_menu_tour, [Rename]);
 
@@ -14,14 +19,14 @@ pub fn init(cx: &mut App, extension: &Extension) {
     }
     let _group = tracing::info_span!("context-menu-tour-init").entered();
     extension.register(cx, "context_menu_tour.card", &[], |_, _, window, cx| {
-        cx.new(|cx| Tour {
+        let card = cx.new(|cx| Tour {
             focus: cx.focus_handle().tab_stop(true),
             last: "No menu event",
             by_date: false,
             field: cx.new(|cx| TextField::new(window, cx).placeholder("Single-line text")),
             area: cx.new(|cx| TextArea::new(window, cx).placeholder("Multi-line text")),
-        })
-        .into()
+        });
+        cx.new(|_| CardScroll::new(card)).into()
     });
     extension.place_root(cx, "context-menu-tour", "context_menu_tour.card");
     tracing::debug!("placed the context menu tour card");
@@ -36,7 +41,7 @@ struct Tour {
 }
 
 impl Render for Tour {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.focus.clone();
         let by_date = self.by_date;
         let card = cx.entity().downgrade();
@@ -77,46 +82,86 @@ impl Render for Tour {
                     })
             }
         };
-        div()
-            .p_4()
-            .gap_2()
-            .flex()
-            .flex_col()
+        let target = div()
+            .id("context-menu-tour-target")
+            .debug_selector(|| "context-menu-tour-target".into())
+            .role(gpui::accesskit::Role::Button)
+            .aria_label("File actions")
+            .px(Space::S8.rems(cx))
+            .py(Space::S4.rems(cx))
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|tour, _: &Rename, _, cx| {
+                tour.last = "Renamed";
+                cx.notify();
+            }))
+            .context_menu({
+                let configure = configure.clone();
+                move |menu, _, _| configure(menu)
+            })
+            .child(Label::new("Right-click for file actions"));
+        let actions = MenuButton::new("context-tour-menu", "Actions")
+            .menu(move |_, _| configure(Menu::new("context-tour-menu")));
+        let preview = Popover::new(
+            "context-tour-popover",
+            Button::new("context-tour-preview", "Preview"),
+            |window, cx| {
+                cx.new(|cx| Preview {
+                    focus: cx.focus_handle(),
+                    input: cx.new(|cx| TextInput::new(window, cx).placeholder("Preview text")),
+                })
+            },
+        );
+        Card::new()
+            .id("context-menu-tour-card")
+            .debug_selector(|| "context-menu-tour-card".into())
+            .flex_none()
             .child(
                 div()
-                    .id("context-menu-tour-target")
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_label("File actions")
-                    .px_2()
-                    .py_1()
-                    .track_focus(&self.focus)
-                    .on_action(cx.listener(|tour, _: &Rename, _, cx| {
-                        tour.last = "Renamed";
-                        cx.notify();
-                    }))
-                    .context_menu({
-                        let configure = configure.clone();
-                        move |menu, _, _| configure(menu)
-                    })
-                    .child("Right-click for file actions"),
+                    .debug_selector(|| "context-menu-tour-title".into())
+                    .child(Headline::new("Context menu").size(HeadlineSize::Small)),
             )
-            .child(
-                MenuButton::new("context-tour-menu", "Actions")
-                    .menu(move |_, _| configure(Menu::new("context-tour-menu"))),
-            )
-            .child(Popover::new(
-                "context-tour-popover",
-                Button::new("context-tour-preview", "Preview"),
-                |window, cx| {
-                    cx.new(|cx| Preview {
-                        focus: cx.focus_handle(),
-                        input: cx.new(|cx| TextInput::new(window, cx).placeholder("Preview text")),
-                    })
-                },
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "context-menu-tour-group-0".into())
+                    .gap(Space::S4.rems(cx))
+                    .child(
+                        SectionHeader::new("File actions")
+                            .debug_selector("context-menu-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new()
+                            .child(
+                                div()
+                                    .debug_selector(|| "context-menu-tour-row-item-0".into())
+                                    .child(CardScroll::focus_target(target)),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "context-menu-tour-row-item-1".into())
+                                    .child(CardScroll::focus_target(actions)),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "context-menu-tour-row-item-2".into())
+                                    .child(CardScroll::focus_target(preview)),
+                            ),
+                    )
+                    .child(StatusLine::new(self.last)),
             ))
-            .child(self.field.clone())
-            .child(self.area.clone())
-            .child(self.last)
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "context-menu-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Text menu fixtures")
+                            .debug_selector("context-menu-tour-group-1-heading"),
+                    )
+                    .child(CardScroll::focus_target(self.field.clone()))
+                    .child(CardScroll::focus_target(
+                        TextField::frame(self.area.focus_handle(cx).is_focused(window), cx)
+                            .child(self.area.clone()),
+                    )),
+            ))
     }
 }
 
@@ -133,17 +178,20 @@ impl Focusable for Preview {
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preview = cx.entity().downgrade();
-        div()
+        v_flex()
             .id("context-tour-preview-card")
             .role(gpui::accesskit::Role::Dialog)
             .aria_label("Preview")
             .track_focus(&self.focus)
-            .p_2()
+            .p(Space::S8.rems(cx))
+            .gap(Space::S8.rems(cx))
             .child(self.input.clone())
             .child(
-                Button::new("context-tour-done", "Done").on_click(move |_, cx| {
-                    preview.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
-                }),
+                ActionRow::new().child(Button::new("context-tour-done", "Done").on_click(
+                    move |_, cx| {
+                        preview.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                    },
+                )),
             )
     }
 }

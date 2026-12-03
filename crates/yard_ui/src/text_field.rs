@@ -2,9 +2,10 @@
 
 use crate::{Label, TextColor, TextInput, TextInputEvent, v_flex};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, BorderStyle, Context, Corners, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div,
+    prelude::FluentBuilder, px, quad,
 };
 use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
@@ -76,6 +77,30 @@ impl TextField {
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
+    }
+
+    /// The shared frame for text editors that provide their own editing surface.
+    pub fn frame(focused: bool, cx: &App) -> Div {
+        Self::frame_with_error(focused, false, cx)
+    }
+
+    fn frame_with_error(focused: bool, invalid: bool, cx: &App) -> Div {
+        let theme = cx.theme();
+        let colors = theme.colors();
+        let border = if invalid {
+            theme.status().error_border
+        } else if focused {
+            colors.border_focused
+        } else {
+            colors.border
+        };
+        div()
+            .relative()
+            .w_full()
+            .border_1()
+            .px_2()
+            .py_1()
+            .child(control_surface(colors.editor_background, border, px(1.)))
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -228,26 +253,11 @@ impl FieldChrome<'_> {
             error,
             disabled,
         } = self;
-        let theme = cx.theme();
-        let colors = theme.colors();
-        let border = if error.is_some() {
-            theme.status().error_border
-        } else if focus.is_focused(window) && !disabled {
-            colors.border_focused
-        } else {
-            colors.border
-        };
-        let frame = div()
-            .id("text-field-box")
-            .debug_selector(|| "text-field-box".into())
-            .w_full()
-            .rounded_sm()
-            .border_1()
-            .border_color(border)
-            .bg(colors.editor_background)
-            .px_2()
-            .py_1()
-            .child(editor);
+        let frame =
+            TextField::frame_with_error(focus.is_focused(window) && !disabled, error.is_some(), cx)
+                .id("text-field-box")
+                .debug_selector(|| "text-field-box".into())
+                .child(editor);
         let frame = crate::text_input::context_menu::field_padding(frame, input, menu, cx);
         v_flex()
             .w_full()
@@ -280,4 +290,29 @@ impl FieldChrome<'_> {
                 )
             })
     }
+}
+
+// Paint the fill and border together behind the editor or control. The parent
+// reserves the border width, so the canvas extends to its outer edge.
+pub(crate) fn control_surface(fill: Hsla, border: Hsla, width: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let corners =
+                Corners::from(window.rem_size() * 0.25).clamp_radii_for_quad_size(bounds.size);
+            window.paint_quad(quad(
+                bounds,
+                corners,
+                fill,
+                width,
+                border,
+                BorderStyle::Solid,
+            ));
+        },
+    )
+    .absolute()
+    .top(-width)
+    .bottom(-width)
+    .left(-width)
+    .right(-width)
 }

@@ -237,7 +237,6 @@ impl RenderOnce for RadioOption {
         );
         let theme = cx.theme();
         let colors = theme.colors();
-        let border_focused = colors.border_focused;
         let selected = group.selected == Some(index);
         h_flex()
             .id(option.id.clone())
@@ -270,18 +269,12 @@ impl RenderOnce for RadioOption {
                 }
             })
             .gap(Space::S6.rems(cx))
-            .p_1()
-            .rounded_sm()
-            .border_2()
-            .border_color(colors.border_transparent)
+            .relative()
             .when(enabled, |element| {
-                element
-                    .cursor_pointer()
-                    .focus_visible(move |style| style.border_color(border_focused))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        activate(window, cx);
-                    })
+                element.cursor_pointer().on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    activate(window, cx);
+                })
             })
             .when(!enabled, |element| {
                 element
@@ -325,6 +318,10 @@ impl RenderOnce for RadioOption {
             .child(
                 Label::new(option.label.clone())
                     .when(!enabled, |label| label.color(TextColor::Muted)),
+            )
+            .when(
+                enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
+                |element| element.child(crate::checkbox::control_row_focus_ring(cx)),
             )
     }
 }

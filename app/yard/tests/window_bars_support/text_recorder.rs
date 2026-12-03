@@ -3,10 +3,11 @@ use gpui::{
     Pixels, PlatformTextSystem, RenderGlyphParams, Result, Size, TextRenderingMode,
 };
 use std::{borrow::Cow, sync::Mutex};
-/// Records the strings submitted to GPUI for text layout.
+/// Records the strings submitted to GPUI for text layout, along with their font sizes.
 #[derive(Default)]
 pub struct TextRecorder {
     pub lines: Mutex<Vec<String>>,
+    pub sized: Mutex<Vec<(String, Pixels)>>,
 }
 
 impl PlatformTextSystem for TextRecorder {
@@ -52,6 +53,10 @@ impl PlatformTextSystem for TextRecorder {
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
         self.lines.lock().unwrap().push(text.to_owned());
+        self.sized
+            .lock()
+            .unwrap()
+            .push((text.to_owned(), font_size));
         NoopTextSystem.layout_line(text, font_size, runs)
     }
 

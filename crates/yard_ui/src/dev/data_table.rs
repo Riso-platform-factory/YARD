@@ -1,21 +1,99 @@
 use std::{
+    cell::Cell,
     cmp::Ordering,
     collections::{HashMap, HashSet},
     fmt,
     hash::Hash,
+    ops::Range,
     rc::Rc,
 };
 
 use gpui::{
     Along, AnyElement, App, Axis, Context, CursorStyle, DispatchPhase, Div, ElementId,
-    EventEmitter, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Overflow, ParentElement, Pixels, Render, ScrollEvent,
-    ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, canvas, div, uniform_list,
+    EventEmitter, FocusHandle, Focusable, HoverListenerMode, InteractiveElement, IntoElement,
+    ListSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Overflow, ParentElement, Pixels, Render, Role, ScrollEvent, ScrollHandle, ScrollStrategy,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window,
+    accesskit::{Node, NodeId, SortDirection},
+    canvas, div, uniform_list,
 };
 use ui::{FluentBuilder, ScrollAxes, Scrollbars, WithScrollbar};
 
-use crate::{Label, Space, TextColor, color, h_flex, v_flex};
+use crate::{Icon, IconName, IconSize, Label, Space, TextColor, color, h_flex, v_flex};
+
+gpui::actions!(
+    yard_data_table,
+    [SelectTableRow, SelectAllTableRows, ActivateTableHeader]
+);
+
+#[derive(
+    Clone, Debug, Default, PartialEq, gpui::Action, serde::Deserialize, schemars::JsonSchema,
+)]
+#[action(namespace = yard_data_table)]
+struct MoveTableCursor {
+    movement: CursorMovement,
+    #[serde(default)]
+    extend: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum CursorMovement {
+    #[default]
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    RowStart,
+    RowEnd,
+    FirstCell,
+    LastCell,
+}
+
+pub(crate) fn bind_control_keys(cx: &mut App) {
+    use CursorMovement::*;
+    use yard_keymap::{BindingSource, BindingSpec};
+
+    crate::dropdown::bind_keys(cx);
+    let binding = |key, action: Box<dyn gpui::Action>| {
+        BindingSpec::new(key, action, Some("YardDataTable"), BindingSource::Ui)
+    };
+    let mut movements = vec![
+        ("up", Up, false),
+        ("down", Down, false),
+        ("left", Left, false),
+        ("right", Right, false),
+        ("shift-up", Up, true),
+        ("shift-down", Down, true),
+        ("shift-left", Left, false),
+        ("shift-right", Right, false),
+        ("pageup", PageUp, false),
+        ("pagedown", PageDown, false),
+        ("home", RowStart, false),
+        ("end", RowEnd, false),
+        ("ctrl-home", FirstCell, false),
+        ("ctrl-end", LastCell, false),
+    ];
+    let select_all = if cfg!(target_os = "macos") {
+        movements.extend([("cmd-up", FirstCell, false), ("cmd-down", LastCell, false)]);
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let mut keys: Vec<_> = movements
+        .into_iter()
+        .map(|(key, movement, extend)| binding(key, Box::new(MoveTableCursor { movement, extend })))
+        .collect();
+    keys.extend([
+        binding("space", Box::new(SelectTableRow)),
+        binding("enter", Box::new(ActivateTableHeader)),
+        binding(select_all, Box::new(SelectAllTableRows)),
+    ]);
+    yard_keymap::register_bindings(cx, keys);
+}
 
 type Accessor<Row, V> = dyn Fn(&Row) -> &V;
 type Formatter<V> = dyn Fn(&V) -> SharedString;
@@ -154,13 +232,17 @@ impl<Row> TableColumn<Row> {
         self.comparator.as_ref().map(|compare| compare(left, right))
     }
 
-    fn render_cell(&self, row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render_cell(
+        &self,
+        row: &Row,
+        label: &SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         if let Some(render) = &self.renderer {
             render(row, window, cx)
         } else {
-            Label::new(self.format(row).expect("validated table formatter"))
-                .truncate()
-                .into_any_element()
+            Label::new(label.clone()).truncate().into_any_element()
         }
     }
 }
@@ -169,6 +251,19 @@ impl<Row> TableColumn<Row> {
 pub enum SelectionMode {
     Single,
     Multiple,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableSelectionGesture {
+    Replace,
+    Extend,
+    Toggle,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableSelectionChanged<RowId: Eq + Hash> {
+    pub selected_ids: HashSet<RowId>,
+    pub active_id: Option<RowId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,17 +320,24 @@ struct ColumnResize {
 pub struct DataTable<Row, RowId> {
     id: SharedString,
     name: SharedString,
-    rows: Rc<[Row]>,
+    rows: Vec<Row>,
     row_id: Box<dyn Fn(&Row) -> RowId>,
     row_ids: Vec<RowId>,
-    row_element_ids: Rc<[usize]>,
+    row_indices: HashMap<RowId, usize>,
+    row_element_ids: Vec<usize>,
     next_row_element_id: usize,
-    display_order: Rc<[usize]>,
-    columns: Rc<[TableColumn<Row>]>,
+    display_order: Vec<usize>,
+    display_indices: Vec<usize>,
+    columns: Vec<TableColumn<Row>>,
     column_ids: Vec<SharedString>,
     selection_mode: SelectionMode,
-    // TODO(data-table): Set the active cell and selected IDs through the Part B interaction.
-    active_cell: Option<(Option<RowId>, SharedString)>,
+    active_cell: (Option<RowId>, SharedString),
+    selection_anchor: Option<RowId>,
+    hovered_row: Option<usize>,
+    sort: Option<(SharedString, TableSortDirection)>,
+    focus: FocusHandle,
+    focus_subscription: Option<Subscription>,
+    reveal_column: bool,
     selected_rows: HashSet<RowId>,
     widths: HashMap<SharedString, f32>,
     schema_revision: usize,
@@ -245,7 +347,7 @@ pub struct DataTable<Row, RowId> {
     empty_text: SharedString,
 }
 
-impl<Row: 'static, RowId: Eq + Hash + 'static> DataTable<Row, RowId> {
+impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     pub fn new(
         id: impl Into<SharedString>,
         name: impl Into<SharedString>,
@@ -253,27 +355,37 @@ impl<Row: 'static, RowId: Eq + Hash + 'static> DataTable<Row, RowId> {
         row_id: impl Fn(&Row) -> RowId + 'static,
         columns: Vec<TableColumn<Row>>,
         selection_mode: SelectionMode,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Result<Self, DataTableError> {
         let _group =
             tracing::info_span!("table-set-rows", rows = rows.len(), columns = columns.len())
                 .entered();
         let column_ids = validate_columns(&columns).map_err(snapshot_refused)?;
         let row_ids = validate_rows(&rows, &row_id).map_err(snapshot_refused)?;
-        let display_order: Rc<[usize]> = (0..rows.len()).collect();
+        let display_order: Vec<_> = (0..rows.len()).collect();
+        let row_indices = index_ids(&row_ids);
+        let active_cell = (row_ids.first().cloned(), column_ids[0].clone());
         let table = Self {
             id: id.into(),
             name: name.into(),
-            rows: rows.into(),
+            rows,
             row_id: Box::new(row_id),
             row_ids,
+            row_indices,
             row_element_ids: display_order.clone(),
             next_row_element_id: display_order.len(),
+            display_indices: display_order.clone(),
             display_order,
-            columns: columns.into(),
+            columns,
             column_ids,
             selection_mode,
-            active_cell: None,
+            active_cell,
+            selection_anchor: None,
+            hovered_row: None,
+            sort: None,
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            focus_subscription: None,
+            reveal_column: false,
             selected_rows: HashSet::new(),
             widths: HashMap::new(),
             schema_revision: 0,
@@ -317,11 +429,16 @@ impl<Row: 'static, RowId: Eq + Hash + 'static> DataTable<Row, RowId> {
     }
 
     pub fn active_cell(&self) -> Option<&(Option<RowId>, SharedString)> {
-        self.active_cell.as_ref()
+        Some(&self.active_cell)
     }
 
     pub fn selected_rows(&self) -> &HashSet<RowId> {
         &self.selected_rows
+    }
+
+    /// Returns the sorted column and direction, or `None` in snapshot order.
+    pub fn sort(&self) -> Option<(SharedString, TableSortDirection)> {
+        self.sort.clone()
     }
 
     pub fn set_rows(
@@ -355,13 +472,15 @@ impl<Row: 'static, RowId: Eq + Hash + 'static> DataTable<Row, RowId> {
         self.widths.retain(|id, _| column_ids.contains(id));
         self.schema_revision = self.schema_revision.wrapping_add(1);
         self.resize = None;
-        self.columns = columns.into();
+        self.columns = columns;
         self.column_ids = column_ids;
         self.replace_rows(rows, row_ids, cx);
         Ok(())
     }
 
     fn replace_rows(&mut self, rows: Vec<Row>, row_ids: Vec<RowId>, cx: &mut Context<Self>) {
+        let old_position = self.active_row_index();
+        let row_indices = index_ids(&row_ids);
         // Retain GPUI element identity for surviving rows, even if the snapshot reorders them.
         let previous_ids: HashMap<_, _> = self
             .row_ids
@@ -387,11 +506,347 @@ impl<Row: 'static, RowId: Eq + Hash + 'static> DataTable<Row, RowId> {
                 request.item_index = request.item_index.min(rows.len() - 1);
             }
         }
-        self.display_order = (0..rows.len()).collect();
-        self.rows = rows.into();
+        self.rows = rows;
         self.row_ids = row_ids;
+        self.row_indices = row_indices;
+
+        if let Some((id, _)) = &self.sort
+            && !self
+                .columns
+                .iter()
+                .any(|column| column.id == *id && column.comparator.is_some())
+        {
+            cx.emit(TableSortChanged {
+                column_id: id.clone(),
+                direction: None,
+            });
+            self.sort = None;
+        }
+        self.apply_sort();
+
+        let row = self.active_cell.0.as_ref().and_then(|id| {
+            self.display_index(id).or_else(|| {
+                old_position
+                    .filter(|_| !self.rows.is_empty())
+                    .map(|index| index.min(self.rows.len() - 1))
+            })
+        });
+        let column = self.column_index(&self.active_cell.1);
+        if column.is_none()
+            || old_position != row
+            || self.active_cell.0.as_ref() != row.and_then(|index| self.row_id_at(index))
+        {
+            self.set_active(row, column.unwrap_or(0), cx);
+        }
+        if self
+            .selection_anchor
+            .as_ref()
+            .is_some_and(|id| !self.row_indices.contains_key(id))
+        {
+            self.selection_anchor = None;
+        }
+        let previous_count = self.selected_rows.len();
+        self.selected_rows
+            .retain(|id| self.row_indices.contains_key(id));
+        if self.selected_rows.len() != previous_count {
+            self.emit_selection(cx);
+        }
         tracing::debug!("applied table snapshot");
         cx.notify();
+    }
+
+    fn column_index(&self, id: &SharedString) -> Option<usize> {
+        self.column_ids.iter().position(|column_id| column_id == id)
+    }
+
+    fn display_index(&self, id: &RowId) -> Option<usize> {
+        self.row_indices
+            .get(id)
+            .map(|&index| self.display_indices[index])
+    }
+
+    fn active_row_index(&self) -> Option<usize> {
+        self.active_cell
+            .0
+            .as_ref()
+            .and_then(|id| self.display_index(id))
+    }
+
+    fn active_column_index(&self) -> usize {
+        self.column_index(&self.active_cell.1)
+            .expect("active table column")
+    }
+
+    fn set_active(&mut self, row: Option<usize>, column: usize, cx: &mut Context<Self>) {
+        let next = (
+            row.and_then(|index| self.row_id_at(index).cloned()),
+            self.column_ids[column].clone(),
+        );
+        if self.active_cell != next {
+            self.active_cell = next;
+            tracing::trace!(row, column, "table active cell moved");
+        }
+        self.reveal_active(cx);
+    }
+
+    fn reveal_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self.active_row_index() {
+            self.vertical_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+        self.reveal_column = true;
+        cx.notify();
+    }
+
+    /// Moves to a body cell and applies the row selection gesture.
+    pub fn select_cell(
+        &mut self,
+        row_id: &RowId,
+        column_id: &SharedString,
+        gesture: TableSelectionGesture,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Some(row), Some(column)) =
+            (self.display_index(row_id), self.column_index(column_id))
+        {
+            self.select_at(row, column, gesture, cx);
+        }
+    }
+
+    fn select_at(
+        &mut self,
+        row: usize,
+        column: usize,
+        gesture: TableSelectionGesture,
+        cx: &mut Context<Self>,
+    ) {
+        use TableSelectionGesture::*;
+
+        let anchor = self
+            .selection_anchor
+            .as_ref()
+            .and_then(|id| self.display_index(id))
+            .or_else(|| self.active_row_index())
+            .unwrap_or(row);
+        self.set_active(Some(row), column, cx);
+        let id = self.row_id_at(row).expect("valid table row").clone();
+        let gesture = match self.selection_mode {
+            SelectionMode::Single => Replace,
+            SelectionMode::Multiple => gesture,
+        };
+        let changed = match gesture {
+            Replace => {
+                self.selection_anchor = Some(id.clone());
+                self.replace_selection(HashSet::from([id]))
+            }
+            Toggle => {
+                self.selection_anchor = Some(id.clone());
+                if !self.selected_rows.remove(&id) {
+                    self.selected_rows.insert(id);
+                }
+                true
+            }
+            Extend => {
+                self.selection_anchor = self.row_id_at(anchor).cloned();
+                let selected = self.display_order[row.min(anchor)..=row.max(anchor)]
+                    .iter()
+                    .map(|&index| self.row_ids[index].clone())
+                    .collect();
+                self.replace_selection(selected)
+            }
+        };
+        if changed {
+            self.emit_selection(cx);
+        }
+    }
+
+    fn replace_selection(&mut self, selected: HashSet<RowId>) -> bool {
+        if self.selected_rows == selected {
+            return false;
+        }
+        self.selected_rows = selected;
+        true
+    }
+
+    fn emit_selection(&self, cx: &mut Context<Self>) {
+        tracing::trace!(count = self.selected_rows.len(), "table selection changed");
+        cx.emit(TableSelectionChanged {
+            selected_ids: self.selected_rows.clone(),
+            active_id: self.active_cell.0.clone(),
+        });
+        cx.notify();
+    }
+
+    pub fn select_active_row(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self.active_row_index() {
+            self.select_at(
+                row,
+                self.active_column_index(),
+                TableSelectionGesture::Toggle,
+                cx,
+            );
+        }
+    }
+
+    pub fn select_all_rows(&mut self, cx: &mut Context<Self>) {
+        if self.selection_mode == SelectionMode::Multiple
+            && self.selected_rows.len() != self.rows.len()
+        {
+            self.selected_rows = self.row_ids.iter().cloned().collect();
+            self.emit_selection(cx);
+        }
+    }
+
+    /// Moves by a signed number of rows, with the header preceding the first row.
+    pub fn move_active_row(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        let row = self.active_row_index().map_or(0, |index| index + 1);
+        let mut next = row.saturating_add_signed(delta).min(self.rows.len());
+        if extend && delta < 0 && row > 0 {
+            next = next.max(1);
+            if next == row {
+                self.reveal_active(cx);
+                return;
+            }
+        }
+        self.move_to(next.checked_sub(1), self.active_column_index(), extend, cx);
+    }
+
+    fn move_to(&mut self, row: Option<usize>, column: usize, extend: bool, cx: &mut Context<Self>) {
+        if let Some(row) = row
+            && extend
+            && self.selection_mode == SelectionMode::Multiple
+        {
+            self.select_at(row, column, TableSelectionGesture::Extend, cx);
+        } else {
+            self.set_active(row, column, cx);
+        }
+    }
+
+    fn move_cursor(&mut self, action: &MoveTableCursor, window: &Window, cx: &mut Context<Self>) {
+        use CursorMovement::*;
+
+        let mut row = self.active_row_index();
+        let column = self.active_column_index();
+        let last_column = self.columns.len() - 1;
+        let next_column = match action.movement {
+            Up | Down => {
+                let delta = if matches!(action.movement, Up) { -1 } else { 1 };
+                self.move_active_row(delta, action.extend, cx);
+                return;
+            }
+            PageUp | PageDown => {
+                let viewport = self
+                    .vertical_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .bounds()
+                    .size
+                    .height;
+                let page = (viewport / Space::S24.px(window, cx)).floor().max(1.) as usize;
+                let index = match action.movement {
+                    PageUp => row.map(|row| row.saturating_sub(page)),
+                    _ => self.rows.len().checked_sub(1).map(|last| {
+                        row.map_or(page - 1, |row| row.saturating_add(page))
+                            .min(last)
+                    }),
+                };
+                self.move_to(index, column, action.extend, cx);
+                return;
+            }
+            Left => column.saturating_sub(1),
+            Right => (column + 1).min(last_column),
+            RowStart => 0,
+            RowEnd => last_column,
+            FirstCell => {
+                row = (!self.rows.is_empty()).then_some(0);
+                0
+            }
+            LastCell => {
+                row = self.rows.len().checked_sub(1);
+                last_column
+            }
+        };
+        let extend = action.extend && !matches!(action.movement, Left | Right);
+        self.move_to(row, next_column, extend, cx);
+    }
+
+    fn sort_direction(&self, column_id: &SharedString) -> Option<TableSortDirection> {
+        self.sort
+            .as_ref()
+            .and_then(|(id, direction)| (id == column_id).then_some(*direction))
+    }
+
+    /// Cycles a sortable column through ascending, descending, and snapshot order.
+    pub fn cycle_sort(&mut self, column_id: &SharedString, cx: &mut Context<Self>) {
+        use TableSortDirection::*;
+
+        let Some(column) = self.column_index(column_id) else {
+            return;
+        };
+        if self.columns[column].comparator.is_none() {
+            return;
+        }
+        let direction = match self.sort_direction(column_id) {
+            None => Some(Ascending),
+            Some(Ascending) => Some(Descending),
+            Some(Descending) => None,
+        };
+        let _span = tracing::info_span!(
+            "table-sort",
+            column,
+            direction = sort_label(direction),
+            rows = self.rows.len(),
+        )
+        .entered();
+        self.sort = direction.map(|direction| (column_id.clone(), direction));
+        self.apply_sort();
+        tracing::debug!("applied table sort");
+        self.reveal_active(cx);
+        cx.emit(TableSortChanged {
+            column_id: column_id.clone(),
+            direction,
+        });
+    }
+
+    fn apply_sort(&mut self) {
+        self.display_order.clear();
+        self.display_order.extend(0..self.rows.len());
+        if let Some((id, direction)) = &self.sort
+            && let Some(column) = self.column_index(id)
+            && let Some(compare) = &self.columns[column].comparator
+        {
+            self.display_order.sort_by(|&left, &right| match direction {
+                TableSortDirection::Ascending => compare(&self.rows[left], &self.rows[right]),
+                TableSortDirection::Descending => compare(&self.rows[right], &self.rows[left]),
+            });
+        }
+        self.display_indices.resize(self.rows.len(), 0);
+        for (display, &input) in self.display_order.iter().enumerate() {
+            self.display_indices[input] = display;
+        }
+    }
+
+    fn click_header(
+        &mut self,
+        id: &SharedString,
+        revision: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if revision == self.schema_revision
+            && let Some(index) = self.column_index(id)
+        {
+            self.focus.focus(window, cx);
+            self.set_active(None, index, cx);
+            self.cycle_sort(id, cx);
+        }
+    }
+
+    fn activate_header(&mut self, cx: &mut Context<Self>) {
+        if self.active_cell.0.is_none() {
+            self.cycle_sort(&self.active_cell.1.clone(), cx);
+        }
     }
 
     pub fn set_empty_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -539,140 +994,419 @@ impl<Row: 'static, RowId: Eq + Hash + 'static> DataTable<Row, RowId> {
         }
     }
 
+    fn grid_node(&self) -> TableNode {
+        TableNode::Grid {
+            name: self.name.clone(),
+            rows: self.rows.len() + 1,
+            columns: self.columns.len(),
+            multiple: self.selection_mode == SelectionMode::Multiple,
+        }
+    }
+
+    fn row_node(&self, index: Option<usize>) -> TableNode {
+        TableNode::Row {
+            index: index.map_or(0, |index| index + 1),
+            selected: index.map(|index| {
+                self.selected_rows
+                    .contains(&self.row_ids[self.display_order[index]])
+            }),
+        }
+    }
+
+    fn cell_node(
+        &self,
+        row: Option<usize>,
+        column: usize,
+        label: SharedString,
+        cx: &App,
+    ) -> TableNode {
+        let selected = row.map(|index| {
+            self.selected_rows
+                .contains(&self.row_ids[self.display_order[index]])
+        });
+        let sort = if row.is_none() {
+            self.sort_direction(&self.column_ids[column])
+        } else {
+            None
+        };
+        let description = match row {
+            None if self.columns[column].comparator.is_some() => Some(yard_i18n::t(
+                cx,
+                match sort {
+                    Some(TableSortDirection::Ascending) => "yard_ui.table_ascending",
+                    Some(TableSortDirection::Descending) => "yard_ui.table_descending",
+                    None => "yard_ui.table_not_sorted",
+                },
+            )),
+            Some(row)
+                if self.active_row_index() == Some(row)
+                    && self.active_cell.1 == self.column_ids[column] =>
+            {
+                Some(yard_i18n::t_with(
+                    cx,
+                    if selected == Some(true) {
+                        "yard_ui.table_selected_cell"
+                    } else {
+                        "yard_ui.table_cell"
+                    },
+                    &[
+                        ("row", &(row + 1).to_string()),
+                        ("column", &(column + 1).to_string()),
+                    ],
+                ))
+            }
+            _ => None,
+        };
+        TableNode::Cell {
+            column,
+            label,
+            selected,
+            sort,
+            description,
+        }
+    }
+
+    #[cfg(any(debug_assertions, feature = "test-support"))]
+    pub fn debug_a11y_snapshot(&self, window: &Window, cx: &App) -> gpui::accesskit::TreeUpdate {
+        use gpui::accesskit::{Tree, TreeId, TreeUpdate};
+        use std::hash::{DefaultHasher, Hasher};
+
+        let node_id = |row: Option<usize>, column: Option<&SharedString>| {
+            let mut hash = DefaultHasher::new();
+            (&self.id, row, column).hash(&mut hash);
+            NodeId(hash.finish())
+        };
+        let grid = node_id(None, None);
+        let active_column = self.active_column_index();
+        let active_row = self.active_row_index();
+        let mut descendant = None;
+        let mut nodes = Vec::new();
+        let mut row_children = Vec::new();
+        let row_height = Space::S24.px(window, cx);
+        let scroll = &self.vertical_scroll.0.borrow().base_handle;
+        let top = -scroll.offset().y.to_f64();
+        let bottom = top + scroll.bounds().size.height.to_f64();
+        let height = row_height.to_f64();
+        let first = (top / height).floor() as usize;
+        let end = ((bottom / height).ceil() as usize).min(self.rows.len());
+        for row in std::iter::once(None).chain((first..end).map(Some)) {
+            let element_row = row.map_or(0, |index| {
+                self.row_element_ids[self.display_order[index]] + 1
+            });
+            let row_id = node_id(Some(element_row), None);
+            row_children.push(row_id);
+            let mut children = Vec::with_capacity(self.columns.len());
+            for (index, column) in self.columns.iter().enumerate() {
+                let id = node_id(Some(element_row), Some(&column.id));
+                children.push(id);
+                if row == active_row && index == active_column {
+                    descendant = Some(id);
+                }
+                let label = match row {
+                    Some(index) => column
+                        .format(&self.rows[self.display_order[index]])
+                        .expect("validated table formatter"),
+                    None => column.title.clone(),
+                };
+                nodes.push((id, self.cell_node(row, index, label, cx).build()));
+            }
+            let mut node = self.row_node(row).build();
+            node.set_children(children);
+            nodes.push((row_id, node));
+        }
+        let mut root = self.grid_node().build();
+        root.set_children(row_children);
+        if let Some(descendant) = descendant {
+            root.set_active_descendant(descendant);
+        }
+        nodes.push((grid, root));
+        let focus = if self.focus.is_focused(window) {
+            descendant.unwrap_or(grid)
+        } else {
+            grid
+        };
+        TreeUpdate {
+            nodes,
+            tree: Some(Tree::new(grid)),
+            tree_id: TreeId::ROOT,
+            focus,
+        }
+    }
+
     fn render_header(
         &self,
         widths: &[Pixels],
         height: Pixels,
+        descendant: ActiveDescendant,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let id = self.id.clone();
         let border = color("border_variant", cx);
         let padding = Space::S4.px(window, cx);
         let divider_width = Space::S8.px(window, cx);
         let title_inset = Space::S12.px(window, cx);
-        h_flex()
+        let active_header = self.active_cell.0.is_none();
+        let active_column = self.active_column_index();
+        let keyboard_focus = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let element = h_flex()
+            .id("header")
             .debug_selector(move || format!("{id}/header"))
             .w_full()
             .h(height)
             .flex_none()
             .border_b_1()
             .when_some(border, |header, border| header.border_color(border))
-            .children(self.columns.iter().zip(widths).map(|(column, &width)| {
-                let column_id = column.id.clone();
-                let schema_revision = self.schema_revision;
-                let selector = format!("{}/header/{}", self.id, column.id);
-                let divider_id = SharedString::from(format!("{}/divider/{}", self.id, column.id));
-                let padding = padding.min(width / 2.);
-                h_flex()
-                    .id((ElementId::from(column.id.clone()), "header"))
-                    .debug_selector(move || selector)
-                    .relative()
-                    .flex_none()
-                    .w(width)
-                    .h_full()
-                    .overflow_hidden()
-                    .items_center()
-                    .px(padding)
-                    .when(column.resizable, |cell| {
-                        cell.pr(title_inset.min(width - padding))
-                    })
-                    .child(
-                        Label::caption(column.title.clone())
-                            .color(TextColor::Muted)
-                            .truncate(),
-                    )
-                    .when(column.resizable, |cell| {
-                        cell.child(
-                            h_flex()
-                                .id(divider_id.clone())
-                                .debug_selector(move || divider_id.to_string())
-                                .absolute()
-                                .right_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(divider_width.min(width))
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::ResizeLeftRight)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |table, event, _, cx| {
-                                        table.begin_resize(&column_id, schema_revision, event, cx);
-                                    }),
-                                )
-                                .child(
-                                    div()
-                                        .h(title_inset)
-                                        .border_l_1()
-                                        .when_some(border, |line, border| {
-                                            line.border_color(border)
-                                        }),
-                                ),
+            .children(self.columns.iter().zip(widths).enumerate().map(
+                |(index, (column, &width))| {
+                    let column_id = column.id.clone();
+                    let accessible_id = column_id.clone();
+                    let table = cx.weak_entity();
+                    let resize_id = column_id.clone();
+                    let active = active_header && index == active_column;
+                    let direction = self.sort_direction(&column.id);
+                    let schema_revision = self.schema_revision;
+                    let selector = format!("{}/header/{}", self.id, column.id);
+                    let divider_id =
+                        SharedString::from(format!("{}/divider/{}", self.id, column.id));
+                    let padding = padding.min(width / 2.);
+                    let element = h_flex()
+                        .id((ElementId::from(column.id.clone()), "header"))
+                        .debug_selector(move || selector)
+                        .relative()
+                        .flex_none()
+                        .w(width)
+                        .h_full()
+                        .overflow_hidden()
+                        .items_center()
+                        .px(padding)
+                        .when(column.resizable, |cell| {
+                            cell.pr(title_inset.min(width - padding))
+                        })
+                        .child(
+                            Label::caption(column.title.clone())
+                                .color(TextColor::Muted)
+                                .truncate(),
                         )
+                        .when_some(direction, |cell, direction| {
+                            cell.child(
+                                Icon::new(match direction {
+                                    TableSortDirection::Ascending => IconName::ArrowUp,
+                                    TableSortDirection::Descending => IconName::ArrowDown,
+                                })
+                                .size(IconSize::XSmall)
+                                .color(TextColor::Muted)
+                                .into_any_element(),
+                            )
+                        })
+                        .when(active && keyboard_focus, |cell| cell.child(active_ring(cx)))
+                        .when(active, |cell| cell.aria_active_descendant())
+                        .on_click(cx.listener(move |table, _: &gpui::ClickEvent, window, cx| {
+                            table.click_header(&column_id, schema_revision, window, cx);
+                        }))
+                        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+                            let _ = table.update(cx, |table, cx| {
+                                table.click_header(&accessible_id, schema_revision, window, cx);
+                            });
+                        })
+                        .when(column.resizable, |cell| {
+                            cell.child(
+                                h_flex()
+                                    .id(divider_id.clone())
+                                    .debug_selector(move || divider_id.to_string())
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(divider_width.min(width))
+                                    .items_center()
+                                    .justify_center()
+                                    .block_mouse_except_scroll()
+                                    .cursor(CursorStyle::ResizeLeftRight)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |table, event, _, cx| {
+                                            table.begin_resize(
+                                                &resize_id,
+                                                schema_revision,
+                                                event,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .h(title_inset)
+                                            .border_l_1()
+                                            .when_some(border, |line, border| {
+                                                line.border_color(border)
+                                            }),
+                                    ),
+                            )
+                        });
+                    self.cell_node(None, index, column.title.clone(), cx)
+                        .attach(element)
+                },
+            ));
+        self.row_node(None).attach_with(element, move |row| {
+            if active_header {
+                descendant.capture(active_column, row);
+            }
+        })
+    }
+
+    fn render_rows(
+        &self,
+        range: Range<usize>,
+        widths: &[Pixels],
+        height: Pixels,
+        descendant: &ActiveDescendant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        tracing::trace!(
+            first = range.start,
+            count = range.len(),
+            "building table rows"
+        );
+        let padding = Space::S4.px(window, cx);
+        let hover = color("ghost_element_hover", cx);
+        let selected_color = color("ghost_element_selected", cx);
+        let active_row = self.active_row_index();
+        let active_column = self.active_column_index();
+        let keyboard_focus = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        range
+            .map(|index| {
+                let input_index = self.display_order[index];
+                let row_id = &self.row_ids[input_index];
+                let row = &self.rows[input_index];
+                let selected = self.selected_rows.contains(row_id);
+                let active = active_row == Some(index);
+                let element_id = self.row_element_ids[input_index];
+                let background = if selected {
+                    selected_color
+                } else {
+                    hover.filter(|_| self.hovered_row == Some(element_id))
+                };
+                let row_selector = format!("{}/row/{index}", self.id);
+                let element = h_flex()
+                    .id(element_id)
+                    .debug_selector(move || row_selector)
+                    .w_full()
+                    .h(height)
+                    .when_some(background, |row, background| row.bg(background))
+                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(move |table, &hovered: &bool, _, cx| {
+                        tracing::trace!(row = index, hovered, "table row hover");
+                        if hovered {
+                            table.hovered_row = Some(element_id);
+                            cx.notify();
+                        } else if table.hovered_row == Some(element_id) {
+                            table.hovered_row = None;
+                            cx.notify();
+                        }
+                    }))
+                    .children(self.columns.iter().zip(widths).enumerate().map(
+                        |(column_index, (column, &width))| {
+                            let id = column.id.clone();
+                            let row_id = row_id.clone();
+                            let selector = format!("{}/cell/{index}/{}", self.id, id);
+                            let is_active = active && column_index == active_column;
+                            let label = column.format(row).expect("validated table formatter");
+                            let element = h_flex()
+                                .id(id.clone())
+                                .debug_selector(move || selector)
+                                .relative()
+                                .flex_none()
+                                .w(width)
+                                .h_full()
+                                .overflow_hidden()
+                                .items_center()
+                                .px(padding.min(width / 2.))
+                                .child(column.render_cell(row, &label, window, cx))
+                                .when(is_active && keyboard_focus, |cell| {
+                                    cell.child(active_ring(cx))
+                                })
+                                .when(is_active, |cell| cell.aria_active_descendant())
+                                .on_click(cx.listener(
+                                    move |table, event: &gpui::ClickEvent, window, cx| {
+                                        table.focus.focus(window, cx);
+                                        table.select_cell(
+                                            &row_id,
+                                            &id,
+                                            selection_gesture(event.modifiers()),
+                                            cx,
+                                        );
+                                    },
+                                ));
+                            self.cell_node(Some(index), column_index, label, cx)
+                                .attach(element)
+                        },
+                    ));
+                let descendant = descendant.clone();
+                self.row_node(Some(index))
+                    .attach_with(element, move |row| {
+                        if active {
+                            descendant.capture(active_column, row);
+                        }
                     })
-            }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+}
+
+impl<Row: 'static, RowId: Eq + Hash + 'static> EventEmitter<TableSelectionChanged<RowId>>
+    for DataTable<Row, RowId>
+{
+}
+
+impl<Row: 'static, RowId: 'static> Focusable for DataTable<Row, RowId> {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
 impl<Row: 'static, RowId: 'static> EventEmitter<TableSortChanged> for DataTable<Row, RowId> {}
 impl<Row: 'static, RowId: 'static> EventEmitter<TableColumnWidthChanged> for DataTable<Row, RowId> {}
 
-impl<Row: 'static, RowId: Eq + Hash + 'static> Render for DataTable<Row, RowId> {
+impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row, RowId> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_subscription.is_none() {
+            self.focus_subscription =
+                Some(cx.on_focus(&self.focus, window, |table, window, cx| {
+                    if window.last_input_was_keyboard() {
+                        table.reveal_active(cx);
+                    }
+                }));
+        }
         let row_height = Space::S24.px(window, cx);
         let widths: Vec<_> = self
             .columns
             .iter()
             .map(|column| column.width.step.px(window, cx) * self.width_factor(column))
             .collect();
+        let column_to_reveal = std::mem::take(&mut self.reveal_column).then(|| {
+            let column = self.active_column_index();
+            let start: Pixels = widths[..column].iter().copied().sum();
+            (start, widths[column])
+        });
         let strip_width: Pixels = widths.iter().copied().sum();
-        let table_id = self.id.clone();
         let list_id = ElementId::from((ElementId::from(self.id.clone()), "rows"));
-        let row_index_to_input = self.display_order.clone();
-        let row_element_ids = self.row_element_ids.clone();
-        let rows = self.rows.clone();
-        let columns = self.columns.clone();
-        let header = self.render_header(&widths, row_height, window, cx);
+        let descendant = ActiveDescendant::default();
+        let header = self.render_header(&widths, row_height, descendant.clone(), window, cx);
 
-        let body = if rows.is_empty() {
+        let body = if self.rows.is_empty() {
             div().flex_1().min_h_0().into_any_element()
         } else {
-            let mut list = uniform_list(list_id, rows.len(), move |range, window, cx| {
-                tracing::trace!(
-                    first = range.start,
-                    count = range.len(),
-                    "building table rows"
-                );
-                let padding = Space::S4.px(window, cx);
-                let hover = color("ghost_element_hover", cx);
-                range
-                    .map(|index| {
-                        let input_index = row_index_to_input[index];
-                        let row = &rows[input_index];
-                        let row_selector = format!("{table_id}/row/{index}");
-                        h_flex()
-                            .id(row_element_ids[input_index])
-                            .debug_selector(move || row_selector)
-                            .w_full()
-                            .h(row_height)
-                            .when_some(hover, |row, hover| row.hover(move |style| style.bg(hover)))
-                            .children(columns.iter().zip(&widths).map(|(column, &width)| {
-                                let selector = format!("{table_id}/cell/{index}/{}", column.id);
-                                h_flex()
-                                    .id(column.id.clone())
-                                    .debug_selector(move || selector)
-                                    .flex_none()
-                                    .w(width)
-                                    .h_full()
-                                    .overflow_hidden()
-                                    .items_center()
-                                    .px(padding.min(width / 2.))
-                                    .child(column.render_cell(row, window, cx))
-                            }))
-                            .into_any_element()
+            let table = cx.weak_entity();
+            let descendant = descendant.clone();
+            let mut list = uniform_list(list_id, self.rows.len(), move |range, window, cx| {
+                table
+                    .update(cx, |table, cx| {
+                        table.render_rows(range, &widths, row_height, &descendant, window, cx)
                     })
-                    .collect()
+                    .unwrap_or_default()
             });
             // Retain the list's tracked offset while routing wheel input at the table viewport.
             list.style().overflow.y = Some(Overflow::Hidden);
@@ -736,19 +1470,46 @@ impl<Row: 'static, RowId: Eq + Hash + 'static> Render for DataTable<Row, RowId> 
 
         let preview = cx.listener(Self::preview_resize);
         let finish = cx.listener(|table, event, _, cx| table.finish_resize(event, cx));
-        div()
+        let horizontal_scroll = self.horizontal_scroll.clone();
+        let grid = div()
             .id(self.id.clone())
+            .track_focus(&self.focus)
+            .key_context("YardDataTable")
+            .on_action(cx.listener(|table, action: &MoveTableCursor, window, cx| {
+                table.move_cursor(action, window, cx);
+            }))
+            .on_action(cx.listener(|table, _: &SelectTableRow, _, cx| {
+                if table.active_cell.0.is_some() {
+                    table.select_active_row(cx);
+                } else {
+                    table.activate_header(cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|table, _: &ActivateTableHeader, _, cx| table.activate_header(cx)),
+            )
+            .on_action(
+                cx.listener(|table, _: &SelectAllTableRows, _, cx| table.select_all_rows(cx)),
+            )
             .relative()
             .size_full()
             .overflow_hidden()
             .on_scroll(
                 cx.listener(|table, event, window, cx| table.scroll_wheel(event, window, cx)),
             )
-            .child(horizontal_viewport)
-            .child(body_overlay)
             .child(
                 canvas(
-                    |_, _, _| {},
+                    move |bounds, _, _| {
+                        if let Some((start, width)) = column_to_reveal {
+                            reveal_column(
+                                &horizontal_scroll,
+                                bounds.size.width,
+                                strip_width,
+                                start,
+                                width,
+                            );
+                        }
+                    },
                     move |_, _, window, _| {
                         // Continue a divider gesture even when the pointer leaves the table.
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -763,8 +1524,11 @@ impl<Row: 'static, RowId: Eq + Hash + 'static> Render for DataTable<Row, RowId> 
                         });
                     },
                 )
-                .absolute(),
+                .absolute()
+                .inset_0(),
             )
+            .child(horizontal_viewport)
+            .child(body_overlay)
             .custom_scrollbars(
                 Scrollbars::new(ScrollAxes::Horizontal)
                     .id((ElementId::from(self.id.clone()), "horizontal-scrollbar"))
@@ -772,7 +1536,186 @@ impl<Row: 'static, RowId: Eq + Hash + 'static> Render for DataTable<Row, RowId> 
                     .notify_content(),
                 window,
                 cx,
-            )
+            );
+        self.grid_node()
+            .attach_with(grid, move |node| descendant.write(node))
+    }
+}
+
+fn selection_gesture(modifiers: Modifiers) -> TableSelectionGesture {
+    let toggle = if cfg!(target_os = "macos") {
+        modifiers.platform
+    } else {
+        modifiers.control
+    };
+    if modifiers.shift {
+        TableSelectionGesture::Extend
+    } else if toggle {
+        TableSelectionGesture::Toggle
+    } else {
+        TableSelectionGesture::Replace
+    }
+}
+
+fn reveal_column(
+    handle: &ScrollHandle,
+    viewport: Pixels,
+    total: Pixels,
+    start: Pixels,
+    width: Pixels,
+) {
+    let offset = handle.offset();
+    let left = -offset.x;
+    let end = start + width;
+    let target = if width >= viewport || start < left {
+        start
+    } else if end > left + viewport {
+        end - viewport
+    } else {
+        left
+    };
+    let max_offset = (total - viewport).max(Pixels::ZERO);
+    handle.set_offset(gpui::point(-target.min(max_offset), offset.y));
+}
+
+fn active_ring(cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .border_1()
+        .border_color(crate::palette(cx).border_focused)
+}
+
+enum TableNode {
+    Grid {
+        name: SharedString,
+        rows: usize,
+        columns: usize,
+        multiple: bool,
+    },
+    Row {
+        index: usize,
+        selected: Option<bool>,
+    },
+    Cell {
+        column: usize,
+        label: SharedString,
+        selected: Option<bool>,
+        sort: Option<TableSortDirection>,
+        description: Option<SharedString>,
+    },
+}
+
+impl TableNode {
+    fn role(&self) -> Role {
+        match self {
+            Self::Grid { .. } => Role::Grid,
+            Self::Row { .. } => Role::Row,
+            Self::Cell { selected: None, .. } => Role::ColumnHeader,
+            Self::Cell { .. } => Role::GridCell,
+        }
+    }
+
+    fn write(self, node: &mut Node) {
+        match self {
+            Self::Grid {
+                name,
+                rows,
+                columns,
+                multiple,
+            } => {
+                node.set_label(name.to_string());
+                node.set_row_count(rows);
+                node.set_column_count(columns);
+                if multiple {
+                    node.set_multiselectable();
+                }
+            }
+            Self::Row { index, selected } => {
+                node.set_row_index(index);
+                if let Some(selected) = selected {
+                    node.set_selected(selected);
+                }
+            }
+            Self::Cell {
+                column,
+                label,
+                selected,
+                sort,
+                description,
+            } => {
+                node.set_column_index(column);
+                node.set_label(label.to_string());
+                if let Some(selected) = selected {
+                    node.set_selected(selected);
+                }
+                if let Some(direction) = sort {
+                    node.set_sort_direction(match direction {
+                        TableSortDirection::Ascending => SortDirection::Ascending,
+                        TableSortDirection::Descending => SortDirection::Descending,
+                    });
+                }
+                if let Some(description) = description {
+                    node.set_description(description.to_string());
+                }
+            }
+        }
+    }
+
+    #[cfg(any(debug_assertions, feature = "test-support"))]
+    fn build(self) -> Node {
+        let mut node = Node::new(self.role());
+        self.write(&mut node);
+        node
+    }
+
+    fn attach(self, element: Stateful<Div>) -> Stateful<Div> {
+        self.attach_with(element, |_| {})
+    }
+
+    fn attach_with(
+        self,
+        element: Stateful<Div>,
+        after: impl FnOnce(&mut Node) + 'static,
+    ) -> Stateful<Div> {
+        element
+            .role(self.role())
+            .a11y_synthetic_children(move |builder| {
+                let node = builder.parent_node();
+                self.write(node);
+                after(node);
+            })
+    }
+}
+
+#[derive(Clone, Default)]
+struct ActiveDescendant(Rc<Cell<Option<NodeId>>>);
+
+impl ActiveDescendant {
+    fn capture(&self, column: usize, row: &Node) {
+        self.0.set(row.children().get(column).copied());
+    }
+
+    fn write(&self, grid: &mut Node) {
+        if let Some(id) = self.0.get() {
+            grid.set_active_descendant(id);
+        }
+    }
+}
+
+fn index_ids<RowId: Clone + Eq + Hash>(ids: &[RowId]) -> HashMap<RowId, usize> {
+    ids.iter()
+        .cloned()
+        .enumerate()
+        .map(|(index, id)| (id, index))
+        .collect()
+}
+
+fn sort_label(direction: Option<TableSortDirection>) -> &'static str {
+    match direction {
+        Some(TableSortDirection::Ascending) => "ascending",
+        Some(TableSortDirection::Descending) => "descending",
+        None => "original",
     }
 }
 

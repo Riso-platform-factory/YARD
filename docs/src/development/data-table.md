@@ -42,12 +42,13 @@ It follows `ui-design-rules.md`:
 ## Keys and pointer
 
 - **One tab stop.** `tab` enters the table at its active cell, and leaves it. Coming back restores the active cell.
-- **Movement:** arrows move between cells and stop at the edges; `up` from the first row reaches the header; `pageup`/`pagedown` move by the visible rows; `home`/`end` go to the row's ends; `ctrl-home`/`ctrl-end` (`cmd-up`/`cmd-down` on macOS) go to the first and last row. The active cell is scrolled into view.
+- **Movement:** arrows move between cells and stop at the edges; `up` from the first row reaches the header; `pageup`/`pagedown` move by the visible rows; `home`/`end` go to the row's ends; `ctrl-home`/`ctrl-end` (`cmd-up`/`cmd-down` on macOS) go to the first cell of the first row and the last cell of the last row. The active cell is scrolled into view.
 - **Selection:**
   - a click selects the row; in `Multiple`, `shift`-click selects the range from the anchor, and `cmd`-click (`ctrl` elsewhere) toggles a row;
   - `space` selects the active row (toggles it in `Multiple`); `shift` with arrows extends the range, and going back shrinks it; `cmd-a`/`ctrl-a` selects all in `Multiple`;
   - movement alone does not change the selection.
-- **Sorting:** a click on a sortable header, or `enter`/`space` on it, cycles ascending, descending, and the original order. Sorting is stable, so equal values keep their original order.
+- **Sorting:** a click on a sortable header (released inside it), or `enter`/`space` on it, cycles ascending, descending, and the original order. Sorting is stable, so equal values keep their original order. The application reads the sort column and direction at any time.
+- **Ranges stay in the body:** `shift` with `left` or `right` only moves the active cell, and `shift-up` stops at the first row instead of entering the header.
 - **New rows:** replacing the snapshot keeps the selection of the ids that remain; if the active row is gone, the nearest row becomes active.
 - **Context menu:** a right-click on a selected row keeps the selection; on another row it selects that row first. `shift-f10` and the Menu key open it at the active cell. It holds Copy, and focus returns to the table after it closes.
 
@@ -72,7 +73,7 @@ The application observes a selection change (the selected row ids and the active
 - Each built row is a `Row` with its index and selected state, holding `GridCell`s with their column index and the formatter's text; a selected row marks its cells selected too.
 - The active cell is the grid's active descendant.
 
-The pinned adapters do not pass everything to the systems: macOS and AT-SPI get no row or column indices, counts, or sort direction, and none of the three lists the selected rows. The active cell's description says its position, selection, and sort state, so a screen reader still hears them. This is recorded, as in `context-menu`; it does not block the feature.
+The pinned adapters do not pass everything to the systems: macOS and AT-SPI get no row or column indices, counts, or sort direction, and none of the three lists the selected rows. The active cell's description says its position and selection; a header's description says its sort state (the direction on the sorted column, "not sorted" on another sortable column, nothing on a column that cannot sort), so a screen reader still hears them. This is recorded, as in `context-menu`; it does not block the feature.
 
 ## Logging
 

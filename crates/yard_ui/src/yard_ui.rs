@@ -9,6 +9,8 @@ mod client_decorations;
 mod colors;
 #[cfg(feature = "dev")]
 mod dev;
+#[cfg(not(feature = "dev"))]
+use dropdown::bind_keys as bind_control_keys;
 mod divider;
 mod dropdown;
 mod icon;

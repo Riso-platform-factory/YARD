@@ -3,7 +3,9 @@ use crate::{TextColor, v_flex};
 use gpui::{AppContext, AssetSource, IntoElement, ParentElement};
 use std::sync::Arc;
 
-const PATHS: [(IconName, &str); 18] = [
+const PATHS: [(IconName, &str); 20] = [
+    (IconName::ArrowDown, "icons/arrow_down.svg"),
+    (IconName::ArrowUp, "icons/arrow_up.svg"),
     (IconName::Check, "icons/check.svg"),
     (IconName::ChevronDown, "icons/chevron_down.svg"),
     (IconName::ChevronRight, "icons/chevron_right.svg"),

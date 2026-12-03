@@ -17,5 +17,10 @@
   "select": "Select…",
   "no_items": "No items",
   "theme_missing": "missing",
-  "theme_high_contrast": "High Contrast"
+  "theme_high_contrast": "High Contrast",
+  "table_ascending": "ascending",
+  "table_descending": "descending",
+  "table_not_sorted": "not sorted",
+  "table_selected_cell": "Row {row}, column {column}, selected",
+  "table_cell": "Row {row}, column {column}, unselected"
 }

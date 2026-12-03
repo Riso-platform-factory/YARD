@@ -297,6 +297,47 @@ fn expected_specs() -> Vec<Spec> {
         "yard_ui",
         Ui,
     );
+    let mut table_keys = vec![
+        ("up", "MoveTableCursor"),
+        ("down", "MoveTableCursor"),
+        ("left", "MoveTableCursor"),
+        ("right", "MoveTableCursor"),
+        ("shift-up", "MoveTableCursor"),
+        ("shift-down", "MoveTableCursor"),
+        ("shift-left", "MoveTableCursor"),
+        ("shift-right", "MoveTableCursor"),
+        ("pageup", "MoveTableCursor"),
+        ("pagedown", "MoveTableCursor"),
+        ("home", "MoveTableCursor"),
+        ("end", "MoveTableCursor"),
+        ("ctrl-home", "MoveTableCursor"),
+        ("ctrl-end", "MoveTableCursor"),
+    ];
+    #[cfg(target_os = "macos")]
+    table_keys.extend([
+        ("cmd-up", "MoveTableCursor"),
+        ("cmd-down", "MoveTableCursor"),
+    ]);
+    table_keys.extend([
+        ("space", "SelectTableRow"),
+        ("enter", "ActivateTableHeader"),
+        (
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            "SelectAllTableRows",
+        ),
+    ]);
+    extend(
+        &table_keys
+            .into_iter()
+            .map(|(key, action)| (key, action, Some("YardDataTable")))
+            .collect::<Vec<_>>(),
+        "yard_data_table",
+        Ui,
+    );
     extend(
         &text_input_keys()
             .into_iter()
@@ -372,9 +413,34 @@ fn assert_specs_and_bindings(cx: &App) -> Vec<Binding> {
             "spec {index} mapping policy"
         );
 
+        let data = if action == "yard_data_table::MoveTableCursor" {
+            let (movement, extend) = match keys {
+                "up" => ("up", false),
+                "down" => ("down", false),
+                "left" | "shift-left" => ("left", false),
+                "right" | "shift-right" => ("right", false),
+                "shift-up" => ("up", true),
+                "shift-down" => ("down", true),
+                "pageup" => ("page_up", false),
+                "pagedown" => ("page_down", false),
+                "home" => ("row_start", false),
+                "end" => ("row_end", false),
+                "ctrl-home" | "cmd-up" => ("first_cell", false),
+                "ctrl-end" | "cmd-down" => ("last_cell", false),
+                _ => panic!("unexpected table cursor binding {keys}"),
+            };
+            Some(serde_json::json!({ "movement": movement, "extend": extend }))
+        } else {
+            None
+        };
+        let expected_action = cx.build_action(&action, data).unwrap();
+        assert!(
+            spec.action.partial_eq(expected_action.as_ref()),
+            "spec {index} action payload for {keys}"
+        );
         let parsed = KeyBinding::load(
             keys,
-            cx.build_action(&action, None).unwrap(),
+            expected_action,
             context.map(|text| Rc::new(KeyBindingContextPredicate::parse(text).unwrap())),
             use_equivalents,
             None,

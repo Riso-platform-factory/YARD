@@ -101,7 +101,7 @@ pub fn init(cx: &mut App) {
     tracing::debug!("theme settings provider installed");
     bind_menu_keys(cx);
     bind_overlay_keys(cx);
-    crate::dropdown::bind_keys(cx);
+    crate::bind_control_keys(cx);
 }
 
 gpui::actions!(

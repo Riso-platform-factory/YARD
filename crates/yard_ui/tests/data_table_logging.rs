@@ -10,7 +10,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
 };
-use support::{Row, create, drag, draw, open, reset, rows};
+use support::{Row, click, create, drag, draw, open, press_key, reset, rows};
 use tracing::{
     Event, Level, Metadata, Subscriber,
     field::{Field, Visit},
@@ -148,9 +148,10 @@ impl log::Log for DiagnosticLogger {
 // Alone in this binary because it observes shared tracing callsites and installs
 // a diagnostic logger. Run this target in a fresh process for each repetition.
 #[gpui::test]
-fn snapshot_and_resize_log_levels_fields_and_no_record_data(cx: &mut TestAppContext) {
+fn table_log_levels_fields_and_no_record_data(cx: &mut TestAppContext) {
     const SECRET_ID: u64 = 918_273_645_546;
     const SECRET_VALUE: &str = "private-customer-value";
+    const SECRET_COLUMN: &str = "private-column-id";
     const SECRET_TITLE: &str = "private-column-title";
 
     let trace = Trace::default();
@@ -159,7 +160,7 @@ fn snapshot_and_resize_log_levels_fields_and_no_record_data(cx: &mut TestAppCont
     log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::with_default(trace.clone(), || {
         let column = || {
-            Column::new("name", SECRET_TITLE, |row: &Row| &row.name)
+            Column::new(SECRET_COLUMN, SECRET_TITLE, |row: &Row| &row.name)
                 .formatter(|name| name.clone().into())
                 .comparator(String::cmp)
                 .width(Space::S48, 4., 2.)
@@ -217,7 +218,7 @@ fn snapshot_and_resize_log_levels_fields_and_no_record_data(cx: &mut TestAppCont
                 let duplicate = vec![data[0].clone(), data[0].clone()];
                 assert!(table.set_rows(duplicate, cx).is_err());
                 assert_eq!(table.rows(), data.as_slice());
-                let invalid_width = Column::new("name", SECRET_TITLE, |row: &Row| &row.name)
+                let invalid_width = Column::new(SECRET_COLUMN, SECRET_TITLE, |row: &Row| &row.name)
                     .formatter(|name| name.clone().into())
                     .width(Space::S48, 1., 2.)
                     .erase();
@@ -232,8 +233,33 @@ fn snapshot_and_resize_log_levels_fields_and_no_record_data(cx: &mut TestAppCont
             });
         });
         draw(&mut visual);
-        drag(&mut visual, "table/divider/name", -40.);
-        reset(&mut visual, "table/divider/name");
+        drag(&mut visual, "table/divider/private-column-id", -40.);
+        reset(&mut visual, "table/divider/private-column-id");
+        assert_eq!(sort_events.get(), 0, "divider gestures must not sort");
+        assert!(
+            trace
+                .0
+                .lock()
+                .unwrap()
+                .operations("table-sort")
+                .next()
+                .is_none()
+        );
+
+        click(
+            &mut visual,
+            "table/cell/0/private-column-id",
+            Default::default(),
+        );
+        press_key(&mut visual, "down");
+        press_key(&mut visual, "space");
+        for _ in 0..3 {
+            click(
+                &mut visual,
+                "table/header/private-column-id",
+                Default::default(),
+            );
+        }
     });
 
     let capture = trace.0.lock().unwrap();
@@ -271,18 +297,45 @@ fn snapshot_and_resize_log_levels_fields_and_no_record_data(cx: &mut TestAppCont
         resizes,
         [(Some("0"), Some("drag")), (Some("0"), Some("reset"))]
     );
-    assert_eq!(
-        sort_events.get(),
-        0,
-        "divider gestures must not emit sort changes"
-    );
-    assert!(capture.operations("table-sort").next().is_none());
+    assert_eq!(sort_events.get(), 3);
+    let sorts: Vec<_> = capture.operations("table-sort").collect();
+    assert_eq!(sorts.len(), 3);
+    for ((id, group), direction) in sorts
+        .into_iter()
+        .zip(["ascending", "descending", "original"])
+    {
+        assert_eq!(group.fields.0.len(), 3);
+        assert_eq!(group.fields.0.get("column").map(String::as_str), Some("0"));
+        assert_eq!(group.fields.0.get("rows").map(String::as_str), Some("3"));
+        assert_eq!(
+            group.fields.0.get("direction").map(String::as_str),
+            Some(direction)
+        );
+        assert!(capture.has_level(id, Level::DEBUG), "{capture:?}");
+    }
+
+    for action in ["table active cell moved", "table selection changed"] {
+        let levels: Vec<_> = capture
+            .lines
+            .iter()
+            .filter_map(|line| {
+                (line.fields.0.get("message").map(String::as_str) == Some(action))
+                    .then_some(line.level)
+            })
+            .collect();
+        assert!(!levels.is_empty(), "missing {action}: {capture:?}");
+        assert!(
+            levels.iter().all(|level| *level == Level::TRACE),
+            "{action}: {levels:?}"
+        );
+    }
 
     let logs = format!("{capture:?}\n{:?}", DIAGNOSTICS.lock().unwrap());
     for secret in [
         SECRET_ID.to_string(),
         SECRET_VALUE.into(),
         SECRET_TITLE.into(),
+        SECRET_COLUMN.into(),
     ] {
         assert!(
             !logs.contains(&secret),

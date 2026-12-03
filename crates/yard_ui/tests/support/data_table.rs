@@ -137,3 +137,21 @@ pub fn reset(visual: &mut VisualTestContext, selector: &'static str) {
     });
     draw(visual);
 }
+
+pub fn press_key(visual: &mut VisualTestContext, key: &str) {
+    let os = visual.read(|cx| cx.platform_info().os);
+    let keystroke = gpui::Keystroke::parse_with_os(key, os)
+        .unwrap()
+        .with_simulated_ime();
+    visual.update(|window, cx| window.dispatch_keystroke(keystroke.clone(), cx));
+    visual.simulate_event(gpui::KeyUpEvent { keystroke });
+    draw(visual);
+}
+
+pub fn click(visual: &mut VisualTestContext, selector: &'static str, modifiers: gpui::Modifiers) {
+    let position = bounds(visual, selector).center();
+    visual.simulate_mouse_move(position, None, modifiers);
+    visual.simulate_mouse_down(position, gpui::MouseButton::Left, modifiers);
+    visual.simulate_mouse_up(position, gpui::MouseButton::Left, modifiers);
+    draw(visual);
+}

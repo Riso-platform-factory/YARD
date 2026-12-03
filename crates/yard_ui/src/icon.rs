@@ -12,6 +12,8 @@ use std::borrow::Cow;
 /// The bundled icons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IconName {
+    ArrowDown,
+    ArrowUp,
     Check,
     ChevronDown,
     ChevronRight,
@@ -34,6 +36,8 @@ pub enum IconName {
 
 impl IconName {
     pub const ALL: &[IconName] = &[
+        Self::ArrowDown,
+        Self::ArrowUp,
         Self::Check,
         Self::ChevronDown,
         Self::ChevronRight,
@@ -56,6 +60,8 @@ impl IconName {
 
     pub fn path(self) -> &'static str {
         match self {
+            Self::ArrowDown => "icons/arrow_down.svg",
+            Self::ArrowUp => "icons/arrow_up.svg",
             Self::Check => "icons/check.svg",
             Self::ChevronDown => "icons/chevron_down.svg",
             Self::ChevronRight => "icons/chevron_right.svg",
@@ -79,6 +85,8 @@ impl IconName {
 
     pub(crate) fn id(self) -> &'static str {
         match self {
+            Self::ArrowDown => "yard.arrow_down",
+            Self::ArrowUp => "yard.arrow_up",
             Self::Check => "yard.check",
             Self::ChevronDown => "yard.chevron_down",
             Self::ChevronRight => "yard.chevron_right",

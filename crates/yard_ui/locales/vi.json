@@ -17,5 +17,10 @@
   "select": "Chọn…",
   "no_items": "Không có mục nào",
   "theme_missing": "thiếu",
-  "theme_high_contrast": "Tương phản cao"
+  "theme_high_contrast": "Tương phản cao",
+  "table_ascending": "tăng dần",
+  "table_descending": "giảm dần",
+  "table_not_sorted": "chưa sắp xếp",
+  "table_selected_cell": "Hàng {row}, cột {column}, đã chọn",
+  "table_cell": "Hàng {row}, cột {column}, chưa chọn"
 }

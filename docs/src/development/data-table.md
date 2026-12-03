@@ -109,8 +109,7 @@ Movement, hover, drag previews, and the visible range log at `trace`. No row id,
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/data_table`.
-- **Production parts changed,** stamped after review: `yard_ui/icon` if `ArrowUp`/`ArrowDown` are added, and `yard_ui/theming` if the table's keys bind there.
+Done. `yard_ui/data_table` was written in `src/dev/` and promoted (`9a20c13`). The production parts it changed (`yard_ui/icon` for the sort arrows, `yard_ui/theming` for the table's keys) were stamped after review.
 
 ## Parts
 

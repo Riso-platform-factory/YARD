@@ -3,8 +3,10 @@
 //! Copyright Zed Industries, Inc.
 
 use gpui::{
-    App, Hsla, IntoElement, Pixels, Rems, RenderOnce, SharedString, Styled, Window, px, rems,
+    App, HighlightStyle, Hsla, IntoElement, ParentElement, Pixels, Rems, RenderOnce, SharedString,
+    Styled, StyledText, UnderlineStyle, Window, px, rems,
 };
+use std::ops::Range;
 use theme::ActiveTheme;
 use ui::LabelCommon;
 
@@ -125,9 +127,11 @@ impl TextColor {
 /// A text label in Zed's sizes and colors.
 #[derive(IntoElement)]
 pub struct Label {
-    inner: ui::Label,
+    text: SharedString,
     size: LabelSize,
     color: TextColor,
+    truncate: bool,
+    underline: Option<Range<usize>>,
 }
 
 impl Label {
@@ -140,35 +144,70 @@ impl Label {
 
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self {
-            inner: ui::Label::new(text),
+            text: text.into(),
             size: LabelSize::default(),
             color: TextColor::default(),
+            truncate: false,
+            underline: None,
         }
     }
 
     pub(crate) fn truncate(mut self) -> Self {
-        self.inner = self.inner.single_line().truncate();
+        self.truncate = true;
+        self
+    }
+
+    /// Underlines a UTF-8 range using the label's text color.
+    pub fn underline_range(mut self, range: Option<Range<usize>>) -> Self {
+        self.underline = range.filter(|range| self.text.get(range.clone()).is_some());
         self
     }
 
     pub fn size(mut self, size: LabelSize) -> Self {
         self.size = size;
-        self.inner = self.inner.size(size.zed());
         self
     }
 
     pub fn color(mut self, color: TextColor) -> Self {
         self.color = color;
-        self.inner = self.inner.color(color.zed());
         self
     }
 }
 
 impl RenderOnce for Label {
     // TODO(accessibility): Expose plain text to screen readers. Give labels stable ids that do not collide in loops.
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!(size = ?self.size, color = ?self.color, "rendering label");
-        self.inner
+        if let Some(range) = self.underline {
+            let underline = UnderlineStyle {
+                color: Some(self.color.hsla(cx)),
+                thickness: px(1.), // ui-rules: 1 px text underline
+                wavy: false,
+            };
+            let mut label = ui::LabelLike::new()
+                .size(self.size.zed())
+                .color(self.color.zed());
+            if self.truncate {
+                label = label.single_line().truncate();
+            }
+            label
+                .child(StyledText::new(self.text).with_highlights([(
+                    range,
+                    HighlightStyle {
+                        underline: Some(underline),
+                        ..Default::default()
+                    },
+                )]))
+                .into_any_element()
+        } else {
+            let mut label = ui::Label::new(self.text)
+                .size(self.size.zed())
+                .color(self.color.zed());
+            if self.truncate {
+                label = label.single_line().truncate();
+            }
+            label.into_any_element()
+        }
     }
 }
 

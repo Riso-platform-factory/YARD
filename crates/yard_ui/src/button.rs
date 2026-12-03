@@ -124,7 +124,8 @@ pub(crate) fn control_focus(id: &ElementId, window: &mut Window, cx: &mut App) -
         .clone()
 }
 
-pub(crate) fn focus_ring(cx: &App) -> Div {
+#[doc(hidden)]
+pub fn focus_ring(cx: &App) -> Div {
     div()
         .absolute()
         .inset_0()

@@ -742,7 +742,9 @@ impl Render for WindowFrame {
 
 pub(crate) struct TitleMenuProvider {
     pub attach: fn(yard_ui::TitleBar, &Window, &mut App) -> yard_ui::TitleBar,
-    pub menus_changed: fn(&mut App),
+    pub attach_input: fn(gpui::Div) -> gpui::Div,
+    pub menus_changed: fn(Rc<[gpui::OwnedMenu]>, &mut App),
+    pub refresh_keyboard_cues: fn(&mut App),
 }
 
 impl gpui::Global for TitleMenuProvider {}
@@ -8218,6 +8220,9 @@ pub fn new_session_shell(
 
 fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>) -> Entity<Shell> {
     init(cx);
+    if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
+        (provider.refresh_keyboard_cues)(cx);
+    }
     let id = window.window_handle().window_id();
     let owned_state = {
         let registry = cx.default_global::<Registry>();
@@ -8381,6 +8386,9 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
             _activation: cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     remember_active(cx.global::<Registry>(), window.window_handle().window_id());
+                    if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
+                        (provider.refresh_keyboard_cues)(cx);
+                    }
                 } else {
                     side_bars::end_drag(window, cx);
                 }
@@ -9556,6 +9564,9 @@ impl Render for Shell {
         for attach in action_handlers {
             root = attach(root);
         }
+        if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
+            root = (provider.attach_input)(root);
+        }
         let root = root
             .id("shell")
             .role(Role::Group)
@@ -9747,19 +9758,68 @@ pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
         tracing::debug!(index, items = menu.items.len(), "menu");
     }
     #[cfg(target_os = "macos")]
+    let menus = {
+        let marked: Rc<[_]> = menus.into_iter().map(gpui::Menu::owned).collect();
+        let native = marked.iter().cloned().map(native_menu).collect::<Vec<_>>();
+        cx.set_global(MarkedApplicationMenus(marked));
+        native
+    };
+    #[cfg(target_os = "macos")]
     let window_title = menus
         .iter()
         .any(|menu| menu.name == "Window")
         .then(|| yard_i18n::t(cx, "yard_shell.window"));
     cx.set_menus(menus);
     if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
-        (provider.menus_changed)(cx);
+        (provider.menus_changed)(application_menus(cx), cx);
     }
     cx.refresh_windows();
     #[cfg(target_os = "macos")]
     if let Some(title) = window_title.filter(|_| !cx.is_test()) {
         set_native_window_menu_title(&title);
     }
+}
+
+#[cfg(target_os = "macos")]
+struct MarkedApplicationMenus(Rc<[gpui::OwnedMenu]>);
+
+#[cfg(target_os = "macos")]
+impl gpui::Global for MarkedApplicationMenus {}
+
+pub(crate) fn application_menus(cx: &App) -> Rc<[gpui::OwnedMenu]> {
+    #[cfg(target_os = "macos")]
+    if let Some(menus) = cx.try_global::<MarkedApplicationMenus>() {
+        return menus.0.clone();
+    }
+    cx.get_menus().unwrap_or_default().into()
+}
+
+#[cfg(target_os = "macos")]
+fn native_menu(menu: gpui::OwnedMenu) -> gpui::Menu {
+    use gpui::{MenuItem, OwnedMenuItem};
+    use yard_ui::MenuAccessKey;
+    gpui::Menu::new(MenuAccessKey::display_label(&menu.name))
+        .disabled(menu.disabled)
+        .items(menu.items.into_iter().map(|item| match item {
+            OwnedMenuItem::Action {
+                name,
+                action,
+                os_action,
+                checked,
+                disabled,
+            } => MenuItem::Action {
+                name: MenuAccessKey::display_label(&name),
+                action,
+                os_action,
+                checked,
+                disabled,
+            },
+            OwnedMenuItem::Submenu(menu) => MenuItem::Submenu(native_menu(menu)),
+            OwnedMenuItem::SystemMenu(menu) => {
+                MenuItem::os_submenu(MenuAccessKey::display_label(&menu.name), menu.menu_type)
+            }
+            OwnedMenuItem::Separator => MenuItem::Separator,
+        }))
 }
 
 #[cfg(target_os = "macos")]

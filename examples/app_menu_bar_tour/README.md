@@ -37,4 +37,17 @@ APP_MENU_BAR_TOUR=1 YARD_LIFECYCLE=debug cargo run -p yard dev
 | One overlay | Open a menu, then right-click the text field. Then open the text field's menu and click a menu in the bar. With a menu open, press `ctrl-shift-p` (`cmd-shift-p` on macOS) for the command palette. | Opening one closes the other. The command palette closes the menu. (Bar-item popups follow the same rule; the tour has none, and the headless tests cover them.) |
 | Accessibility | Read the tree with Accessibility Insights (Windows) or Accerciser (Linux). Make the window narrow and, with the screen reader or the inspector, expand "Application menu", then File, then run New Window. | A menu bar named "Application menu" holds menu items named without `&`, with their positions. On Windows, enabled items offer expand and collapse, and "Unavailable" is disabled. On Linux, AT-SPI at the pinned AccessKit still reports disabled items as enabled (known: YARD#27), and has no popup or expanded state. The collapsed path runs the command. |
 
-The keyboard (`f10`, `alt`, access keys, and arrows in the bar) comes in part B.
+### The keyboard (part B)
+
+| Case | What to do | What to look for |
+|---|---|---|
+| Enter | Click the text field, then press `f10`. Press `escape`. Then tap `alt` alone. | `f10` focuses the first menu without opening it, and every access key is underlined. `escape` leaves the bar, and focus is back in the text field. A lone `alt` tap does the same as `f10`. The trace has `menu-bar-enter{via=f10}` or `{via=alt}`, and `left application menu bar {reason=escape}` at `debug`. |
+| Move and open | In the bar, press `right`, `left`, `home`, `end`; then `down`, `enter`, or `space`. | Focus moves and wraps. The focused menu opens, with its items' access keys underlined. `menu-open{id=app-menu-<index>, via=keyboard}`. |
+| Across menus | With a menu open, press `right` and `left` on a row without a submenu. | The next or previous menu opens. On "Samples", `right` opens the submenu instead. |
+| Access keys | Press `alt-r`. In the open menu, press `r`. | `alt-r` opens "Review". `r` runs "Run Sample", and the count goes up by one. |
+| Escape | Open a menu with the keyboard and press `escape` twice. | The first closes the menu and leaves focus on its name in the bar; the second leaves the bar. |
+| Focus return | Select a word in the text field, press `f10`, `right` to "Edit", `down`, and run "Copy". | The word is copied: Copy ran in the text field. |
+| Character input | With the text field focused, on a layout where `alt` with a letter types a character, type it. | The character goes into the field; no menu opens. |
+| Not in tab order | Press `tab` and `f6` repeatedly. | Focus never lands on the bar. |
+| Windows underlines | On Windows, turn on "Underline access keys" in Settings, then switch back to the window. | Access keys are underlined at rest. |
+

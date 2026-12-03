@@ -17,6 +17,8 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
+    ops::Range,
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -29,6 +31,80 @@ pub type MenuAccessibility = (NodeId, Node, Vec<(NodeId, Node)>);
 type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
 type RunItem = Box<dyn FnOnce(&mut Window, &mut App, &tracing::Span)>;
 type ContextMenuContent = (Menu, Option<Bounds<Pixels>>);
+
+/// A case-insensitive letter and its byte range within the displayed menu label.
+#[derive(Clone)]
+pub struct MenuAccessKey {
+    letter: String,
+    range: Range<usize>,
+}
+
+impl MenuAccessKey {
+    /// Removes mnemonic marks while preserving escaped ampersands.
+    pub fn display_label(label: &str) -> SharedString {
+        Self::parse(label).0.into()
+    }
+
+    /// Assigns the explicit letter, or the first letter unused by earlier siblings.
+    pub fn assign(label: &str, used: &mut HashSet<String>) -> (SharedString, Option<Self>) {
+        let (label, marked) = Self::parse(label);
+        let key = marked.or_else(|| {
+            label.char_indices().find_map(|(start, ch)| {
+                let key = Self::new(start, ch);
+                (ch.is_alphabetic() && !used.contains(&key.letter)).then_some(key)
+            })
+        });
+        if let Some(key) = &key {
+            used.insert(key.letter.clone());
+        }
+        (label.into(), key)
+    }
+
+    fn parse(label: &str) -> (String, Option<Self>) {
+        let mut clean = String::with_capacity(label.len());
+        let mut chars = label.chars().peekable();
+        let mut marked = None;
+        while let Some(ch) = chars.next() {
+            match ch {
+                '&' if chars.next_if_eq(&'&').is_some() => clean.push('&'),
+                '&' if chars.peek().is_some_and(|ch| ch.is_alphabetic()) => {
+                    if marked.is_none() {
+                        marked = chars.peek().map(|ch| Self::new(clean.len(), *ch));
+                    }
+                }
+                '\n' | '\r' => clean.push(' '),
+                _ => clean.push(ch),
+            }
+        }
+        (clean, marked)
+    }
+
+    fn new(start: usize, ch: char) -> Self {
+        Self {
+            letter: ch.to_lowercase().collect(),
+            range: start..start + ch.len_utf8(),
+        }
+    }
+
+    pub fn matches(&self, lowercase: &str) -> bool {
+        self.letter == lowercase
+    }
+
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+}
+
+type BarEdge = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type BarClose = Rc<dyn Fn(&'static str, &mut Window, &mut App) -> bool>;
+
+/// Connects a menu to its title bar's focus and keyboard navigation.
+#[doc(hidden)]
+pub struct MenuBarNavigation {
+    pub origin: Option<FocusHandle>,
+    pub on_edge: BarEdge,
+    pub on_close: BarClose,
+}
 
 #[derive(Clone, Copy)]
 struct MenuRows {
@@ -80,6 +156,7 @@ enum ItemKind {
 
 struct Item {
     label: SharedString,
+    access_key: Option<MenuAccessKey>,
     kind: ItemKind,
     disabled: bool,
     icon: Option<IconId>,
@@ -104,7 +181,9 @@ impl Item {
 pub struct Menu {
     id: ElementId,
     from_bar: bool,
+    bar_navigation: Option<Box<MenuBarNavigation>>,
     expand_first_submenu: bool,
+    initial_submenu: Option<usize>,
     items: Vec<Item>,
     pub(super) text_origin: Option<FocusHandle>,
     dropdown: Option<DropdownMenu>,
@@ -123,7 +202,9 @@ impl Menu {
         Self {
             id: id.into(),
             from_bar: false,
+            bar_navigation: None,
             expand_first_submenu: false,
+            initial_submenu: None,
             items: Vec::new(),
             text_origin: None,
             dropdown: None,
@@ -139,6 +220,7 @@ impl Menu {
         };
         self.items.push(Item {
             label,
+            access_key: None,
             kind,
             disabled,
             icon: None,
@@ -210,6 +292,41 @@ impl Menu {
     /// Expands the first enabled submenu when this menu opens.
     pub fn expand_first_submenu(mut self) -> Self {
         self.expand_first_submenu = true;
+        self
+    }
+
+    /// Expands the submenu at this row when the menu opens.
+    #[doc(hidden)]
+    pub fn expand_submenu(mut self, index: usize) -> Self {
+        self.initial_submenu = Some(index);
+        self
+    }
+
+    /// Resolves ampersand marks and assigns access keys recursively.
+    pub fn with_access_keys(mut self) -> Self {
+        self.assign_access_keys();
+        self
+    }
+
+    fn assign_access_keys(&mut self) {
+        let mut used = HashSet::new();
+        for item in &mut self.items {
+            match &mut item.kind {
+                ItemKind::Separator => continue,
+                ItemKind::Header => {
+                    item.label = MenuAccessKey::display_label(&item.label);
+                    continue;
+                }
+                ItemKind::Submenu(menu) => menu.assign_access_keys(),
+                _ => {}
+            }
+            (item.label, item.access_key) = MenuAccessKey::assign(&item.label, &mut used);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn with_bar_navigation(mut self, navigation: MenuBarNavigation) -> Self {
+        self.bar_navigation = Some(Box::new(navigation));
         self
     }
 
@@ -380,7 +497,10 @@ impl Menu {
                 "replaced"
             };
             close_window_overlay(window, cx, reason);
-            window_overlay_origin(window, cx)
+            self.bar_navigation.as_ref().map_or_else(
+                || window_overlay_origin(window, cx),
+                |bar| bar.origin.clone(),
+            )
         };
         self.resolve_actions(previous.as_ref(), window, cx);
         let focus = cx.focus_handle();
@@ -394,18 +514,20 @@ impl Menu {
                     .position(|item| item.check_state() == Some(true) && item.selectable())
             })
             .or_else(|| self.items.iter().position(Item::selectable));
+        let submenu = |item: &Item| item.selectable() && matches!(item.kind, ItemKind::Submenu(_));
         let initial_submenu = self
-            .expand_first_submenu
-            .then(|| {
-                self.items
-                    .iter()
-                    .position(|item| !item.disabled && matches!(item.kind, ItemKind::Submenu(_)))
-            })
-            .flatten();
+            .initial_submenu
+            .filter(|&index| self.items.get(index).is_some_and(submenu))
+            .or_else(|| {
+                self.expand_first_submenu
+                    .then(|| self.items.iter().position(submenu))
+                    .flatten()
+            });
+        let on_bar_close = self.bar_navigation.as_ref().map(|bar| bar.on_close.clone());
         let state = Rc::new(RefCell::new(OpenMenu {
             menu: self,
             anchor,
-            element_anchor: dropdown || matches!(via, "keyboard" | "accessibility"),
+            element_anchor: dropdown || matches!(via, "keyboard" | "accessibility" | "access-key"),
             focus: focus.clone(),
             sub_focus: sub_focus.clone(),
             scroll: ScrollHandle::new(),
@@ -436,13 +558,17 @@ impl Menu {
             render: Some(Rc::new(move |window, cx| draw(&state, window, cx))),
             close: Rc::new(move |window, cx, reason| {
                 tracing::debug!(reason, "closed menu");
-                if from_bar && reason != "menu-bar-switch" {
+                if from_bar && on_bar_close.is_none() && reason != "menu-bar-switch" {
                     tracing::debug!(reason, "left application menu bar");
                 }
                 cx.default_global::<Menus>()
                     .0
                     .remove(&window.window_handle().window_id());
-                if (reason != "outside" || dropdown)
+                let handled = on_bar_close
+                    .as_ref()
+                    .is_some_and(|close| close(reason, window, cx));
+                if !handled
+                    && (reason != "outside" || dropdown)
                     && (closing_focus.contains_focused(window, cx)
                         || sub_focus.contains_focused(window, cx))
                 {
@@ -723,14 +849,20 @@ fn close_sub(state: &mut OpenMenu, return_to_parent: bool, window: &mut Window, 
     }
 }
 
+impl OpenMenu {
+    fn selection(&mut self) -> (&[Item], &mut Option<usize>, &ScrollHandle, bool) {
+        if let Some((parent, selected)) = self.sub.as_mut()
+            && let ItemKind::Submenu(menu) = &self.menu.items[*parent].kind
+        {
+            (&menu.items, selected, &self.sub_scroll, true)
+        } else {
+            (&self.menu.items, &mut self.selected, &self.scroll, false)
+        }
+    }
+}
+
 fn move_selection(state: &mut OpenMenu, command: &str) {
-    let (items, selected, scroll) = if let Some((parent, selected)) = state.sub.as_mut()
-        && let ItemKind::Submenu(menu) = &state.menu.items[*parent].kind
-    {
-        (&menu.items, selected, &state.sub_scroll)
-    } else {
-        (&state.menu.items, &mut state.selected, &state.scroll)
-    };
+    let (items, selected, scroll, _) = state.selection();
     let len = items.len();
     if len == 0 {
         return;
@@ -755,6 +887,37 @@ fn move_selection(state: &mut OpenMenu, command: &str) {
         scroll.scroll_to_item(index);
     }
     tracing::trace!("moved menu selection");
+}
+
+fn letter(state: &Rc<RefCell<OpenMenu>>, text: &str, window: &mut Window, cx: &mut App) {
+    let (index, submenu) = {
+        let mut state = state.borrow_mut();
+        let (items, selected, scroll, submenu) = state.selection();
+        let len = items.len();
+        let current = selected.unwrap_or(len.saturating_sub(1));
+        let mut matches = (1..=len)
+            .map(|step| (current + step) % len)
+            .filter(|&index| {
+                let item = &items[index];
+                item.selectable()
+                    && item
+                        .access_key
+                        .as_ref()
+                        .is_some_and(|key| key.matches(text))
+            });
+        let Some(index) = matches.next() else {
+            move_selection(&mut state, text);
+            return;
+        };
+        if matches.next().is_some() {
+            *selected = Some(index);
+            scroll.scroll_to_item(index);
+            tracing::trace!(index, "moved menu selection by access key");
+            return;
+        }
+        (index, submenu)
+    };
+    activate(state, index, submenu, window, cx);
 }
 
 fn activate(
@@ -823,13 +986,31 @@ fn key(command: &str, window: &mut Window, cx: &mut App) {
     match command {
         "escape" if state.borrow().sub.is_none() => close_top_window_overlay(window, cx, "escape"),
         "tab" => close_top_window_overlay(window, cx, "tab"),
-        "escape" | "left" => close_sub(&mut state.borrow_mut(), true, window, cx),
-        "right" => {
-            let mut menu = state.borrow_mut();
-            if menu.sub.is_none()
-                && let Some(index) = menu.selected
-            {
-                open_sub(&mut menu, index, window, cx);
+        "escape" => close_sub(&mut state.borrow_mut(), true, window, cx),
+        "left" | "right" => {
+            let forward = command == "right";
+            let edge = {
+                let mut view = state.borrow_mut();
+                if view.sub.is_some() && !forward {
+                    close_sub(&mut view, true, window, cx);
+                    None
+                } else if view.sub.is_none()
+                    && let Some(index) = view.selected
+                    && matches!(view.menu.items[index].kind, ItemKind::Submenu(_))
+                {
+                    if forward {
+                        open_sub(&mut view, index, window, cx);
+                    }
+                    None
+                } else {
+                    view.menu
+                        .bar_navigation
+                        .as_ref()
+                        .map(|bar| bar.on_edge.clone())
+                }
+            };
+            if let Some(edge) = edge {
+                edge(forward, window, cx);
             }
         }
         "run" => {
@@ -843,7 +1024,8 @@ fn key(command: &str, window: &mut Window, cx: &mut App) {
                 activate(&state, index, submenu, window, cx);
             }
         }
-        other => move_selection(&mut state.borrow_mut(), other),
+        "up" | "down" | "home" | "end" => move_selection(&mut state.borrow_mut(), command),
+        other => letter(&state, other, window, cx),
     }
     cx.stop_propagation();
     window.refresh();
@@ -1566,7 +1748,14 @@ fn surface(
                                 .debug_selector(move || format!("menu-row-{index}-label"))
                                 .flex_1()
                                 .min_w_0()
-                                .child(Label::new(item.label.clone()).color(color).truncate()),
+                                .child(
+                                    Label::new(item.label.clone())
+                                        .color(color)
+                                        .truncate()
+                                        .underline_range(
+                                            item.access_key.as_ref().map(MenuAccessKey::range),
+                                        ),
+                                ),
                         )
                         .children(keys.map(|keys| {
                             div().flex_none().child(

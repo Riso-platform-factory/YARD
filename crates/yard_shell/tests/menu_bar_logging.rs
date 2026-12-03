@@ -1,8 +1,8 @@
 #![cfg(feature = "dev")]
 
 use gpui::{
-    AppContext, IntoElement, Modifiers, Render, Styled, SystemMenuType, TestAppContext,
-    VisualTestContext, Window, div, px, size,
+    AppContext, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Render, Styled,
+    SystemMenuType, TestAppContext, VisualTestContext, Window, div, px, size,
 };
 use std::{
     cell::Cell,
@@ -450,4 +450,182 @@ fn menu_bar_trace_nests_normalization_in_build_and_logs_enter_hover_and_leave(
             .any(|event| record_mentions(event, "submenu")),
         "submenu normalization must log at debug inside menu-bar-build; got build events {build_events:#?}"
     );
+}
+
+fn press_key(visual: &mut VisualTestContext, key: &str) {
+    let os = visual.read(|cx| cx.platform_info().os);
+    let keystroke = Keystroke::parse_with_os(key, os)
+        .unwrap()
+        .with_simulated_ime();
+    visual.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(KeyUpEvent { keystroke });
+    draw(visual);
+}
+
+fn tap_alt(visual: &mut VisualTestContext) {
+    visual.simulate_modifiers_change(Modifiers::alt());
+    draw(visual);
+    visual.simulate_modifiers_change(Modifiers::default());
+    draw(visual);
+}
+
+fn press_alt_char(visual: &mut VisualTestContext, key: &str, ch: &str) {
+    visual.simulate_modifiers_change(Modifiers::alt());
+    draw(visual);
+    let keystroke = Keystroke {
+        modifiers: Modifiers::alt(),
+        key: key.to_owned(),
+        key_char: Some(ch.to_owned()),
+    };
+    visual.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(KeyUpEvent { keystroke });
+    visual.simulate_modifiers_change(Modifiers::default());
+    draw(visual);
+}
+
+#[gpui::test]
+fn menu_bar_logs_keyboard_enter_via_movement_and_leave_without_labels(cx: &mut TestAppContext) {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    const SECRET_MENU_A: &str = "PrivateFirst482910";
+    const SECRET_MENU_B: &str = "PrivateSecond918273";
+    const SECRET_ITEM_A: &str = "SecretAction561234";
+    const SECRET_ITEM_B: &str = "SecretOther774512";
+
+    let ran = Rc::new(Cell::new(0usize));
+    let (_, mut visual) = setup_window(cx, ran.clone());
+
+    let trace = Trace::default();
+    tracing::subscriber::with_default(trace.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+        cx.update(|cx| {
+            yard_shell::set_menus(
+                cx,
+                vec![
+                    gpui::Menu::new(format!("&{SECRET_MENU_A}")).items(vec![
+                        gpui::MenuItem::action(format!("&{SECRET_ITEM_A}"), SecretRun),
+                    ]),
+                    gpui::Menu::new(format!("P&{}", &SECRET_MENU_B[1..])).items(vec![
+                        gpui::MenuItem::action(format!("&{SECRET_ITEM_B}"), OtherRun),
+                    ]),
+                ],
+            );
+        });
+        draw(&mut visual);
+
+        // 1. Enter via F10, move between menus with keyboard, leave via Escape.
+        press_key(&mut visual, "f10");
+        press_key(&mut visual, "right");
+        press_key(&mut visual, "left");
+        press_key(&mut visual, "escape");
+
+        // 2. Enter via lone Alt tap, leave via second Alt tap.
+        tap_alt(&mut visual);
+        tap_alt(&mut visual);
+
+        // 3. Enter via Alt-<letter> access key ('r' for P&rivateSecond...), leave via two Escapes.
+        press_alt_char(&mut visual, "r", "r");
+        press_key(&mut visual, "escape");
+        press_key(&mut visual, "escape");
+
+        // 4. Enter via F10, open menu, run item.
+        press_key(&mut visual, "f10");
+        press_key(&mut visual, "down");
+        press_key(&mut visual, "enter");
+    });
+
+    let capture = trace.0.lock().unwrap();
+    assert!(capture.entered.is_empty(), "unclosed spans remained");
+
+    for via in ["f10", "alt", "access-key"] {
+        assert!(
+            capture.spans.iter().any(|span| {
+                span.name == "menu-bar-enter"
+                    && span.level == Level::INFO
+                    && span.field("via") == Some(via)
+            }),
+            "missing INFO menu-bar-enter{{via={via}}} in {:#?}",
+            capture.spans
+        );
+    }
+
+    assert!(
+        capture.spans.iter().any(|span| {
+            span.name == "menu-open"
+                && span.field("id") == Some("app-menu-1")
+                && span.spans.contains(&"menu-bar-enter")
+        }),
+        "expected access-key menu-open for app-menu-1 inside menu-bar-enter in {:#?}",
+        capture.spans
+    );
+
+    assert!(
+        capture.events.iter().any(|event| {
+            event.level == Level::TRACE
+                && event.field("index").is_some()
+                && event
+                    .field("message")
+                    .is_some_and(|message| message.to_ascii_lowercase().contains("menu"))
+        }),
+        "key movement in the menu bar must log at trace in {:#?}",
+        capture.events
+    );
+
+    let leave_events: Vec<&Record> = capture
+        .events
+        .iter()
+        .filter(|event| {
+            event.level == Level::DEBUG
+                && event.field("reason").is_some()
+                && event.field("message").is_some_and(|message| {
+                    let message = message.to_ascii_lowercase();
+                    message.contains("left") || message.contains("bar")
+                })
+        })
+        .collect();
+    assert!(
+        leave_events
+            .iter()
+            .any(|event| event.field("reason") == Some("escape")),
+        "leaving the bar via Escape must log at debug with reason=escape in {leave_events:#?}"
+    );
+    assert!(
+        leave_events
+            .iter()
+            .any(|event| event.field("reason") == Some("run")),
+        "leaving the bar on keyboard item run must log at debug with reason=run in {leave_events:#?}"
+    );
+    assert!(
+        leave_events.len() >= 4,
+        "expected at least 4 debug leave events (escape, alt, escape, run), got {leave_events:#?}"
+    );
+
+    assert_eq!(ran.get(), 1, "keyboard item run should execute SecretRun");
+
+    // Contract: no menu or item label (raw or stripped) appears in any log line.
+    for record in capture.spans.iter().chain(&capture.events) {
+        for secret in [
+            SECRET_MENU_A,
+            SECRET_MENU_B,
+            SECRET_ITEM_A,
+            SECRET_ITEM_B,
+            "482910",
+            "918273",
+            "561234",
+            "774512",
+        ] {
+            assert!(
+                !record_mentions(record, secret),
+                "label {secret:?} leaked in {record:?}"
+            );
+        }
+    }
 }

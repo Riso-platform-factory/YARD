@@ -16,6 +16,7 @@ This page is the set of rules every YARD part and every tour follows. It is writ
    - Whitespace, gutters, and gaps use YARD's spacing steps (`yard_ui::Space`). These follow Zed's `DynamicSpacing`: base 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48, which move with the UI density (compact, default, comfortable) and the UI font size.
    - Raw `px(..)` is allowed only for:
      - a 1 px line;
+     - the text caret, 2 px wide as in Zed's editor;
      - platform geometry (caption buttons, hit zones, client decorations);
      - test fixtures that measure placement.
 2. **Text uses the UI font and the type scale.**
@@ -81,7 +82,7 @@ Zed draws every icon from one set: `assets/icons/*.svg` with `IconName` in `crat
      - `ghost_element_*` for resting-transparent rows and chrome;
      - hover, active, selected, and disabled each from their own token.
    - **Lines:** `border` for structure, `border_variant` for quiet separators and raised outlines, and `border_focused` for focus.
-   - **No raw hex or RGB in drawing code.** Literal colors belong only in theme and palette definitions, and in fixtures that register them.
+   - **No raw hex or RGB in drawing code.** Literal colors belong only in theme and palette definitions, in fixtures that register them, and in the client decorations' window shadow, which Zed also draws with a fixed color.
 5. **Surfaces have three levels:**
    - **The window and its panels:** no shadow.
    - **Menus, popovers, and tooltips:** level 2. They use the elevated surface, a large radius, a 1 px `border_variant`, and the level-2 shadow stack.
@@ -182,20 +183,19 @@ A reviewer of any YARD screen answers these questions:
 
 ## Checks
 
-- **A source check** runs over `examples/` and `yard_ui`'s drawing code (`cargo test -p yard --test ui_rules`). It refuses:
-  - raw `px(<number>)`;
-  - hex, RGB, or HSLA colors;
-  - ad hoc text sizes;
-  - text glyphs used as icons (`›`, `✓`, `×`, `☰`, `−`, and similar), outside text content;
-  - SVG files in `yard_ui`'s icon assets that differ from Zed's file of the same name at the pin.
+- **A source check** runs over `examples/*/src` and `yard_ui`'s drawing code (`cargo test -p yard --test ui_rules`). It refuses:
+  - raw pixels: `px(<number>)`, `px` of a numeric constant, `Pixels(..)`, `Pixels::from(..)`, and aliases of `px`;
+  - literal colors: `rgb`, `rgba`, `hsla`, `Hsla { .. }`, hex strings and color literals, `black()`, and `white()`;
+  - ad hoc text sizes: `.text_size(..)`, `.text_xs()` and its siblings, and a literal `.line_height(..)`;
+  - text glyphs used as icons (`app/yard/tests/ui_rules_icons.rs`), and SVG files in `yard_ui`'s icon assets that differ from Zed's file of the same name at the pin (`crates/yard_ui/tests/icon_assets.rs`).
 
-  It allows the documented exceptions, which are marked in the code with `// ui-rules: <reason>`.
-- **Layout tests** check the menu row, separator, and submenu metrics, and the card template, at compact, default, and comfortable density, and at a larger UI font.
-- **Screenshots:** `examples/ui_gallery` shows each component's variants and states. Its captures in One Dark and One Light are the visual baseline for review.
+  Only the files that define the scale and the themes are exempt as a whole. Every other allowed case (rule 1's list, rule 4's list) is marked where it is, with `// ui-rules: <reason>` on the line or the line above it.
+- **Layout tests** check the menu row, separator, and submenu metrics, control rows, field insets, and the tour card template, at compact, default, and comfortable density, and at a larger UI font (`crates/yard_ui/tests/ui_rules.rs`, `app/yard/tests/tour_cards*.rs`).
+- **Screenshots:** `examples/ui_gallery` has a page per component, each showing its variants and states, and cases that open a menu with its submenu, a popover, and a dropdown. `cargo xtask gallery-baseline` renders every page and open surface headless, in One Light and One Dark, into `examples/ui_gallery/baseline/<appearance>/<page>.png`. These images are the visual baseline: a change to the kit is reviewed against them, and the baseline is captured again in the same change.
 
 ## Work
 
-This is roadmap row #80, `ui-design-rules`. It has three parts:
+This is roadmap row #80, `ui-design-rules`. It has three parts, all done:
 - **A, the kit:**
   - the spacing and type roles in `yard_ui`;
   - the shared raised frame;

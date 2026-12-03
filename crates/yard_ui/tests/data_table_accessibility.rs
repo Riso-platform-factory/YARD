@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/data_table.rs"]
 mod support;
 

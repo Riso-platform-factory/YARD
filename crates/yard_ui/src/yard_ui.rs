@@ -7,10 +7,9 @@ mod card;
 mod checkbox;
 mod client_decorations;
 mod colors;
+mod data_table;
 #[cfg(feature = "dev")]
 mod dev;
-#[cfg(not(feature = "dev"))]
-use dropdown::bind_keys as bind_control_keys;
 mod divider;
 mod dropdown;
 mod icon;
@@ -62,8 +61,7 @@ pub use colors::{
     close_color_namespace_claims, color, color_namespace_status, high_contrast, register_colors,
     register_window_bar_colors, set_high_contrast,
 };
-#[cfg(feature = "dev")]
-pub use dev::*;
+pub use data_table::*;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;

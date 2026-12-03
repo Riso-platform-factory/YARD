@@ -421,6 +421,12 @@
     },
     "promoted": "2026-11-30"
   },
+  "yard_ui/data_table": {
+    "files": {
+      "crates/yard_ui/src/data_table.rs": "aa33071ea5d03369"
+    },
+    "promoted": "2026-12-04"
+  },
   "yard_ui/divider": {
     "files": {
       "crates/yard_ui/src/divider.rs": "3c8ddc057b198a1f"

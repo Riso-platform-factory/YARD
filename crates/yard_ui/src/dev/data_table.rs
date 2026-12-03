@@ -9,23 +9,42 @@ use std::{
 };
 
 use gpui::{
-    Along, AnyElement, App, Axis, Context, CursorStyle, DispatchPhase, Div, ElementId,
-    EventEmitter, FocusHandle, Focusable, HoverListenerMode, InteractiveElement, IntoElement,
-    ListSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Overflow, ParentElement, Pixels, Render, Role, ScrollEvent, ScrollHandle, ScrollStrategy,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    Along, AnyElement, App, Axis, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div,
+    ElementId, EventEmitter, FocusHandle, Focusable, HoverListenerMode, InteractiveElement,
+    IntoElement, ListSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Overflow, ParentElement, Pixels, Render, Role, ScrollEvent, ScrollHandle,
+    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
     UniformListScrollHandle, Window,
     accesskit::{Node, NodeId, SortDirection},
-    canvas, div, uniform_list,
+    canvas, div, point, size, uniform_list,
 };
 use ui::{FluentBuilder, ScrollAxes, Scrollbars, WithScrollbar};
 
-use crate::{Icon, IconName, IconSize, Label, Space, TextColor, color, h_flex, v_flex};
+use crate::{
+    Icon, IconName, IconSize, Label, Menu, Space, TextColor, color, h_flex,
+    menu::{AccessibleContextMenu, attach_context_menu},
+    theming::OpenContextMenu,
+    v_flex,
+};
 
 gpui::actions!(
     yard_data_table,
     [SelectTableRow, SelectAllTableRows, ActivateTableHeader]
 );
+
+#[derive(Clone, Debug, Default, gpui::Action, serde::Deserialize, schemars::JsonSchema)]
+#[action(namespace = yard_data_table)]
+struct CopyTableRows {
+    #[serde(skip)]
+    from_menu: bool,
+}
+
+impl PartialEq for CopyTableRows {
+    fn eq(&self, _: &Self) -> bool {
+        // Invocation metadata must not affect key binding lookup.
+        true
+    }
+}
 
 #[derive(
     Clone, Debug, Default, PartialEq, gpui::Action, serde::Deserialize, schemars::JsonSchema,
@@ -91,6 +110,14 @@ pub(crate) fn bind_control_keys(cx: &mut App) {
         binding("space", Box::new(SelectTableRow)),
         binding("enter", Box::new(ActivateTableHeader)),
         binding(select_all, Box::new(SelectAllTableRows)),
+        binding(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            Box::<CopyTableRows>::default(),
+        ),
     ]);
     yard_keymap::register_bindings(cx, keys);
 }
@@ -675,6 +702,99 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             active_id: self.active_cell.0.clone(),
         });
         cx.notify();
+    }
+
+    fn copy_rows(&self, via: &'static str, cx: &mut App) {
+        if self.selected_rows.is_empty() {
+            return;
+        }
+        let _group = tracing::info_span!(
+            "table-copy",
+            rows = self.selected_rows.len(),
+            columns = self.columns.len(),
+            via
+        )
+        .entered();
+        let rows = self
+            .display_order
+            .iter()
+            .copied()
+            .filter(|&index| self.selected_rows.contains(&self.row_ids[index]));
+        let mut text = String::new();
+        for (line, index) in rows.enumerate() {
+            if line > 0 {
+                text.push('\n');
+            }
+            for (field, column) in self.columns.iter().enumerate() {
+                if field > 0 {
+                    text.push('\t');
+                }
+                let value = column
+                    .format(&self.rows[index])
+                    .expect("validated table formatter");
+                if value.contains(['\t', '\r', '\n', '"']) {
+                    text.push('"');
+                    text.push_str(&value.replace('"', "\"\""));
+                    text.push('"');
+                } else {
+                    text.push_str(&value);
+                }
+            }
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        tracing::debug!("copied table rows");
+    }
+
+    fn copy_menu(&self, cx: &App) -> Menu {
+        Menu::new("data-table-context-menu").action_disabled(
+            yard_i18n::t(cx, "yard_ui.copy"),
+            Box::new(CopyTableRows { from_menu: true }),
+            Some(self.focus.clone()),
+            self.selected_rows.is_empty(),
+        )
+    }
+
+    fn open_copy_menu(&self, via: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let row_height = Space::S24.px(window, cx);
+        let widths = self.column_widths(window, cx);
+        let column = self.active_column_index();
+        let start: Pixels = widths[..column].iter().copied().sum();
+        let width = widths[column];
+        let viewport = self.horizontal_scroll.bounds();
+        reveal_column(
+            &self.horizontal_scroll,
+            viewport.size.width,
+            widths.iter().copied().sum(),
+            start,
+            width,
+        );
+        let x = viewport.left() + start + self.horizontal_scroll.offset().x;
+        let y = self.active_row_index().map_or(viewport.top(), |row| {
+            let state = self.vertical_scroll.0.borrow();
+            let scroll = &state.base_handle;
+            let offset = scroll.offset();
+            let row_start = row_height * row;
+            let target = reveal_offset(
+                -offset.y,
+                scroll.bounds().size.height,
+                row_height * self.rows.len(),
+                row_start,
+                row_height,
+            );
+            scroll.set_offset(point(offset.x, -target));
+            scroll.bounds().top() + row_start - target
+        });
+        let bounds = Bounds::new(point(x, y), size(width, row_height));
+        self.copy_menu(cx).open_at(window, cx, bounds, via, None);
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn column_widths(&self, window: &Window, cx: &App) -> Vec<Pixels> {
+        self.columns
+            .iter()
+            .map(|column| column.width.step.px(window, cx) * self.width_factor(column))
+            .collect()
     }
 
     pub fn select_active_row(&mut self, cx: &mut Context<Self>) {
@@ -1310,6 +1430,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                         |(column_index, (column, &width))| {
                             let id = column.id.clone();
                             let row_id = row_id.clone();
+                            let menu_row_id = row_id.clone();
+                            let menu_column_id = id.clone();
+                            let table = cx.weak_entity();
                             let selector = format!("{}/cell/{index}/{}", self.id, id);
                             let is_active = active && column_index == active_column;
                             let label = column.format(row).expect("validated table formatter");
@@ -1339,6 +1462,28 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                                         );
                                     },
                                 ));
+                            let element =
+                                attach_context_menu(element, false, move |_, window, cx| {
+                                    table
+                                        .update(cx, |table, cx| {
+                                            let row = table.display_index(&menu_row_id)?;
+                                            let column = table.column_index(&menu_column_id)?;
+                                            table.focus.focus(window, cx);
+                                            if table.selected_rows.contains(&menu_row_id) {
+                                                table.set_active(Some(row), column, cx);
+                                            } else {
+                                                table.select_at(
+                                                    row,
+                                                    column,
+                                                    TableSelectionGesture::Replace,
+                                                    cx,
+                                                );
+                                            }
+                                            Some((table.copy_menu(cx), None))
+                                        })
+                                        .ok()
+                                        .flatten()
+                                });
                             self.cell_node(Some(index), column_index, label, cx)
                                 .attach(element)
                         },
@@ -1381,11 +1526,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
                 }));
         }
         let row_height = Space::S24.px(window, cx);
-        let widths: Vec<_> = self
-            .columns
-            .iter()
-            .map(|column| column.width.step.px(window, cx) * self.width_factor(column))
-            .collect();
+        let widths = self.column_widths(window, cx);
         let column_to_reveal = std::mem::take(&mut self.reveal_column).then(|| {
             let column = self.active_column_index();
             let start: Pixels = widths[..column].iter().copied().sum();
@@ -1471,6 +1612,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
         let preview = cx.listener(Self::preview_resize);
         let finish = cx.listener(|table, event, _, cx| table.finish_resize(event, cx));
         let horizontal_scroll = self.horizontal_scroll.clone();
+        let show_accessible_menu = cx.listener(|table, _: &(), window, cx| {
+            table.open_copy_menu("accessibility", window, cx);
+        });
         let grid = div()
             .id(self.id.clone())
             .track_focus(&self.focus)
@@ -1490,6 +1634,19 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
             )
             .on_action(
                 cx.listener(|table, _: &SelectAllTableRows, _, cx| table.select_all_rows(cx)),
+            )
+            .on_action(cx.listener(|table, action: &CopyTableRows, _, cx| {
+                table.copy_rows(if action.from_menu { "menu" } else { "key" }, cx);
+            }))
+            .on_action(cx.listener(|table, _: &OpenContextMenu, window, cx| {
+                table.open_copy_menu("keyboard", window, cx);
+            }))
+            .on_action(cx.listener(|table, _: &AccessibleContextMenu, window, cx| {
+                table.open_copy_menu("accessibility", window, cx);
+            }))
+            .on_a11y_action(
+                gpui::accesskit::Action::ShowContextMenu,
+                move |_, window, cx| show_accessible_menu(&(), window, cx),
             )
             .relative()
             .size_full()
@@ -1565,17 +1722,26 @@ fn reveal_column(
     width: Pixels,
 ) {
     let offset = handle.offset();
-    let left = -offset.x;
+    let target = reveal_offset(-offset.x, viewport, total, start, width);
+    handle.set_offset(point(-target, offset.y));
+}
+
+fn reveal_offset(
+    current: Pixels,
+    viewport: Pixels,
+    total: Pixels,
+    start: Pixels,
+    width: Pixels,
+) -> Pixels {
     let end = start + width;
-    let target = if width >= viewport || start < left {
+    let target = if width >= viewport || start < current {
         start
-    } else if end > left + viewport {
+    } else if end > current + viewport {
         end - viewport
     } else {
-        left
+        current
     };
-    let max_offset = (total - viewport).max(Pixels::ZERO);
-    handle.set_offset(gpui::point(-target.min(max_offset), offset.y));
+    target.clamp(Pixels::ZERO, (total - viewport).max(Pixels::ZERO))
 }
 
 fn active_ring(cx: &App) -> Div {

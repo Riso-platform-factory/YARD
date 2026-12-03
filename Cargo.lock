@@ -1395,6 +1395,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "data_table_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "data_tour"
 version = "0.1.0"
 dependencies = [
@@ -8326,6 +8337,7 @@ dependencies = [
  "colors_tour",
  "command_palette",
  "context_menu_tour",
+ "data_table_tour",
  "data_tour",
  "external_open_tour",
  "file_dialog_tour",

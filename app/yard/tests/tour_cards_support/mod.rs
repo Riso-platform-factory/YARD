@@ -33,6 +33,7 @@ pub const ALL_TOUR_ENV_VARS: &[&str] = &[
     "CLOSE_TOUR",
     "COLORS_TOUR",
     "DATA_TOUR",
+    "DATA_TABLE_TOUR",
     "EXTERNAL_OPEN_TOUR",
     "FILE_DIALOG_TOUR",
     "HTTP_TOUR",

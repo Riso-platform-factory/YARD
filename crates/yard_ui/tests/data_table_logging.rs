@@ -3,14 +3,16 @@
 #[path = "support/data_table.rs"]
 mod support;
 
-use gpui::{IntoElement, TestAppContext};
+use gpui::TestAppContext;
 use std::{
     cell::Cell,
     collections::BTreeMap,
     rc::Rc,
     sync::{Arc, Mutex},
 };
-use support::{Row, click, create, drag, draw, open, press_key, reset, rows};
+use support::{
+    COPY_KEY, Row, click, create, drag, draw, open_with_menu, press_key, reset, right_click, rows,
+};
 use tracing::{
     Event, Level, Metadata, Subscriber,
     field::{Field, Visit},
@@ -35,6 +37,7 @@ impl Visit for Fields {
 #[derive(Debug)]
 struct Group {
     name: &'static str,
+    level: Level,
     fields: Fields,
 }
 
@@ -88,6 +91,7 @@ impl Subscriber for Trace {
         attributes.record(&mut fields);
         capture.groups.push(Group {
             name: attributes.metadata().name(),
+            level: *attributes.metadata().level(),
             fields,
         });
         Id::from_u64(capture.groups.len() as u64)
@@ -151,6 +155,7 @@ impl log::Log for DiagnosticLogger {
 fn table_log_levels_fields_and_no_record_data(cx: &mut TestAppContext) {
     const SECRET_ID: u64 = 918_273_645_546;
     const SECRET_VALUE: &str = "private-customer-value";
+    const SECRET_FORMATTED: &str = "private-clipboard-prefix";
     const SECRET_COLUMN: &str = "private-column-id";
     const SECRET_TITLE: &str = "private-column-title";
 
@@ -161,7 +166,7 @@ fn table_log_levels_fields_and_no_record_data(cx: &mut TestAppContext) {
     tracing::subscriber::with_default(trace.clone(), || {
         let column = || {
             Column::new(SECRET_COLUMN, SECRET_TITLE, |row: &Row| &row.name)
-                .formatter(|name| name.clone().into())
+                .formatter(|name| format!("{SECRET_FORMATTED}:{name}").into())
                 .comparator(String::cmp)
                 .width(Space::S48, 4., 2.)
                 .erase()
@@ -175,10 +180,7 @@ fn table_log_levels_fields_and_no_record_data(cx: &mut TestAppContext) {
             });
             (table, subscription)
         });
-        let rendered = table.clone();
-        let mut visual = open(cx, 360., 240., move |_, _| {
-            rendered.clone().into_any_element()
-        });
+        let mut visual = open_with_menu(cx, table.clone(), 360., 240.);
 
         let lines_before_empty = trace.0.lock().unwrap().lines.len();
         draw(&mut visual);
@@ -260,6 +262,16 @@ fn table_log_levels_fields_and_no_record_data(cx: &mut TestAppContext) {
                 Default::default(),
             );
         }
+        click(
+            &mut visual,
+            "table/cell/0/private-column-id",
+            Default::default(),
+        );
+        press_key(&mut visual, COPY_KEY);
+        right_click(&mut visual, "table/cell/0/private-column-id");
+        press_key(&mut visual, "escape");
+        press_key(&mut visual, "shift-f10");
+        press_key(&mut visual, "enter");
     });
 
     let capture = trace.0.lock().unwrap();
@@ -330,10 +342,43 @@ fn table_log_levels_fields_and_no_record_data(cx: &mut TestAppContext) {
         );
     }
 
+    let copies: Vec<_> = capture.operations("table-copy").collect();
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    for ((_, copy), via) in copies.into_iter().zip(["key", "menu"]) {
+        assert_eq!(
+            copy.fields.0,
+            BTreeMap::from([
+                ("rows".into(), "1".into()),
+                ("columns".into(), "1".into()),
+                ("via".into(), via.into()),
+            ])
+        );
+    }
+
+    let opens: Vec<_> = capture.operations("menu-open").collect();
+    assert_eq!(opens.len(), 2, "{opens:?}");
+    let menu_id = opens[0].1.fields.0.get("id").expect("menu-open id");
+    assert!(!menu_id.is_empty());
+    for ((_, open), via) in opens.into_iter().zip(["pointer", "keyboard"]) {
+        assert_eq!(open.fields.0.len(), 2);
+        assert_eq!(open.fields.0.get("id"), Some(menu_id));
+        assert_eq!(open.fields.0.get("via").map(String::as_str), Some(via));
+        assert_eq!(open.level, Level::INFO);
+    }
+
+    let runs: Vec<_> = capture.operations("menu-run").collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let (_, run) = runs[0];
+    assert_eq!(run.fields.0.len(), 2);
+    assert_eq!(run.fields.0.get("id"), Some(menu_id));
+    assert_eq!(run.fields.0.get("item").map(String::as_str), Some("0"));
+    assert_eq!(run.level, Level::INFO);
+
     let logs = format!("{capture:?}\n{:?}", DIAGNOSTICS.lock().unwrap());
     for secret in [
         SECRET_ID.to_string(),
         SECRET_VALUE.into(),
+        SECRET_FORMATTED.into(),
         SECRET_TITLE.into(),
         SECRET_COLUMN.into(),
     ] {

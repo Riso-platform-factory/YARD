@@ -1,0 +1,317 @@
+//! The data table review tour.
+
+#![cfg(feature = "dev")]
+
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Window, div,
+};
+use yard_shell::Extension;
+use yard_ui::{
+    ActionRow, Button, Card, CardScroll, Column, DataTable, Headline, HeadlineSize, SectionHeader,
+    SelectionMode, Space, StatusLine, TableColumn, v_flex,
+};
+
+const VARIABLE: &str = "DATA_TABLE_TOUR";
+const REPLACE_ROW: &str = "data-table-replace-row";
+
+#[derive(Clone, Copy)]
+enum Case {
+    Wide,
+    Selection,
+    Copy,
+    Empty,
+}
+
+pub fn init(cx: &mut App, extension: &Extension) {
+    let Some(value) = std::env::var_os(VARIABLE) else {
+        return;
+    };
+    let case = match value.to_str() {
+        Some("wide") => Case::Wide,
+        Some("selection") => Case::Selection,
+        Some("copy") => Case::Copy,
+        Some("empty") => Case::Empty,
+        _ => {
+            log::warn!("Unknown {VARIABLE} case {value:?}");
+            tracing::warn!("unknown data table tour case");
+            return;
+        }
+    };
+    let _group = tracing::info_span!("data-table-tour-init").entered();
+    extension.register(cx, "data_table_tour.card", &[], move |_, _, _, cx| {
+        let card = cx.new(|cx| Tour::new(case, cx));
+        cx.new(|_| CardScroll::new(card)).into()
+    });
+    extension.place_root(cx, "data-table-tour", "data_table_tour.card");
+    tracing::debug!("placed the data table tour card");
+}
+
+struct Row {
+    id: u32,
+    name: String,
+    count: u32,
+    ready: bool,
+    daily_counts: [u32; 5],
+}
+
+impl Row {
+    fn sample(id: u32, value: u32) -> Self {
+        Self {
+            id,
+            name: format!("Record {value}"),
+            count: value % 100,
+            ready: value.is_multiple_of(2),
+            daily_counts: [0, 1, 2, 3, 4].map(|day| (value + day * 23) % 100),
+        }
+    }
+}
+
+type Table = DataTable<Row, u32>;
+
+fn name_column() -> Column<Row, String> {
+    Column::new("name", "Name", |row: &Row| &row.name).formatter(|value| value.clone().into())
+}
+
+fn columns() -> Vec<TableColumn<Row>> {
+    vec![
+        name_column()
+            .comparator(String::cmp)
+            .width(Space::S48, 5., 2.)
+            .erase(),
+        Column::new("count", "Count", |row: &Row| &row.count)
+            .formatter(|count| count.to_string().into())
+            .comparator(u32::cmp)
+            .width(Space::S48, 2., 1.)
+            .erase(),
+        Column::new("status", "Status", |row: &Row| &row.ready)
+            .formatter(|ready| if *ready { "Ready" } else { "Pending" }.into())
+            .comparator(bool::cmp)
+            .width(Space::S48, 2., 1.)
+            .erase(),
+    ]
+}
+
+struct Group {
+    heading: &'static str,
+    table: Entity<Table>,
+    _table_changes: Subscription,
+}
+
+impl Group {
+    fn new(
+        id: &'static str,
+        heading: &'static str,
+        rows: Vec<Row>,
+        columns: Vec<TableColumn<Row>>,
+        mode: SelectionMode,
+        cx: &mut Context<Tour>,
+    ) -> Self {
+        let table = cx.new(|cx| {
+            Table::new(id, heading, rows, |row| row.id, columns, mode, cx)
+                .expect("valid tour fixture")
+        });
+        let table_changes = cx.observe(&table, |_, _, cx| cx.notify());
+        Self {
+            heading,
+            table,
+            _table_changes: table_changes,
+        }
+    }
+}
+
+struct Tour {
+    case: Case,
+    groups: Vec<Group>,
+}
+
+impl Tour {
+    fn new(case: Case, cx: &mut Context<Self>) -> Self {
+        use SelectionMode::{Multiple, Single};
+        let groups = match case {
+            Case::Wide => {
+                let mut schema = columns();
+                schema.extend(
+                    [
+                        ("mon", "Monday"),
+                        ("tue", "Tuesday"),
+                        ("wed", "Wednesday"),
+                        ("thu", "Thursday"),
+                        ("fri", "Friday"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(day, (id, title))| {
+                        Column::new(id, title, move |row: &Row| &row.daily_counts[day])
+                            .formatter(|count| count.to_string().into())
+                            .comparator(u32::cmp)
+                            .erase()
+                    }),
+                );
+                vec![Group::new(
+                    "data-table-wide",
+                    "100,000 records",
+                    (0..100_000).map(|id| Row::sample(id, id)).collect(),
+                    schema,
+                    Multiple,
+                    cx,
+                )]
+            }
+            Case::Selection => {
+                let rows = || (0..6).map(|id| Row::sample(id, id.max(1))).collect();
+                vec![
+                    Group::new(
+                        "data-table-single",
+                        "Single selection",
+                        rows(),
+                        columns(),
+                        Single,
+                        cx,
+                    ),
+                    Group::new(
+                        "data-table-multiple",
+                        "Multiple selection",
+                        rows(),
+                        columns(),
+                        Multiple,
+                        cx,
+                    ),
+                ]
+            }
+            Case::Copy => {
+                let special_names = [
+                    "Tabbed\tvalue",
+                    "Line one\nLine two",
+                    "\"Quoted\"",
+                    "Tiếng Việt",
+                ];
+                let rows = (0..24)
+                    .map(|id| {
+                        let mut row = Row::sample(id, id);
+                        if let Some(name) = special_names.get(id as usize) {
+                            row.name = (*name).into();
+                        }
+                        row
+                    })
+                    .collect();
+                vec![Group::new(
+                    "data-table-copy",
+                    "Copy as TSV",
+                    rows,
+                    columns(),
+                    Multiple,
+                    cx,
+                )]
+            }
+            Case::Empty => {
+                let schema = || vec![name_column().resizable(false).erase()];
+                vec![
+                    Group::new(
+                        "data-table-empty",
+                        "Empty snapshot",
+                        vec![],
+                        schema(),
+                        Single,
+                        cx,
+                    ),
+                    Group::new(
+                        "data-table-one",
+                        "One row",
+                        vec![Row::sample(0, 0)],
+                        schema(),
+                        Single,
+                        cx,
+                    ),
+                ]
+            }
+        };
+        Self { case, groups }
+    }
+
+    fn group(&self, index: usize, group: &Group, cx: &Context<Self>) -> impl IntoElement {
+        let selector = format!("data-table-tour-group-{index}");
+        let heading_selector = [
+            "data-table-tour-group-0-heading",
+            "data-table-tour-group-1-heading",
+        ][index];
+        let status_selector = format!("{selector}-status");
+        let table = group.table.read(cx);
+        let selected = table.selected_rows().len();
+        let status = match (self.case, index) {
+            (Case::Wide, _) => format!("{selected} selected. Scroll across for daily counts."),
+            (Case::Selection, _) => {
+                let active = table
+                    .active_cell()
+                    .and_then(|(id, _)| id.as_ref())
+                    .and_then(|id| table.rows().iter().find(|row| row.id == *id));
+                match active {
+                    Some(row) => format!("{selected} selected · Active row: {}", row.name),
+                    None => format!("{selected} selected"),
+                }
+            }
+            (Case::Copy, _) => {
+                format!("{selected} selected. Copy with the shortcut or the context menu.")
+            }
+            (Case::Empty, 0) => "The header stays when the snapshot is empty.".into(),
+            (Case::Empty, _) => format!("Current row: {}", table.rows()[0].name),
+        };
+        let height = match self.case {
+            Case::Wide => Space::S48.rems(cx) * 6.,
+            Case::Selection | Case::Copy => Space::S48.rems(cx) * 4.,
+            Case::Empty => Space::S48.rems(cx) * 2.,
+        };
+        let replace = (matches!(self.case, Case::Empty) && index == 1).then(|| {
+            let table = group.table.clone();
+            let tour = cx.weak_entity();
+            ActionRow::new().child(div().debug_selector(|| REPLACE_ROW.into()).child(
+                CardScroll::focus_target(Button::new(REPLACE_ROW, "Replace row").on_click(
+                    move |_, cx| {
+                        table.update(cx, |table, cx| {
+                            let next = table.rows()[0].id + 1;
+                            table
+                                .set_rows(vec![Row::sample(next, next)], cx)
+                                .expect("valid one-row replacement");
+                        });
+                        let _ = tour.update(cx, |_, cx| cx.notify());
+                    },
+                )),
+            ))
+        });
+        CardScroll::reveal_group(
+            v_flex()
+                .debug_selector(move || selector)
+                .gap(Space::S8.rems(cx))
+                .child(SectionHeader::new(group.heading).debug_selector(heading_selector))
+                .child(CardScroll::focus_target(
+                    div().w_full().h(height).child(group.table.clone()),
+                ))
+                .children(replace)
+                .child(
+                    div()
+                        .debug_selector(move || status_selector)
+                        .child(StatusLine::new(status)),
+                ),
+        )
+    }
+}
+
+impl Render for Tour {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let groups: Vec<AnyElement> = self
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(index, group)| self.group(index, group, cx).into_any_element())
+            .collect();
+        Card::new()
+            .id("data-table-tour-card")
+            .debug_selector(|| "data-table-tour-card".into())
+            .flex_none()
+            .child(
+                div()
+                    .debug_selector(|| "data-table-tour-title".into())
+                    .child(Headline::new("Data table").size(HeadlineSize::Small)),
+            )
+            .children(groups)
+    }
+}

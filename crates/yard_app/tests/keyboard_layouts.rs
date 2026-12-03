@@ -329,6 +329,14 @@ fn expected_specs() -> Vec<Spec> {
             },
             "SelectAllTableRows",
         ),
+        (
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            "CopyTableRows",
+        ),
     ]);
     extend(
         &table_keys

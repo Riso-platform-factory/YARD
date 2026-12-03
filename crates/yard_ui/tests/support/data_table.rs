@@ -155,3 +155,37 @@ pub fn click(visual: &mut VisualTestContext, selector: &'static str, modifiers: 
     visual.simulate_mouse_up(position, gpui::MouseButton::Left, modifiers);
     draw(visual);
 }
+
+pub fn open_with_menu(
+    app: &mut TestAppContext,
+    table: Entity<DataTable<Row, u64>>,
+    width: f32,
+    height: f32,
+) -> VisualTestContext {
+    use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div};
+
+    let root = app.update(|cx| cx.focus_handle());
+    open(app, width, height, move |window, cx| {
+        div()
+            .size_full()
+            .relative()
+            .track_focus(&root)
+            .child(table.clone())
+            .child(yard_ui::render_menu_overlay(&root, window, cx))
+            .into_any_element()
+    })
+}
+
+pub fn right_click(visual: &mut VisualTestContext, selector: &'static str) {
+    let position = bounds(visual, selector).center();
+    visual.simulate_mouse_move(position, None, Default::default());
+    visual.simulate_mouse_down(position, gpui::MouseButton::Right, Default::default());
+    visual.simulate_mouse_up(position, gpui::MouseButton::Right, Default::default());
+    draw(visual);
+}
+
+pub const COPY_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};

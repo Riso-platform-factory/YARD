@@ -23,6 +23,7 @@ dev = [
     "dep:cache_tour",
     "dep:close_tour",
     "dep:colors_tour",
+    "dep:data_table_tour",
     "dep:data_tour",
     "dep:external_open_tour",
     "dep:file_dialog_tour",
@@ -70,6 +71,7 @@ autostart_tour = { path = "../../examples/autostart_tour", optional = true }
 cache_tour = { path = "../../examples/cache_tour", optional = true }
 close_tour = { path = "../../examples/close_tour", optional = true }
 colors_tour = { path = "../../examples/colors_tour", optional = true }
+data_table_tour = { path = "../../examples/data_table_tour", optional = true }
 data_tour = { path = "../../examples/data_tour", optional = true }
 external_open_tour = { path = "../../examples/external_open_tour", optional = true }
 file_dialog_tour = { path = "../../examples/file_dialog_tour", optional = true }

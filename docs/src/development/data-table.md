@@ -35,7 +35,8 @@ It follows `ui-design-rules.md`:
 
 - **Virtualized rows.** Only the visible rows are built; 100,000 rows scroll smoothly.
 - **Two axes.** A table wider than its region scrolls horizontally, with the header moving with the body; the vertical scrollbar stays at the viewport's edge.
-- **Resizing.** A resizable column has a divider in the header: dragging it changes that column's width, clamped to its minimum; double-clicking resets it. Dragging a divider never sorts.
+- **Resizing.** A resizable column has a divider in the header: dragging it changes that column's width, clamped to its minimum; double-clicking resets it. Dragging a divider never sorts. Replacing the rows keeps every width; replacing the columns keeps the width a user set for each column whose id remains. The application reads a column's current width by its id.
+- **Wheel.** Each wheel or trackpad event moves the table along one axis, the one it mostly points along, so the header and body never drift apart. The table keeps no gesture state between events.
 - **Empty.** With no rows, the header stays, with a muted line saying there is nothing to show (the application can set the text).
 
 ## Keys and pointer

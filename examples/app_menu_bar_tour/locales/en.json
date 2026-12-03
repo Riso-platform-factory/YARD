@@ -1,0 +1,12 @@
+{
+  "review": "&Review",
+  "run": "Run Sample",
+  "blocked": "Unavailable Command",
+  "samples": "Samples",
+  "run_nested": "Run Nested Sample",
+  "unavailable": "Unavailable",
+  "sample_text": "Select and copy this text.",
+  "edit_instructions": "Focus the text field to enable Cut, Copy, and Paste in the Edit menu.",
+  "switch": "Switch to Vietnamese",
+  "runs": "Sample runs: {count}"
+}

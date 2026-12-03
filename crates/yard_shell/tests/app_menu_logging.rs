@@ -226,7 +226,7 @@ fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
         .map(|line| line.replace('"', ""))
         .collect();
     // `menus-set{count}` opens once inside `app-startup`, after
-    // `extensions-load`, with one `menu` line per menu: `name` and `items`,
+    // `extensions-load`, with one `menu` line per menu: `index` and `items`,
     // the number of its items, separators included.
     let menus_group = "INFO menus-set count=2";
     assert_eq!(
@@ -253,21 +253,20 @@ fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
         .filter(|line| group_of(line) == menus_group)
         .collect();
     assert_eq!(inside.len(), 2, "lines inside `{menus_group}`: {lines:#?}");
-    for (name, items) in [("yard", "items=1"), ("View", "items=10")] {
-        let name = format!("name={name}");
+    for (index, items) in [("index=0", "items=1"), ("index=1", "items=10")] {
         assert_eq!(
             inside
                 .iter()
                 .filter(|line| {
                     stack_of(line) == menus_stack
                         && line.contains(": DEBUG")
-                        && line.contains(name.as_str())
+                        && line.contains(index)
                         && line.contains(items)
                         && line.contains("message=menu")
                 })
                 .count(),
             1,
-            "`{menus_group}` must log `menu` for {name} with {items} once in {inside:#?}"
+            "`{menus_group}` must log `menu` for {index} with {items} once in {inside:#?}"
         );
     }
     // `keys-bind` counts one more key, and its `bound` line for `yard::Quit`

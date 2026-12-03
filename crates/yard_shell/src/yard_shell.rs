@@ -47,3 +47,8 @@ pub use tray::*;
 
 mod window_bounds;
 pub use window_bounds::*;
+
+#[cfg(feature = "dev")]
+mod dev;
+#[cfg(feature = "dev")]
+pub use dev::{force_menu_bar, menu_bar_a11y_nodes, register_menu_bar};

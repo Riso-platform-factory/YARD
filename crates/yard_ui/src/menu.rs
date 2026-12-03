@@ -10,7 +10,7 @@ use gpui::{
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement,
     Pixels, Point, Position, RenderOnce, ScrollHandle, SharedString, Size,
     StatefulInteractiveElement, Style, Styled, Window,
-    accesskit::{HasPopup, Node, NodeId, Role, Toggled},
+    accesskit::{Action as A11yAction, HasPopup, Node, NodeId, Role, Toggled},
     canvas, deferred, div, point,
     prelude::FluentBuilder,
     px,
@@ -21,6 +21,7 @@ use std::{
     time::Duration,
 };
 use theme::ActiveTheme;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[doc(hidden)]
 pub type MenuAccessibility = (NodeId, Node, Vec<(NodeId, Node)>);
@@ -44,9 +45,18 @@ struct Item {
     kind: ItemKind,
     disabled: bool,
     icon: Option<IconId>,
+    checked: Option<bool>,
+    shortcut_focus: Option<FocusHandle>,
 }
 
 impl Item {
+    fn check_state(&self) -> Option<bool> {
+        match self.kind {
+            ItemKind::Check(checked, _) => Some(checked),
+            _ => self.checked,
+        }
+    }
+
     fn selectable(&self) -> bool {
         !self.disabled && !matches!(self.kind, ItemKind::Header | ItemKind::Separator)
     }
@@ -55,6 +65,7 @@ impl Item {
 /// A menu drawn in the window's overlay.
 pub struct Menu {
     id: ElementId,
+    from_bar: bool,
     items: Vec<Item>,
     pub(super) text_origin: Option<FocusHandle>,
 }
@@ -63,17 +74,26 @@ impl Menu {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            from_bar: false,
             items: Vec::new(),
             text_origin: None,
         }
     }
 
     fn push(mut self, label: impl Into<SharedString>, kind: ItemKind, disabled: bool) -> Self {
+        let label = label.into();
+        let label = if label.contains(['\r', '\n']) {
+            label.replace(['\r', '\n'], " ").into()
+        } else {
+            label
+        };
         self.items.push(Item {
-            label: label.into(),
+            label,
             kind,
             disabled,
             icon: None,
+            checked: None,
+            shortcut_focus: None,
         });
         self
     }
@@ -112,6 +132,16 @@ impl Menu {
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.push(label, ItemKind::Check(checked, Rc::new(run)), false)
+    }
+
+    /// Marks the preceding action as a checkable command.
+    pub fn checked(mut self, checked: bool) -> Self {
+        if let Some(item) = self.items.last_mut()
+            && matches!(item.kind, ItemKind::Action(..))
+        {
+            item.checked = Some(checked);
+        }
+        self
     }
 
     pub fn header(self, label: impl Into<SharedString>) -> Self {
@@ -156,8 +186,47 @@ impl Menu {
         );
     }
 
+    /// Opens a title-bar menu at its button and replaces the window overlay.
+    #[doc(hidden)]
+    pub fn open_from_bar(
+        mut self,
+        window: &mut Window,
+        cx: &mut App,
+        anchor: Bounds<Pixels>,
+        via: &'static str,
+    ) {
+        self.from_bar = true;
+        let trigger = self.id.clone();
+        self.open_at(window, cx, anchor, via, Some(trigger));
+    }
+
+    #[doc(hidden)]
+    pub fn open_bar_id(window: &Window, cx: &App) -> Option<ElementId> {
+        let state = active(window, cx)?;
+        let state = state.borrow();
+        state.menu.from_bar.then(|| state.menu.id.clone())
+    }
+
+    fn resolve_actions(&mut self, origin: Option<&FocusHandle>, window: &Window, cx: &mut App) {
+        for item in &mut self.items {
+            match &mut item.kind {
+                ItemKind::Action(action, focus) => {
+                    item.shortcut_focus = focus.as_ref().or(origin).cloned();
+                    let available_here = item.shortcut_focus.as_ref().map_or_else(
+                        || window.is_action_available(action.as_ref(), cx),
+                        |focus| window.is_action_available_in(action.as_ref(), focus),
+                    );
+                    item.disabled |=
+                        !available_here && !has_global_action(action.as_ref(), window, cx);
+                }
+                ItemKind::Submenu(menu) => menu.resolve_actions(origin, window, cx),
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn open_at(
-        self,
+        mut self,
         window: &mut Window,
         cx: &mut App,
         anchor: Bounds<Pixels>,
@@ -165,6 +234,7 @@ impl Menu {
         trigger: Option<ElementId>,
     ) {
         let _group = tracing::info_span!("menu-open", id = %self.id, via).entered();
+        let from_bar = self.from_bar;
         // Menu buttons retain their overlay replacement behavior.
         let in_popover = trigger.is_none()
             && self.text_origin.as_ref().map_or_else(
@@ -177,9 +247,15 @@ impl Menu {
             }
             self.text_origin.clone().or_else(|| window.focused(cx))
         } else {
-            close_window_overlay(window, cx, "replaced");
+            let reason = if from_bar && Self::open_bar_id(window, cx).is_some() {
+                "menu-bar-switch"
+            } else {
+                "replaced"
+            };
+            close_window_overlay(window, cx, reason);
             window_overlay_origin(window, cx)
         };
+        self.resolve_actions(previous.as_ref(), window, cx);
         let focus = cx.focus_handle();
         let sub_focus = cx.focus_handle();
         let selected = self.items.iter().position(Item::selectable);
@@ -215,6 +291,9 @@ impl Menu {
             render: Some(Rc::new(move |window, cx| draw(&state, window, cx))),
             close: Rc::new(move |window, cx, reason| {
                 tracing::debug!(reason, "closed menu");
+                if from_bar && reason != "menu-bar-switch" {
+                    tracing::debug!(reason, "left application menu bar");
+                }
                 cx.default_global::<Menus>()
                     .0
                     .remove(&window.window_handle().window_id());
@@ -238,30 +317,65 @@ impl Menu {
     pub fn a11y_nodes(window: &Window, cx: &App) -> Option<MenuAccessibility> {
         let state = active(window, cx)?;
         let state = state.borrow();
-        let mut root = Node::new(Role::Menu);
-        let rows: Vec<_> = state
-            .menu
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                (
-                    NodeId(index as u64 + 2),
-                    item_node(
-                        item,
-                        state.sub.is_some_and(|(parent, _)| parent == index),
-                        window,
-                        cx,
-                    ),
-                )
-            })
-            .collect();
-        root.set_children(rows.iter().map(|(id, _)| *id).collect::<Vec<_>>());
-        if let Some(index) = state.selected {
-            root.set_active_descendant(rows[index].0);
-        }
-        Some((NodeId(1), root, rows))
+        Some(menu_nodes(
+            &state.menu,
+            state.selected,
+            state.sub.map(|(index, _)| index),
+            false,
+            window,
+            cx,
+        ))
     }
+
+    #[doc(hidden)]
+    pub fn submenu_a11y_nodes(window: &Window, cx: &App) -> Option<MenuAccessibility> {
+        let state = active(window, cx)?;
+        let state = state.borrow();
+        let (parent, selected) = state.sub?;
+        let ItemKind::Submenu(menu) = &state.menu.items[parent].kind else {
+            return None;
+        };
+        Some(menu_nodes(menu, selected, None, true, window, cx))
+    }
+}
+
+fn has_global_action(action: &dyn Action, window: &Window, cx: &mut App) -> bool {
+    // GPUI's App query checks the active window before the global listeners.
+    // While a window is being updated it is unavailable to that query.
+    if let Some(active) = cx.active_window()
+        && active != window.window_handle()
+        && let Ok(available) = active.update(cx, |_, _, cx| cx.is_action_available(action))
+    {
+        return available;
+    }
+    cx.is_action_available(action)
+}
+
+fn menu_nodes(
+    menu: &Menu,
+    selected: Option<usize>,
+    expanded: Option<usize>,
+    submenu: bool,
+    window: &Window,
+    cx: &App,
+) -> MenuAccessibility {
+    let mut root = Node::new(Role::Menu);
+    let rows: Vec<_> = menu
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            (
+                NodeId(index as u64 + 2),
+                item_node(item, expanded == Some(index), submenu, window, cx),
+            )
+        })
+        .collect();
+    root.set_children(rows.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    if let Some(index) = selected {
+        root.set_active_descendant(rows[index].0);
+    }
+    (NodeId(1), root, rows)
 }
 
 #[derive(Default)]
@@ -314,10 +428,10 @@ fn active(window: &Window, cx: &App) -> Option<Rc<RefCell<OpenMenu>>> {
 }
 
 fn shortcut(item: &Item, window: &Window, cx: &App) -> Option<String> {
-    let ItemKind::Action(action, focus) = &item.kind else {
+    let ItemKind::Action(action, _) = &item.kind else {
         return None;
     };
-    let binding = match focus {
+    let binding = match &item.shortcut_focus {
         Some(focus) => window.highest_precedence_binding_for_action_in(action.as_ref(), focus),
         None => window.highest_precedence_binding_for_action(action.as_ref()),
     }?;
@@ -331,9 +445,10 @@ fn shortcut(item: &Item, window: &Window, cx: &App) -> Option<String> {
     )
 }
 
-fn item_node(item: &Item, expanded: bool, window: &Window, cx: &App) -> Node {
+fn item_node(item: &Item, expanded: bool, submenu: bool, window: &Window, cx: &App) -> Node {
     let mut node = Node::new(match item.kind {
         ItemKind::Check(..) => Role::MenuItemCheckBox,
+        ItemKind::Action(..) if item.checked.is_some() => Role::MenuItemCheckBox,
         ItemKind::Header => Role::Heading,
         ItemKind::Separator => Role::Splitter,
         _ => Role::MenuItem,
@@ -350,17 +465,20 @@ fn item_node(item: &Item, expanded: bool, window: &Window, cx: &App) -> Node {
     if let Some(keys) = shortcut(item, window, cx) {
         node.set_keyboard_shortcut(keys);
     }
-    match item.kind {
-        ItemKind::Check(checked, _) => node.set_toggled(if checked {
+    if let Some(checked) = item.check_state() {
+        node.set_toggled(if checked {
             Toggled::True
         } else {
             Toggled::False
-        }),
-        ItemKind::Submenu(_) => {
-            node.set_has_popup(HasPopup::Menu);
-            node.set_expanded(expanded);
+        });
+    }
+    if !submenu && matches!(item.kind, ItemKind::Submenu(_)) {
+        node.set_has_popup(HasPopup::Menu);
+        node.set_expanded(expanded);
+        if item.selectable() {
+            node.add_action(A11yAction::Expand);
+            node.add_action(A11yAction::Collapse);
         }
-        _ => {}
     }
     node
 }
@@ -604,28 +722,64 @@ pub(super) fn surface_min_width(viewport: gpui::Size<Pixels>) -> Pixels {
     px(200.).min((viewport.width - px(16.)).max(Pixels::ZERO))
 }
 
+fn item_mark(item: &Item) -> Option<&'static str> {
+    match item.kind {
+        ItemKind::Submenu(_) => Some("›"),
+        _ if item.check_state() == Some(true) => Some("✓"),
+        _ => None,
+    }
+}
+
+fn menu_text_width(window: &Window) -> impl Fn(SharedString) -> Pixels + '_ {
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    move |text| {
+        let run = style.to_run(text.len());
+        window
+            .text_system()
+            .shape_line(text, font_size, &[run], None)
+            .width()
+            .ceil()
+    }
+}
+
+fn surface_width(menu: &Menu, viewport: Size<Pixels>, window: &Window, cx: &App) -> Pixels {
+    let rem = window.rem_size();
+    let gap = rem / 2.;
+    let text_width = menu_text_width(window);
+    menu.items
+        .iter()
+        .filter(|item| !matches!(item.kind, ItemKind::Separator))
+        .map(|item| {
+            let mut width = 2. * gap + text_width(item.label.clone());
+            if item.icon.is_some() {
+                width += IconSize::Small.rems().to_pixels(rem) + gap;
+            }
+            if let Some(keys) = shortcut(item, window, cx) {
+                width += text_width(keys.into()) + gap;
+            }
+            if let Some(mark) = item_mark(item) {
+                width += text_width(mark.into()) + gap;
+            }
+            width
+        })
+        .fold(surface_min_width(viewport), Pixels::max)
+        .min(viewport.width - px(16.))
+}
+
 fn placement(
     anchor: Bounds<Pixels>,
     width: Pixels,
     height: Pixels,
     viewport: gpui::Size<Pixels>,
-    side: bool,
     button: bool,
 ) -> Point<Pixels> {
     let margin = px(8.);
     let gap = px(2.);
     let right = viewport.width - margin;
     let bottom = viewport.height - margin;
-    let x = if side {
-        anchor.right() + gap
-    } else {
-        anchor.left() + gap
-    };
-    let y = if side {
-        anchor.top()
-    } else {
-        anchor.bottom() + gap
-    };
+    let x = anchor.left() + gap;
+    let y = anchor.bottom() + gap;
     point(
         (if x + width <= right {
             x
@@ -635,13 +789,69 @@ fn placement(
             anchor.left() - width - gap
         })
         .clamp(margin, (right - width).max(margin)),
-        (if side || y + height <= bottom {
+        (if y + height <= bottom {
             y
         } else {
             anchor.top() - height - gap
         })
         .clamp(margin, (bottom - height).max(margin)),
     )
+}
+
+fn submenu_bounds(
+    row: Bounds<Pixels>,
+    desired: Size<Pixels>,
+    window: &Window,
+) -> Option<Bounds<Pixels>> {
+    let viewport = window.viewport_size();
+    let margin = px(8.);
+    let gap = px(2.);
+    let right_edge = viewport.width - margin;
+    let bottom_edge = viewport.height - margin;
+    let right_start = row.right() + gap;
+    let left_end = row.left() - gap;
+    let right_room = right_edge - right_start;
+    let left_room = left_end - margin;
+
+    // Prefer a full-width submenu on the right, then on the left. When
+    // neither side fits, use the wider side without crossing the parent row.
+    let on_right =
+        desired.width <= right_room || (desired.width > left_room && right_room >= left_room);
+    let room = if on_right { right_room } else { left_room };
+    let width = desired.width.min(room);
+    if room >= surface_min_width(viewport) {
+        let x = if on_right {
+            right_start
+        } else {
+            left_end - width
+        };
+        let y = row.top().clamp(margin, bottom_edge - desired.height);
+        return Some(Bounds {
+            origin: point(x, y),
+            size: gpui::size(width, desired.height),
+        });
+    }
+
+    // A near-full-width parent leaves no usable side. Stack the submenu
+    // above or below its row, leaving that row and its hovered pointer clear.
+    let below_start = (row.bottom() + gap).max(margin);
+    let above_end = (row.top() - gap).min(bottom_edge);
+    let below = bottom_edge - below_start;
+    let above = above_end - margin;
+    let use_below = desired.height <= below || below >= above;
+    let height = desired.height.min(if use_below { below } else { above });
+    if height < ROW_HEIGHT.min(desired.height) {
+        return None;
+    }
+    let y = if use_below {
+        below_start
+    } else {
+        above_end - height
+    };
+    Some(Bounds {
+        origin: point(row.left().clamp(margin, right_edge - desired.width), y),
+        size: gpui::size(desired.width, height),
+    })
 }
 
 fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
@@ -654,7 +864,6 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
         return div().absolute().into_any_element();
     }
     let viewport = window.viewport_size();
-    let width = surface_min_width(viewport);
     let available = viewport.height - px(16.);
     let below = viewport.height - px(8.) - (view.anchor.bottom() + px(2.)).max(px(8.));
     let above = (view.anchor.top() - px(2.)).min(viewport.height - px(8.)) - px(8.);
@@ -669,6 +878,7 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
         window.defer(cx, |window, _| window.refresh());
         return div().absolute().into_any_element();
     }
+    let width = surface_width(&view.menu, viewport, window, cx);
     let main_height = height(&view.menu, room);
     let at = if overlap {
         let margin = px(8.);
@@ -686,7 +896,6 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
             width,
             main_height,
             viewport,
-            false,
             view.trigger.is_some(),
         )
     };
@@ -699,15 +908,32 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
             origin: point(at.x, top),
             size: gpui::size(width, ROW_HEIGHT),
         };
-        let height = height(menu, available);
-        let place = placement(row, width, height, viewport, true, false);
+        let desired = gpui::size(
+            surface_width(menu, viewport, window, cx),
+            height(menu, available),
+        );
+        let Some(bounds) = submenu_bounds(row, desired, window) else {
+            let state = Rc::downgrade(state);
+            window.defer(cx, move |window, cx| {
+                if let (Some(state), Some(current)) = (state.upgrade(), active(window, cx))
+                    && Rc::ptr_eq(&state, &current)
+                {
+                    let mut state = state.borrow_mut();
+                    if state.sub.is_some_and(|(open, _)| open == parent) {
+                        close_sub(&mut state, true, window, cx);
+                        window.refresh();
+                    }
+                }
+            });
+            return None;
+        };
         Some(surface(
             state,
             menu,
             selected,
             true,
-            place,
-            gpui::size(width, height),
+            bounds.origin,
+            bounds.size,
             window,
             cx,
         ))
@@ -801,8 +1027,12 @@ fn surface(
         .items
         .iter()
         .enumerate()
-        .map(|(i, item)| item_node(item, !submenu && expanded == Some(i), window, cx))
+        .map(|(i, item)| item_node(item, expanded == Some(i), submenu, window, cx))
         .collect();
+    let rem = window.rem_size();
+    let gap = rem / 2.;
+    let padding = gap.min(size.width / 4.);
+    let text_width = menu_text_width(window);
     let main = state.clone();
     let submenu_hover = state.clone();
     let scale = window.scale_factor();
@@ -813,13 +1043,24 @@ fn surface(
     let actions = canvas(
         |_, _, _| {},
         move |_, (), window, _| {
-            for (index, id) in row_ids.borrow_mut().drain(..) {
+            for (index, id, action) in row_ids.borrow_mut().drain(..) {
                 let row_menu = row_menu.clone();
-                window.on_a11y_action(id, gpui::accesskit::Action::Click, move |_, window, cx| {
+                window.on_a11y_action(id, action, move |_, window, cx| {
                     if let (Some(state), Some(current)) = (row_menu.upgrade(), active(window, cx))
                         && Rc::ptr_eq(&state, &current)
                     {
-                        activate(&state, index, submenu, window, cx);
+                        if action == A11yAction::Click {
+                            activate(&state, index, submenu, window, cx);
+                        } else {
+                            let mut state = state.borrow_mut();
+                            if action == A11yAction::Expand {
+                                state.scroll.scroll_to_item(index);
+                                open_sub(&mut state, index, window, cx);
+                            } else if state.sub.is_some_and(|(parent, _)| parent == index) {
+                                close_sub(&mut state, true, window, cx);
+                            }
+                            window.refresh();
+                        }
                     }
                 });
             }
@@ -857,8 +1098,10 @@ fn surface(
                         ));
                     }
                 }
-                if node.supports_action(gpui::accesskit::Action::Click) {
-                    accessibility_rows.borrow_mut().push((index, id));
+                for action in [A11yAction::Click, A11yAction::Expand, A11yAction::Collapse] {
+                    if node.supports_action(action) {
+                        accessibility_rows.borrow_mut().push((index, id, action));
+                    }
                 }
                 tree.push_child(id, node);
                 if selected == Some(index) {
@@ -904,23 +1147,51 @@ fn surface(
             let click = state.clone();
             let hover = state.clone();
             let expandable = matches!(item.kind, ItemKind::Submenu(_)) && !submenu;
-            let icon = item.icon.clone();
-            let keys = shortcut(item, window, cx);
-            let mark = match item.kind {
-                ItemKind::Check(true, _) => "✓",
-                ItemKind::Submenu(_) => "›",
-                _ => "",
-            };
+            let mut icon = item.icon.clone();
+            let mut keys = shortcut(item, window, cx);
+            let mut mark = item_mark(item);
+            if !item.label.is_empty() && (keys.is_some() || mark.is_some() || icon.is_some()) {
+                let first = item.label.graphemes(true).next().unwrap_or_default();
+                let minimum_label = if first.len() < item.label.len() {
+                    text_width(format!("{first}…").into())
+                } else {
+                    text_width(item.label.clone())
+                };
+                let mut room = size.width - padding * 2. - minimum_label;
+                let icon_width = if icon.is_some() {
+                    IconSize::Small.rems().to_pixels(rem) + gap
+                } else {
+                    Pixels::ZERO
+                };
+                let mark_width = mark.map_or(Pixels::ZERO, |mark| text_width(mark.into()) + gap);
+                let key_width = keys
+                    .as_ref()
+                    .map_or(Pixels::ZERO, |keys| text_width(keys.clone().into()) + gap);
+
+                // Reserve enough for the label to show at least its start.
+                // Drop the shortcut before removing the mark or icon.
+                room -= icon_width + mark_width;
+                if room < key_width {
+                    keys = None;
+                }
+                if room < Pixels::ZERO {
+                    mark = None;
+                    room += mark_width;
+                    if room < Pixels::ZERO {
+                        icon = None;
+                    }
+                }
+            }
             let row = div()
                 .id(index)
                 .debug_selector(move || format!("menu-row-{index}"))
                 .h(ROW_HEIGHT)
                 .flex_shrink_0()
                 .w_full()
-                .px_2()
+                .px(padding)
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(gap)
                 .when(selected == Some(index), |row| {
                     row.bg(colors.element_selected)
                 })
@@ -928,10 +1199,13 @@ fn surface(
                 .when(item.selectable(), |row| {
                     row.on_click(move |_, w, cx| activate(&click, index, submenu, w, cx))
                         .on_hover(move |over, w, cx| {
+                            let mut view = hover.borrow_mut();
                             if !over {
+                                if expandable && view.selected == Some(index) {
+                                    view.hover += 1;
+                                }
                                 return;
                             }
-                            let mut view = hover.borrow_mut();
                             if submenu {
                                 view.hover += 1;
                                 if let Some((_, selected)) = view.sub.as_mut() {
@@ -978,9 +1252,16 @@ fn surface(
                 row.child(div().w_full().h(px(1.)).bg(colors.border))
             } else {
                 row.children(icon.map(|icon| Icon::new(icon).size(IconSize::Small)))
-                    .child(div().flex_1().overflow_hidden().child(item.label.clone()))
-                    .children(keys)
-                    .child(mark)
+                    .child(
+                        div()
+                            .debug_selector(move || format!("menu-row-{index}-label"))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(item.label.clone()),
+                    )
+                    .children(keys.map(|keys| div().flex_none().whitespace_nowrap().child(keys)))
+                    .children(mark.map(|mark| div().flex_none().child(mark)))
             }
         }))
         .child(actions);

@@ -14,6 +14,7 @@ dev = [
     "command_palette/dev",
     "yard_build_config/dev",
     "settings_editor/dev",
+    "dep:app_menu_bar_tour",
     "dep:toggle_tour",
     "yard_i18n/dev",
     "yard_test/dev",
@@ -32,6 +33,7 @@ tracing = { workspace = true }
 command_palette = { workspace = true, default-features = false }
 settings_editor = { workspace = true, default-features = false }
 
+app_menu_bar_tour = { path = "../../examples/app_menu_bar_tour", optional = true }
 toggle_tour = { path = "../../examples/toggle_tour", optional = true }
 
 [dev-dependencies]

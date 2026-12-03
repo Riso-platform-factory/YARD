@@ -5,7 +5,7 @@ mod support;
 use accesskit_consumer::Tree as ConsumerTree;
 use gpui::{
     InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Styled, TestAppContext,
-    accesskit::{HasPopup, Node, NodeId, Role, Toggled, Tree, TreeId, TreeUpdate},
+    accesskit::{Action, HasPopup, Node, NodeId, Role, Toggled, Tree, TreeId, TreeUpdate},
     div, point,
     prelude::FluentBuilder,
     px,
@@ -1395,4 +1395,950 @@ fn menu_open_from_code_restores_focus_and_dispatches_implicit_action_to_plain_co
         ["plain-control"],
         "implicit Menu::action with no explicit focus should reach the handler on the ordinary mounted control"
     );
+}
+
+gpui::actions!(
+    menu_part_a_tests,
+    [
+        CheckedWrap,
+        UncheckedMinimap,
+        PlainCommand,
+        TargetScopedAction,
+        GlobalMenuAction,
+        LongLabelCommand,
+    ]
+);
+
+#[gpui::test]
+fn checked_action_exposes_check_state_and_key_hint_and_runs_action(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |host, _, _| {
+        let focus = host.target.clone();
+        let hits = host.hits.clone();
+        div()
+            .id("checked-action-target")
+            .absolute()
+            .top(px(55.))
+            .left(px(35.))
+            .w(px(120.))
+            .h(px(34.))
+            .key_context("MenuCheckedTarget")
+            .track_focus(&focus)
+            .on_action({
+                let hits = hits.clone();
+                move |_: &CheckedWrap, _, _| hits.borrow_mut().push("wrap")
+            })
+            .on_action({
+                let hits = hits.clone();
+                move |_: &UncheckedMinimap, _, _| hits.borrow_mut().push("minimap")
+            })
+            .on_action(move |_: &PlainCommand, _, _| hits.borrow_mut().push("plain"))
+            .child("Target")
+            .into_any_element()
+    });
+    let target = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+    fixture.visual.update(|_, cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new("f8", CheckedWrap, Some("MenuCheckedTarget")),
+            gpui::KeyBinding::new("f9", UncheckedMinimap, Some("MenuCheckedTarget")),
+        ]);
+    });
+    fixture.focus(&target);
+
+    fixture.visual.update(|window, cx| {
+        Menu::new("checked-actions")
+            .action("Word Wrap", Box::new(CheckedWrap), Some(target.clone()))
+            .checked(true)
+            .action("Minimap", Box::new(UncheckedMinimap), Some(target.clone()))
+            .checked(false)
+            .action("Plain", Box::new(PlainCommand), Some(target.clone()))
+            .open(window, cx, point(px(40.), px(40.)));
+    });
+    fixture.draw();
+
+    let (_, _, rows) = nodes(&mut fixture);
+    let row = |label: &str| {
+        &rows
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing row {label:?}"))
+            .1
+    };
+
+    let wrap = row("Word Wrap");
+    assert_eq!(wrap.role(), Role::MenuItemCheckBox);
+    assert_eq!(wrap.toggled(), Some(Toggled::True));
+    assert_eq!(
+        wrap.keyboard_shortcut().map(str::to_lowercase).as_deref(),
+        Some("f8")
+    );
+    assert!(!wrap.is_disabled());
+
+    let minimap = row("Minimap");
+    assert_eq!(minimap.role(), Role::MenuItemCheckBox);
+    assert_eq!(minimap.toggled(), Some(Toggled::False));
+    assert_eq!(
+        minimap
+            .keyboard_shortcut()
+            .map(str::to_lowercase)
+            .as_deref(),
+        Some("f9")
+    );
+    assert!(!minimap.is_disabled());
+
+    let plain = row("Plain");
+    assert_eq!(plain.role(), Role::MenuItem);
+    assert_eq!(plain.toggled(), None);
+
+    fixture.click("menu-row-0");
+    assert_closed(&mut fixture);
+    assert_eq!(fixture.focused(), Some(target));
+    assert_eq!(
+        fixture
+            .root
+            .read_with(&fixture.visual, |host, _| host.hits.borrow().clone()),
+        ["wrap"]
+    );
+}
+
+#[gpui::test]
+fn action_availability_disables_unhandled_actions_in_focus_context(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+
+    let global_hits = Rc::new(Cell::new(0usize));
+    let global_counter = global_hits.clone();
+    let mut fixture = Fixture::open(cx, |host, _, _| {
+        let focus = host.target.clone();
+        let hits = host.hits.clone();
+        div()
+            .id("availability-target")
+            .absolute()
+            .top(px(55.))
+            .left(px(35.))
+            .w(px(120.))
+            .h(px(34.))
+            .track_focus(&focus)
+            .on_action(move |_: &TargetScopedAction, _, _| {
+                hits.borrow_mut().push("scoped");
+            })
+            .child("Target")
+            .into_any_element()
+    });
+    fixture.visual.update(|_, cx| {
+        cx.on_action(move |_: &GlobalMenuAction, _| {
+            global_counter.set(global_counter.get() + 1);
+        });
+    });
+    let (target, outside) = fixture.root.read_with(&fixture.visual, |host, _| {
+        (host.target.clone(), host.outside.clone())
+    });
+
+    // Explicit focus without a handler disables the scoped action while keeping global actions enabled.
+    fixture.visual.update(|window, cx| {
+        Menu::new("availability-explicit-outside")
+            .action(
+                "Scoped",
+                Box::new(TargetScopedAction),
+                Some(outside.clone()),
+            )
+            .action("Global", Box::new(GlobalMenuAction), Some(outside.clone()))
+            .open(window, cx, point(px(40.), px(40.)));
+    });
+    fixture.draw();
+    let (_, _, rows) = nodes(&mut fixture);
+    assert!(
+        rows[0].1.is_disabled(),
+        "scoped action should be disabled for focus without a handler"
+    );
+    assert!(
+        !rows[1].1.is_disabled(),
+        "global action should stay enabled regardless of focus"
+    );
+    assert_eq!(selected(&mut fixture), "Global");
+    fixture.click("menu-row-0");
+    assert!(
+        fixture.visual.debug_bounds("menu-surface").is_some(),
+        "clicking an unavailable action must not run or close the menu"
+    );
+    assert!(
+        fixture
+            .root
+            .read_with(&fixture.visual, |host, _| host.hits.borrow().is_empty())
+    );
+    fixture.click("menu-row-1");
+    assert_closed(&mut fixture);
+    assert_eq!(global_hits.get(), 1);
+
+    // Explicit focus with a handler enables the scoped action and runs it there.
+    fixture.visual.update(|window, cx| {
+        Menu::new("availability-explicit-target")
+            .action("Scoped", Box::new(TargetScopedAction), Some(target.clone()))
+            .open(window, cx, point(px(40.), px(40.)));
+    });
+    fixture.draw();
+    let (_, _, rows) = nodes(&mut fixture);
+    assert!(
+        !rows[0].1.is_disabled(),
+        "scoped action should be enabled when its focus handles it"
+    );
+    fixture.click("menu-row-0");
+    assert_closed(&mut fixture);
+    assert_eq!(
+        fixture
+            .root
+            .read_with(&fixture.visual, |host, _| host.hits.borrow().clone()),
+        ["scoped"]
+    );
+
+    // Implicit focus (None) follows the focus held before the menu opened.
+    fixture.focus(&outside);
+    fixture.visual.update(|window, cx| {
+        Menu::new("availability-implicit-outside")
+            .action("Scoped", Box::new(TargetScopedAction), None)
+            .open(window, cx, point(px(40.), px(40.)));
+    });
+    fixture.draw();
+    let (_, _, rows) = nodes(&mut fixture);
+    assert!(
+        rows[0].1.is_disabled(),
+        "implicit action should be disabled when prior focus has no handler"
+    );
+    fixture.key("escape");
+
+    fixture.focus(&target);
+    fixture.visual.update(|window, cx| {
+        Menu::new("availability-implicit-target")
+            .action("Scoped", Box::new(TargetScopedAction), None)
+            .open(window, cx, point(px(40.), px(40.)));
+    });
+    fixture.draw();
+    let (_, _, rows) = nodes(&mut fixture);
+    assert!(
+        !rows[0].1.is_disabled(),
+        "implicit action should be enabled when prior focus handles it"
+    );
+    fixture.key("enter");
+    assert_closed(&mut fixture);
+    assert_eq!(
+        fixture
+            .root
+            .read_with(&fixture.visual, |host, _| host.hits.borrow().clone()),
+        ["scoped", "scoped"]
+    );
+}
+
+#[gpui::test]
+fn submenu_row_exposes_expand_and_collapse_accessibility_actions(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        Menu::new("submenu-a11y-actions")
+            .entry("Rename", |_, _| {})
+            .submenu("Share", |menu| menu.entry("Mail", |_, _| {}))
+            .submenu("Locked", |menu| menu.entry("Hidden", |_, _| {}))
+            .disabled(true)
+            .open(window, cx, point(px(40.), px(40.)));
+    });
+    fixture.draw();
+
+    let (_, _, rows) = nodes(&mut fixture);
+    let row = |label: &str| {
+        &rows
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing row {label:?}"))
+            .1
+    };
+
+    let rename = row("Rename");
+    assert!(rename.supports_action(Action::Click));
+    assert!(!rename.supports_action(Action::Expand));
+    assert!(!rename.supports_action(Action::Collapse));
+
+    // Submenu rows expose HasPopup + Expanded, so Windows UIA uses ExpandCollapse
+    // and sends Action::Expand / Action::Collapse rather than Invoke (Click).
+    // Note: GPUI's TestPlatform does not activate AccessKit and Window::handle_a11y_action
+    // is pub(crate); once Menu exposes an a11y action dispatch helper, also assert that
+    // dispatching Action::Expand opens "menu-submenu" and Action::Collapse closes it.
+    let share = row("Share");
+    assert_eq!(share.has_popup(), Some(HasPopup::Menu));
+    assert_eq!(share.is_expanded(), Some(false));
+    assert!(share.supports_action(Action::Click));
+    assert!(
+        share.supports_action(Action::Expand),
+        "enabled submenu row must support Action::Expand"
+    );
+    assert!(
+        share.supports_action(Action::Collapse),
+        "enabled submenu row must support Action::Collapse"
+    );
+
+    let locked = row("Locked");
+    assert!(locked.is_disabled());
+    assert!(!locked.supports_action(Action::Click));
+    assert!(!locked.supports_action(Action::Expand));
+    assert!(!locked.supports_action(Action::Collapse));
+}
+
+const LONG_MENU_LABEL: &str = "Open Automatically Saved Workspace Draft";
+const LONG_SUBMENU_LABEL: &str = "Export Workspace Diagnostics Archive Now";
+
+fn measure_menu_text(fixture: &mut Fixture, text: &str) -> gpui::Pixels {
+    fixture.visual.update(|window, _| {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        window
+            .text_system()
+            .shape_line(
+                text.to_owned().into(),
+                font_size,
+                &[style.to_run(text.len())],
+                None,
+            )
+            .width()
+    })
+}
+
+fn open_long_label_menu(cx: &mut TestAppContext, viewport: gpui::Size<gpui::Pixels>) -> Fixture {
+    let mut fixture = Fixture::open_sized(cx, viewport, |host, _, _| {
+        let focus = host.target.clone();
+        div()
+            .id("long-label-target")
+            .size_full()
+            .key_context("LongMenuLabelTarget")
+            .track_focus(&focus)
+            .on_action(|_: &LongLabelCommand, _, _| {})
+            .into_any_element()
+    });
+    let target = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+    fixture.visual.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "shift-f8",
+            LongLabelCommand,
+            Some("LongMenuLabelTarget"),
+        )]);
+    });
+    fixture.focus(&target);
+    fixture.visual.update(|window, cx| {
+        Menu::new("long-labels")
+            .action(
+                LONG_MENU_LABEL,
+                Box::new(LongLabelCommand),
+                Some(target.clone()),
+            )
+            .checked(true)
+            .entry("Run Sample", |_, _| {})
+            .submenu(LONG_SUBMENU_LABEL, |menu| menu.entry("Inner", |_, _| {}))
+            .open(window, cx, point(px(20.), px(20.)));
+    });
+    fixture.draw();
+    fixture
+}
+
+#[gpui::test]
+fn long_label_and_key_hint_widen_menu_and_stay_on_one_line(cx: &mut TestAppContext) {
+    let viewport = gpui::size(px(800.), px(260.));
+    let mut fixture = open_long_label_menu(cx, viewport);
+
+    let (_, _, rows) = nodes(&mut fixture);
+    let hint = rows[0]
+        .1
+        .keyboard_shortcut()
+        .expect("long label action exposes its key hint")
+        .to_owned();
+    let label_width = measure_menu_text(&mut fixture, LONG_MENU_LABEL);
+    let submenu_width = measure_menu_text(&mut fixture, LONG_SUBMENU_LABEL);
+    let hint_width = measure_menu_text(&mut fixture, &hint);
+
+    let surface = fixture.bounds("menu-surface");
+    assert!(
+        surface.size.width > px(200.),
+        "menu surface stayed at {:?} instead of growing past 200px for a 40-char label + key hint",
+        surface.size.width
+    );
+    assert!(
+        surface.size.width >= label_width + hint_width,
+        "menu surface width {:?} is too narrow for label ({label_width:?}) + key hint ({hint_width:?})",
+        surface.size.width
+    );
+    assert!(
+        surface.left() >= px(8.) && surface.right() <= viewport.width - px(8.),
+        "menu surface {surface:?} violated 8px horizontal margins in {viewport:?}"
+    );
+
+    let row0 = fixture.bounds("menu-row-0");
+    let row1 = fixture.bounds("menu-row-1");
+    let row2 = fixture.bounds("menu-row-2");
+    for (index, row) in [row0, row1, row2].into_iter().enumerate() {
+        assert_eq!(
+            row.size.height,
+            px(28.),
+            "row {index} height changed from 28px: {row:?}"
+        );
+    }
+    assert!(row0.bottom() <= row1.top(), "{row0:?} overlaps {row1:?}");
+    assert!(row1.bottom() <= row2.top(), "{row1:?} overlaps {row2:?}");
+
+    // Each row's label box (debug selector `menu-row-{index}-label`) must stay on one line
+    // within its row height and leave room for the key hint without overlap.
+    let label0 = fixture.bounds("menu-row-0-label");
+    let label1 = fixture.bounds("menu-row-1-label");
+    let label2 = fixture.bounds("menu-row-2-label");
+    for (index, (row, label)) in [(row0, label0), (row1, label1), (row2, label2)]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            label.size.height <= row.size.height
+                && label.top() >= row.top()
+                && label.bottom() <= row.bottom(),
+            "row {index} label {label:?} wrapped outside its 28px row {row:?}"
+        );
+    }
+    assert!(
+        label0.bottom() <= label1.top() && label1.bottom() <= label2.top(),
+        "adjacent row labels overlapped: {label0:?}, {label1:?}, {label2:?}"
+    );
+    assert!(
+        label0.size.width >= label_width.floor(),
+        "row 0 label {label0:?} was narrower than shaped label width {label_width:?}"
+    );
+    assert!(
+        label0.right() + hint_width <= row0.right(),
+        "row 0 label {label0:?} leaves too little room inside {row0:?} for key hint width {hint_width:?}"
+    );
+    assert!(
+        label2.size.width >= submenu_width.floor() && label2.right() < row2.right(),
+        "submenu row label {label2:?} did not fit shaped width {submenu_width:?} inside {row2:?}"
+    );
+}
+
+#[gpui::test]
+fn oversized_menu_label_clamps_to_window_margins_without_wrapping(cx: &mut TestAppContext) {
+    let viewport = gpui::size(px(300.), px(260.));
+    let mut fixture = open_long_label_menu(cx, viewport);
+
+    let (_, _, rows) = nodes(&mut fixture);
+    let hint = rows[0]
+        .1
+        .keyboard_shortcut()
+        .expect("long label action exposes its key hint")
+        .to_owned();
+    let hint_width = measure_menu_text(&mut fixture, &hint);
+
+    let surface = fixture.bounds("menu-surface");
+    assert!(
+        surface.left() >= px(8.) && surface.right() <= viewport.width - px(8.),
+        "clamped menu surface {surface:?} violated 8px horizontal margins in {viewport:?}"
+    );
+    assert!(
+        surface.size.width <= viewport.width - px(16.),
+        "clamped menu surface width {:?} exceeded window width minus 8px margins ({:?})",
+        surface.size.width,
+        viewport.width - px(16.)
+    );
+    assert!(
+        surface.size.width > px(200.),
+        "menu surface stayed at {:?} instead of expanding up to available window width {:?}",
+        surface.size.width,
+        viewport.width - px(16.)
+    );
+
+    let row0 = fixture.bounds("menu-row-0");
+    let row1 = fixture.bounds("menu-row-1");
+    assert_eq!(row0.size.height, px(28.));
+    assert_eq!(row1.size.height, px(28.));
+    assert!(row0.bottom() <= row1.top(), "{row0:?} overlaps {row1:?}");
+
+    let label0 = fixture.bounds("menu-row-0-label");
+    let label1 = fixture.bounds("menu-row-1-label");
+    assert!(
+        label0.size.height <= row0.size.height
+            && label0.top() >= row0.top()
+            && label0.bottom() <= row0.bottom(),
+        "clamped row 0 label {label0:?} wrapped outside its 28px row {row0:?}"
+    );
+    assert!(
+        label0.bottom() <= label1.top(),
+        "clamped row 0 label {label0:?} overlapped row 1 label {label1:?}"
+    );
+    assert!(
+        label0.right() + hint_width <= row0.right(),
+        "clamped row 0 label {label0:?} overlapped key hint width {hint_width:?} inside {row0:?}"
+    );
+}
+
+#[gpui::test]
+fn menu_labels_with_line_breaks_open_and_draw_on_one_line(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        Menu::new("line-breaks")
+            .header("Section\nHeader")
+            .entry("First\nSecond", |_, _| {})
+            .entry("Third\r\nFourth", |_, _| {})
+            .open(window, cx, point(px(20.), px(20.)));
+    });
+    fixture.draw();
+
+    fixture.bounds("menu-surface");
+    let rows = [
+        (
+            fixture.bounds("menu-row-0"),
+            fixture.bounds("menu-row-0-label"),
+        ),
+        (
+            fixture.bounds("menu-row-1"),
+            fixture.bounds("menu-row-1-label"),
+        ),
+        (
+            fixture.bounds("menu-row-2"),
+            fixture.bounds("menu-row-2-label"),
+        ),
+    ];
+    for (index, (row, label)) in rows.iter().enumerate() {
+        assert_eq!(
+            row.size.height,
+            px(28.),
+            "row {index} with line break in label changed height from 28px: {row:?}"
+        );
+        assert!(
+            label.size.height <= row.size.height
+                && label.top() >= row.top()
+                && label.bottom() <= row.bottom(),
+            "row {index} label {label:?} did not stay on one line inside {row:?}"
+        );
+    }
+    for pair in rows.windows(2) {
+        assert!(
+            pair[0].0.bottom() <= pair[1].0.top(),
+            "adjacent rows overlapped: {:?} vs {:?}",
+            pair[0].0,
+            pair[1].0
+        );
+        assert!(
+            pair[0].1.bottom() <= pair[1].1.top(),
+            "adjacent row labels overlapped: {:?} vs {:?}",
+            pair[0].1,
+            pair[1].1
+        );
+    }
+    let (_, _, a11y_rows) = nodes(&mut fixture);
+    for (_, node) in &a11y_rows {
+        if let Some(label) = node.label() {
+            assert!(
+                !label.contains(['\r', '\n']),
+                "menu item label still contains a line break: {label:?}"
+            );
+        }
+    }
+}
+
+const WIDE_SUBMENU_LABEL: &str =
+    "Open Automatically Saved Workspace Diagnostics Archive And Export Full Report Now For Review";
+
+fn open_hover_submenu_fixture(
+    cx: &mut TestAppContext,
+    viewport: gpui::Size<gpui::Pixels>,
+    open_at: gpui::Point<gpui::Pixels>,
+    sub_label: &'static str,
+) -> (
+    Fixture,
+    gpui::Bounds<gpui::Pixels>,
+    gpui::Bounds<gpui::Pixels>,
+    gpui::Point<gpui::Pixels>,
+) {
+    let mut fixture = Fixture::open_sized(cx, viewport, |_, _, _| div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        Menu::new("wide-submenu-parent")
+            .entry("First", |_, _| {})
+            .submenu("More", |menu| menu.entry(sub_label, |_, _| {}))
+            .open(window, cx, open_at);
+    });
+    fixture.draw();
+    let parent = fixture.bounds("menu-surface");
+    let parent_row = fixture.bounds("menu-row-1");
+    let pointer = parent_row.center();
+    fixture
+        .visual
+        .simulate_mouse_move(pointer, None, Modifiers::default());
+    fixture.draw();
+    cx.dispatcher.advance_clock(Duration::from_millis(160));
+    fixture.draw();
+    (fixture, parent, parent_row, pointer)
+}
+
+fn assert_truncated_submenu_row(
+    fixture: &mut Fixture,
+    submenu: gpui::Bounds<gpui::Pixels>,
+    full_label_width: gpui::Pixels,
+) {
+    let row = fixture.bounds("menu-row-0");
+    let label = fixture.bounds("menu-row-0-label");
+    assert!(
+        submenu.contains(&row.center()),
+        "submenu row 0 {row:?} is not inside submenu {submenu:?}"
+    );
+    assert_eq!(
+        row.size.height,
+        px(28.),
+        "submenu row height changed: {row:?}"
+    );
+    assert!(
+        label.size.height <= row.size.height
+            && label.top() >= row.top()
+            && label.bottom() <= row.bottom(),
+        "truncated submenu label {label:?} wrapped outside 28px row {row:?}"
+    );
+    assert!(
+        label.right() <= row.right() && label.size.width < full_label_width,
+        "submenu label {label:?} did not truncate inside {row:?} (full text width {full_label_width:?})"
+    );
+}
+
+#[gpui::test]
+fn wide_submenu_opened_by_hover_never_covers_parent_or_pointer(cx: &mut TestAppContext) {
+    // Left side wider than right side in a 600px viewport: parent at x=350..550 leaves
+    // 340px on the left and 40px on the right; a submenu wanting 584px must open on the
+    // left taking the 340px available width and never cover the parent row or pointer.
+    let viewport = gpui::size(px(600.), px(260.));
+    let (mut fixture, parent, parent_row, pointer) =
+        open_hover_submenu_fixture(cx, viewport, point(px(348.), px(40.)), WIDE_SUBMENU_LABEL);
+    let label_width = measure_menu_text(&mut fixture, WIDE_SUBMENU_LABEL);
+    assert!(
+        label_width >= viewport.width - px(16.),
+        "test label width {label_width:?} should exceed viewport minus margins"
+    );
+    assert_eq!(parent.left(), px(350.));
+    assert_eq!(parent.size.width, px(200.));
+    let left_room = parent.left() - px(2.) - px(8.);
+
+    let child = fixture.bounds("menu-submenu");
+    assert!(
+        !child.contains(&pointer),
+        "wide submenu {child:?} opened under hovered pointer {pointer:?}"
+    );
+    assert!(
+        child.right() <= parent_row.left(),
+        "wide submenu {child:?} overlapped parent row {parent_row:?} instead of opening on the wider left side"
+    );
+    assert!(
+        child.left() >= px(8.) && child.right() <= viewport.width - px(8.),
+        "wide submenu {child:?} violated 8px horizontal margins in {viewport:?}"
+    );
+    assert!(
+        (child.size.width - left_room).abs() <= px(2.),
+        "wide submenu width {:?} did not take the wider left side's available width {left_room:?}",
+        child.size.width
+    );
+    assert_truncated_submenu_row(&mut fixture, child, label_width);
+
+    // Neither side has 200px in this 430px viewport, so the submenu stacks
+    // above or below the parent row and stays clear of the pointer.
+    let narrow_viewport = gpui::size(px(430.), px(260.));
+    let (mut narrow, parent, parent_row, pointer) = open_hover_submenu_fixture(
+        cx,
+        narrow_viewport,
+        point(px(98.), px(40.)),
+        WIDE_SUBMENU_LABEL,
+    );
+    let narrow_label_width = measure_menu_text(&mut narrow, WIDE_SUBMENU_LABEL);
+    assert_eq!(parent.left(), px(100.));
+    assert_eq!(parent.size.width, px(200.));
+    let child = narrow.bounds("menu-submenu");
+    assert!(
+        !child.contains(&pointer),
+        "narrow-viewport submenu {child:?} opened under hovered pointer {pointer:?}"
+    );
+    assert!(
+        (child.bottom() <= parent_row.top() || child.top() >= parent_row.bottom())
+            && child.left() < parent_row.right()
+            && child.right() > parent_row.left(),
+        "narrow-viewport submenu {child:?} did not stack above or below parent row {parent_row:?}"
+    );
+    assert!(
+        child.left() >= px(8.) && child.right() <= narrow_viewport.width - px(8.),
+        "narrow-viewport submenu {child:?} violated 8px margins in {narrow_viewport:?}"
+    );
+    assert!(
+        child.size.width == narrow_viewport.width - px(16.),
+        "narrow-viewport submenu width {:?} did not use the viewport width inside its margins",
+        child.size.width
+    );
+    assert_truncated_submenu_row(&mut narrow, child, narrow_label_width);
+}
+
+#[gpui::test]
+fn wide_submenu_opens_on_right_when_old_200px_width_fits_on_right(cx: &mut TestAppContext) {
+    // 600px viewport, 200px parent at x=100..300 -> 290px on the right (>= 200px) and
+    // 90px on the left. A submenu whose widest row wants 584px must open on the right,
+    // take the 290px available width (truncating its label), and never cover parent/pointer.
+    let viewport = gpui::size(px(600.), px(260.));
+    let (mut fixture, parent, parent_row, pointer) =
+        open_hover_submenu_fixture(cx, viewport, point(px(98.), px(40.)), WIDE_SUBMENU_LABEL);
+    let label_width = measure_menu_text(&mut fixture, WIDE_SUBMENU_LABEL);
+    assert!(
+        label_width >= viewport.width - px(16.),
+        "test label width {label_width:?} should exceed viewport minus margins"
+    );
+    assert_eq!(parent.left(), px(100.));
+    assert_eq!(parent.size.width, px(200.));
+    let right_room = viewport.width - px(8.) - (parent.right() + px(2.));
+    assert!(right_room >= px(200.));
+
+    let child = fixture.bounds("menu-submenu");
+    assert!(
+        !child.contains(&pointer),
+        "wide submenu {child:?} opened under hovered pointer {pointer:?}"
+    );
+    assert!(
+        child.left() >= parent_row.right(),
+        "wide submenu {child:?} did not open on the right of parent row {parent_row:?}"
+    );
+    assert!(
+        child.right() <= viewport.width - px(8.),
+        "wide submenu {child:?} exceeded right margin in {viewport:?}"
+    );
+    assert!(
+        (child.size.width - right_room).abs() <= px(2.),
+        "wide submenu width {:?} did not take the right side's available width {right_room:?}",
+        child.size.width
+    );
+    assert_truncated_submenu_row(&mut fixture, child, label_width);
+
+    // When a 200px-width submenu fits on the right (even if the left side is wider:
+    // 700px viewport, parent at x=280..480 -> left 270px, right 210px), it opens on the right.
+    let wide_viewport = gpui::size(px(700.), px(260.));
+    let (mut short_sub, parent, parent_row, pointer) =
+        open_hover_submenu_fixture(cx, wide_viewport, point(px(278.), px(40.)), "Open");
+    assert_eq!(parent.left(), px(280.));
+    assert_eq!(parent.size.width, px(200.));
+    let child = short_sub.bounds("menu-submenu");
+    assert!(!child.contains(&pointer));
+    assert!(
+        child.left() >= parent_row.right(),
+        "200px submenu {child:?} did not open on the right of {parent_row:?} when 210px fit there"
+    );
+    assert_eq!(child.size.width, px(200.));
+    assert!(child.right() <= wide_viewport.width - px(8.));
+}
+
+#[gpui::test]
+fn narrow_window_submenu_stacks_vertically_with_visible_label(cx: &mut TestAppContext) {
+    // 250px viewport with a 200px parent at x=8..208 leaves exactly 32px on the right,
+    // which is below surface_min_width (200px). The submenu must stack above or below
+    // its parent row with a visible label and cover neither the parent row nor pointer.
+    let viewport = gpui::size(px(250.), px(260.));
+    let mut fixture = Fixture::open_sized(cx, viewport, |host, _, _| {
+        let focus = host.target.clone();
+        div()
+            .id("narrow-submenu-target")
+            .size_full()
+            .key_context("NarrowSubmenuTarget")
+            .track_focus(&focus)
+            .on_action(|_: &CheckedWrap, _, _| {})
+            .into_any_element()
+    });
+    let target = fixture
+        .root
+        .read_with(&fixture.visual, |host, _| host.target.clone());
+    fixture.visual.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "f8",
+            CheckedWrap,
+            Some("NarrowSubmenuTarget"),
+        )]);
+    });
+    fixture.focus(&target);
+
+    fixture.visual.update(|window, cx| {
+        let target = target.clone();
+        Menu::new("narrow-submenu-parent")
+            .entry("First", |_, _| {})
+            .submenu("More", move |menu| {
+                menu.action("Run Sample", Box::new(CheckedWrap), Some(target.clone()))
+                    .checked(true)
+            })
+            .open(window, cx, point(px(6.), px(40.)));
+    });
+    fixture.draw();
+
+    let parent = fixture.bounds("menu-surface");
+    assert_eq!(parent.left(), px(8.));
+    assert_eq!(parent.right(), px(208.));
+    assert_eq!(parent.size.width, px(200.));
+
+    let parent_row = fixture.bounds("menu-row-1");
+    let pointer = parent_row.center();
+    fixture
+        .visual
+        .simulate_mouse_move(pointer, None, Modifiers::default());
+    fixture.draw();
+    cx.dispatcher.advance_clock(Duration::from_millis(160));
+    fixture.draw();
+
+    let (_, _, sub_nodes) = fixture
+        .visual
+        .update(|window, cx| Menu::submenu_a11y_nodes(window, cx).expect("open submenu"));
+    let run_sample = &sub_nodes[0].1;
+    assert_eq!(run_sample.label(), Some("Run Sample"));
+    assert_eq!(run_sample.role(), Role::MenuItemCheckBox);
+    assert_eq!(run_sample.toggled(), Some(Toggled::True));
+    assert_eq!(
+        run_sample
+            .keyboard_shortcut()
+            .map(str::to_lowercase)
+            .as_deref(),
+        Some("f8")
+    );
+
+    let child = fixture.bounds("menu-submenu");
+    let sub_row = fixture.bounds("menu-row-0");
+    let sub_label = fixture.bounds("menu-row-0-label");
+    assert!(
+        child.contains(&sub_row.center()),
+        "submenu row 0 {sub_row:?} is not inside submenu {child:?}"
+    );
+
+    let above_or_below = child.bottom() <= parent_row.top() || child.top() >= parent_row.bottom();
+    let to_the_side = child.left() >= parent_row.right() || child.right() <= parent_row.left();
+    assert!(
+        above_or_below && !to_the_side,
+        "narrow-window submenu {child:?} should open above or below parent row {parent_row:?}, not to the side (label bounds: {sub_label:?})"
+    );
+    assert!(
+        child.left() >= px(8.)
+            && child.right() <= viewport.width - px(8.)
+            && child.top() >= px(8.)
+            && child.bottom() <= viewport.height - px(8.),
+        "narrow-window submenu {child:?} violated 8px margins in {viewport:?}"
+    );
+
+    assert!(
+        sub_label.size.width > px(0.),
+        "submenu label {sub_label:?} has no visible width inside row {sub_row:?} (submenu {child:?})"
+    );
+    assert!(
+        sub_label.left() >= sub_row.left()
+            && sub_label.right() <= sub_row.right()
+            && sub_label.top() >= sub_row.top()
+            && sub_label.bottom() <= sub_row.bottom(),
+        "submenu label {sub_label:?} escaped row bounds {sub_row:?}"
+    );
+
+    let overlaps_parent_row = child.left() < parent_row.right()
+        && child.right() > parent_row.left()
+        && child.top() < parent_row.bottom()
+        && child.bottom() > parent_row.top();
+    assert!(
+        !overlaps_parent_row,
+        "narrow-window submenu {child:?} covered parent row {parent_row:?}"
+    );
+    assert!(
+        !child.contains(&pointer),
+        "narrow-window submenu {child:?} covered pointer {pointer:?}"
+    );
+}
+
+#[gpui::test]
+fn leaving_submenu_row_for_disabled_row_cancels_pending_submenu_open(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+
+    // 430px viewport with a 200px parent at x=100..300 leaves 90px on the left and
+    // 120px on the right, so the submenu stacks below its row, covering the next row.
+    let viewport = gpui::size(px(430.), px(260.));
+    let child_hits = Rc::new(Cell::new(0u32));
+    let hits = child_hits.clone();
+    let mut fixture = Fixture::open_sized(cx, viewport, |_, _, _| div().into_any_element());
+    fixture.visual.update(|window, cx| {
+        Menu::new("hover-cancel-submenu")
+            .entry("First", |_, _| {})
+            .submenu("More", move |menu| {
+                menu.entry("Run child", move |_, _| {
+                    hits.set(hits.get() + 1);
+                })
+            })
+            .entry("Disabled", |_, _| {})
+            .disabled(true)
+            .open(window, cx, point(px(98.), px(40.)));
+    });
+    fixture.draw();
+
+    let parent = fixture.bounds("menu-surface");
+    assert_eq!(parent.left(), px(100.));
+    assert_eq!(parent.size.width, px(200.));
+    let submenu_row = fixture.bounds("menu-row-1");
+    let disabled_row = fixture.bounds("menu-row-2");
+
+    // Hover the submenu row, then move onto the disabled row before the 150ms delay ends.
+    fixture
+        .visual
+        .simulate_mouse_move(submenu_row.center(), None, Modifiers::default());
+    fixture.draw();
+    cx.dispatcher.advance_clock(Duration::from_millis(50));
+    fixture.draw();
+    assert!(
+        fixture.visual.debug_bounds("menu-submenu").is_none(),
+        "submenu opened before the 150ms hover delay elapsed"
+    );
+    fixture
+        .visual
+        .simulate_mouse_move(disabled_row.center(), None, Modifiers::default());
+    fixture.draw();
+    cx.dispatcher.advance_clock(Duration::from_millis(160));
+    fixture.draw();
+    assert!(
+        fixture.visual.debug_bounds("menu-submenu").is_none(),
+        "submenu opened after pointer left submenu row {submenu_row:?} for disabled row {disabled_row:?} before the hover delay"
+    );
+
+    // Clicking the disabled row under the pointer must not run a child command.
+    fixture
+        .visual
+        .simulate_click(disabled_row.center(), Modifiers::default());
+    fixture.draw();
+    assert_eq!(child_hits.get(), 0);
+    fixture.bounds("menu-surface");
+
+    // Hovering and staying on the submenu row still opens it after the 150ms delay.
+    fixture
+        .visual
+        .simulate_mouse_move(submenu_row.center(), None, Modifiers::default());
+    fixture.draw();
+    cx.dispatcher.advance_clock(Duration::from_millis(160));
+    fixture.draw();
+    let child = fixture.bounds("menu-submenu");
+    assert!(
+        child.top() >= submenu_row.bottom() && !child.contains(&submenu_row.center()),
+        "submenu {child:?} did not stack below submenu row {submenu_row:?}"
+    );
+    assert!(
+        child.contains(&disabled_row.center()),
+        "stacked submenu {child:?} should cover disabled row {disabled_row:?} once open"
+    );
+
+    // Moving from the open submenu's parent row across the gap into the submenu
+    // keeps it open and lets the user activate its child item.
+    for at in [
+        point(
+            submenu_row.center().x,
+            (submenu_row.bottom() + child.top()) / 2.,
+        ),
+        child.center(),
+    ] {
+        fixture
+            .visual
+            .simulate_mouse_move(at, None, Modifiers::default());
+        fixture.draw();
+    }
+    cx.dispatcher.advance_clock(Duration::from_millis(160));
+    fixture.draw();
+    fixture.bounds("menu-submenu");
+    fixture
+        .visual
+        .simulate_click(child.center(), Modifiers::default());
+    fixture.draw();
+    assert_eq!(child_hits.get(), 1);
+    assert_closed(&mut fixture);
 }

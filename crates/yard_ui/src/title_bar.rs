@@ -15,7 +15,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowControlArea, canvas, point,
     prelude::FluentBuilder, px,
 };
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
+
+type LeftRoom = Box<dyn Fn(Pixels, &mut Window, &mut App)>;
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_BORDER, CLIENT_SIDE_DECORATION_ROUNDING};
 
 /// Window title-bar options for a custom-drawn transparent bar.
@@ -60,6 +62,7 @@ pub struct TitleBar {
     protect_caption: bool,
     joined_groups: Option<[Pixels; 2]>,
     left: Vec<AnyElement>,
+    left_prefix: Option<(AnyElement, LeftRoom)>,
     center: Vec<AnyElement>,
     right: Vec<AnyElement>,
     zone: Option<AnyElement>,
@@ -76,6 +79,7 @@ impl TitleBar {
             protect_caption: false,
             joined_groups: None,
             left: Vec::new(),
+            left_prefix: None,
             center: Vec::new(),
             right: Vec::new(),
             zone: None,
@@ -100,6 +104,17 @@ impl TitleBar {
 
     pub fn left(mut self, child: impl IntoElement) -> Self {
         self.left.push(child.into_any_element());
+        self
+    }
+
+    /// Adds a leading control and measures its available width. The compact control must fit in 1.75 rem.
+    #[doc(hidden)]
+    pub fn left_prefix(
+        mut self,
+        child: impl IntoElement,
+        room: impl Fn(Pixels, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.left_prefix = Some((child.into_any_element(), Box::new(room)));
         self
     }
 
@@ -134,7 +149,6 @@ impl RenderOnce for TitleBar {
         // while giving the bar contents room to grow with the UI font.
         let height = ui::utils::platform_title_bar_height(window).max(1.75 * window.rem_size());
         let fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
-        let mac_traffic_lights = cfg!(target_os = "macos") && !fullscreen;
         let protect = self.protect_caption;
         let decorations = window.window_decorations();
         let supported = window.window_controls();
@@ -165,14 +179,29 @@ impl RenderOnce for TitleBar {
         // On Windows the system moves, maximizes, and opens the menu from the
         // bar itself, through its control area.
         let windows_buttons = windows;
-        let traffic_light_clearance = if mac_traffic_lights {
-            px(ui::utils::TRAFFIC_LIGHT_PADDING)
+        let traffic_light_clearance =
+            if cfg!(target_os = "macos") && platform == Platform::Mac && !fullscreen {
+                px(ui::utils::TRAFFIC_LIGHT_PADDING)
+            } else {
+                Pixels::ZERO
+            };
+        let button_width =
+            |buttons: ButtonSide| linux_button_width(&buttons, supported, window.rem_size());
+        let has_prefix = self.left_prefix.is_some();
+        let left_caption = left.map_or(traffic_light_clearance, button_width);
+        let left_padding = traffic_light_clearance == Pixels::ZERO && left.is_none();
+        let compact_prefix = if has_prefix {
+            1.75 * window.rem_size()
         } else {
             Pixels::ZERO
         };
-        let button_width =
-            |buttons: ButtonSide| linux_button_width(&buttons, supported, window.rem_size());
-        let left_min = left.map_or(traffic_light_clearance, button_width);
+        let left_min = left_caption
+            + compact_prefix
+            + if has_prefix && left_padding {
+                window.rem_size() / if self.joined_groups.is_some() { 4. } else { 2. }
+            } else {
+                Pixels::ZERO
+            };
         let right_min = if windows_buttons {
             WINDOWS_BUTTONS_WIDTH
         } else {
@@ -238,16 +267,31 @@ impl RenderOnce for TitleBar {
                     .gap_1()
                     .children(children)
             };
+            let measure_left = has_prefix;
+            // The middle group gets the spare width when an unjoined left
+            // group is content-sized. Include that space even while collapsed.
+            let share_middle = measure_left && left_width == Pixels::ZERO && (!plain || claimed);
+            let middle_room = Rc::new(Cell::new(Pixels::ZERO));
             let left_items = h_flex()
                 .h_full()
                 .min_w_0()
+                .when(
+                    measure_left && (left_width > Pixels::ZERO || plain && !claimed),
+                    |group| group.flex_1(),
+                )
                 .overflow_x_hidden()
                 .pl(traffic_light_clearance)
                 .when(
                     traffic_light_clearance == Pixels::ZERO && left.is_none(),
                     |group| group.pl_1(),
                 )
-                .child(items(self.left));
+                .child(match self.left_prefix {
+                    Some((prefix, room)) => {
+                        measured_left(prefix, self.left, room, middle_room.clone())
+                            .into_any_element()
+                    }
+                    None => items(self.left).into_any_element(),
+                });
             let right_items =
                 items(self.right).when(!windows_buttons && right.is_none(), |group| group.pr_2());
             return bar
@@ -265,6 +309,16 @@ impl RenderOnce for TitleBar {
                         .h_full()
                         .when(!plain || claimed, |group| group.flex_1())
                         .justify_center()
+                        .when(share_middle, |group| {
+                            group.relative().child(
+                                canvas(
+                                    move |bounds, _, _| middle_room.set(bounds.size.width),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                        })
                         .map(|group| match zone {
                             Some(zone) => group.child(zone),
                             None => group.child(items(self.center)),
@@ -289,7 +343,7 @@ impl RenderOnce for TitleBar {
                 h_flex()
                     .h_full()
                     .flex_1()
-                    .when(protect, |side| side.min_w(left_min))
+                    .when(protect || has_prefix, |side| side.min_w(left_min))
                     .children(left.map(left_controls))
                     .child(
                         h_flex()
@@ -302,8 +356,12 @@ impl RenderOnce for TitleBar {
                                 traffic_light_clearance == Pixels::ZERO && left.is_none(),
                                 |bar| bar.pl_2(),
                             )
-                            .when(!self.left.is_empty(), |bar| {
-                                bar.child(
+                            .map(|bar| match self.left_prefix {
+                                Some((prefix, room)) => bar
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(measured_left(prefix, self.left, room, Rc::default())),
+                                None if !self.left.is_empty() => bar.child(
                                     h_flex()
                                         .h_full()
                                         .gap_1()
@@ -311,7 +369,8 @@ impl RenderOnce for TitleBar {
                                             cx.stop_propagation();
                                         })
                                         .children(self.left),
-                                )
+                                ),
+                                None => bar,
                             }),
                     ),
             )
@@ -319,7 +378,9 @@ impl RenderOnce for TitleBar {
                 bar.child(
                     h_flex()
                         .h_full()
-                        .when(protect, |slot| slot.min_w_0().overflow_x_hidden())
+                        .when(protect || has_prefix, |slot| {
+                            slot.min_w_0().overflow_x_hidden()
+                        })
                         .gap_1()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
@@ -332,7 +393,7 @@ impl RenderOnce for TitleBar {
                 h_flex()
                     .h_full()
                     .flex_1()
-                    .when(protect, |side| side.min_w(right_min))
+                    .when(protect || has_prefix, |side| side.min_w(right_min))
                     .justify_end()
                     .child(
                         h_flex()
@@ -356,6 +417,62 @@ impl RenderOnce for TitleBar {
             );
         bar.into_any_element()
     }
+}
+
+fn measured_left(
+    prefix: AnyElement,
+    rest: Vec<AnyElement>,
+    room: LeftRoom,
+    middle_room: Rc<Cell<Pixels>>,
+) -> Div {
+    let occupied = Rc::new(Cell::new(Pixels::ZERO));
+    let siblings = occupied.clone();
+    let gutter = !rest.is_empty();
+    h_flex()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .gap_1()
+        .child(prefix)
+        .when(gutter, |row| {
+            row.child(
+                h_flex()
+                    .relative()
+                    .flex_none()
+                    .h_full()
+                    .gap_1()
+                    .children(rest)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| siblings.set(bounds.size.width),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+            )
+        })
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    let gap = if gutter {
+                        window.rem_size() / 4.
+                    } else {
+                        Pixels::ZERO
+                    };
+                    room(
+                        (bounds.size.width + middle_room.get() - occupied.get() - gap)
+                            .max(Pixels::ZERO),
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
 }
 
 /// Applies the platform caption behavior to a window drag hit area.

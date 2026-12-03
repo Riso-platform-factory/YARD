@@ -1,0 +1,12 @@
+{
+  "review": "&Kiểm tra",
+  "run": "Chạy mẫu",
+  "blocked": "Lệnh không khả dụng",
+  "samples": "Các mẫu",
+  "run_nested": "Chạy mẫu trong trình đơn con",
+  "unavailable": "Không khả dụng",
+  "sample_text": "Chọn và sao chép văn bản này.",
+  "edit_instructions": "Đặt tiêu điểm vào ô văn bản để bật các lệnh Cắt, Sao chép và Dán trong trình đơn Sửa.",
+  "switch": "Chuyển sang tiếng Anh",
+  "runs": "Số lần chạy mẫu: {count}"
+}

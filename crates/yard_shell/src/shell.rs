@@ -740,6 +740,13 @@ impl Render for WindowFrame {
     }
 }
 
+pub(crate) struct TitleMenuProvider {
+    pub attach: fn(yard_ui::TitleBar, &Window, &mut App) -> yard_ui::TitleBar,
+    pub menus_changed: fn(&mut App),
+}
+
+impl gpui::Global for TitleMenuProvider {}
+
 struct TitleBarFrame {
     node: NodeId,
 }
@@ -768,6 +775,9 @@ impl Render for TitleBarFrame {
                 side_bars::segments(config.title, cx, window),
                 config.title == Meet::Joined,
             );
+        if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
+            bar = (provider.attach)(bar, window, cx);
+        }
         for item in left {
             bar = bar.left(item);
         }
@@ -9733,8 +9743,8 @@ pub fn dispatch_action(cx: &mut App, action: &dyn Action) {
 /// Sets the application's menus.
 pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
     let _group = tracing::info_span!("menus-set", count = menus.len()).entered();
-    for menu in &menus {
-        tracing::debug!(name = %menu.name, items = menu.items.len() as u64, "menu");
+    for (index, menu) in menus.iter().enumerate() {
+        tracing::debug!(index, items = menu.items.len(), "menu");
     }
     #[cfg(target_os = "macos")]
     let window_title = menus
@@ -9742,6 +9752,10 @@ pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
         .any(|menu| menu.name == "Window")
         .then(|| yard_i18n::t(cx, "yard_shell.window"));
     cx.set_menus(menus);
+    if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
+        (provider.menus_changed)(cx);
+    }
+    cx.refresh_windows();
     #[cfg(target_os = "macos")]
     if let Some(title) = window_title.filter(|_| !cx.is_test()) {
         set_native_window_menu_title(&title);

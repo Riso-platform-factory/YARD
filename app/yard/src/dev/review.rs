@@ -1,5 +1,11 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &["yard_app/startup", "yard_shell/shell"];
+pub(crate) const UNDER_REVIEW: &[&str] = &[
+    "yard_app/startup",
+    "yard_shell/menu_bar",
+    "yard_shell/shell",
+    "yard_ui/menu",
+    "yard_ui/title_bar",
+];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
@@ -23,18 +29,25 @@ pub fn run() -> bool {
         ("review", announce),
         ("toggle_host", toggle_tour::host),
         ("toggle_tour", toggle_tour::init),
+        ("app_menu_bar_tour", app_menu_bar_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
-    yard_app::run_with_catalogs(
-        app,
-        &extensions,
-        crate::menus::menus,
-        crate::menus::CATALOGS,
-    );
+    yard_app::run_with_catalogs(app, &extensions, menus, crate::menus::CATALOGS);
     true
 }
 
-fn announce(_: &mut gpui::App, _: &yard_shell::Extension) {
+fn menus(product: &yard_product::Product, cx: &gpui::App) -> Vec<gpui::Menu> {
+    let mut menus = crate::menus::menus(product, cx);
+    app_menu_bar_tour::append_menus(cx, &mut menus);
+    menus
+}
+
+fn announce(cx: &mut gpui::App, _: &yard_shell::Extension) {
+    yard_shell::register_menu_bar(cx);
+    #[cfg(target_os = "macos")]
+    if std::env::var("APP_MENU_BAR_TOUR").as_deref() == Ok("1") {
+        yard_shell::force_menu_bar(cx, true);
+    }
     let under_review = if UNDER_REVIEW.is_empty() {
         String::from("nothing")
     } else {

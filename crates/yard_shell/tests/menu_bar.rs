@@ -1,0 +1,1399 @@
+#![cfg(feature = "dev")]
+
+use gpui::{
+    App, AppContext, Bounds, ClipboardItem, Context, DismissEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, OsAction, ParentElement, Pixels, Point, Render, Size, Styled, SystemMenuType,
+    TestAppContext, VisualTestContext, Window,
+    accesskit::{Action as A11yAction, HasPopup, Node, NodeId, Orientation, Role, Toggled},
+    div, point, px, size,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use yard_shell::{Bar, Bars, Click, Extension, Item, Meet, Shell, Side, SideBar, View};
+use yard_ui::{Button, Menu, Popover, TextInput};
+
+gpui::actions!(
+    menu_bar_tests,
+    [
+        FirstAction,
+        SecondAction,
+        BlockedAction,
+        DisabledMenuAction,
+        WordWrapAction,
+        ZoomAction,
+        NewFileAction,
+        RecentReportAction,
+        EditAction,
+    ]
+);
+
+struct Surface {
+    selector: &'static str,
+    focus: FocusHandle,
+}
+
+impl Surface {
+    fn new(selector: &'static str, cx: &mut Context<Self>) -> Self {
+        Self {
+            selector,
+            focus: cx.focus_handle(),
+        }
+    }
+}
+
+impl EventEmitter<DismissEvent> for Surface {}
+impl Focusable for Surface {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl Render for Surface {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| self.selector.to_owned())
+            .track_focus(&self.focus)
+            .w(px(180.))
+            .h(px(80.))
+            .child("Overlay content")
+    }
+}
+
+struct Modal {
+    focus: FocusHandle,
+}
+
+impl EventEmitter<DismissEvent> for Modal {}
+impl Focusable for Modal {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl yard_ui::ModalView for Modal {
+    fn dims_background(&self) -> bool {
+        true
+    }
+}
+impl Render for Modal {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("menu-bar-modal")
+            .debug_selector(|| "menu-bar-modal".into())
+            .track_focus(&self.focus)
+            .w(px(300.))
+            .h(px(120.))
+            .child("Modal")
+    }
+}
+
+struct Body {
+    other: FocusHandle,
+    input: Entity<TextInput>,
+}
+
+impl Render for Body {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id("non-text-control")
+                    .debug_selector(|| "non-text-control".into())
+                    .track_focus(&self.other)
+                    .h(px(28.))
+                    .w(px(140.))
+                    .child("Non-text"),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "text-input-host".into())
+                    .w(px(240.))
+                    .child(self.input.clone()),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "shell-popover-trigger".into())
+                    .child(Popover::new(
+                        "shell-popover",
+                        Button::new("preview", "Preview"),
+                        |_, cx| cx.new(|cx| Surface::new("shell-popover-content", cx)),
+                    )),
+            )
+    }
+}
+
+struct SidePanel;
+
+impl Render for SidePanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child("Side panel")
+    }
+}
+
+struct Harness {
+    ext: Extension,
+    window: gpui::WindowHandle<Shell>,
+    visual: VisualTestContext,
+    body: Entity<Body>,
+}
+
+fn draw(visual: &mut VisualTestContext) {
+    visual.run_until_parked();
+    for _ in 0..2 {
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+}
+
+fn setup_with(
+    cx: &mut TestAppContext,
+    bars: Bars,
+    viewport: Size<Pixels>,
+    configure: impl FnOnce(&mut App, &Extension),
+) -> Harness {
+    let body_slot: Rc<RefCell<Option<Entity<Body>>>> = Rc::default();
+    let capture_body = body_slot.clone();
+    let ext = cx.update(|cx| {
+        yard_ui::init(cx);
+        yard_ui::bind_text_input_keys(cx);
+        yard_shell::init(cx);
+        yard_shell::bind_default_keys(cx);
+        yard_shell::force_menu_bar(cx, true);
+        yard_shell::configure_bars(cx, bars);
+        let ext = Extension::new(cx, "menu-bar-test").unwrap();
+        ext.register(cx, "menu-bar-test.body", &[], move |_, _, window, cx| {
+            let entity = cx.new(|cx| Body {
+                other: cx.focus_handle().tab_stop(true),
+                input: cx.new(|cx| TextInput::new(window, cx)),
+            });
+            *capture_body.borrow_mut() = Some(entity.clone());
+            entity.into()
+        });
+        ext.place_root(cx, "menu-bar-root", "yard.row");
+        ext.place(
+            cx,
+            "menu-bar-body",
+            "menu-bar-test.body",
+            "menu-bar-root",
+            "children",
+        );
+        configure(cx, &ext);
+        ext
+    });
+    let window = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    cx.simulate_window_resize(window.into(), viewport);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, _| window.activate_window());
+    draw(&mut visual);
+    let body = body_slot
+        .borrow()
+        .clone()
+        .expect("body view was mounted in shell");
+    Harness {
+        ext,
+        window,
+        visual,
+        body,
+    }
+}
+
+fn setup(cx: &mut TestAppContext, configure: impl FnOnce(&mut App, &Extension)) -> Harness {
+    setup_with(cx, Bars::default(), size(px(1000.), px(600.)), configure)
+}
+
+fn bounds(visual: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+    visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} was not drawn"))
+}
+
+fn click(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = bounds(visual, selector).center();
+    visual.simulate_click(at, Modifiers::default());
+    draw(visual);
+}
+
+fn hover(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = bounds(visual, selector).center();
+    visual.simulate_mouse_move(at, None, Modifiers::default());
+    draw(visual);
+}
+
+fn press_key(visual: &mut VisualTestContext, key: &str) {
+    let os = visual.read(|cx| cx.platform_info().os);
+    let keystroke = Keystroke::parse_with_os(key, os)
+        .unwrap()
+        .with_simulated_ime();
+    visual.update(|window, cx| window.dispatch_keystroke(keystroke.clone(), cx));
+    visual.simulate_event(KeyUpEvent { keystroke });
+    draw(visual);
+}
+
+fn bar_a11y(visual: &mut VisualTestContext) -> (NodeId, Node, Vec<(NodeId, Node)>) {
+    visual.update(|window, cx| {
+        yard_shell::menu_bar_a11y_nodes(window, cx).expect("drawn menu bar accessibility nodes")
+    })
+}
+
+fn menu_a11y(visual: &mut VisualTestContext) -> (NodeId, Node, Vec<(NodeId, Node)>) {
+    visual.update(|window, cx| Menu::a11y_nodes(window, cx).expect("open menu accessibility nodes"))
+}
+
+fn submenu_a11y(visual: &mut VisualTestContext) -> (NodeId, Node, Vec<(NodeId, Node)>) {
+    visual.update(|window, cx| {
+        Menu::submenu_a11y_nodes(window, cx).expect("open submenu accessibility nodes")
+    })
+}
+
+fn assert_inside(outer: Bounds<Pixels>, inner: Bounds<Pixels>) {
+    assert!(
+        inner.left() >= outer.left()
+            && inner.top() >= outer.top()
+            && inner.right() <= outer.right()
+            && inner.bottom() <= outer.bottom(),
+        "{inner:?} is not inside {outer:?}"
+    );
+}
+
+fn press_and_release(visual: &mut VisualTestContext, position: Point<Pixels>) -> (bool, bool) {
+    let result = visual.update(|window, cx| {
+        let down = window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        let up = window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        (down.propagate, up.propagate)
+    });
+    draw(visual);
+    result
+}
+
+#[gpui::test]
+fn menus_from_set_menus_are_drawn_in_order_and_redraw_on_second_set_menus(cx: &mut TestAppContext) {
+    let mut harness = setup(cx, |cx, _| {
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("File").items(vec![gpui::MenuItem::action("New", FirstAction)]),
+                gpui::Menu::new("Edit").items(vec![gpui::MenuItem::action("Undo", SecondAction)]),
+                gpui::Menu::new("View").items(vec![gpui::MenuItem::action("Zoom", ZoomAction)]),
+            ],
+        );
+    });
+
+    let title_bar = bounds(&mut harness.visual, "yard-title-bar");
+    let (_, _, items) = bar_a11y(&mut harness.visual);
+    let names: Vec<Option<&str>> = items.iter().map(|(_, node)| node.label()).collect();
+    assert_eq!(names, [Some("File"), Some("Edit"), Some("View")]);
+
+    let first = bounds(&mut harness.visual, "app-menu-0");
+    let second = bounds(&mut harness.visual, "app-menu-1");
+    let third = bounds(&mut harness.visual, "app-menu-2");
+    for menu_bounds in [first, second, third] {
+        assert_inside(title_bar, menu_bounds);
+    }
+    assert!(first.right() <= second.left(), "{first:?} vs {second:?}");
+    assert!(second.right() <= third.left(), "{second:?} vs {third:?}");
+    assert!(harness.visual.debug_bounds("app-menu-3").is_none());
+
+    // A second set_menus (as on a language switch) redraws the bar in place
+    // without forcing a manual refresh.
+    cx.update(|cx| {
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("Tệp").items(vec![gpui::MenuItem::action("Mới", FirstAction)]),
+                gpui::Menu::new("Sửa")
+                    .items(vec![gpui::MenuItem::action("Hoàn tác", SecondAction)]),
+                gpui::Menu::new("Xem").items(vec![gpui::MenuItem::action("Thu phóng", ZoomAction)]),
+                gpui::Menu::new("Cửa sổ")
+                    .items(vec![gpui::MenuItem::action("Đóng", NewFileAction)]),
+            ],
+        );
+    });
+    harness.visual.run_until_parked();
+
+    let (_, _, updated) = bar_a11y(&mut harness.visual);
+    let updated_names: Vec<Option<&str>> = updated.iter().map(|(_, node)| node.label()).collect();
+    assert_eq!(
+        updated_names,
+        [Some("Tệp"), Some("Sửa"), Some("Xem"), Some("Cửa sổ")]
+    );
+    assert!(harness.visual.debug_bounds("app-menu-3").is_some());
+
+    click(&mut harness.visual, "app-menu-0");
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1.label(), Some("Mới"));
+}
+
+#[gpui::test]
+fn separators_collapse_and_empty_submenus_and_system_menus_are_dropped(cx: &mut TestAppContext) {
+    let mut harness = setup(cx, |cx, _| {
+        cx.on_action(|_: &FirstAction, _| {});
+        cx.on_action(|_: &SecondAction, _| {});
+        yard_shell::set_menus(
+            cx,
+            vec![gpui::Menu::new("File").items(vec![
+                gpui::MenuItem::separator(),
+                gpui::MenuItem::separator(),
+                gpui::MenuItem::os_submenu("Services", SystemMenuType::Services),
+                gpui::MenuItem::submenu(gpui::Menu::new("Empty")),
+                gpui::MenuItem::submenu(gpui::Menu::new("OnlyDropped").items(vec![
+                    gpui::MenuItem::separator(),
+                    gpui::MenuItem::os_submenu("Services", SystemMenuType::Services),
+                ])),
+                gpui::MenuItem::separator(),
+                gpui::MenuItem::action("First", FirstAction),
+                gpui::MenuItem::separator(),
+                gpui::MenuItem::separator(),
+                gpui::MenuItem::separator(),
+                gpui::MenuItem::action("Second", SecondAction),
+                gpui::MenuItem::separator(),
+                gpui::MenuItem::submenu(gpui::Menu::new("TrailingEmpty")),
+                gpui::MenuItem::separator(),
+            ])],
+        );
+    });
+
+    click(&mut harness.visual, "app-menu-0");
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    let summary: Vec<(Role, Option<&str>)> = rows
+        .iter()
+        .map(|(_, node)| (node.role(), node.label()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (Role::MenuItem, Some("First")),
+            (Role::Splitter, None),
+            (Role::MenuItem, Some("Second")),
+        ]
+    );
+}
+
+#[gpui::test]
+fn disabled_top_level_menu_and_disabled_item_stay_disabled(cx: &mut TestAppContext) {
+    let hits: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let first_hits = hits.clone();
+    let blocked_hits = hits.clone();
+    let disabled_menu_hits = hits.clone();
+    let mut harness = setup(cx, move |cx, _| {
+        cx.on_action(move |_: &FirstAction, _| first_hits.borrow_mut().push("first"));
+        cx.on_action(move |_: &BlockedAction, _| blocked_hits.borrow_mut().push("blocked"));
+        cx.on_action(move |_: &DisabledMenuAction, _| {
+            disabled_menu_hits.borrow_mut().push("disabled-menu");
+        });
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("File").items(vec![
+                    gpui::MenuItem::action("Enabled", FirstAction),
+                    gpui::MenuItem::action("Blocked", BlockedAction).disabled(true),
+                ]),
+                gpui::Menu::new("Tools")
+                    .disabled(true)
+                    .items(vec![gpui::MenuItem::action("Build", DisabledMenuAction)]),
+            ],
+        );
+    });
+
+    // The disabled top-level menu is drawn, marked disabled, and does not open on click.
+    bounds(&mut harness.visual, "app-menu-1");
+    let (_, _, bar_items) = bar_a11y(&mut harness.visual);
+    assert!(!bar_items[0].1.is_disabled());
+    assert!(bar_items[1].1.is_disabled());
+
+    click(&mut harness.visual, "app-menu-1");
+    assert!(
+        harness.visual.debug_bounds("menu-surface").is_none(),
+        "disabled top-level menu must not open"
+    );
+
+    // Open File, verify Blocked is disabled, and verify hovering disabled Tools does not open Tools.
+    click(&mut harness.visual, "app-menu-0");
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    assert_eq!(rows[0].1.label(), Some("Enabled"));
+    assert!(!rows[0].1.is_disabled());
+    assert_eq!(rows[1].1.label(), Some("Blocked"));
+    assert!(rows[1].1.is_disabled());
+
+    click(&mut harness.visual, "menu-row-1");
+    assert!(
+        hits.borrow().is_empty(),
+        "disabled item must not run on click"
+    );
+    assert!(harness.visual.debug_bounds("menu-surface").is_some());
+
+    hover(&mut harness.visual, "app-menu-1");
+    let (_, _, bar_items) = bar_a11y(&mut harness.visual);
+    assert_eq!(
+        bar_items[1].1.is_expanded(),
+        Some(false),
+        "hovering a disabled top-level menu must not open it"
+    );
+
+    // Enabled item still runs cleanly.
+    if harness.visual.debug_bounds("menu-surface").is_none() {
+        click(&mut harness.visual, "app-menu-0");
+    }
+    click(&mut harness.visual, "menu-row-0");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+    assert_eq!(hits.borrow().as_slice(), ["first"]);
+}
+
+#[gpui::test]
+fn edit_copy_tracks_text_input_focus_availability_and_copies_selection(cx: &mut TestAppContext) {
+    let mut harness = setup(cx, |cx, _| {
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("Edit").items(vec![gpui::MenuItem::os_action(
+                    "Copy",
+                    yard_shell::text_input::Copy,
+                    OsAction::Copy,
+                )]),
+            ],
+        );
+    });
+
+    let (other, input) = harness.body.read_with(&harness.visual, |body, _| {
+        (body.other.clone(), body.input.clone())
+    });
+
+    // Outside a text input: Edit -> Copy is disabled.
+    harness.visual.update(|window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+        other.focus(window, cx);
+    });
+    draw(&mut harness.visual);
+
+    click(&mut harness.visual, "app-menu-0");
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    assert_eq!(rows[0].1.label(), Some("Copy"));
+    assert!(
+        rows[0].1.is_disabled(),
+        "Edit -> Copy must be disabled when focus is outside a text input"
+    );
+    click(&mut harness.visual, "menu-row-0");
+    assert_eq!(
+        harness
+            .visual
+            .read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("unchanged".to_owned())
+    );
+    // Close Edit menu.
+    click(&mut harness.visual, "app-menu-0");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+
+    // Inside a text input: Edit -> Copy is enabled and copies the input's selected text.
+    harness.visual.update(|window, cx| {
+        let focus = input.focus_handle(cx);
+        focus.focus(window, cx);
+    });
+    draw(&mut harness.visual);
+    harness.visual.simulate_input("hello menu bar");
+    draw(&mut harness.visual);
+    harness.visual.update(|window, cx| {
+        window.dispatch_action(Box::new(yard_shell::text_input::SelectAll), cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("stale".into()));
+    });
+    draw(&mut harness.visual);
+
+    click(&mut harness.visual, "app-menu-0");
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    assert_eq!(rows[0].1.label(), Some("Copy"));
+    assert!(
+        !rows[0].1.is_disabled(),
+        "Edit -> Copy must be enabled when a text input was focused before the menu opened"
+    );
+    assert!(
+        rows[0].1.keyboard_shortcut().is_some(),
+        "Edit -> Copy should display its shortcut hint in the text input context"
+    );
+
+    click(&mut harness.visual, "menu-row-0");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+    assert_eq!(
+        harness
+            .visual
+            .read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("hello menu bar".to_owned()),
+        "running Edit -> Copy from the menu bar must act on the focused text input"
+    );
+}
+
+#[gpui::test]
+fn checked_menu_item_action_shows_check_mark_and_key_hint(cx: &mut TestAppContext) {
+    let hits = Rc::new(Cell::new(0usize));
+    let counter = hits.clone();
+    let mut harness = setup(cx, move |cx, _| {
+        cx.on_action(move |_: &WordWrapAction, _| counter.set(counter.get() + 1));
+        cx.on_action(|_: &ZoomAction, _| {});
+        cx.bind_keys([
+            gpui::KeyBinding::new("f8", WordWrapAction, None),
+            gpui::KeyBinding::new("f9", ZoomAction, None),
+        ]);
+        yard_shell::set_menus(
+            cx,
+            vec![gpui::Menu::new("View").items(vec![
+                gpui::MenuItem::action("Word Wrap", WordWrapAction).checked(true),
+                gpui::MenuItem::action("Zoom", ZoomAction),
+            ])],
+        );
+    });
+
+    click(&mut harness.visual, "app-menu-0");
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    assert_eq!(rows[0].1.label(), Some("Word Wrap"));
+    assert_eq!(rows[0].1.role(), Role::MenuItemCheckBox);
+    assert_eq!(rows[0].1.toggled(), Some(Toggled::True));
+    assert_eq!(
+        rows[0]
+            .1
+            .keyboard_shortcut()
+            .map(str::to_lowercase)
+            .as_deref(),
+        Some("f8")
+    );
+
+    assert_eq!(rows[1].1.label(), Some("Zoom"));
+    assert_eq!(rows[1].1.role(), Role::MenuItem);
+    assert_eq!(rows[1].1.toggled(), None);
+    assert_eq!(
+        rows[1]
+            .1
+            .keyboard_shortcut()
+            .map(str::to_lowercase)
+            .as_deref(),
+        Some("f9")
+    );
+
+    click(&mut harness.visual, "menu-row-0");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+    assert_eq!(hits.get(), 1);
+}
+
+#[gpui::test]
+fn bar_sits_at_start_of_title_bar_left_group_after_caption_and_before_items_and_toggle(
+    cx: &mut TestAppContext,
+) {
+    let mut harness = setup(cx, |cx, ext| {
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("File").items(vec![gpui::MenuItem::action("New", FirstAction)]),
+                gpui::Menu::new("Edit").items(vec![gpui::MenuItem::action("Edit", EditAction)]),
+            ],
+        );
+        ext.register_item(
+            cx,
+            Item::new("ext-left").at(Bar::Title(Side::Left)).text("Ext"),
+        );
+        ext.register_view(cx, View::new("files").at(SideBar::Left), |_, cx| {
+            cx.new(|_| SidePanel).into()
+        });
+    });
+
+    let title_bar = bounds(&mut harness.visual, "yard-title-bar");
+    let title_left = bounds(&mut harness.visual, "yard-title-left");
+    let menu_bar = bounds(&mut harness.visual, "yard-menu-bar");
+    let ext_left = bounds(&mut harness.visual, "yard-item-ext-left");
+    let left_toggle = bounds(&mut harness.visual, "yard-toggle-left");
+    let [left_caption, right_caption] = harness
+        .visual
+        .update(|window, cx| yard_ui::caption_footprint(window, cx));
+    #[cfg(target_os = "macos")]
+    assert!(
+        left_caption > px(0.),
+        "macOS title bar must report a non-zero left caption footprint"
+    );
+    #[cfg(target_os = "windows")]
+    assert!(
+        right_caption > px(0.),
+        "Windows title bar must report a non-zero right caption footprint"
+    );
+
+    assert_inside(title_bar, menu_bar);
+    assert_inside(title_left, menu_bar);
+    assert!(
+        menu_bar.left() >= title_bar.left() + left_caption,
+        "menu bar {menu_bar:?} overlapped left caption clearance {left_caption:?}"
+    );
+    assert!(
+        menu_bar.right() <= title_bar.right() - right_caption,
+        "menu bar {menu_bar:?} overlapped right caption clearance {right_caption:?}"
+    );
+    assert!(
+        menu_bar.right() <= ext_left.left(),
+        "menu bar {menu_bar:?} must sit before extension item {ext_left:?}"
+    );
+    assert!(
+        ext_left.right() <= left_toggle.left(),
+        "extension item {ext_left:?} must sit before left toggle {left_toggle:?}"
+    );
+}
+
+#[gpui::test]
+fn bar_collapses_when_narrow_and_keeps_nested_submenus_and_commands_reachable(
+    cx: &mut TestAppContext,
+) {
+    let hits: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let new_hits = hits.clone();
+    let report_hits = hits.clone();
+    let edit_hits = hits.clone();
+
+    let mut harness = setup_with(
+        cx,
+        Bars::default(),
+        size(px(1000.), px(600.)),
+        move |cx, _| {
+            cx.on_action(move |_: &NewFileAction, _| new_hits.borrow_mut().push("new"));
+            cx.on_action(move |_: &RecentReportAction, _| report_hits.borrow_mut().push("report"));
+            cx.on_action(move |_: &EditAction, _| edit_hits.borrow_mut().push("edit"));
+            cx.on_action(|_: &ZoomAction, _| {});
+            yard_shell::set_menus(
+                cx,
+                vec![
+                    gpui::Menu::new("File").items(vec![
+                        gpui::MenuItem::action("New", NewFileAction),
+                        gpui::MenuItem::submenu(gpui::Menu::new("Recent").items(vec![
+                            gpui::MenuItem::action("Quarterly Report", RecentReportAction),
+                        ])),
+                    ]),
+                    gpui::Menu::new("Edit")
+                        .items(vec![gpui::MenuItem::action("Duplicate", EditAction)]),
+                    gpui::Menu::new("View").items(vec![gpui::MenuItem::action("Zoom", ZoomAction)]),
+                    gpui::Menu::new("Window")
+                        .items(vec![gpui::MenuItem::action("Minimize", ZoomAction)]),
+                    gpui::Menu::new("Help")
+                        .items(vec![gpui::MenuItem::action("About", ZoomAction)]),
+                ],
+            );
+        },
+    );
+
+    // Wide window: expanded bar.
+    bounds(&mut harness.visual, "app-menu-0");
+    bounds(&mut harness.visual, "app-menu-4");
+    assert!(
+        harness
+            .visual
+            .debug_bounds("yard-menu-bar-overflow")
+            .is_none(),
+        "wide window should not collapse the menu bar"
+    );
+
+    // Narrow window: collapses into one "Application menu" button.
+    cx.simulate_window_resize(harness.window.into(), size(px(300.), px(600.)));
+    draw(&mut harness.visual);
+    bounds(&mut harness.visual, "yard-menu-bar-overflow");
+    assert!(
+        harness.visual.debug_bounds("app-menu-0").is_none(),
+        "collapsed menu bar should not draw individual top-level buttons"
+    );
+    let (_, root, items) = bar_a11y(&mut harness.visual);
+    let collapsed_named = root.label() == Some("Application menu")
+        || items
+            .iter()
+            .any(|(_, node)| node.label() == Some("Application menu"));
+    assert!(
+        collapsed_named,
+        "collapsed button should be named \"Application menu\""
+    );
+
+    // Opening the button lists top-level menus as submenus.
+    click(&mut harness.visual, "yard-menu-bar-overflow");
+    let (_, _, top_rows) = menu_a11y(&mut harness.visual);
+    let top_labels: Vec<Option<&str>> = top_rows.iter().map(|(_, node)| node.label()).collect();
+    assert_eq!(
+        top_labels,
+        [
+            Some("File"),
+            Some("Edit"),
+            Some("View"),
+            Some("Window"),
+            Some("Help"),
+        ]
+    );
+    for (_, node) in &top_rows {
+        assert_eq!(
+            node.has_popup(),
+            Some(HasPopup::Menu),
+            "top-level menu {:?} should be a submenu in the collapsed menu",
+            node.label()
+        );
+    }
+
+    // Opening File's submenu shows the nested "Recent" submenu inline under a header.
+    press_key(&mut harness.visual, "right");
+    bounds(&mut harness.visual, "menu-submenu");
+    let (_, _, sub_rows) = submenu_a11y(&mut harness.visual);
+    let sub_summary: Vec<(Role, Option<&str>)> = sub_rows
+        .iter()
+        .map(|(_, node)| (node.role(), node.label()))
+        .collect();
+    assert_eq!(
+        sub_summary,
+        [
+            (Role::MenuItem, Some("New")),
+            (Role::Heading, Some("Recent")),
+            (Role::MenuItem, Some("Quarterly Report")),
+        ]
+    );
+
+    // Every command stays reachable: run "New", then run nested "Quarterly Report", then "Duplicate".
+    press_key(&mut harness.visual, "enter");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+
+    click(&mut harness.visual, "yard-menu-bar-overflow");
+    press_key(&mut harness.visual, "right");
+    press_key(&mut harness.visual, "down");
+    press_key(&mut harness.visual, "enter");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+
+    click(&mut harness.visual, "yard-menu-bar-overflow");
+    press_key(&mut harness.visual, "down");
+    press_key(&mut harness.visual, "right");
+    press_key(&mut harness.visual, "enter");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+
+    assert_eq!(hits.borrow().as_slice(), ["new", "report", "edit"]);
+
+    // Widening the window expands the bar again.
+    cx.simulate_window_resize(harness.window.into(), size(px(1000.), px(600.)));
+    draw(&mut harness.visual);
+    assert!(
+        harness
+            .visual
+            .debug_bounds("yard-menu-bar-overflow")
+            .is_none()
+    );
+    bounds(&mut harness.visual, "app-menu-0");
+}
+
+#[gpui::test]
+fn bar_collapses_in_joined_title_bar_with_open_left_side_bar(cx: &mut TestAppContext) {
+    let bars = Bars::default()
+        .title_bar(Meet::Joined)
+        .open_at_first(SideBar::Left);
+    let mut harness = setup_with(cx, bars, size(px(1000.), px(600.)), |cx, ext| {
+        ext.register_view(cx, View::new("explorer").at(SideBar::Left), |_, cx| {
+            cx.new(|_| SidePanel).into()
+        });
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("Application")
+                    .items(vec![gpui::MenuItem::action("Quit", FirstAction)]),
+                gpui::Menu::new("File").items(vec![gpui::MenuItem::action("New", NewFileAction)]),
+                gpui::Menu::new("Edit").items(vec![gpui::MenuItem::action("Edit", EditAction)]),
+                gpui::Menu::new("Selection")
+                    .items(vec![gpui::MenuItem::action("All", SecondAction)]),
+                gpui::Menu::new("View").items(vec![gpui::MenuItem::action("Zoom", ZoomAction)]),
+                gpui::Menu::new("Window")
+                    .items(vec![gpui::MenuItem::action("Minimize", ZoomAction)]),
+            ],
+        );
+    });
+
+    // At 1000px wide, Meet::Joined with an open left side bar constrains yard-title-left
+    // so the 6-menu bar does not fit and collapses into the Application menu button.
+    bounds(&mut harness.visual, "yard-menu-bar-overflow");
+    assert!(
+        harness.visual.debug_bounds("app-menu-0").is_none(),
+        "joined title bar with open left side bar should collapse the menu bar"
+    );
+
+    // Closing the left side bar gives the left group full width again, expanding the bar.
+    click(&mut harness.visual, "yard-toggle-left");
+    assert!(
+        harness
+            .visual
+            .debug_bounds("yard-menu-bar-overflow")
+            .is_none(),
+        "closing the joined left side bar should let the menu bar expand"
+    );
+    bounds(&mut harness.visual, "app-menu-0");
+    bounds(&mut harness.visual, "app-menu-5");
+}
+
+#[gpui::test]
+fn pointer_click_toggles_hover_switches_and_mouse_down_does_not_drag(cx: &mut TestAppContext) {
+    let mut harness = setup(cx, |cx, _| {
+        cx.on_action(|_: &FirstAction, _| {});
+        cx.on_action(|_: &SecondAction, _| {});
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("File")
+                    .items(vec![gpui::MenuItem::action("From File", FirstAction)]),
+                gpui::Menu::new("Edit")
+                    .items(vec![gpui::MenuItem::action("From Edit", SecondAction)]),
+            ],
+        );
+    });
+
+    // Hovering without an open menu does nothing.
+    hover(&mut harness.visual, "app-menu-1");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+
+    // First click opens File.
+    click(&mut harness.visual, "app-menu-0");
+    bounds(&mut harness.visual, "menu-surface");
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    assert_eq!(rows[0].1.label(), Some("From File"));
+
+    // Hovering Edit while File is open switches to Edit.
+    hover(&mut harness.visual, "app-menu-1");
+    bounds(&mut harness.visual, "menu-surface");
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    assert_eq!(rows[0].1.label(), Some("From Edit"));
+    let (_, _, bar_items) = bar_a11y(&mut harness.visual);
+    assert_eq!(bar_items[0].1.is_expanded(), Some(false));
+    assert_eq!(bar_items[1].1.is_expanded(), Some(true));
+
+    // Second click on Edit closes it.
+    click(&mut harness.visual, "app-menu-1");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+    let (_, _, bar_items) = bar_a11y(&mut harness.visual);
+    assert_eq!(bar_items[1].1.is_expanded(), Some(false));
+
+    // A mouse down on a menu button stops propagation (never starts a window drag).
+    let menu_center = bounds(&mut harness.visual, "app-menu-0").center();
+    let (down_prop, _) = press_and_release(&mut harness.visual, menu_center);
+    assert!(
+        !down_prop,
+        "mouse down on a menu bar item must stop propagation so it does not drag the window"
+    );
+    // Close if the click opened it.
+    if harness.visual.debug_bounds("menu-surface").is_some() {
+        click(&mut harness.visual, "app-menu-0");
+    }
+
+    // Pressing and dragging from a menu item must not trigger a window move.
+    harness
+        .visual
+        .simulate_mouse_down(menu_center, MouseButton::Left, Modifiers::default());
+    harness.visual.simulate_mouse_move(
+        point(menu_center.x + px(24.), menu_center.y + px(8.)),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    harness
+        .visual
+        .simulate_mouse_up(menu_center, MouseButton::Left, Modifiers::default());
+    draw(&mut harness.visual);
+    if harness.visual.debug_bounds("menu-surface").is_some() {
+        click(&mut harness.visual, "app-menu-0");
+    }
+
+    // Empty title bar keeps its drag area (mouse down propagates).
+    let title_bar = bounds(&mut harness.visual, "yard-title-bar");
+    let menu_bar = bounds(&mut harness.visual, "yard-menu-bar");
+    let empty = point(menu_bar.right() + px(80.), title_bar.center().y);
+    assert!(title_bar.contains(&empty) && !menu_bar.contains(&empty));
+    let (empty_down_prop, _) = press_and_release(&mut harness.visual, empty);
+    assert!(
+        empty_down_prop,
+        "empty title bar beside the menu bar must keep propagating mouse down for window drag"
+    );
+}
+
+#[gpui::test]
+fn one_overlay_interacts_with_bar_popup_popover_context_menu_and_modal(cx: &mut TestAppContext) {
+    let mut harness = setup(cx, |cx, ext| {
+        cx.on_action(|_: &FirstAction, _| {});
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("File")
+                    .items(vec![gpui::MenuItem::action("From File", FirstAction)]),
+            ],
+        );
+        ext.register_item(
+            cx,
+            Item::new("preview-popup")
+                .at(Bar::Status(Side::Left))
+                .text("Popup")
+                .on_click(Click::popup(|_, cx| {
+                    cx.new(|cx| Surface::new("bar-popup-content", cx)).into()
+                })),
+        );
+    });
+
+    // Bar menu <-> bar-item popup.
+    click(&mut harness.visual, "app-menu-0");
+    bounds(&mut harness.visual, "menu-surface");
+    click(&mut harness.visual, "yard-item-preview-popup");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+    bounds(&mut harness.visual, "bar-popup-content");
+    click(&mut harness.visual, "app-menu-0");
+    assert!(harness.visual.debug_bounds("bar-popup-content").is_none());
+    bounds(&mut harness.visual, "menu-surface");
+
+    // Bar menu <-> popover.
+    click(&mut harness.visual, "shell-popover-trigger");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+    bounds(&mut harness.visual, "shell-popover-content");
+    click(&mut harness.visual, "app-menu-0");
+    assert!(
+        harness
+            .visual
+            .debug_bounds("shell-popover-content")
+            .is_none()
+    );
+    bounds(&mut harness.visual, "menu-surface");
+
+    // Bar menu <-> context menu.
+    let ext = harness.ext.clone();
+    harness.visual.update(|window, cx| {
+        ext.show_context_menu(
+            window,
+            cx,
+            point(px(400.), px(240.)),
+            Menu::new("extension-menu").entry("From extension", |_, _| {}),
+        );
+    });
+    draw(&mut harness.visual);
+    let (_, _, bar_items) = bar_a11y(&mut harness.visual);
+    assert_eq!(bar_items[0].1.is_expanded(), Some(false));
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    assert_eq!(rows[0].1.label(), Some("From extension"));
+
+    click(&mut harness.visual, "app-menu-0");
+    let (_, _, bar_items) = bar_a11y(&mut harness.visual);
+    assert_eq!(bar_items[0].1.is_expanded(), Some(true));
+    let (_, _, rows) = menu_a11y(&mut harness.visual);
+    assert_eq!(rows[0].1.label(), Some("From File"));
+
+    // Modal closes an open bar menu.
+    let ext = harness.ext.clone();
+    harness.visual.update(|window, cx| {
+        ext.toggle_modal::<Modal>(window, cx, |_, cx| Modal {
+            focus: cx.focus_handle().tab_stop(true),
+        });
+    });
+    draw(&mut harness.visual);
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+    bounds(&mut harness.visual, "menu-bar-modal");
+    let (_, _, bar_items) = bar_a11y(&mut harness.visual);
+    assert_eq!(bar_items[0].1.is_expanded(), Some(false));
+}
+
+#[gpui::test]
+fn accessibility_exposes_menu_bar_and_top_level_items(cx: &mut TestAppContext) {
+    let mut harness = setup(cx, |cx, _| {
+        cx.on_action(|_: &FirstAction, _| {});
+        cx.on_action(|_: &SecondAction, _| {});
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("&File").items(vec![gpui::MenuItem::action("New", FirstAction)]),
+                gpui::Menu::new("E&dit").items(vec![gpui::MenuItem::action("Undo", SecondAction)]),
+                gpui::Menu::new("Find && &Replace")
+                    .disabled(true)
+                    .items(vec![gpui::MenuItem::action("Replace", DisabledMenuAction)]),
+            ],
+        );
+    });
+
+    let (_, root, items) = bar_a11y(&mut harness.visual);
+    assert_eq!(root.role(), Role::MenuBar);
+    assert_eq!(root.label(), Some("Application menu"));
+    assert_eq!(root.orientation(), Some(Orientation::Horizontal));
+    assert_eq!(root.children().len(), 3);
+    assert_eq!(items.len(), 3);
+
+    let expected_names = ["File", "Edit", "Find & Replace"];
+    for (index, ((id, node), expected_name)) in items.iter().zip(expected_names).enumerate() {
+        assert_eq!(root.children()[index], *id);
+        assert_eq!(node.role(), Role::MenuItem);
+        assert_eq!(node.label(), Some(expected_name));
+        assert_eq!(node.position_in_set(), Some(index));
+        assert_eq!(node.size_of_set(), Some(expected_names.len()));
+        assert_eq!(node.has_popup(), Some(HasPopup::Menu));
+        assert_eq!(node.is_expanded(), Some(false));
+        assert_eq!(node.is_disabled(), index == 2);
+        if index < 2 {
+            assert!(node.supports_action(A11yAction::Click));
+            assert!(node.supports_action(A11yAction::Expand));
+            assert!(node.supports_action(A11yAction::Collapse));
+        }
+    }
+
+    click(&mut harness.visual, "app-menu-0");
+    let (_, _, expanded) = bar_a11y(&mut harness.visual);
+    assert_eq!(expanded[0].1.is_expanded(), Some(true));
+    assert_eq!(expanded[1].1.is_expanded(), Some(false));
+    assert_eq!(expanded[2].1.is_expanded(), Some(false));
+
+    click(&mut harness.visual, "app-menu-0");
+    let (_, _, collapsed) = bar_a11y(&mut harness.visual);
+    assert_eq!(collapsed[0].1.is_expanded(), Some(false));
+}
+
+#[gpui::test]
+fn collapsed_menu_bar_accessibility_exposes_expand_collapse_through_file_submenu_to_command(
+    cx: &mut TestAppContext,
+) {
+    let hits = Rc::new(Cell::new(0usize));
+    let counter = hits.clone();
+    let mut harness = setup_with(
+        cx,
+        Bars::default(),
+        size(px(300.), px(600.)),
+        move |cx, _| {
+            cx.on_action(move |_: &NewFileAction, _| counter.set(counter.get() + 1));
+            cx.on_action(|_: &EditAction, _| {});
+            cx.on_action(|_: &ZoomAction, _| {});
+            cx.on_action(|_: &DisabledMenuAction, _| {});
+            yard_shell::set_menus(
+                cx,
+                vec![
+                    gpui::Menu::new("File")
+                        .items(vec![gpui::MenuItem::action("New", NewFileAction)]),
+                    gpui::Menu::new("Edit")
+                        .items(vec![gpui::MenuItem::action("Duplicate", EditAction)]),
+                    gpui::Menu::new("View").items(vec![gpui::MenuItem::action("Zoom", ZoomAction)]),
+                    gpui::Menu::new("Tools")
+                        .disabled(true)
+                        .items(vec![gpui::MenuItem::action("Build", DisabledMenuAction)]),
+                    gpui::Menu::new("Help")
+                        .items(vec![gpui::MenuItem::action("About", ZoomAction)]),
+                ],
+            );
+        },
+    );
+
+    bounds(&mut harness.visual, "yard-menu-bar-overflow");
+    let (_, _, bar_items) = bar_a11y(&mut harness.visual);
+    assert_eq!(bar_items.len(), 1);
+    assert_eq!(bar_items[0].1.label(), Some("Application menu"));
+    assert!(bar_items[0].1.supports_action(A11yAction::Expand));
+    assert!(bar_items[0].1.supports_action(A11yAction::Collapse));
+
+    // Note: GPUI's TestPlatform never activates AccessKit and Window::handle_a11y_action is
+    // pub(crate); once yard_shell and yard_ui::Menu expose a11y action dispatch helpers, also
+    // drive this path via Action::Expand on "Application menu", Action::Expand on "File", and
+    // Action::Click on "New".
+    click(&mut harness.visual, "yard-menu-bar-overflow");
+    let (_, _, top_rows) = menu_a11y(&mut harness.visual);
+    let file_row = &top_rows
+        .iter()
+        .find(|(_, node)| node.label() == Some("File"))
+        .expect("File submenu row")
+        .1;
+    assert_eq!(file_row.has_popup(), Some(HasPopup::Menu));
+    assert_eq!(file_row.is_expanded(), Some(false));
+    assert!(
+        file_row.supports_action(A11yAction::Expand),
+        "collapsed bar File submenu row must support Action::Expand"
+    );
+    assert!(
+        file_row.supports_action(A11yAction::Collapse),
+        "collapsed bar File submenu row must support Action::Collapse"
+    );
+
+    let tools_row = &top_rows
+        .iter()
+        .find(|(_, node)| node.label() == Some("Tools"))
+        .expect("disabled Tools submenu row")
+        .1;
+    assert!(tools_row.is_disabled());
+    assert!(!tools_row.supports_action(A11yAction::Expand));
+    assert!(!tools_row.supports_action(A11yAction::Collapse));
+
+    press_key(&mut harness.visual, "right");
+    bounds(&mut harness.visual, "menu-submenu");
+    let (_, _, sub_rows) = submenu_a11y(&mut harness.visual);
+    assert_eq!(sub_rows[0].1.label(), Some("New"));
+    assert!(sub_rows[0].1.supports_action(A11yAction::Click));
+
+    press_key(&mut harness.visual, "enter");
+    assert!(harness.visual.debug_bounds("menu-surface").is_none());
+    assert_eq!(hits.get(), 1);
+}
+
+#[gpui::test]
+fn oversized_window_title_does_not_clip_collapsed_menu_bar_trigger(cx: &mut TestAppContext) {
+    let mut harness = setup_with(cx, Bars::default(), size(px(320.), px(600.)), |cx, _| {
+        yard_shell::set_window_title(cx, "Short");
+        cx.on_action(|_: &NewFileAction, _| {});
+        cx.on_action(|_: &EditAction, _| {});
+        cx.on_action(|_: &ZoomAction, _| {});
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("File").items(vec![gpui::MenuItem::action("New", NewFileAction)]),
+                gpui::Menu::new("Edit").items(vec![gpui::MenuItem::action("Edit", EditAction)]),
+                gpui::Menu::new("View").items(vec![gpui::MenuItem::action("Zoom", ZoomAction)]),
+                gpui::Menu::new("Window")
+                    .items(vec![gpui::MenuItem::action("Minimize", ZoomAction)]),
+                gpui::Menu::new("Help").items(vec![gpui::MenuItem::action("About", ZoomAction)]),
+            ],
+        );
+    });
+
+    let baseline = bounds(&mut harness.visual, "yard-menu-bar-overflow");
+    assert!(baseline.size.width > px(0.));
+
+    // In a plain, unclaimed title bar, an oversized center title must not squeeze
+    // the left group so that the compact "Application menu" trigger is clipped.
+    let wide_title = "Oversized Window Title ".repeat(12);
+    cx.update(|cx| yard_shell::set_window_title(cx, &wide_title));
+    draw(&mut harness.visual);
+
+    let title_bar = bounds(&mut harness.visual, "yard-title-bar");
+    let title_left = bounds(&mut harness.visual, "yard-title-left");
+    let overflow = bounds(&mut harness.visual, "yard-menu-bar-overflow");
+    let [left_caption, right_caption] = harness
+        .visual
+        .update(|window, cx| yard_ui::caption_footprint(window, cx));
+
+    assert!(
+        overflow.size.width >= baseline.size.width,
+        "compact trigger shrank from {:?} to {:?}",
+        baseline.size.width,
+        overflow.size.width
+    );
+    assert_inside(title_left, overflow);
+    assert!(
+        overflow.left() >= title_bar.left() + left_caption,
+        "compact trigger {overflow:?} overlapped left caption clearance {left_caption:?}"
+    );
+    assert!(
+        overflow.right() <= title_bar.right() - right_caption,
+        "compact trigger {overflow:?} overlapped right caption clearance {right_caption:?}"
+    );
+
+    click(&mut harness.visual, "yard-menu-bar-overflow");
+    bounds(&mut harness.visual, "menu-surface");
+}
+
+#[derive(Clone, Default)]
+struct RecordingTextSystem {
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl RecordingTextSystem {
+    fn clear(&self, cx: &TestAppContext) {
+        self.lines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        cx.read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
+    }
+
+    fn snapshot(&self) -> Vec<String> {
+        self.lines.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl gpui::PlatformTextSystem for RecordingTextSystem {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui::Result<()> {
+        gpui::NoopTextSystem.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        gpui::NoopTextSystem.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &gpui::Font) -> gpui::Result<gpui::FontId> {
+        gpui::NoopTextSystem.font_id(descriptor)
+    }
+
+    fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
+        gpui::NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(
+        &self,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+    ) -> gpui::Result<Bounds<f32>> {
+        gpui::NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: gpui::FontId, glyph_id: gpui::GlyphId) -> gpui::Result<Size<f32>> {
+        gpui::NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        gpui::NoopTextSystem.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(
+        &self,
+        params: &gpui::RenderGlyphParams,
+    ) -> gpui::Result<Bounds<gpui::DevicePixels>> {
+        gpui::NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &gpui::RenderGlyphParams,
+        raster_bounds: Bounds<gpui::DevicePixels>,
+    ) -> gpui::Result<(Size<gpui::DevicePixels>, Vec<u8>)> {
+        gpui::NoopTextSystem.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        runs: &[gpui::FontRun],
+    ) -> gpui::LineLayout {
+        self.lines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(text.to_owned());
+        gpui::NoopTextSystem.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(
+        &self,
+        font_id: gpui::FontId,
+        font_size: Pixels,
+    ) -> gpui::TextRenderingMode {
+        gpui::NoopTextSystem.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+#[test]
+fn drawn_bar_localizes_window_menu_in_vi_locale() {
+    let recorder = RecordingTextSystem::default();
+    let cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        std::sync::Arc::new(recorder.clone()),
+    );
+    let localized = cx.update(|cx| {
+        yard_settings::init(cx);
+        yard_i18n::init(cx);
+        yard_ui::init(cx);
+        yard_shell::init(cx);
+        if cfg!(target_os = "macos") {
+            yard_shell::force_menu_bar(cx, true);
+        } else {
+            yard_shell::register_menu_bar(cx);
+        }
+        yard_shell::configure_bars(cx, Bars::default());
+        yard_i18n::set_system_locale_for_tests(cx, Some("vi"));
+        assert_eq!(yard_i18n::locale(cx).as_ref(), "vi");
+
+        let ext = Extension::new(cx, "menu-bar-i18n").unwrap();
+        ext.register(cx, "menu-bar-i18n.body", &[], |_, _, _, cx| {
+            cx.new(|_| SidePanel).into()
+        });
+        ext.place_root(cx, "menu-bar-i18n-root", "yard.row");
+        ext.place(
+            cx,
+            "menu-bar-i18n-body",
+            "menu-bar-i18n.body",
+            "menu-bar-i18n-root",
+            "children",
+        );
+
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("Tệp").items(vec![gpui::MenuItem::action("Mới", FirstAction)]),
+                gpui::Menu::new("Window")
+                    .items(vec![gpui::MenuItem::action("Thu nhỏ", ZoomAction)]),
+            ],
+        );
+
+        let localized = yard_i18n::t(cx, "yard_shell.window");
+        assert_ne!(
+            localized.as_ref(),
+            "Window",
+            "yard_shell.window must resolve to the Vietnamese translation in vi locale"
+        );
+        localized
+    });
+
+    let window = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    cx.simulate_window_resize(window.into(), size(px(1000.), px(600.)));
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    visual.update(|window, _| window.activate_window());
+    draw(&mut visual);
+
+    recorder.clear(&cx);
+    draw(&mut visual);
+
+    bounds(&mut visual, "app-menu-1");
+    let (_, _, bar_items) = bar_a11y(&mut visual);
+    let a11y_names: Vec<Option<&str>> = bar_items.iter().map(|(_, node)| node.label()).collect();
+    let drawn = recorder.snapshot();
+
+    // Only the forced macOS path translates the native "Window" menu name; on Linux and
+    // Windows, a caller-supplied menu literally named "Window" keeps its given name.
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            a11y_names,
+            [Some("Tệp"), Some(localized.as_ref())],
+            "forced macOS bar accessibility name kept English \"Window\" instead of yard_shell.window ({localized:?})"
+        );
+        assert!(
+            drawn.iter().any(|line| line == localized.as_ref()),
+            "forced macOS bar label did not render localized yard_shell.window ({localized:?}), shaped lines: {drawn:?}"
+        );
+        assert!(
+            !drawn.iter().any(|line| line == "Window"),
+            "forced macOS bar label still rendered English \"Window\" in vi locale, shaped lines: {drawn:?}"
+        );
+    } else {
+        assert_eq!(
+            a11y_names,
+            [Some("Tệp"), Some("Window")],
+            "non-macOS bar accessibility name renamed caller \"Window\" menu to {a11y_names:?}"
+        );
+        assert!(
+            drawn.iter().any(|line| line == "Window"),
+            "non-macOS bar label did not preserve caller \"Window\" name, shaped lines: {drawn:?}"
+        );
+        assert!(
+            !drawn.iter().any(|line| line == localized.as_ref()),
+            "non-macOS bar label unexpectedly translated caller \"Window\" to {localized:?}, shaped lines: {drawn:?}"
+        );
+
+        cx.update(|cx| yard_shell::force_menu_bar(cx, true));
+        recorder.clear(&cx);
+        draw(&mut visual);
+        let (_, _, forced_items) = bar_a11y(&mut visual);
+        let forced_names: Vec<Option<&str>> =
+            forced_items.iter().map(|(_, node)| node.label()).collect();
+        assert_eq!(
+            forced_names,
+            [Some("Tệp"), Some("Window")],
+            "non-macOS bar must keep caller \"Window\" title even when forced"
+        );
+    }
+}

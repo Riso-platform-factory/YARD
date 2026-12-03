@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, DismissEvent, Entity, EventEmitter,
     FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,

@@ -3703,6 +3703,8 @@ pub fn init(cx: &mut App) {
     ] {
         let _ = yard_i18n::register(cx, "yard_shell", locale, catalog);
     }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    crate::menu_bar::register_menu_bar(cx);
 }
 
 /// Binds the shell's default keys, including the application-wide quit key.

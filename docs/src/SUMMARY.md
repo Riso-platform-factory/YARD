@@ -67,6 +67,7 @@
   - [Context Menu](./development/context-menu.md)
   - [App Menu Bar](./development/app-menu-bar.md)
   - [Data Table](./development/data-table.md)
+  - [Rich Text](./development/rich-text.md)
   - [UI Design Rules](./development/ui-design-rules.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

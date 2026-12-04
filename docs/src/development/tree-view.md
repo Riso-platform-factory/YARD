@@ -14,6 +14,7 @@ Zed's `TreeViewItem` has two levels and fixed sizes, so YARD draws its own rows 
 
 - **Nodes** have an id (stable, unique in the tree), a plain-text label (for accessibility and type-to-find), the application's data, and children: none (a leaf), known children (possibly none), or lazy (loaded on first expand).
 - **Lazy children** come from a loader the application gives: expanding a lazy node starts it and shows a "Loading…" row (muted text until #65 `feedback` adds a spinner); collapsing the node or reloading it cancels the work in flight; a failure shows an error row that retries on click, `enter`, or `space`. Loaded children are kept until reloaded.
+- **Many loads at once** (as `*` can start): a few run at a time and the rest wait in a queue; closing a branch cancels its waiting and running loads; loads that finish together update the visible rows once per frame.
 - **Validation:** duplicate ids (in the roots, set children, or a load's result) are refused with a `WARN`, and the tree keeps its previous state.
 - **Rows** are drawn by the application (a default draws the label) and hold no focusable controls.
 - **Empty:** a muted line saying there is nothing to show (the application can set the text).
@@ -39,17 +40,17 @@ It follows `ui-design-rules.md`:
 
 - `TreeSelectionMode::None`, `Single`, or `Multiple`, by node id, as `DataTable`'s rows:
   - a click selects one; `shift`-click extends over the visible rows; `cmd`-click (macOS) or `ctrl`-click toggles;
-  - from the keyboard, arrows move the active row only; `space` selects (or toggles in `Multiple`); `shift` with arrows, page keys, and `home`/`end` extends; `cmd-a`/`ctrl-a` selects all visible nodes.
+  - from the keyboard, arrows move the active row only; `space` selects (or toggles in `Multiple`); `shift` with arrows, page keys, and `home`/`end` extends, passing over loading and error rows; `cmd-a`/`ctrl-a` selects all visible nodes.
 - Collapsing a branch removes its hidden descendants from the selection, and moves the active row to the branch if it was inside.
 - Events: `ActiveChanged`, `SelectionChanged`, `ExpandedChanged`, `Activated`, `ChildrenLoaded`, `LoadFailed`.
 
 ## Keyboard and focus
 
-- The tree is one tab stop with an active row; coming back restores it.
+- The tree is one tab stop with an active row; coming back restores it. When a focused tree that was empty gets rows, its first row becomes active.
 - `up`/`down` move; `right` opens a closed branch, or moves to the first child of an open one; `left` closes an open branch, or moves to the parent; `home`/`end` (and each system's corner keys, as `DataTable` binds them) go to the first and last visible row; `pageup`/`pagedown` move by a page.
 - `enter` activates the node (`Activated`); double-click opens or closes a branch, and activates a leaf.
 - `*` opens every sibling branch of the active node, lazy ones starting to load.
-- **Type-to-find:** typing letters moves to the next visible node whose label starts with them (case-insensitive), wrapping; the typed text resets after a short pause; typing one letter again cycles through the matches. Hidden descendants of closed branches, loading rows, and error rows are skipped.
+- **Type-to-find:** typing letters moves to the next visible node whose label starts with them (case-insensitive), wrapping; the typed text resets after a short pause; typing one letter again cycles through the matches. Hidden descendants of closed branches, loading rows, and error rows are skipped. Each key costs at most one pass over the visible rows, comparing labels normalized once when they are set.
 - Keys bound for the tree do not reach the window around it.
 
 ## Accessibility

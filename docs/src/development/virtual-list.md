@@ -98,8 +98,7 @@ Rows built and the active row moving log at `trace`; a scroll area's wheel step 
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/virtual_list`.
-- **Production parts changed,** stamped after review: `yard_ui/scroll` (the axes, the shared wheel and scrollbar code), `yard_ui/data_table` (using the shared code), `yard_ui/theming` (the list's keys), and `yard_ui` locales.
+Done. `yard_ui/virtual_list` was written in `src/dev/` and promoted (`6f729c0`). The production parts it changed were stamped after review: `yard_ui/scroll` (the axes, the shared wheel and scrollbar code), `yard_ui/data_table` (using the shared code), `yard_ui/theming` (the list's keys), and `yard_ui/card` (a `TODO(card-scroll-a11y)` for YARD#32, a platform defect the review found: a focus reveal in `CardScroll` prepaints its content twice in one frame, and GPUI does not roll back accessibility nodes).
 
 ## Parts
 

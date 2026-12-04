@@ -159,7 +159,12 @@ impl RemoteImages {
         })));
     }
 
-    async fn load(&self, url: Url, job: &Job) -> Result<Loaded, Failure> {
+    async fn load(
+        &self,
+        url: Url,
+        job: &Job,
+        transport: Option<&RemoteTransport>,
+    ) -> Result<Loaded, Failure> {
         let key = format!("{:x}", Sha256::digest(url.as_str()));
         let settings = &self.0;
         let now = (settings.clock)();
@@ -193,7 +198,8 @@ impl RemoteImages {
             });
         }
 
-        match fetch(&settings.transport, url, &job.executor, &*settings.clock).await {
+        let transport = transport.unwrap_or(&settings.transport);
+        match fetch(transport, url, &job.executor, &*settings.clock).await {
             Ok(download) => {
                 let times = download.times;
                 if times.is_none()
@@ -266,49 +272,44 @@ pub(super) async fn load(
     job: &Job,
     remote: Option<RemoteImages>,
     url: Option<Url>,
-    span: &tracing::Span,
+    transport: Option<&RemoteTransport>,
 ) -> Option<Arc<RenderImage>> {
     if let Some(probe) = &job.probe {
         probe.before_load(job.ticket).await;
     }
     let result = match (url, remote) {
         (None, _) => Err(Failure::Refused("invalid image URL")),
-        (Some(url), Some(remote)) => remote.load(url, job).await,
+        (Some(url), Some(remote)) => remote.load(url, job, transport).await,
         (Some(_), None) => Err(Failure::Failed("remote images have no HTTP client")),
     };
-    match result {
-        Ok(loaded) => {
-            span.record("result", loaded.result);
-            Some(loaded.image)
-        }
+    let (image, result) = match result {
+        Ok(loaded) => (Some(loaded.image), loaded.result),
         Err(Failure::Refused(reason)) => {
-            span.record("result", "refused");
             tracing::info!(reason, "remote image refused");
-            None
+            (None, "refused")
         }
         Err(Failure::Decode(DecodeFailure::Refused(reason))) => {
-            span.record("result", "refused");
             tracing::info!(?reason, "remote image decode refused");
             if let Some(probe) = &job.probe {
                 probe.record_refusal(reason);
             }
-            None
+            (None, "refused")
         }
         Err(Failure::ReportedNetwork(reason)) => {
-            span.record("result", "failed");
             tracing::debug!(reason, "remote image load failed");
-            None
+            (None, "failed")
         }
         Err(
             Failure::Failed(reason)
             | Failure::Transient(reason)
             | Failure::Decode(DecodeFailure::Failed(reason)),
         ) => {
-            span.record("result", "failed");
             log::warn!("remote image load failed: {reason}");
-            None
+            (None, "failed")
         }
-    }
+    };
+    tracing::debug!(result, "image load finished");
+    image
 }
 
 enum Failure {
@@ -466,7 +467,7 @@ async fn read_response(
             "image/webp" => Some(ImageFormat::WebP),
             _ => None,
         })
-        .ok_or(Failure::Failed("unsupported image content type"))?;
+        .ok_or(Failure::Refused("unsupported image content type"))?;
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     let length = lengths
         .next()
@@ -498,8 +499,10 @@ async fn read_response(
     if length.is_some_and(|length| length != bytes.len() as u64) {
         return Err(Failure::Failed("image content length does not match body"));
     }
-    if image::guess_format(&bytes).ok() != Some(format) {
-        return Err(Failure::Failed("image bytes do not match content type"));
+    let detected =
+        image::guess_format(&bytes).map_err(|_| Failure::Failed("unrecognized image format"))?;
+    if detected != format {
+        return Err(Failure::Refused("image bytes do not match content type"));
     }
     Ok(Download {
         bytes,

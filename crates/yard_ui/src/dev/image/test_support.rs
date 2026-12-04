@@ -1,6 +1,6 @@
 //! Deterministic checkpoints and paint observations for headless integration tests.
 
-use super::ImageElement;
+use super::{Image, ImageElement, remote::RemoteImages};
 use gpui::{
     App, BackgroundExecutor, Bounds, ElementId, Global, GlobalElementId, Pixels,
     accesskit::{Node, NodeId},
@@ -28,6 +28,26 @@ pub fn install_remote_images_for_test(
     limits: RemoteImageLimits,
 ) {
     super::remote::RemoteImages::install(cx, cache_dir, transport, clock, limits);
+}
+
+/// Supplies the normal loader when a review case is mounted in a minimal test app.
+pub fn ensure_remote_images_for_test(
+    cx: &mut App,
+    client: yard_http::HttpClient,
+    cache_dir: Option<PathBuf>,
+) {
+    if !cx.has_global::<RemoteImages>() {
+        super::install_remote_images(cx, client, cache_dir);
+    }
+}
+
+/// Use this transport for a single image, including its redirect chain.
+pub fn with_remote_transport_for_test<A>(
+    mut image: Image<A>,
+    transport: RemoteTransport,
+) -> Image<A> {
+    image.transport = Some(transport);
+    image
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

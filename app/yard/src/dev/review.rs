@@ -21,7 +21,16 @@ pub fn run() -> bool {
     }
     let mut extensions = extensions();
     extensions.insert(0, ("images", init_images));
-    yard_app::run_with_catalogs(app, &extensions, menus, crate::menus::CATALOGS);
+    yard_app::run_with_assets(
+        app,
+        &extensions,
+        menus,
+        crate::menus::CATALOGS,
+        yard_app::ApplicationAssets::new(
+            images_tour::ASSET_NAMESPACE,
+            std::sync::Arc::new(images_tour::Assets),
+        ),
+    );
     true
 }
 
@@ -47,6 +56,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("http_tour", http_tour::init),
         ("i18n_tour", i18n_tour::init),
         ("icons_tour", icons_tour::init),
+        ("images_tour", images_tour::init),
         ("keyboard_layout_tour", keyboard_layout_tour::init),
         ("keyboard_nav_tour", keyboard_nav_tour::init),
         ("keys_tour", keys_tour::init),

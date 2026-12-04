@@ -1,5 +1,5 @@
 use std::{sync::mpsc, thread};
-use yard_test::capture_logs;
+use yard_test::{capture_logs, capture_logs_on_all_threads};
 
 #[test]
 fn capture_logs_ignores_other_threads_and_restores_max_level() {
@@ -46,6 +46,23 @@ fn capture_logs_ignores_other_threads_and_restores_max_level() {
         initial_level,
         "capture_logs restores log::max_level() to what it was before"
     );
+
+    capture_logs_on_all_threads(|trace| {
+        thread::Builder::new()
+            .name("images-tour".into())
+            .spawn(|| {
+                log::warn!("Images tour could not serve a fixture: Invalid argument (os error 22)");
+                log::error!("background server error");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(
+            trace.warnings(),
+            ["Images tour could not serve a fixture: Invalid argument (os error 22)"]
+        );
+        assert_eq!(trace.errors(), ["background server error"]);
+    });
 
     log::set_max_level(log::LevelFilter::Warn);
     capture_logs(|trace| {

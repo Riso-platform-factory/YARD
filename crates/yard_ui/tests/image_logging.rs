@@ -18,7 +18,7 @@ use support::{ENCODED_LIMIT, Fixture, PNG, SIDE_LIMIT, bytes};
 use tracing::{
     Event, Level, Subscriber,
     field::{Field, Visit},
-    span::{Attributes, Id, Record},
+    span::{Attributes, Id},
 };
 use tracing_subscriber::{Layer, layer::Context, prelude::*, registry::LookupSpan};
 use yard_ui::image::test_support::Paint;
@@ -82,17 +82,6 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for Trace {
             fields,
             entered: false,
         });
-    }
-
-    fn on_record(&self, id: &Id, values: &Record<'_>, _: Context<'_, S>) {
-        let mut data = self.0.lock().unwrap();
-        let span = data
-            .spans
-            .iter_mut()
-            .rev()
-            .find(|span| span.id == *id)
-            .unwrap();
-        values.record(&mut span.fields);
     }
 
     fn on_enter(&self, id: &Id, _: Context<'_, S>) {
@@ -166,6 +155,29 @@ fn field<'a>(span: &'a Span, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing {key} on {span:?}"))
 }
 
+// Like the lifecycle file layer, the capture only keeps fields from span creation.
+fn result<'a>(captured: &'a Captured, load: &Span) -> &'a str {
+    assert!(!load.fields.0.contains_key("result"));
+    let lines: Vec<_> = captured
+        .events
+        .iter()
+        .filter(|line| line.stack.contains(&load.id))
+        .collect();
+    let line = lines
+        .last()
+        .expect("image load must end with a result line");
+    assert_eq!(line.level, Level::DEBUG);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.fields.0.contains_key("result"))
+            .count(),
+        1,
+        "{load:?}: {lines:?}",
+    );
+    &line.fields.0["result"]
+}
+
 fn capture() -> (MutexGuard<'static, ()>, &'static Trace) {
     // Serialize tests that share a process-wide capture of background work.
     let guard = CAPTURE
@@ -219,7 +231,7 @@ fn local_images_trace_the_work_and_results_without_user_data() {
         assert_eq!(span.level, Level::INFO);
         assert!(span.entered);
         let source = field(span, "source");
-        let result = field(span, "result");
+        let result = result(&captured, span);
         results.push((source, result));
         if result == "refused" {
             let events: Vec<_> = captured
@@ -302,7 +314,7 @@ fn oversized_file_is_refused_without_reading_past_the_encoded_budget() {
         .map(|value| value.parse().expect("numeric byte count"))
         .collect();
     assert_eq!(
-        field(load, "result"),
+        result(&captured, load),
         "refused",
         "observed reads: {reads:?}"
     );
@@ -355,7 +367,7 @@ fn svg_reference_result(svg: Arc<str>, href: &str) -> (String, bool, bool) {
     let rejected_before_decode = matches!(fixture.snapshot("svg").paint, Paint::Fallback)
         && fixture.probe.decode_starts().is_empty();
     (
-        field(load, "result").to_owned(),
+        result(&captured, load).to_owned(),
         rejected_before_decode,
         leaked,
     )

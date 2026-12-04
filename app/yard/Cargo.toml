@@ -30,6 +30,7 @@ dev = [
     "dep:http_tour",
     "dep:i18n_tour",
     "dep:icons_tour",
+    "dep:images_tour",
     "dep:keyboard_layout_tour",
     "dep:toggle_tour",
     "dep:keyboard_nav_tour",
@@ -83,6 +84,7 @@ file_dialog_tour = { path = "../../examples/file_dialog_tour", optional = true }
 http_tour = { path = "../../examples/http_tour", optional = true }
 i18n_tour = { path = "../../examples/i18n_tour", optional = true }
 icons_tour = { path = "../../examples/icons_tour", optional = true }
+images_tour = { path = "../../examples/images_tour", optional = true }
 keyboard_layout_tour = { path = "../../examples/keyboard_layout_tour", optional = true }
 
 keyboard_nav_tour = { path = "../../examples/keyboard_nav_tour", optional = true }

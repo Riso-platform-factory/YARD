@@ -72,7 +72,11 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
 
     fn on_record(&self, id: &Id, values: &Record<'_>, cx: Context<'_, S>) {
         let span = cx.span(id).unwrap();
-        if let Some(index) = span.extensions().get::<GroupIndex>() {
+        // Lifecycle snapshots image-load fields at group entry. Keep the existing
+        // image-cache eviction assertion, which also inspects recorded fields.
+        if span.name() == "image-cache"
+            && let Some(index) = span.extensions().get::<GroupIndex>()
+        {
             values.record(&mut self.0.lock().unwrap()[index.0].fields);
         }
     }
@@ -166,7 +170,19 @@ fn remote_load_and_cache_groups_capture_outcomes_without_private_data() {
     for group in groups.iter() {
         if group.name == "image-load" {
             assert_eq!(group.fields.0["source"], "url");
-            let result = group.fields.0["result"].as_str();
+            assert!(!group.fields.0.contains_key("result"));
+            let (level, fields) = group.events.last().expect("missing load result line");
+            assert_eq!(*level, Level::DEBUG);
+            assert_eq!(
+                group
+                    .events
+                    .iter()
+                    .filter(|(_, fields)| fields.0.contains_key("result"))
+                    .count(),
+                1,
+                "{group:?}",
+            );
+            let result = fields.0["result"].as_str();
             results.insert(result);
             if result == "refused" {
                 assert!(group.events.iter().any(|(level, _)| *level == Level::INFO));

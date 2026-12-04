@@ -1,7 +1,7 @@
 use super::{
     ImageSource, PLACEHOLDER_DELAY,
     decode::Job,
-    remote::{self, RemoteImages},
+    remote::{self, RemoteImages, RemoteTransport},
     test_support::ImageProbe,
 };
 use gpui::{
@@ -35,6 +35,7 @@ impl Load {
     pub fn display(
         id: &GlobalElementId,
         source: Option<&ImageSource>,
+        transport: Option<&RemoteTransport>,
         window: &mut Window,
         cx: &mut App,
     ) -> Display {
@@ -45,13 +46,18 @@ impl Load {
             };
             let load = match active {
                 Some(load) if load.read(cx).source == *source => load,
-                _ => Self::begin(source.clone(), window, cx),
+                _ => Self::begin(source.clone(), transport.cloned(), window, cx),
             };
             (load.read(cx).display.clone(), Some(load))
         })
     }
 
-    fn begin(source: ImageSource, window: &Window, cx: &mut App) -> Entity<Self> {
+    fn begin(
+        source: ImageSource,
+        transport: Option<RemoteTransport>,
+        window: &Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let view = window.current_view();
         let load = cx.new(|cx| {
             cx.on_release(|load: &mut Self, cx| {
@@ -100,7 +106,7 @@ impl Load {
         })
         .detach();
 
-        Queue::enqueue(&load, view, cx);
+        Queue::enqueue(&load, view, transport, cx);
         load
     }
 }
@@ -119,30 +125,52 @@ struct Request {
     source: ImageSource,
     target: Target,
     ticket: u64,
+    transport: Option<RemoteTransport>,
+}
+
+#[derive(Default)]
+struct Pending {
+    pending: VecDeque<Request>,
+    remote_waiters: HashMap<Url, Vec<Waiter>>,
+    running: usize,
 }
 
 #[derive(Default)]
 struct Queue {
-    pending: VecDeque<Request>,
-    remote_waiters: HashMap<Url, Vec<Waiter>>,
+    ordinary: Pending,
+    with_test_transport: Pending,
     atlas_users: HashMap<(WindowId, ImageId), usize>,
-    running: usize,
     next_ticket: u64,
 }
 
 impl Global for Queue {}
 
 impl Queue {
-    fn enqueue(load: &Entity<Load>, view: EntityId, cx: &mut App) {
+    fn pending(&mut self, with_test_transport: bool) -> &mut Pending {
+        if with_test_transport {
+            &mut self.with_test_transport
+        } else {
+            &mut self.ordinary
+        }
+    }
+
+    fn enqueue(
+        load: &Entity<Load>,
+        view: EntityId,
+        transport: Option<RemoteTransport>,
+        cx: &mut App,
+    ) {
         let source = load.read(cx).source.clone();
         let waiter = Waiter {
             state: load.downgrade(),
             view,
         };
         let queue = cx.default_global::<Self>();
+        let with_test_transport = transport.is_some();
+        let pending = queue.pending(with_test_transport);
         let target = match &source {
             ImageSource::Url(text) if let Some(url) = remote::parse_url(text) => {
-                match queue.remote_waiters.entry(url.clone()) {
+                match pending.remote_waiters.entry(url.clone()) {
                     Entry::Occupied(mut active) => {
                         active.get_mut().push(waiter);
                         return;
@@ -155,16 +183,21 @@ impl Queue {
         };
         let ticket = queue.next_ticket;
         queue.next_ticket += 1;
-        queue.pending.push_back(Request {
-            source,
-            target,
-            ticket,
-        });
-        Self::start(cx);
+        queue
+            .pending(with_test_transport)
+            .pending
+            .push_back(Request {
+                source,
+                target,
+                ticket,
+                transport,
+            });
+        Self::start(cx, with_test_transport);
     }
 
-    fn start(cx: &mut App) {
-        let queue = cx.global_mut::<Self>();
+    fn start(cx: &mut App, with_test_transport: bool) {
+        // A review fixture may deliberately stall. Keep ordinary image loads moving.
+        let queue = cx.global_mut::<Self>().pending(with_test_transport);
         if queue.running == CONCURRENT_LOADS {
             return;
         }
@@ -172,6 +205,7 @@ impl Queue {
             source,
             target,
             ticket,
+            transport,
         } = loop {
             let Some(request) = queue.pending.pop_front() else {
                 return;
@@ -206,31 +240,35 @@ impl Queue {
                 executor: executor.clone(),
             };
             let span = Job::span(&source);
-            let task_span = span.clone();
             let result = executor
                 .spawn(
                     async move {
                         match source {
-                            ImageSource::Url(_) => remote::load(&job, remote, url, &span).await,
-                            _ => job.load(source, assets, svg, &span).await,
+                            ImageSource::Url(_) => {
+                                remote::load(&job, remote, url, transport.as_ref()).await
+                            }
+                            _ => job.load(source, assets, svg).await,
                         }
                     }
-                    .instrument(task_span),
+                    .instrument(span),
                 )
                 .await;
 
             cx.update(|cx| {
-                cx.global_mut::<Self>().running -= 1;
-                Self::start(cx);
+                cx.global_mut::<Self>().pending(with_test_transport).running -= 1;
+                Self::start(cx, with_test_transport);
             });
             if let Some(probe) = probe {
                 probe.before_completion(ticket).await;
             }
             cx.update(|cx| {
                 let waiters = match target {
-                    Target::Shared(url) => {
-                        cx.global_mut::<Self>().remote_waiters.remove(&url).unwrap()
-                    }
+                    Target::Shared(url) => cx
+                        .global_mut::<Self>()
+                        .pending(with_test_transport)
+                        .remote_waiters
+                        .remove(&url)
+                        .unwrap(),
                     Target::Single(waiter) => vec![waiter],
                 };
                 for waiter in waiters {

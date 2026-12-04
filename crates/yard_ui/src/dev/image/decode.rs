@@ -34,7 +34,7 @@ impl Job {
             ImageSource::Asset(_) => "asset",
             ImageSource::Url(_) => "url",
         };
-        tracing::info_span!("image-load", source = kind, result = tracing::field::Empty)
+        tracing::info_span!("image-load", source = kind)
     }
 
     pub async fn load(
@@ -42,7 +42,6 @@ impl Job {
         source: ImageSource,
         assets: Arc<dyn AssetSource>,
         svg: SvgRenderer,
-        span: &Span,
     ) -> Option<Arc<RenderImage>> {
         let trusted = matches!(source, ImageSource::Asset(_));
         if let Some(probe) = &self.probe {
@@ -52,25 +51,22 @@ impl Job {
             Ok(bytes) => self.decode(&bytes, trusted, svg).await,
             Err(error) => Err(error),
         };
-        match result {
-            Ok(image) => {
-                span.record("result", "loaded");
-                Some(image)
-            }
+        let (image, result) = match result {
+            Ok(image) => (Some(image), "loaded"),
             Err(Failure::Refused(reason)) => {
-                span.record("result", "refused");
                 tracing::info!(?reason, "image refused");
                 if let Some(probe) = &self.probe {
                     probe.record_refusal(reason);
                 }
-                None
+                (None, "refused")
             }
             Err(Failure::Failed(reason)) => {
-                span.record("result", "failed");
                 tracing::debug!(reason, "image load failed");
-                None
+                (None, "failed")
             }
-        }
+        };
+        tracing::debug!(result, "image load finished");
+        image
     }
 
     async fn decode(

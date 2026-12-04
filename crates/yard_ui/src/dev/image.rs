@@ -42,6 +42,7 @@ pub struct Image<Accessibility = Option<SharedString>> {
     accessibility: Accessibility,
     loading: Option<Factory>,
     fallback: Option<Factory>,
+    transport: Option<remote::RemoteTransport>,
 }
 
 impl Image {
@@ -60,6 +61,7 @@ impl Image {
             accessibility: (),
             loading: None,
             fallback: None,
+            transport: None,
         }
     }
 }
@@ -98,6 +100,7 @@ impl<Accessibility> Image<Accessibility> {
             accessibility,
             loading: self.loading,
             fallback: self.fallback,
+            transport: self.transport,
         }
     }
 
@@ -134,6 +137,7 @@ impl RenderOnce for Image {
             fit: self.fit,
             name: self.accessibility.filter(|_| !blank_alt),
             blank_alt,
+            transport: self.transport,
             content: Content::Image {
                 loading: self.loading,
                 fallback: self.fallback,
@@ -252,6 +256,7 @@ impl RenderOnce for Avatar {
             fit: ObjectFit::Cover,
             name: (!self.decorative && !self.name.trim().is_empty()).then_some(self.name),
             blank_alt: false,
+            transport: None,
             content: Content::Avatar {
                 initials: initials.into(),
                 size: self.size,
@@ -280,6 +285,7 @@ struct ImageElement {
     fit: ObjectFit,
     name: Option<SharedString>,
     blank_alt: bool,
+    transport: Option<remote::RemoteTransport>,
     content: Content,
 }
 
@@ -355,7 +361,13 @@ impl Element for ImageElement {
             }
             ((), BlankAlt(self.blank_alt))
         });
-        let display = Load::display(id, self.source.as_ref(), window, cx);
+        let display = Load::display(
+            id,
+            self.source.as_ref(),
+            self.transport.as_ref(),
+            window,
+            cx,
+        );
         let (visible, mut child) = self.content.prepare(display, cx);
         if let Some(child) = &mut child {
             child.prepaint_as_root(

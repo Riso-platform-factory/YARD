@@ -1,0 +1,345 @@
+//! Review cases for image sources, avatars, and remote image caching.
+#![cfg(feature = "dev")]
+
+mod loopback;
+
+use gpui::{
+    AnyElement, App, AppContext, AssetSource, Context, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, SharedString, Styled, Window, div,
+};
+use std::{borrow::Cow, path::PathBuf};
+use yard_shell::Extension;
+use yard_ui::{
+    ActionRow, Avatar, AvatarSize, Button, Card, CardScroll, Headline, HeadlineSize, Image,
+    ImageSource, Label, SectionHeader, Space, image::test_support::with_remote_transport_for_test,
+    v_flex,
+};
+
+const VARIABLE: &str = "IMAGES_TOUR";
+pub const ASSET_NAMESPACE: &str = "images-tour/";
+const LANDSCAPE_ASSET: &str = "images-tour/landscape.png";
+const LANDSCAPE: &[u8] = include_bytes!("../fixtures/landscape.png");
+const PORTRAIT: &[u8] = include_bytes!("../fixtures/portrait.png");
+const BROKEN: &[u8] = include_bytes!("../fixtures/broken.png");
+const RELOAD: &str = "images-tour-reload";
+const OFFLINE: &str = "images-tour-offline";
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok((path == LANDSCAPE_ASSET).then_some(Cow::Borrowed(LANDSCAPE)))
+    }
+
+    fn list(&self, prefix: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(if LANDSCAPE_ASSET.starts_with(prefix) {
+            vec![LANDSCAPE_ASSET.into()]
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+#[derive(Clone)]
+enum Case {
+    Sources(PathBuf),
+    Avatars,
+    Remote,
+}
+
+pub fn init(cx: &mut App, extension: &Extension) {
+    let Some(value) = std::env::var_os(VARIABLE) else {
+        return;
+    };
+    let _span = tracing::info_span!("images-tour-init").entered();
+    let case = match value.to_str() {
+        Some("sources") => match extension.cache_dir(cx) {
+            Ok(dir) => {
+                if let Err(error) = std::fs::write(dir.join("landscape.png"), LANDSCAPE) {
+                    log::warn!("Could not write the images tour fixture: {error}");
+                }
+                Case::Sources(dir)
+            }
+            Err(error) => {
+                log::warn!("Could not prepare the images tour fixtures: {error}");
+                return;
+            }
+        },
+        Some("avatars") => Case::Avatars,
+        Some("remote") => Case::Remote,
+        _ => {
+            log::warn!("Unknown {VARIABLE} case {value:?}");
+            tracing::warn!(variable = VARIABLE, "unknown images tour case");
+            return;
+        }
+    };
+
+    let owner = extension.clone();
+    extension.register(cx, "images_tour.card", &[], move |_, _, _, cx| {
+        let server = if matches!(case, Case::Remote) {
+            match loopback::Server::start(cx, &owner) {
+                Ok(server) => Some(server),
+                Err(error) => {
+                    log::warn!("Could not start the images tour server: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let tour = cx.new(|_| Tour {
+            case: case.clone(),
+            server,
+            reload: 0,
+            show_uncached: false,
+        });
+        cx.new(|_| CardScroll::new(tour)).into()
+    });
+    extension.place_root(cx, "images-tour", "images_tour.card");
+    tracing::debug!("placed the images tour card");
+}
+
+struct Tour {
+    case: Case,
+    server: Option<loopback::Server>,
+    reload: u64,
+    show_uncached: bool,
+}
+
+fn image(id: &str, source: ImageSource) -> Image<()> {
+    Image::new(source)
+        .id(SharedString::from(format!("images-tour-{id}")))
+        .size(Space::S48, Space::S48)
+}
+
+fn sample(label: &'static str, content: impl IntoElement, cx: &App) -> impl IntoElement {
+    v_flex()
+        .items_start()
+        .gap(Space::S4.rems(cx))
+        .child(Label::new(label))
+        .child(content)
+}
+
+fn group(index: usize, title: &'static str, content: impl IntoElement, cx: &App) -> AnyElement {
+    let heading = [
+        "images-tour-group-0-heading",
+        "images-tour-group-1-heading",
+        "images-tour-group-2-heading",
+    ][index];
+    CardScroll::reveal_group(
+        v_flex()
+            .debug_selector(move || format!("images-tour-group-{index}"))
+            .gap(Space::S8.rems(cx))
+            .child(SectionHeader::new(title).debug_selector(heading))
+            .child(content),
+    )
+    .into_any_element()
+}
+
+fn sources(dir: &std::path::Path, cx: &App) -> Vec<AnyElement> {
+    let bytes = ImageSource::Bytes(LANDSCAPE.into());
+    vec![
+        group(
+            0,
+            "Local sources",
+            ActionRow::new()
+                .child(sample(
+                    "Bytes",
+                    image("bytes", bytes.clone()).alt("Fixture from bytes"),
+                    cx,
+                ))
+                .child(sample(
+                    "File",
+                    image("file", ImageSource::File(dir.join("landscape.png")))
+                        .alt("Fixture from a file"),
+                    cx,
+                ))
+                .child(sample(
+                    "Asset",
+                    image("asset", ImageSource::Asset(LANDSCAPE_ASSET.into()))
+                        .alt("Fixture from an asset"),
+                    cx,
+                )),
+            cx,
+        ),
+        group(
+            1,
+            "Image fit",
+            ActionRow::new()
+                .child(sample(
+                    "Contain",
+                    image("contain", bytes.clone())
+                        .fit(ObjectFit::Contain)
+                        .decorative(),
+                    cx,
+                ))
+                .child(sample(
+                    "Cover",
+                    image("cover", bytes).fit(ObjectFit::Cover).decorative(),
+                    cx,
+                )),
+            cx,
+        ),
+        group(
+            2,
+            "Unavailable images",
+            ActionRow::new()
+                .child(sample(
+                    "Broken image",
+                    image("broken", ImageSource::Bytes(BROKEN.into())).alt("Broken image"),
+                    cx,
+                ))
+                .child(sample(
+                    "Missing file",
+                    image("missing", ImageSource::File(dir.join("missing.png")))
+                        .alt("Missing image file"),
+                    cx,
+                )),
+            cx,
+        ),
+    ]
+}
+
+fn avatars(cx: &App) -> Vec<AnyElement> {
+    let photo = Avatar::new("Ada Lovelace")
+        .id("images-tour-photo")
+        .image(ImageSource::Bytes(PORTRAIT.into()))
+        .size(AvatarSize::Large);
+    let vietnamese = Avatar::new("Đặng Ánh")
+        .id("images-tour-vietnamese")
+        .size(AvatarSize::Small);
+    let cjk = Avatar::new("王 小明").id("images-tour-cjk");
+    let emoji = Avatar::new("👩‍💻 Developer").id("images-tour-emoji");
+    let person = Avatar::new("")
+        .id("images-tour-person")
+        .size(AvatarSize::Small);
+    let failed = Avatar::new("Grace Hopper")
+        .id("images-tour-failed-photo")
+        .image(ImageSource::Bytes(BROKEN.into()))
+        .size(AvatarSize::Large);
+    vec![
+        group(
+            0,
+            "Small",
+            ActionRow::new()
+                .child(sample("Đặng Ánh", vietnamese, cx))
+                .child(sample("Empty name", person, cx)),
+            cx,
+        ),
+        group(
+            1,
+            "Medium",
+            ActionRow::new()
+                .child(sample("王 小明", cjk, cx))
+                .child(sample("👩‍💻 Developer", emoji, cx)),
+            cx,
+        ),
+        group(
+            2,
+            "Large",
+            ActionRow::new()
+                .child(sample("Ada Lovelace", photo, cx))
+                .child(sample("Failed photo", failed, cx)),
+            cx,
+        ),
+    ]
+}
+
+fn control(id: &'static str, button: Button) -> impl IntoElement {
+    CardScroll::focus_target(div().debug_selector(move || id.into()).child(button))
+}
+
+impl Tour {
+    fn remote(&self, server: &loopback::Server, cx: &Context<Self>) -> Vec<AnyElement> {
+        let sample_image = |id, label| {
+            // The loader drops fragments from cache keys and HTTP requests.
+            let url = format!("https://{}/{id}#{}", server.address(), self.reload);
+            sample(
+                label,
+                with_remote_transport_for_test(
+                    image(id, ImageSource::Url(url.into())).alt(label),
+                    server.transport(),
+                ),
+                cx,
+            )
+        };
+        let tour = cx.weak_entity();
+        let reload = Button::new(RELOAD, "Reload").on_click(move |_, cx| {
+            let _ = tour.update(cx, |tour, cx| {
+                tour.reload += 1;
+                if let Some(server) = &tour.server {
+                    tour.show_uncached = server.is_stopped();
+                }
+                cx.notify();
+            });
+        });
+        let tour = cx.weak_entity();
+        let offline = Button::new(OFFLINE, "Go offline")
+            .disabled(server.is_stopped())
+            .on_click(move |_, cx| {
+                let _ = tour.update(cx, |tour, cx| {
+                    if let Some(server) = &tour.server {
+                        server.stop();
+                    }
+                    cx.notify();
+                });
+            });
+        let cached = ActionRow::new()
+            .child(sample_image("slow", "Slow response"))
+            .child(sample_image("good", "Good response"));
+        let cached = if self.show_uncached {
+            cached.child(sample_image("uncached", "Uncached image"))
+        } else {
+            cached
+        };
+        vec![
+            group(
+                0,
+                "Remote images and cache",
+                v_flex().gap(Space::S8.rems(cx)).child(cached).child(
+                    ActionRow::new()
+                        .child(control(RELOAD, reload))
+                        .child(control(OFFLINE, offline)),
+                ),
+                cx,
+            ),
+            group(
+                1,
+                "Bad responses",
+                ActionRow::new()
+                    .child(sample_image("wrong-type", "Wrong content type"))
+                    .child(sample_image("too-large", "Too large"))
+                    .child(sample_image("redirect", "HTTP redirect")),
+                cx,
+            ),
+        ]
+    }
+}
+
+impl Render for Tour {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let groups = match &self.case {
+            Case::Sources(dir) => sources(dir, cx),
+            Case::Avatars => avatars(cx),
+            Case::Remote => match &self.server {
+                Some(server) => self.remote(server, cx),
+                None => vec![group(
+                    0,
+                    "Remote images",
+                    Label::new("Server unavailable"),
+                    cx,
+                )],
+            },
+        };
+        Card::new()
+            .id("images-tour-card")
+            .debug_selector(|| "images-tour-card".into())
+            .flex_none()
+            .child(
+                div()
+                    .debug_selector(|| "images-tour-title".into())
+                    .child(Headline::new("Images").size(HeadlineSize::Small)),
+            )
+            .children(groups)
+    }
+}

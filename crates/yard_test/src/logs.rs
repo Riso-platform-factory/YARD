@@ -39,17 +39,29 @@ thread_local! {
 /// must also avoid using `tracing::Dispatch::none()` as a scoped default on any thread,
 /// since callsites first reached there can be disabled in later captures.
 pub fn capture_trace<R>(f: impl FnOnce(&Trace) -> R) -> R {
-    capture(false, f)
+    capture(false, false, f)
 }
 
 /// Captures tracing and diagnostic logs on the calling thread. Only one capture may run
 /// on a thread at a time. Boot a [`TestApp`](crate::TestApp) before capturing a single operation.
 /// The dispatcher and span guard restrictions of [`capture_trace`] also apply here.
 pub fn capture_logs<R>(f: impl FnOnce(&Trace) -> R) -> R {
-    capture(true, f)
+    capture(true, false, f)
 }
 
-fn capture<R>(diagnostics: bool, f: impl FnOnce(&Trace) -> R) -> R {
+/// Captures diagnostic logs from every thread and tracing only on the calling thread.
+///
+/// Installs the process-wide `log` logger once per test binary and raises the
+/// process-wide maximum log level to [`log::LevelFilter::Trace`] during capture.
+///
+/// Use this in a dedicated integration test binary, or have every test in the
+/// binary hold the same test lock until its background workers have stopped.
+/// The dispatcher and span guard restrictions of [`capture_trace`] also apply here.
+pub fn capture_logs_on_all_threads<R>(f: impl FnOnce(&Trace) -> R) -> R {
+    capture(true, true, f)
+}
+
+fn capture<R>(diagnostics: bool, all_threads: bool, f: impl FnOnce(&Trace) -> R) -> R {
     assert!(
         RECORDING.with(|recording| recording.borrow().is_none()),
         "yard_test captures cannot be nested on the same thread"
@@ -61,7 +73,7 @@ fn capture<R>(diagnostics: bool, f: impl FnOnce(&Trace) -> R) -> R {
     );
     let _lock = lock(&CAPTURE_LOCK);
     let trace = Trace::default();
-    let _diagnostics = diagnostics.then(|| DiagnosticScope::new(&trace));
+    let _diagnostics = diagnostics.then(|| DiagnosticScope::new(&trace, all_threads));
     RECORDING.with(|recording| *recording.borrow_mut() = Some(Recorder(trace.spans.clone())));
     let _scope = TraceScope;
     f(&trace)
@@ -377,19 +389,19 @@ impl Visit for Fields {
 
 type DiagnosticRecords = Arc<Mutex<Vec<DiagnosticRecord>>>;
 
-struct DiagnosticLogger(Mutex<Option<(ThreadId, DiagnosticRecords)>>);
+struct DiagnosticLogger(Mutex<Option<(Option<ThreadId>, DiagnosticRecords)>>);
 
 impl log::Log for DiagnosticLogger {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
         lock(&self.0)
             .as_ref()
-            .is_some_and(|(owner, _)| *owner == thread::current().id())
+            .is_some_and(|(owner, _)| owner.is_none_or(|id| id == thread::current().id()))
     }
 
     fn log(&self, record: &log::Record<'_>) {
         let records = lock(&self.0)
             .as_ref()
-            .filter(|(owner, _)| *owner == thread::current().id())
+            .filter(|(owner, _)| owner.is_none_or(|id| id == thread::current().id()))
             .map(|(_, records)| records.clone());
         if let Some(records) = records {
             let message = record.args().to_string();
@@ -407,9 +419,12 @@ impl log::Log for DiagnosticLogger {
 struct DiagnosticScope(log::LevelFilter);
 
 impl DiagnosticScope {
-    fn new(trace: &Trace) -> Self {
+    fn new(trace: &Trace, all_threads: bool) -> Self {
         let previous_level = log::max_level();
-        *lock(&LOGGER.0) = Some((thread::current().id(), trace.diagnostics.clone()));
+        *lock(&LOGGER.0) = Some((
+            (!all_threads).then(|| thread::current().id()),
+            trace.diagnostics.clone(),
+        ));
         log::set_max_level(log::LevelFilter::Trace);
         Self(previous_level)
     }

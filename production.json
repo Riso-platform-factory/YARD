@@ -375,9 +375,9 @@
   },
   "yard_test/logs": {
     "files": {
-      "crates/yard_test/src/logs.rs": "12752775c7c84c8f"
+      "crates/yard_test/src/logs.rs": "db00e12722443583"
     },
-    "promoted": "2026-11-27"
+    "promoted": "2026-12-04"
   },
   "yard_ui/a11y_preferences": {
     "files": {

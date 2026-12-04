@@ -60,8 +60,7 @@ Timer pauses and resumes log at `debug` with the reason; rendering at `trace`. N
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/feedback` (progress, spinner, callout, badge, empty state).
-- **Production parts changed,** stamped after review: `yard_ui/toast_layer` (the queue), `yard_shell/shell` (the Focus Toast command, if it lives there), `yard_ui/icon` and `yard_ui/icon_registry` (the loading circle), and `yard_ui` locales.
+Done. `yard_ui/feedback` (progress, spinner, callout, badge, empty state) was written in `src/dev/` and promoted (`3c5638c`). The production parts it changed were stamped after review: `yard_ui/toast_layer` (the queue and its waiting count), `yard_shell/shell` (Focus Toast and `toast_waiting_count`), `yard_ui/button` (the toast's close button label), `command_palette/palette` (the command's label), and `yard_ui/icon` (Zed's loading circle); the `yard_ui` and `yard_shell` locales gained their strings.
 
 ## Parts
 

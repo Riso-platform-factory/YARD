@@ -1,0 +1,78 @@
+# feedback: progress, spinners, callouts, badges, empty states, and a toast queue
+
+An application tells the user what is happening: a download at 40 %, work of unknown length, a warning that stays until it is fixed, a count of unread items, an empty folder with a way forward, and short messages that come and go. YARD has toasts, but a second toast erases the first, and nothing else. `feedback` adds these components to `yard_ui` and turns the toast layer into a queue.
+
+The research behind this contract is kept by the lead. Its sources:
+- Zed's `ProgressBar`, loading icons and their rotation, `Callout`, `Banner`, `CountBadge`, panel empty states, and its notifications and status toasts, as design only (GPL);
+- YARD's `toast_layer`, `a11y-preferences` (reduced motion), the icon registry, and `accessibility.md`;
+- AccessKit at the pin and its adapters (progress indicators, live regions);
+- Flutter `ScaffoldMessenger` and `Badge.count`, WinUI `InfoBar` and progress controls, VS Code's notification toasts, macOS notifications, and Carbon's empty-state pattern.
+
+## Progress and spinner
+
+- `ProgressBar::new(id, label, Progress::Determinate { value, max })` or `Progress::Indeterminate`; an optional visible percentage for determinate progress. Values are clamped; a missing, non-finite, or non-positive `max` is treated as indeterminate.
+- **Look:** a full-width pill from the scale, a quiet track, the theme's accent fill, truly empty at zero. Indeterminate work shows a short segment moving across the track.
+- `Spinner::new(id, label)`: Zed's loading circle through the icon registry (`yard.load_circle`), small or default size, muted, with a visible label; or decorative, beside a label that already says it.
+- **Motion:** the moving segment and the rotating circle run continuously with a two-second cycle, as Zed's do; this is the one exception to the short animation times in `ui-design-rules.md`. With reduced motion on, nothing moves: the segment rests in the middle of the track and the circle stands still, and the label carries the meaning. A change of the preference while running takes effect at once.
+- **Accessibility:** one `ProgressIndicator` with its label; determinate progress has its value, minimum, and maximum; indeterminate progress has none. A decorative spinner is not in the tree.
+
+## Callout, badge, and empty state
+
+- `Callout::new(id, severity, title)`: `Info`, `Success`, `Warning`, or `Error`; an optional body, one action, and an optional dismiss button. An inline, quiet surface with the severity's icon and colors from the theme. It stays until the application removes it. Accessibility: a group with its title and body; not announced by default, or announced politely (`.announce_politely()`) or urgently (`.announce_urgently()`) when the application asks.
+- `Badge::count(id, count, label)`: a small pill with the count, `99+` above 99, and zero shown as zero; its accessible name is the full count with the label ("120 unread messages"), localized.
+- `EmptyState::new(id, title)`: an optional icon, body, and one button, centered in the space it gets, with a readable width. Accessibility: a group with its title and body; the button is its own control.
+
+## The toast queue
+
+- Each window has a queue: one toast is visible, the others wait in order. `show_toast` adds to the queue; a toast that is shown gets its full time (10 seconds) from the moment it appears.
+- **Pausing:** the time stops while the pointer is over the toast, while focus is inside it, and while the window is not active; it resumes when none of these holds, with at least 800 ms left.
+- **Leaving:** a timeout, the close button, a middle-click, its action, `escape` while it has focus, or the application hiding it each remove the visible toast and show the next one at once. Each removal happens once, whatever arrives late.
+- **Capacity:** at most 20 toasts wait; when another comes, the oldest waiting one is dropped with an `info`. No deduplication.
+- **Keyboard:** a **Focus Toast** command in the command palette (no default shortcut) moves focus to the toast's action, or its close button; `tab` moves between them; when the toast leaves while it has focus, focus returns to where it was.
+- **Accessibility:** each toast is announced once, when it is shown (information politely, warnings and errors urgently, as today); showing a toast never moves focus.
+- **Compatibility:** the toast API keeps its signatures; `Replaced` is no longer emitted for ordinary toasts.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `toast-enqueue{kind, waiting}` | a toast waits behind the visible one; dropping the oldest is an `info` |
+| `toast-show`, `toast-hide{reason}`, `toast-action` | as today, for the visible toast |
+
+Timer pauses and resumes log at `debug` with the reason; rendering at `trace`. No message text or action label appears in any line. The stateless components log nothing per frame.
+
+## Tests
+
+- **Progress:** values at and beyond the bounds, non-finite values, indeterminate; reduced motion on at start and switched while running; two indicators at once; accessibility role, value, and range, and no value when indeterminate.
+- **Callout, badge, empty state:** every severity, actions and dismissal, announcement modes; counts 0, 1, 99, 100, and the full localized name; empty states with and without a button; narrow width and large text.
+- **Toast queue:** a burst keeps its order and each toast gets its full time; every way of leaving advances exactly once, also when late; pausing for hover, focus, and an inactive window, alone and together; an action that shows another toast; capacity and dropping; Focus Toast, `tab`, `escape`, focus return; two windows apart; the existing toast tests updated where they expected replacement.
+- **Logging,** in a file of its own, run 20 times.
+
+### The test extension
+
+`examples/feedback_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `FEEDBACK_TOUR` it does nothing.
+
+| Case | What it shows |
+|---|---|
+| `progress` | Progress at 0, partway, and complete, with a button that advances it; indeterminate progress; two spinners; reduced motion on and off. |
+| `messages` | A callout of each severity, one with an action and one with dismiss, one announced politely and one urgently; badges at 0, 1, 99, and 100; an empty state for a first use (with a button) and for no results. |
+| `queue` | A button that sends three toasts at once, one that sends a toast whose action sends another, and one that sends 25; the waiting count in a status line. |
+
+## Stages
+
+- **New part,** written in `src/dev/` and promoted after review: `yard_ui/feedback` (progress, spinner, callout, badge, empty state).
+- **Production parts changed,** stamped after review: `yard_ui/toast_layer` (the queue), `yard_shell/shell` (the Focus Toast command, if it lives there), `yard_ui/icon` and `yard_ui/icon_registry` (the loading circle), and `yard_ui` locales.
+
+## Parts
+
+- **A:** progress and spinner.
+- **B:** callout, badge, and empty state.
+- **C:** the toast queue.
+- **D:** the tour.
+
+## Not in this slice
+
+- More than one visible toast, a notification center or history, and system notifications.
+- Deduplicating toasts by key.
+- Badge caps other than `99+`, and placing a badge over another element.
+- A task manager for progress, and illustrations for empty states.

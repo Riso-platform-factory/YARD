@@ -71,6 +71,7 @@
   - [Virtual List](./development/virtual-list.md)
   - [Tree View](./development/tree-view.md)
   - [Images](./development/images.md)
+  - [Feedback](./development/feedback.md)
   - [UI Design Rules](./development/ui-design-rules.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

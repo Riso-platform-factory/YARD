@@ -166,6 +166,7 @@ impl Element for FocusTarget {
         if self.child.prepaint(window, cx).is_none() {
             return;
         }
+        // TODO(card-scroll-a11y): a focus reveal prepaints the card twice in one frame, and GPUI does not roll back accessibility nodes (YARD#32). Fix in GPUI transact or resolve the offset first.
         match self.kind {
             Reveal::Control => window.request_autoscroll(bounds.dilate(Space::S2.px(window, cx))),
             // GPUI clips prepaint to the list viewport. Leave the child's request in place

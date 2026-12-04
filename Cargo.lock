@@ -7182,6 +7182,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "virtual_list_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "vswhom"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8374,6 +8385,7 @@ dependencies = [
  "toggle_tour",
  "tracing",
  "tray_tour",
+ "virtual_list_tour",
  "window_bars_tour",
  "window_tour",
  "yard_app",

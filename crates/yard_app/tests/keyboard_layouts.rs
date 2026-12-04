@@ -271,6 +271,23 @@ fn rich_text_selection_keys() -> Vec<(&'static str, &'static str)> {
     keys
 }
 
+fn virtual_list_keys() -> Vec<(&'static str, &'static str)> {
+    let mut keys = vec![
+        ("up", "MoveUp"),
+        ("down", "MoveDown"),
+        ("pageup", "PageUp"),
+        ("pagedown", "PageDown"),
+        ("home", "MoveFirst"),
+        ("end", "MoveLast"),
+        ("ctrl-home", "MoveFirst"),
+        ("ctrl-end", "MoveLast"),
+    ];
+    #[cfg(target_os = "macos")]
+    keys.extend([("cmd-up", "MoveFirst"), ("cmd-down", "MoveLast")]);
+    keys.extend([("enter", "Activate"), ("space", "Activate")]);
+    keys
+}
+
 fn expected_specs() -> Vec<Spec> {
     use Source::{Extension, Shell, Ui, User};
 
@@ -391,6 +408,14 @@ fn expected_specs() -> Vec<Spec> {
             .map(|(keys, action)| (keys, action, Some("RichText")))
             .collect::<Vec<_>>(),
         "text_area",
+        Ui,
+    );
+    extend(
+        &virtual_list_keys()
+            .into_iter()
+            .map(|(keys, action)| (keys, action, Some("YardVirtualList")))
+            .collect::<Vec<_>>(),
+        "yard_virtual_list",
         Ui,
     );
     extend(

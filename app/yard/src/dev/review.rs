@@ -58,6 +58,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("theme_tour", theme_tour::init),
         ("themes_tour", themes_tour::init),
         ("tray_tour", tray_tour::init),
+        ("virtual_list_tour", virtual_list_tour::init),
         ("window_bars_tour", window_bars_tour::init),
         ("window_tour", window_tour::init),
     ];

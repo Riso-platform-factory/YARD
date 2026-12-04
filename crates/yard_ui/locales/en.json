@@ -16,6 +16,7 @@
   "maximize": "Maximize",
   "restore": "Restore",
   "select": "Select…",
+  "list_item_position": "Item {position} of {total}",
   "no_items": "No items",
   "theme_missing": "missing",
   "theme_high_contrast": "High Contrast",

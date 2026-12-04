@@ -43,6 +43,7 @@ dev = [
     "dep:theme_tour",
     "dep:themes_tour",
     "dep:tray_tour",
+    "dep:virtual_list_tour",
     "dep:window_bars_tour",
     "dep:window_tour",
     "yard_i18n/dev",
@@ -92,6 +93,7 @@ text_area_tour = { path = "../../examples/text_area_tour", optional = true }
 theme_tour = { path = "../../examples/theme_tour", optional = true }
 themes_tour = { path = "../../examples/themes_tour", optional = true }
 tray_tour = { path = "../../examples/tray_tour", optional = true }
+virtual_list_tour = { path = "../../examples/virtual_list_tour", optional = true }
 window_bars_tour = { path = "../../examples/window_bars_tour", optional = true }
 window_tour = { path = "../../examples/window_tour", optional = true }
 

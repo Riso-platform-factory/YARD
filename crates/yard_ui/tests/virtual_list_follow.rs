@@ -46,8 +46,8 @@ fn make_follow_list(cx: &mut TestAppContext, initial_heights: Vec<f32>) -> Follo
             )
         });
         let recorded = events.clone();
-        let sub = cx.subscribe(&list, move |_, event: &VirtualListEvent, _| match *event {
-            VirtualListEvent::FollowChanged { following } => {
+        let sub = cx.subscribe(&list, move |_, event: &VirtualListEvent, _| {
+            if let VirtualListEvent::FollowChanged { following } = *event {
                 recorded.borrow_mut().push(following);
             }
         });

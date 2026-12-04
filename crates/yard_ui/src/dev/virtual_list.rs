@@ -1,18 +1,25 @@
 //! Uses Zed's scrollbar at revision ddb90e5e89d346f21847281727e1644b8bb2cc37,
 //! licensed GPL-3.0-or-later. Copyright Zed Industries, Inc.
 
+mod accessibility;
 mod heights;
 
 use crate::{
-    Label, ScrollAxes, Space, TextColor, color, scroll::scrollbars, theming::ui_density,
+    Label, ScrollAxes, Space, TextColor,
+    button::focus_ring,
+    color,
+    scroll::scrollbars,
+    theming::{ui_density, virtual_list_keys::*},
     ui_font_size,
 };
+use accessibility::RowAccessibility;
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Context, DispatchPhase, Element, ElementId, EventEmitter,
-    FollowMode, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, List, ListAlignment, ListOffset, ListSizingBehavior, ListState,
-    ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Styled, WeakEntity, Window,
-    div, list, point,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, DispatchPhase, Element,
+    ElementId, EventEmitter, FocusHandle, Focusable, FollowMode, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, List,
+    ListAlignment, ListOffset, ListSizingBehavior, ListState, ParentElement, Pixels, Point, Render,
+    Role, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    list, point, size,
 };
 use heights::RowHeights;
 use std::{
@@ -27,11 +34,22 @@ type ItemId = dyn Fn(usize, &App) -> ElementId;
 type RenderItem = dyn Fn(usize, VirtualListItemContext, &mut Window, &mut App) -> VirtualListRow;
 
 /// The content of a row. Its height is measured from its layout.
-pub struct VirtualListRow(AnyElement);
+pub struct VirtualListRow {
+    content: AnyElement,
+    label: Option<SharedString>,
+}
 
 impl VirtualListRow {
     pub fn new(content: impl IntoElement) -> Self {
-        Self(content.into_any_element())
+        Self {
+            content: content.into_any_element(),
+            label: None,
+        }
+    }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 }
 
@@ -44,6 +62,8 @@ pub struct VirtualListItemContext {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VirtualListEvent {
+    ActiveChanged { index: Option<usize> },
+    Activated { index: usize },
     FollowChanged { following: bool },
 }
 
@@ -73,8 +93,14 @@ impl std::error::Error for VirtualListError {}
 /// A vertical list that builds and measures rows on demand.
 pub struct VirtualList {
     id: ElementId,
-    // TODO(virtual-list): Use the name and row context for keyboard navigation and accessibility in part C.
-    _name: SharedString,
+    name: SharedString,
+    focus: FocusHandle,
+    was_focused: bool,
+    active: Option<usize>,
+    active_moved: bool,
+    reveal: bool,
+    reveal_after_edit: bool,
+    drawn: Rc<RefCell<DrawnRows>>,
     state: ListState,
     heights: Rc<RefCell<RowHeights>>,
     drag_max: Rc<Cell<Option<f64>>>,
@@ -82,6 +108,7 @@ pub struct VirtualList {
     render_item: Rc<RenderItem>,
     empty_text: Option<SharedString>,
     keep_at_bottom: Rc<Cell<bool>>,
+    following_tall_row: Rc<Cell<bool>>,
     check_end_after_wheel: Rc<Cell<bool>>,
     reported_following: bool,
     scale: Option<(Pixels, Pixels, theme::UiDensity)>,
@@ -90,6 +117,12 @@ pub struct VirtualList {
 }
 
 impl EventEmitter<VirtualListEvent> for VirtualList {}
+
+impl Focusable for VirtualList {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl VirtualList {
     /// Creates a list from a row count and two on-demand callbacks.
@@ -109,7 +142,14 @@ impl VirtualList {
         let minimum = Space::S8.rems(cx).to_pixels(ui_font_size(cx));
         Self {
             id: id.into(),
-            _name: name.into(),
+            name: name.into(),
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            was_focused: false,
+            active: (count > 0).then_some(0),
+            active_moved: false,
+            reveal: false,
+            reveal_after_edit: false,
+            drawn: Rc::default(),
             state: ListState::new(count, ListAlignment::Top, overdraw),
             heights: Rc::new(RefCell::new(RowHeights::new(count, minimum))),
             drag_max: Rc::new(Cell::new(None)),
@@ -117,6 +157,7 @@ impl VirtualList {
             render_item: Rc::new(render_item),
             empty_text: None,
             keep_at_bottom: Rc::new(Cell::new(false)),
+            following_tall_row: Rc::default(),
             check_end_after_wheel: Rc::new(Cell::new(false)),
             reported_following: false,
             scale: None,
@@ -127,6 +168,96 @@ impl VirtualList {
 
     pub fn count(&self) -> usize {
         self.state.item_count()
+    }
+
+    pub fn active_index(&self) -> Option<usize> {
+        self.active
+    }
+
+    /// The rows intersecting the viewport in the most recent layout.
+    pub fn visible_range(&self) -> Range<usize> {
+        self.drawn.borrow().visible.clone()
+    }
+
+    /// The rows painted in the most recent layout, including overdraw.
+    pub fn built_range(&self) -> Range<usize> {
+        self.drawn.borrow().built_range()
+    }
+
+    /// Changes the active row, clamping to the list and revealing it on layout.
+    pub fn set_active(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.active_moved = true;
+        let index = self
+            .count()
+            .checked_sub(1)
+            .and_then(|last| index.map(|index| index.min(last)));
+        if index
+            .zip(self.active)
+            .is_some_and(|(next, previous)| next < previous)
+        {
+            self.pause_following(cx);
+        }
+        self.change_active(index, cx);
+        self.reveal_active(cx);
+    }
+
+    fn default_active(&self) -> Option<usize> {
+        self.count()
+            .checked_sub(1)
+            .map(|last| if self.keep_at_bottom.get() { last } else { 0 })
+    }
+
+    fn active_after_edit(&self, index: Option<usize>) -> Option<usize> {
+        self.count().checked_sub(1).map(|last| {
+            if !self.active_moved && self.is_following_bottom() {
+                last
+            } else {
+                index.unwrap_or(0).min(last)
+            }
+        })
+    }
+
+    fn change_active(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        if self.active != index {
+            self.active = index;
+            tracing::trace!(?index, "virtual list active row changed");
+            cx.emit(VirtualListEvent::ActiveChanged { index });
+            cx.notify();
+        }
+    }
+
+    fn reveal_active(&mut self, cx: &mut Context<Self>) {
+        self.reveal = self.active.is_some();
+        if self.reveal {
+            cx.notify();
+        }
+    }
+
+    fn move_active(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(last) = self.count().checked_sub(1) {
+            let index = self.active.or_else(|| self.default_active()).unwrap_or(0);
+            let next = index.saturating_add_signed(step).min(last);
+            if self.active == Some(next) {
+                self.reveal_active(cx);
+            } else {
+                self.set_active(Some(next), cx);
+            }
+        }
+    }
+
+    fn move_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(last) = self.count().checked_sub(1) {
+            self.active_moved = !self.keep_at_bottom.get();
+            self.change_active(Some(last), cx);
+            self.scroll_to_end(cx);
+            self.reveal_active(cx);
+        }
+    }
+
+    fn activate(&self, index: usize, via: &'static str, cx: &mut Context<Self>) {
+        let _span = tracing::info_span!("virtual-list-activate", index, via).entered();
+        cx.emit(VirtualListEvent::Activated { index });
+        tracing::debug!("list row activated");
     }
 
     pub fn set_empty_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -198,8 +329,24 @@ impl VirtualList {
             // GPUI only shifts an explicit anchor. At the untouched top it may have none.
             self.state.scroll_to(self.state.logical_scroll_top());
         }
+        let active_removed = self.active.is_some_and(|index| range.contains(&index));
+        let shifted = self.active.map(|index| {
+            if index >= range.end {
+                index - removed + added
+            } else if active_removed {
+                range.start
+            } else {
+                index
+            }
+        });
         self.heights.borrow_mut().splice(range.clone(), added);
+        let edited_tail = range.end == count && (added > 0 || removed > 0);
         self.state.splice(range, added);
+        if edited_tail {
+            self.release_tall_row();
+        }
+        self.change_active(self.active_after_edit(shifted), cx);
+        self.reveal_after_edit |= active_removed;
         if count == 0 && added != 0 && !self.is_following_bottom() {
             self.state.scroll_to(ListOffset::default());
         }
@@ -211,6 +358,9 @@ impl VirtualList {
     pub fn reset(&mut self, count: usize, cx: &mut Context<Self>) {
         let _span = tracing::info_span!("virtual-list-reset", total = count).entered();
         self.state.reset(count);
+        self.release_tall_row();
+        self.change_active(self.active_after_edit(self.active), cx);
+        self.reveal_after_edit = true;
         self.heights.borrow_mut().reset(count);
         self.drag_max.set(None);
         self.check_end_after_wheel.set(false);
@@ -226,6 +376,9 @@ impl VirtualList {
 
     pub fn remeasure_items(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         if range.start < range.end && range.end <= self.count() {
+            if range.end == self.count() {
+                self.release_tall_row();
+            }
             self.heights.borrow_mut().splice(range.clone(), range.len());
             self.state.remeasure_items(range);
             cx.notify();
@@ -233,13 +386,20 @@ impl VirtualList {
     }
 
     pub fn remeasure(&mut self, cx: &mut Context<Self>) {
+        self.release_tall_row();
         self.heights.borrow_mut().reset(self.count());
         self.state.remeasure();
         cx.notify();
     }
 
     pub fn is_following_bottom(&self) -> bool {
-        self.state.is_following_tail()
+        self.state.is_following_tail() || self.following_tall_row.get()
+    }
+
+    fn release_tall_row(&self) {
+        if self.following_tall_row.replace(false) {
+            set_follow_mode(&self.state, true);
+        }
     }
 
     pub fn set_keep_at_bottom(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -247,6 +407,9 @@ impl VirtualList {
             return;
         }
         self.set_following(enabled, cx);
+        if !self.active_moved {
+            self.change_active(self.default_active(), cx);
+        }
         cx.notify();
     }
 
@@ -280,6 +443,7 @@ impl VirtualList {
 
     fn set_following(&mut self, following: bool, cx: &mut Context<Self>) {
         self.check_end_after_wheel.set(false);
+        self.following_tall_row.set(false);
         set_follow_mode(&self.state, following);
         self.report_following(cx);
     }
@@ -336,40 +500,78 @@ impl Render for VirtualList {
         self.scale = Some(scale);
         drop(heights);
 
+        let is_focused = self.focus.is_focused(window);
+        let keyboard_focus = is_focused && window.last_input_was_keyboard();
+        let entering_with_keyboard = keyboard_focus && !self.was_focused;
+        self.was_focused = is_focused;
+        let active = self.active;
+        let reveal_after_edit = std::mem::take(&mut self.reveal_after_edit);
+        let reveal = (std::mem::take(&mut self.reveal)
+            || entering_with_keyboard
+            || (reveal_after_edit && is_focused))
+            .then_some(active)
+            .flatten();
+        let count = self.count();
         let item_id = self.item_id.clone();
         let render_item = self.render_item.clone();
         let hover = color("ghost_element_hover", cx);
         let frame = Rc::new(RefCell::new(FrameRows::default()));
         let row_frame = frame.clone();
         let warned_duplicate_id = self.warned_duplicate_id.clone();
-        let rows = list(self.state.clone(), move |index, window, cx| {
+        let entity = cx.weak_entity();
+        let build_row = move |index, window: &mut Window, cx: &mut App| {
             tracing::trace!(index, "building virtual list row");
             let id = row_frame
                 .borrow_mut()
                 .row_id(item_id(index, cx), index, &warned_duplicate_id);
-            let row = render_item(index, VirtualListItemContext::default(), window, cx);
+            let is_active = active == Some(index);
+            let row = render_item(
+                index,
+                VirtualListItemContext {
+                    is_active,
+                    is_focused,
+                },
+                window,
+                cx,
+            );
+            let accessibility =
+                RowAccessibility::new(id.clone(), index, count, row.label, is_active, cx);
+            let entity = entity.clone();
             let child = div()
                 .id(id)
+                .relative()
                 .w_full()
                 .min_h(minimum)
                 .when_some(hover, |row, hover| row.hover(|style| style.bg(hover)))
-                .child(row.0)
-                .into_any_element();
+                .on_click(move |_, window, cx| {
+                    let _ = entity.update(cx, |list, cx| {
+                        if index < list.count() {
+                            list.focus.focus(window, cx);
+                            list.set_active(Some(index), cx);
+                            list.activate(index, "click", cx);
+                        }
+                    });
+                })
+                .child(row.content)
+                .when(is_active && keyboard_focus, |row| row.child(focus_ring(cx)));
+            let child = accessibility.attach(child).into_any_element();
             ListRow {
                 child: Some(child),
-                index,
+                accessibility: Some(accessibility),
                 frame: row_frame.clone(),
             }
             .into_any_element()
-        })
-        .with_sizing_behavior(ListSizingBehavior::Auto)
-        .size_full();
+        };
+        let rows = list(self.state.clone(), build_row.clone())
+            .with_sizing_behavior(ListSizingBehavior::Auto)
+            .size_full();
         let scroll = ListScroll {
             state: self.state.clone(),
             heights: self.heights.clone(),
             drag_max: self.drag_max.clone(),
             entity: cx.weak_entity(),
             keep_at_bottom: self.keep_at_bottom.clone(),
+            following_tall_row: self.following_tall_row.clone(),
             check_end_after_wheel: self.check_end_after_wheel.clone(),
             reported_following: self.reported_following,
         };
@@ -382,15 +584,56 @@ impl Render for VirtualList {
             scrollbar = scrollbar.reveal_policy(ScrollbarRevealPolicy::ScrollOnly);
         }
 
+        let drawn = self.drawn.clone();
         div()
             .id(self.id.clone())
             .relative()
             .size_full()
             .overflow_hidden()
+            .track_focus(&self.focus)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|list, _: &MoveUp, _, cx| list.move_active(-1, cx)))
+            .on_action(cx.listener(|list, _: &MoveDown, _, cx| list.move_active(1, cx)))
+            .on_action(cx.listener(|list, _: &PageUp, _, cx| {
+                list.move_active(-(list.visible_range().len().max(1) as isize), cx);
+            }))
+            .on_action(cx.listener(|list, _: &PageDown, _, cx| {
+                list.move_active(list.visible_range().len().max(1) as isize, cx);
+            }))
+            .on_action(cx.listener(|list, _: &MoveFirst, _, cx| {
+                if list.count() > 0 {
+                    list.pause_following(cx);
+                    list.set_active(Some(0), cx);
+                }
+            }))
+            .on_action(cx.listener(|list, _: &MoveLast, _, cx| list.move_last(cx)))
+            .on_action(cx.listener(|list, _: &Activate, _, cx| {
+                if let Some(index) = list.active {
+                    list.activate(index, "key", cx);
+                }
+            }))
+            .role(Role::List)
+            .aria_label(self.name.clone())
+            .aria_size_of_set(count)
+            .a11y_synthetic_children(move |builder| {
+                let drawn = drawn.borrow();
+                let root = builder.parent_node();
+                if let Some(index) = drawn.rows.iter().position(|row| row.is_active())
+                    && let Some(child) = root.children().get(index).copied()
+                {
+                    root.set_active_descendant(child);
+                }
+            })
             .child(ListViewport {
                 rows,
                 scroll,
                 frame,
+                drawn: self.drawn.clone(),
+                reveal: reveal.map(|index| RevealRow {
+                    index,
+                    was_visible: self.visible_range().contains(&index),
+                    build_row: Box::new(build_row),
+                }),
             })
             .when_some(empty_text, |root, text| {
                 root.child(
@@ -412,11 +655,16 @@ struct ListScroll {
     drag_max: Rc<Cell<Option<f64>>>,
     entity: WeakEntity<VirtualList>,
     keep_at_bottom: Rc<Cell<bool>>,
+    following_tall_row: Rc<Cell<bool>>,
     check_end_after_wheel: Rc<Cell<bool>>,
     reported_following: bool,
 }
 
 impl ListScroll {
+    fn is_following(&self) -> bool {
+        self.state.is_following_tail() || self.following_tall_row.get()
+    }
+
     fn max_scroll(&self, extent: f64) -> f64 {
         (extent - f64::from(f32::from(self.viewport().size.height))).max(0.)
     }
@@ -443,9 +691,10 @@ impl ListScroll {
             if target == max && delta < Pixels::ZERO {
                 self.state.scroll_to_end();
             } else {
-                let was_following = self.state.is_following_tail();
+                let was_following = self.is_following();
                 self.state.scroll_to(heights.anchor(target, hint));
                 if was_following {
+                    self.following_tall_row.set(false);
                     set_follow_mode(&self.state, false);
                     defer_follow_update(self.entity.clone(), cx);
                 }
@@ -476,6 +725,7 @@ impl ScrollableHandle for ListScroll {
     fn set_offset(&self, point: Point<Pixels>) {
         let heights = self.heights.borrow();
         let max = self.scrollbar_max(&heights);
+        self.following_tall_row.set(false);
         if max > 0. && -point.y >= pixels(max) {
             self.state.scroll_to_end();
             set_follow_mode(&self.state, self.keep_at_bottom.get());
@@ -539,9 +789,25 @@ struct FrameRows {
     ids: HashMap<ElementId, usize>,
     duplicate_id: bool,
     measurements: Vec<(usize, LayoutId)>,
-    visible: Vec<AnyElement>,
+    elements: Vec<AnyElement>,
+    drawn: DrawnRows,
     viewport: Bounds<Pixels>,
     retrying: bool,
+}
+
+#[derive(Default)]
+struct DrawnRows {
+    rows: Vec<RowAccessibility>,
+    visible: Range<usize>,
+}
+
+impl DrawnRows {
+    fn built_range(&self) -> Range<usize> {
+        self.rows
+            .first()
+            .zip(self.rows.last())
+            .map_or(0..0, |(first, last)| first.index..last.index + 1)
+    }
 }
 
 impl FrameRows {
@@ -567,7 +833,7 @@ impl FrameRows {
 /// prepainted row itself, so GPUI's List::paint never installs its wheel listener.
 struct ListRow {
     child: Option<AnyElement>,
-    index: usize,
+    accessibility: Option<RowAccessibility>,
     frame: Rc<RefCell<FrameRows>>,
 }
 
@@ -599,7 +865,8 @@ impl Element for ListRow {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let id = self.child.as_mut().unwrap().request_layout(window, cx);
-        self.frame.borrow_mut().measurements.push((self.index, id));
+        let index = self.accessibility.as_ref().unwrap().index;
+        self.frame.borrow_mut().measurements.push((index, id));
         (id, ())
     }
 
@@ -607,7 +874,7 @@ impl Element for ListRow {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
@@ -622,11 +889,20 @@ impl Element for ListRow {
             if request.top() < frame.viewport.top() || request.bottom() > frame.viewport.bottom() {
                 // GPUI will discard this prepaint and lay out a new set of visible rows.
                 frame.retrying = true;
-                frame.visible.clear();
+                frame.elements.clear();
+                frame.drawn = DrawnRows::default();
                 return;
             }
         }
-        frame.visible.push(child);
+        let row = self.accessibility.take().unwrap();
+        if bounds.bottom() > frame.viewport.top() && bounds.top() < frame.viewport.bottom() {
+            if frame.drawn.visible.is_empty() {
+                frame.drawn.visible.start = row.index;
+            }
+            frame.drawn.visible.end = row.index + 1;
+        }
+        frame.drawn.rows.push(row);
+        frame.elements.push(child);
     }
 
     fn paint(
@@ -646,6 +922,67 @@ struct ListViewport {
     rows: List,
     scroll: ListScroll,
     frame: Rc<RefCell<FrameRows>>,
+    drawn: Rc<RefCell<DrawnRows>>,
+    reveal: Option<RevealRow>,
+}
+
+type BuildRow = dyn Fn(usize, &mut Window, &mut App) -> AnyElement;
+
+struct RevealRow {
+    index: usize,
+    was_visible: bool,
+    build_row: Box<BuildRow>,
+}
+
+impl RevealRow {
+    fn apply(
+        &self,
+        scroll: &ListScroll,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let state = &scroll.state;
+        if bounds.size.height <= Pixels::ZERO {
+            return;
+        }
+        let previous = state.viewport_bounds();
+        let measured = (previous.size.width == bounds.size.width)
+            .then(|| state.bounds_for_item(self.index))
+            .flatten();
+        if scroll.is_following() && Some(self.index) == state.item_count().checked_sub(1) {
+            let height = measured.map_or_else(
+                || {
+                    (self.build_row)(self.index, window, cx)
+                        .layout_as_root(
+                            size(bounds.size.width.into(), AvailableSpace::MinContent),
+                            window,
+                            cx,
+                        )
+                        .height
+                },
+                |row| row.size.height,
+            );
+            if height <= bounds.size.height {
+                return;
+            }
+            // An explicit reveal shows the start of a tall last row. Appending
+            // or growing that row returns the following viewport to the tail.
+            scroll.following_tall_row.set(true);
+            set_follow_mode(state, false);
+        } else if self.was_visible
+            && measured.is_some_and(|row| {
+                let top = row.top() - previous.top();
+                top >= Pixels::ZERO && top + row.size.height <= bounds.size.height
+            })
+        {
+            return;
+        }
+        state.scroll_to(ListOffset {
+            item_ix: self.index,
+            offset_in_item: Pixels::ZERO,
+        });
+    }
 }
 
 impl IntoElement for ListViewport {
@@ -698,8 +1035,12 @@ impl Element for ListViewport {
                 ..FrameRows::default()
             };
         }
+        if let Some(reveal) = &self.reveal {
+            reveal.apply(&self.scroll, bounds, window, cx);
+        }
         self.rows
             .prepaint(id, inspector, bounds, layout, window, cx);
+        *self.drawn.borrow_mut() = std::mem::take(&mut self.frame.borrow_mut().drawn);
         {
             let mut heights = self.scroll.heights.borrow_mut();
             if old_width != bounds.size.width {
@@ -717,9 +1058,10 @@ impl Element for ListViewport {
                 .and_then(|last| state.bounds_for_item(last))
                 .is_some_and(|last| last.bottom() <= bounds.bottom())
         {
+            self.scroll.following_tall_row.set(false);
             set_follow_mode(state, true);
         }
-        if state.is_following_tail() != self.scroll.reported_following {
+        if self.scroll.is_following() != self.scroll.reported_following {
             defer_follow_update(self.scroll.entity.clone(), cx);
         }
         hitbox
@@ -757,7 +1099,7 @@ impl Element for ListViewport {
             if std::mem::take(&mut frame.duplicate_id) {
                 tracing::warn!("duplicate row id in virtual list");
             }
-            for row in &mut frame.visible {
+            for row in &mut frame.elements {
                 row.paint(window, cx);
             }
         });

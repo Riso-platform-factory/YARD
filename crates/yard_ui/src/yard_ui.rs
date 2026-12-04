@@ -10,6 +10,8 @@ mod colors;
 mod data_table;
 #[cfg(feature = "dev")]
 mod dev;
+#[cfg(feature = "dev")]
+pub use dev::*;
 mod divider;
 mod dropdown;
 mod icon;

@@ -1,0 +1,232 @@
+//! Deterministic checkpoints and paint observations for headless integration tests.
+
+use super::ImageElement;
+use gpui::{
+    App, BackgroundExecutor, Bounds, ElementId, Global, GlobalElementId, Pixels,
+    accesskit::{Node, NodeId},
+};
+use std::{
+    collections::{BTreeMap, HashMap},
+    future::poll_fn,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::{Arc, Mutex},
+    task::{Poll, Waker},
+};
+
+pub use super::PLACEHOLDER_DELAY;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeRefusal {
+    EncodedSize,
+    Dimensions,
+    DecodedSize,
+    SvgSource,
+    SvgReference,
+}
+
+#[derive(Clone, Debug)]
+pub struct DecodeStart {
+    pub on_ui_thread: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Paint {
+    Empty,
+    Placeholder,
+    Fallback,
+    CustomLoading,
+    CustomFallback,
+    Icon(crate::IconName),
+    Initials(gpui::SharedString),
+    Raster {
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+        rgba_at_origin: [u8; 4],
+        frame_count: usize,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct ImageSnapshot {
+    pub bounds: Bounds<Pixels>,
+    pub corner_radius: Pixels,
+    pub paint: Paint,
+    pub accessibility: Option<(NodeId, Node)>,
+}
+
+type Ticket = u64;
+
+#[derive(Default)]
+struct Gate {
+    paused: bool,
+    waiting: BTreeMap<Ticket, Option<Waker>>,
+}
+
+impl Gate {
+    fn resume(&mut self) {
+        self.paused = false;
+        for waker in std::mem::take(&mut self.waiting).into_values().flatten() {
+            waker.wake();
+        }
+    }
+
+    fn release(&mut self, ticket: Ticket) {
+        if let Some(waker) = self.waiting.get_mut(&ticket).and_then(Option::take) {
+            waker.wake();
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    loads: Gate,
+    decodes: Gate,
+    completions: Gate,
+    refusals: Vec<DecodeRefusal>,
+    starts: Vec<DecodeStart>,
+    images: HashMap<ElementId, ImageSnapshot>,
+}
+
+#[derive(Clone)]
+pub struct ImageProbe(Arc<Mutex<State>>, BackgroundExecutor);
+
+impl Global for ImageProbe {}
+
+impl ImageProbe {
+    pub fn install(cx: &mut App) -> Self {
+        let probe = Self(Arc::default(), cx.background_executor().clone());
+        cx.set_global(probe.clone());
+        probe
+    }
+
+    pub fn snapshot(&self, id: impl Into<ElementId>) -> Option<ImageSnapshot> {
+        self.0.lock().unwrap().images.get(&id.into()).cloned()
+    }
+
+    pub fn pause_loads(&self) {
+        self.0.lock().unwrap().loads.paused = true;
+    }
+
+    pub fn resume_loads(&self) {
+        self.0.lock().unwrap().loads.resume();
+        // Publish ready work before a fixture's next explicit draw.
+        if let Some(scheduler) = self.1.scheduler_executor().scheduler().as_test() {
+            scheduler.run();
+        }
+    }
+
+    pub fn pause_decodes(&self) {
+        self.0.lock().unwrap().decodes.paused = true;
+    }
+
+    pub fn resume_decodes(&self) {
+        self.0.lock().unwrap().decodes.resume();
+    }
+
+    pub fn pause_completions(&self) {
+        self.0.lock().unwrap().completions.paused = true;
+    }
+
+    pub fn waiting_decodes(&self) -> Vec<Ticket> {
+        self.0
+            .lock()
+            .unwrap()
+            .decodes
+            .waiting
+            .keys()
+            .copied()
+            .collect()
+    }
+
+    pub fn waiting_completions(&self) -> Vec<Ticket> {
+        self.0
+            .lock()
+            .unwrap()
+            .completions
+            .waiting
+            .keys()
+            .copied()
+            .collect()
+    }
+
+    pub fn release_decode(&self, ticket: Ticket) {
+        self.0.lock().unwrap().decodes.release(ticket);
+    }
+
+    pub fn release_completion(&self, ticket: Ticket) {
+        self.0.lock().unwrap().completions.release(ticket);
+    }
+
+    pub fn refusals(&self) -> Vec<DecodeRefusal> {
+        self.0.lock().unwrap().refusals.clone()
+    }
+
+    pub fn decode_starts(&self) -> Vec<DecodeStart> {
+        self.0.lock().unwrap().starts.clone()
+    }
+
+    pub(super) fn record_refusal(&self, reason: DecodeRefusal) {
+        self.0.lock().unwrap().refusals.push(reason);
+    }
+
+    pub(super) fn record_decode(&self, on_ui_thread: bool) {
+        self.0
+            .lock()
+            .unwrap()
+            .starts
+            .push(DecodeStart { on_ui_thread });
+    }
+
+    pub(super) async fn before_load(&self, ticket: Ticket) {
+        self.wait(ticket, |state| &mut state.loads).await;
+    }
+
+    pub(super) async fn before_decode(&self, ticket: Ticket) {
+        self.wait(ticket, |state| &mut state.decodes).await;
+    }
+
+    pub(super) async fn before_completion(&self, ticket: Ticket) {
+        self.wait(ticket, |state| &mut state.completions).await;
+    }
+
+    async fn wait(&self, ticket: Ticket, gate: fn(&mut State) -> &mut Gate) {
+        poll_fn(|cx| {
+            let mut state = self.0.lock().unwrap();
+            let gate = gate(&mut state);
+            if !gate.paused || matches!(gate.waiting.get(&ticket), Some(None)) {
+                gate.waiting.remove(&ticket);
+                Poll::Ready(())
+            } else {
+                gate.waiting.insert(ticket, Some(cx.waker().clone()));
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    pub(super) fn record_paint(&self, id: &GlobalElementId, snapshot: ImageSnapshot) {
+        if let Some(id) = id.last() {
+            self.0.lock().unwrap().images.insert(id.clone(), snapshot);
+        }
+    }
+}
+
+// The probe records the node specification in headless windows, where GPUI
+// does not activate the platform accessibility adapter.
+pub(super) fn accessibility(
+    element: &ImageElement,
+    id: &GlobalElementId,
+    recorded: Option<Node>,
+) -> Option<(NodeId, Node)> {
+    use gpui::Element;
+    element.a11y_role().map(|role| {
+        let node = recorded.unwrap_or_else(|| {
+            let mut node = Node::new(role);
+            element.write_a11y_info(&mut node);
+            node
+        });
+        let mut hasher = DefaultHasher::new();
+        id.hash(&mut hasher);
+        (NodeId(hasher.finish()), node)
+    })
+}

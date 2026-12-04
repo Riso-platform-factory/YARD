@@ -23,8 +23,10 @@ pub enum IconName {
     GenericMaximize,
     GenericMinimize,
     GenericRestore,
+    Image,
     Info,
     Menu,
+    Person,
     Plus,
     ThreadsSidebarLeftOpen,
     ThreadsSidebarLeftClosed,
@@ -47,8 +49,10 @@ impl IconName {
         Self::GenericMaximize,
         Self::GenericMinimize,
         Self::GenericRestore,
+        Self::Image,
         Self::Info,
         Self::Menu,
+        Self::Person,
         Self::Plus,
         Self::ThreadsSidebarLeftOpen,
         Self::ThreadsSidebarLeftClosed,
@@ -71,8 +75,10 @@ impl IconName {
             Self::GenericMaximize => "icons/generic_maximize.svg",
             Self::GenericMinimize => "icons/generic_minimize.svg",
             Self::GenericRestore => "icons/generic_restore.svg",
+            Self::Image => "icons/image.svg",
             Self::Info => "icons/info.svg",
             Self::Menu => "icons/menu.svg",
+            Self::Person => "icons/person.svg",
             Self::Plus => "icons/plus.svg",
             Self::ThreadsSidebarLeftOpen => "icons/threads_sidebar_left_open.svg",
             Self::ThreadsSidebarLeftClosed => "icons/threads_sidebar_left_closed.svg",
@@ -96,8 +102,10 @@ impl IconName {
             Self::GenericMaximize => "yard.generic_maximize",
             Self::GenericMinimize => "yard.generic_minimize",
             Self::GenericRestore => "yard.generic_restore",
+            Self::Image => "yard.image",
             Self::Info => "yard.info",
             Self::Menu => "yard.menu",
+            Self::Person => "yard.person",
             Self::Plus => "yard.plus",
             Self::ThreadsSidebarLeftOpen => "yard.threads_sidebar_left_open",
             Self::ThreadsSidebarLeftClosed => "yard.threads_sidebar_left_closed",
@@ -323,8 +331,16 @@ const FILES: &[(&str, &[u8])] = &[
         "icons/generic_restore.svg",
         include_bytes!("../assets/icons/generic_restore.svg"),
     ),
+    (
+        "icons/image.svg",
+        include_bytes!("../assets/icons/image.svg"),
+    ),
     ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
     ("icons/menu.svg", include_bytes!("../assets/icons/menu.svg")),
+    (
+        "icons/person.svg",
+        include_bytes!("../assets/icons/person.svg"),
+    ),
     ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
     (
         "icons/threads_sidebar_left_open.svg",
@@ -366,7 +382,9 @@ impl AssetSource for Assets {
                 Ok(Some(Cow::Borrowed(bytes)))
             }
             None => {
-                log::warn!("asset {path} is not bundled");
+                if path.starts_with("icons/") {
+                    log::warn!("asset {path} is not bundled");
+                }
                 Ok(None)
             }
         }

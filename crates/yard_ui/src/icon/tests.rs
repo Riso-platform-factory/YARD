@@ -3,7 +3,7 @@ use crate::{TextColor, v_flex};
 use gpui::{AppContext, AssetSource, IntoElement, ParentElement};
 use std::sync::Arc;
 
-const PATHS: [(IconName, &str); 20] = [
+const PATHS: [(IconName, &str); 22] = [
     (IconName::ArrowDown, "icons/arrow_down.svg"),
     (IconName::ArrowUp, "icons/arrow_up.svg"),
     (IconName::Check, "icons/check.svg"),
@@ -15,8 +15,10 @@ const PATHS: [(IconName, &str); 20] = [
     (IconName::GenericMaximize, "icons/generic_maximize.svg"),
     (IconName::GenericMinimize, "icons/generic_minimize.svg"),
     (IconName::GenericRestore, "icons/generic_restore.svg"),
+    (IconName::Image, "icons/image.svg"),
     (IconName::Info, "icons/info.svg"),
     (IconName::Menu, "icons/menu.svg"),
+    (IconName::Person, "icons/person.svg"),
     (IconName::Plus, "icons/plus.svg"),
     (
         IconName::ThreadsSidebarLeftOpen,

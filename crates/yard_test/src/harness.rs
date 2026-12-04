@@ -1,11 +1,11 @@
 use gpui::{
-    AnyWindowHandle, App, Global, KeyUpEvent, Keystroke, Menu, TestAppContext, VisualTestContext,
-    WindowHandle,
+    AnyWindowHandle, App, AssetSource, Global, HeadlessAppContext, KeyUpEvent, Keystroke, Menu,
+    NoopTextSystem, TestAppContext, VisualTestContext, WindowHandle,
 };
 use serde_json::Value;
-use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use tempfile::TempDir;
-use yard_app::{Application, Backends, Init, OpenUrls};
+use yard_app::{Application, ApplicationAssets, Backends, Init, OpenUrls};
 use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{AutostartBackend, SecretStore, Shell, TrayBackend};
@@ -37,6 +37,7 @@ pub struct TestAppBuilder {
     extensions: Vec<(&'static str, Init)>,
     menus: fn(&Product, &App) -> Vec<Menu>,
     settings: Value,
+    assets: Option<ApplicationAssets>,
 }
 
 impl TestAppBuilder {
@@ -60,16 +61,49 @@ impl TestAppBuilder {
         self
     }
 
-    pub fn boot(self, cx: &mut TestAppContext) -> TestApp {
-        cx.update(|cx| {
-            assert!(
-                !cx.has_global::<BootStarted>(),
-                "TestApp::boot requires a fresh TestAppContext"
-            );
-            cx.set_global(BootStarted);
-        });
+    /// Mounts an application asset source for [Self::boot_headless].
+    pub fn asset_source(mut self, prefix: impl Into<String>, source: Arc<dyn AssetSource>) -> Self {
+        self.assets = Some(ApplicationAssets::new(prefix, source));
+        self
+    }
+
+    /// Boots with the same icon and application asset routing as native startup.
+    pub fn boot_headless(mut self) -> (TestApp, HeadlessAppContext) {
         let _group =
             tracing::info_span!("test-app-boot", extensions = self.extensions.len()).entered();
+        let assets = self.assets.take().unwrap_or_default();
+        let mut cx =
+            HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(assets));
+        let app = cx.update(|cx| self.initialize(cx));
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .expect("draw test application window");
+        cx.run_until_parked();
+        tracing::debug!("window drawn");
+        (app, cx)
+    }
+
+    pub fn boot(self, cx: &mut TestAppContext) -> TestApp {
+        assert!(
+            self.assets.is_none(),
+            "use boot_headless to install application assets"
+        );
+        let _group =
+            tracing::info_span!("test-app-boot", extensions = self.extensions.len()).entered();
+        let app = cx.update(|cx| self.initialize(cx));
+        app.draw(cx);
+        tracing::debug!("window drawn");
+        app
+    }
+
+    fn initialize(self, cx: &mut App) -> TestApp {
+        assert!(
+            !cx.has_global::<BootStarted>(),
+            "TestApp::boot requires a fresh TestAppContext"
+        );
+        cx.set_global(BootStarted);
         let home = TestHome(Rc::new(
             TempDir::new().expect("create test application home"),
         ));
@@ -81,7 +115,7 @@ impl TestAppBuilder {
         tracing::debug!("settings written");
 
         let tray_backend = TrayBackend::memory();
-        let window = cx.update(|cx| {
+        let window = {
             let product = self.application.product;
             cx.set_app_identity(product.identifier, product.name);
             tracing::debug!(
@@ -117,17 +151,14 @@ impl TestAppBuilder {
             })
             .detach();
             window
-        });
+        };
 
-        let app = TestApp {
+        TestApp {
             paths,
             window,
             tray_backend,
             _home: home,
-        };
-        app.draw(cx);
-        tracing::debug!("window drawn");
-        app
+        }
     }
 }
 
@@ -152,6 +183,7 @@ impl TestApp {
             extensions: Vec::new(),
             menus: |_, _| Vec::new(),
             settings: serde_json::json!({}),
+            assets: None,
         }
     }
 

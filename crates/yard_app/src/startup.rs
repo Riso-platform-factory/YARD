@@ -1,5 +1,5 @@
-use gpui::{App, AsyncApp, WindowOptions};
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
+use gpui::{App, AssetSource, AsyncApp, SharedString, WindowOptions};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 use yard_shell::yard_http::{self, HttpClient, NetworkSettings};
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
 pub use yard_shell::{
@@ -52,6 +52,62 @@ macro_rules! application {
     }};
 }
 
+/// Routes YARD icons and an optional application asset namespace.
+#[derive(Default)]
+pub struct ApplicationAssets {
+    application: Option<(String, Arc<dyn AssetSource>)>,
+}
+
+impl ApplicationAssets {
+    /// Mounts a source under one application prefix, such as `sample/`.
+    pub fn new(prefix: impl Into<String>, source: Arc<dyn AssetSource>) -> Self {
+        let prefix = prefix.into();
+        let namespace = prefix.strip_suffix('/').unwrap_or(&prefix);
+        assert!(
+            !namespace.is_empty()
+                && !namespace.starts_with('/')
+                && namespace != "icons"
+                && !namespace.starts_with("icons/"),
+            "application assets require a nonempty prefix outside the icons namespace"
+        );
+        Self {
+            application: Some((format!("{namespace}/"), source)),
+        }
+    }
+}
+
+impl AssetSource for ApplicationAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path.starts_with("icons/") {
+            return yard_ui::Assets.load(path);
+        }
+        match &self.application {
+            Some((prefix, source)) if path.starts_with(prefix) => source.load(path),
+            _ => Ok(None),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut names = yard_ui::Assets.list(path)?;
+        if let Some((prefix, source)) = &self.application {
+            let query = if path.starts_with(prefix) {
+                path
+            } else if prefix.starts_with(path) {
+                prefix
+            } else {
+                return Ok(names);
+            };
+            names.extend(
+                source
+                    .list(query)?
+                    .into_iter()
+                    .filter(|name| name.starts_with(query)),
+            );
+        }
+        Ok(names)
+    }
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(transparent)]
 struct ExtensionSettings(BTreeMap<String, serde_json::Value>);
@@ -94,12 +150,41 @@ pub fn run_with_catalogs(
     run_with_preparation(app, extensions, menus, catalogs, |_| {});
 }
 
+/// Runs the application with embedded catalogs and its namespaced assets.
+pub fn run_with_assets(
+    app: Application,
+    extensions: &[(&'static str, Init)],
+    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
+    catalogs: &[(&'static str, &'static str)],
+    assets: ApplicationAssets,
+) {
+    run_application(app, extensions, menus, catalogs, |_| {}, assets);
+}
+
 pub(crate) fn run_with_preparation(
     app: Application,
     extensions: &[(&'static str, Init)],
     menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     catalogs: &[(&'static str, &'static str)],
     prepare: fn(Product),
+) {
+    run_application(
+        app,
+        extensions,
+        menus,
+        catalogs,
+        prepare,
+        ApplicationAssets::default(),
+    );
+}
+
+fn run_application(
+    app: Application,
+    extensions: &[(&'static str, Init)],
+    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
+    catalogs: &[(&'static str, &'static str)],
+    prepare: fn(Product),
+    assets: ApplicationAssets,
 ) {
     let catalogs = catalogs.to_vec();
     let (product, paths) = start_trace(app.product);
@@ -118,8 +203,7 @@ pub(crate) fn run_with_preparation(
     open_log_files(&paths);
     let extensions = extensions.to_vec();
     let native_platform = gpui_platform::current_platform(false);
-    let platform =
-        gpui::Application::with_platform(native_platform.clone()).with_assets(yard_ui::Assets);
+    let platform = gpui::Application::with_platform(native_platform.clone()).with_assets(assets);
     let open_urls = Rc::new(RefCell::new(OpenUrls::default()));
     if !arguments.0.is_empty() || !arguments.1.is_empty() {
         open_urls.borrow_mut().early.push(arguments);

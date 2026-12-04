@@ -1,0 +1,451 @@
+#![cfg(feature = "dev")]
+
+#[path = "support/image.rs"]
+#[allow(dead_code)]
+mod support;
+
+use gpui::{IntoElement, ParentElement, div};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    fmt::Debug,
+    fs::{self, File, FileTimes},
+    io::Write,
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    time::SystemTime,
+};
+use support::{ENCODED_LIMIT, Fixture, PNG, SIDE_LIMIT, bytes};
+use tracing::{
+    Event, Level, Subscriber,
+    field::{Field, Visit},
+    span::{Attributes, Id, Record},
+};
+use tracing_subscriber::{Layer, layer::Context, prelude::*, registry::LookupSpan};
+use yard_ui::image::test_support::Paint;
+use yard_ui::{Avatar, Image, ImageSource};
+
+const FILE: &str = "private-image-file-feb09.png";
+const ASSET: &str = "sample/private-image-asset-a813.png";
+const ALT: &str = "private-image-alt-b356";
+const PERSON: &str = "Private Person ec44";
+
+#[derive(Debug, Default)]
+struct Fields(BTreeMap<&'static str, String>);
+
+impl Visit for Fields {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name(), value.to_owned());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        self.0.insert(field.name(), format!("{value:?}"));
+    }
+}
+
+#[derive(Debug)]
+struct Span {
+    id: Id,
+    parent: Option<Id>,
+    name: &'static str,
+    level: Level,
+    fields: Fields,
+    entered: bool,
+}
+
+#[derive(Debug)]
+struct Line {
+    level: Level,
+    stack: Vec<Id>,
+    fields: Fields,
+}
+
+#[derive(Debug, Default)]
+struct Captured {
+    spans: Vec<Span>,
+    events: Vec<Line>,
+    diagnostics: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct Trace(Arc<Mutex<Captured>>);
+
+impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for Trace {
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, cx: Context<'_, S>) {
+        let mut fields = Fields::default();
+        attrs.record(&mut fields);
+        let span = cx.span(id).unwrap();
+        self.0.lock().unwrap().spans.push(Span {
+            id: id.clone(),
+            parent: span.parent().map(|parent| parent.id()),
+            name: attrs.metadata().name(),
+            level: *attrs.metadata().level(),
+            fields,
+            entered: false,
+        });
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, _: Context<'_, S>) {
+        let mut data = self.0.lock().unwrap();
+        let span = data
+            .spans
+            .iter_mut()
+            .rev()
+            .find(|span| span.id == *id)
+            .unwrap();
+        values.record(&mut span.fields);
+    }
+
+    fn on_enter(&self, id: &Id, _: Context<'_, S>) {
+        let mut data = self.0.lock().unwrap();
+        data.spans
+            .iter_mut()
+            .rev()
+            .find(|span| span.id == *id)
+            .unwrap()
+            .entered = true;
+    }
+
+    fn on_event(&self, event: &Event<'_>, cx: Context<'_, S>) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().events.push(Line {
+            level: *event.metadata().level(),
+            stack: cx
+                .event_scope(event)
+                .into_iter()
+                .flatten()
+                .map(|span| span.id())
+                .collect(),
+            fields,
+        });
+    }
+}
+
+struct Diagnostics(Arc<Mutex<Captured>>);
+
+static LOGGER: OnceLock<Diagnostics> = OnceLock::new();
+static TRACE: OnceLock<Trace> = OnceLock::new();
+static CAPTURE: Mutex<()> = Mutex::new(());
+
+impl log::Log for Diagnostics {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        self.0
+            .lock()
+            .unwrap()
+            .diagnostics
+            .push(format!("{} {}", record.level(), record.args()));
+    }
+
+    fn flush(&self) {}
+}
+
+struct MissingAsset;
+
+impl gpui::AssetSource for MissingAsset {
+    fn load(&self, name: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if name.starts_with("icons/") {
+            return yard_ui::Assets.load(name);
+        }
+        assert_eq!(name, ASSET);
+        Ok(None)
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+fn field<'a>(span: &'a Span, key: &str) -> &'a str {
+    span.fields
+        .0
+        .get(key)
+        .unwrap_or_else(|| panic!("missing {key} on {span:?}"))
+}
+
+fn capture() -> (MutexGuard<'static, ()>, &'static Trace) {
+    // Serialize tests that share a process-wide capture of background work.
+    let guard = CAPTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let trace = TRACE.get_or_init(|| {
+        let trace = Trace::default();
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(trace.clone()))
+            .unwrap();
+        log::set_logger(LOGGER.get_or_init(|| Diagnostics(trace.0.clone()))).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+        trace
+    });
+    *trace.0.lock().unwrap() = Captured::default();
+    (guard, trace)
+}
+
+#[test]
+fn local_images_trace_the_work_and_results_without_user_data() {
+    let (_capture, trace) = capture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    std::fs::write(&path, PNG).unwrap();
+    let mut fixture = Fixture::with_assets(
+        Box::new(move |_, _| {
+            div()
+                .child(
+                    Image::new(ImageSource::File(path.clone()))
+                        .alt(ALT)
+                        .id("file"),
+                )
+                .child(Image::new(bytes(SIDE_LIMIT)).decorative().id("oversized"))
+                .child(
+                    Avatar::new(PERSON)
+                        .id("avatar")
+                        .image(ImageSource::Asset(ASSET.into())),
+                )
+                .into_any_element()
+        }),
+        Arc::new(MissingAsset),
+    );
+    fixture.settle();
+
+    let captured = std::mem::take(&mut *trace.0.lock().unwrap());
+    let mut results = Vec::new();
+    for span in captured
+        .spans
+        .iter()
+        .filter(|span| span.name == "image-load")
+    {
+        assert_eq!(span.level, Level::INFO);
+        assert!(span.entered);
+        let source = field(span, "source");
+        let result = field(span, "result");
+        results.push((source, result));
+        if result == "refused" {
+            let events: Vec<_> = captured
+                .events
+                .iter()
+                .filter(|event| event.stack.contains(&span.id))
+                .collect();
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event.level == Level::INFO && !event.fields.0.is_empty())
+            );
+            assert!(
+                events
+                    .iter()
+                    .all(|event| !matches!(event.level, Level::WARN | Level::ERROR))
+            );
+        }
+        if result == "loaded" {
+            assert!(
+                captured.spans.iter().any(|decode| {
+                    decode.name == "image-decode"
+                        && decode.level == Level::INFO
+                        && decode.entered
+                        && decode.parent.as_ref() == Some(&span.id)
+                        && field(decode, "width") == "4"
+                        && field(decode, "height") == "2"
+                }),
+                "successful pixel decode must be nested under the load"
+            );
+        }
+    }
+    results.sort_unstable();
+    assert_eq!(
+        results,
+        [
+            ("asset", "failed"),
+            ("bytes", "refused"),
+            ("file", "loaded")
+        ]
+    );
+
+    let output = format!("{captured:?}");
+    for secret in [FILE, ASSET, ALT, PERSON, dir.path().to_str().unwrap()] {
+        assert!(
+            !output.contains(secret),
+            "private data leaked into image logs: {secret:?}"
+        );
+    }
+}
+
+#[test]
+fn oversized_file_is_refused_without_reading_past_the_encoded_budget() {
+    let (_capture, trace) = capture();
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(PNG).unwrap();
+    file.as_file().set_len((ENCODED_LIMIT * 2) as u64).unwrap();
+    let path = file.path().to_owned();
+    let mut fixture = Fixture::new(Box::new(move |_, _| {
+        Image::new(ImageSource::File(path.clone()))
+            .decorative()
+            .id("oversized-file")
+            .into_any_element()
+    }));
+    fixture.settle();
+
+    let captured = std::mem::take(&mut *trace.0.lock().unwrap());
+    let load = captured
+        .spans
+        .iter()
+        .find(|span| span.name == "image-load")
+        .unwrap();
+    // The read observer reports actual bytes yielded by the file reader, including
+    // zero for a metadata refusal. File length itself cannot prove the read stopped.
+    let reads: Vec<usize> = captured
+        .events
+        .iter()
+        .filter(|line| line.stack.contains(&load.id))
+        .filter_map(|line| line.fields.0.get("encoded_file_bytes_read"))
+        .map(|value| value.parse().expect("numeric byte count"))
+        .collect();
+    assert_eq!(
+        field(load, "result"),
+        "refused",
+        "observed reads: {reads:?}"
+    );
+    assert!(matches!(
+        fixture.snapshot("oversized-file").paint,
+        Paint::Fallback
+    ));
+    assert!(fixture.probe.decode_starts().is_empty());
+    assert!(
+        matches!(reads.as_slice(), [count] if *count <= ENCODED_LIMIT),
+        "{reads:?}"
+    );
+}
+
+struct SvgAsset(Arc<str>);
+
+impl gpui::AssetSource for SvgAsset {
+    fn load(&self, name: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if name.starts_with("icons/") {
+            return yard_ui::Assets.load(name);
+        }
+        assert_eq!(name, "sample/references.svg");
+        Ok(Some(Cow::Owned(self.0.as_bytes().to_vec())))
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+fn svg_reference_result(svg: Arc<str>, href: &str) -> (String, bool, bool) {
+    let (_capture, trace) = capture();
+    let mut fixture = Fixture::with_assets(
+        Box::new(|_, _| {
+            Image::new(ImageSource::Asset("sample/references.svg".into()))
+                .decorative()
+                .id("svg")
+                .into_any_element()
+        }),
+        Arc::new(SvgAsset(svg)),
+    );
+    fixture.settle();
+    let captured = std::mem::take(&mut *trace.0.lock().unwrap());
+    let load = captured
+        .spans
+        .iter()
+        .find(|span| span.name == "image-load")
+        .unwrap();
+    let leaked = format!("{captured:?}").contains(href);
+    let rejected_before_decode = matches!(fixture.snapshot("svg").paint, Paint::Fallback)
+        && fixture.probe.decode_starts().is_empty();
+    (
+        field(load, "result").to_owned(),
+        rejected_before_decode,
+        leaked,
+    )
+}
+
+#[test]
+fn bundled_svg_refuses_embedded_raster_without_logging_href() {
+    let svg = include_str!("fixtures/images/embedded-image.svg");
+    assert_eq!(
+        svg_reference_result(Arc::from(svg), "data:image/png;base64,"),
+        ("refused".into(), true, false)
+    );
+}
+
+#[test]
+fn bundled_svg_refuses_external_raster_without_reading_or_logging_href() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private-raster-reference-be43.png");
+    fs::write(&path, PNG).unwrap();
+    let file = File::open(&path).unwrap();
+    let reset_access_time = || {
+        file.set_times(FileTimes::new().set_accessed(SystemTime::UNIX_EPOCH))
+            .unwrap();
+        file.metadata().unwrap().accessed().unwrap()
+    };
+    let old_access_time = reset_access_time();
+    fs::read(&path).unwrap();
+    // Some filesystems disable atime updates. Only use atime as a read detector
+    // when the same file responds to a known read.
+    let detects_reads = file.metadata().unwrap().accessed().unwrap() != old_access_time;
+    let before_svg = reset_access_time();
+
+    let external_svg = |href: &str| {
+        let escaped = href
+            .replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;");
+        Arc::from(format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><image width="4" height="2" href="{escaped}"/></svg>"#
+        ))
+    };
+    let existing = svg_reference_result(
+        external_svg(path.to_str().unwrap()),
+        "private-raster-reference-be43.png",
+    );
+    let read_from_disk =
+        detects_reads && file.metadata().unwrap().accessed().unwrap() != before_svg;
+    let missing = dir.path().join("private-missing-reference-be43.png");
+    let missing = svg_reference_result(
+        external_svg(missing.to_str().unwrap()),
+        "private-missing-reference-be43.png",
+    );
+    assert_eq!(
+        (existing, missing, read_from_disk),
+        (
+            ("refused".into(), true, false),
+            ("refused".into(), true, false),
+            false
+        )
+    );
+}
+
+#[test]
+fn blank_alt_warns_once_and_paints_without_an_image_node() {
+    for alt in ["", "   "] {
+        let (_capture, trace) = capture();
+        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+        fixture.settle();
+        *trace.0.lock().unwrap() = Captured::default();
+        fixture.replace(Box::new(move |_, _| {
+            Image::new(bytes(PNG))
+                .alt(alt)
+                .id("blank-alt")
+                .into_any_element()
+        }));
+        fixture.settle();
+        let snapshot = fixture.snapshot("blank-alt");
+        assert!(matches!(snapshot.paint, Paint::Raster { .. }));
+        assert!(snapshot.accessibility.is_none());
+        let captured = std::mem::take(&mut *trace.0.lock().unwrap());
+        let warnings = captured
+            .events
+            .iter()
+            .filter(|line| line.level == Level::WARN)
+            .count()
+            + captured
+                .diagnostics
+                .iter()
+                .filter(|line| line.starts_with("WARN "))
+                .count();
+        assert_eq!(warnings, 1, "alt {alt:?}: {captured:?}");
+    }
+}

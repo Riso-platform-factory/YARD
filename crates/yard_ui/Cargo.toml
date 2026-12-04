@@ -12,13 +12,14 @@ path = "src/yard_ui.rs"
 default = ["dev"]
 test-support = []
 # Compiles the parts that are not in production.
-dev = ["yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev"]
+dev = ["dep:image", "yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev"]
 
 [dependencies]
 yard_i18n = { workspace = true, default-features = false }
 yard_keymap = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false }
 gpui.workspace = true
+image = { workspace = true, optional = true, features = ["jpeg", "gif", "webp"] }
 sum_tree.workspace = true
 theme.workspace = true
 ui.workspace = true
@@ -53,6 +54,8 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 accesskit_consumer = "0.38.0"
+tempfile.workspace = true
+tracing-subscriber.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

@@ -5359,6 +5359,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rich_text_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8352,6 +8363,7 @@ dependencies = [
  "layout_tour",
  "log",
  "notification_tour",
+ "rich_text_tour",
  "secrets_tour",
  "serde_json",
  "settings_editor",

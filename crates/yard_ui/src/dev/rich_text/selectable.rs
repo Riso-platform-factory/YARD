@@ -35,6 +35,7 @@ use std::{
 use theme::ActiveTheme;
 
 type ExtendMenu = Box<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
+type OnCopy = Rc<dyn Fn(&str, &mut App)>;
 
 struct Press {
     start: Point<Pixels>,
@@ -103,6 +104,7 @@ pub struct SelectableRichText {
     value: SharedString,
     label: Option<SharedString>,
     on_link: Option<OnLink>,
+    on_copy: Option<OnCopy>,
     focus: FocusHandle,
     links: Vec<RichTextLink>,
     link_focus: Vec<FocusHandle>,
@@ -129,6 +131,7 @@ impl SelectableRichText {
             value,
             label: None,
             on_link: None,
+            on_copy: None,
             focus: cx.focus_handle().tab_stop(true),
             links,
             link_focus,
@@ -150,6 +153,12 @@ impl SelectableRichText {
 
     pub fn on_link(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_link = Some(Rc::new(handler));
+        self
+    }
+
+    /// Calls a handler with the text just written to the clipboard by Copy or Copy Link.
+    pub fn on_copy(mut self, handler: impl Fn(&str, &mut App) + 'static) -> Self {
+        self.on_copy = Some(Rc::new(handler));
         self
     }
 
@@ -261,7 +270,13 @@ impl SelectableRichText {
     fn copy(&self, via: &'static str, cx: &mut App) {
         let selection = self.selection();
         if !selection.is_empty() {
-            copy_to_clipboard(&self.value[selection], "selection", via, cx);
+            copy_to_clipboard(
+                &self.value[selection],
+                "selection",
+                via,
+                self.on_copy.as_ref(),
+                cx,
+            );
         }
     }
 
@@ -394,8 +409,9 @@ impl SelectableRichText {
         );
         if let Some(index) = link {
             let url = self.links[index].url.clone();
+            let on_copy = self.on_copy.clone();
             menu = menu.entry(yard_i18n::t(cx, "yard_ui.copy_link"), move |_, cx| {
-                copy_to_clipboard(&url, "link", "menu", cx);
+                copy_to_clipboard(&url, "link", "menu", on_copy.as_ref(), cx);
             });
         }
         menu = menu.action_disabled(
@@ -704,10 +720,19 @@ impl SelectableRichText {
 
 gpui::actions!(rich_text, [CopySelectionFromMenu]);
 
-fn copy_to_clipboard(text: &str, kind: &'static str, via: &'static str, cx: &mut App) {
+fn copy_to_clipboard(
+    text: &str,
+    kind: &'static str,
+    via: &'static str,
+    on_copy: Option<&OnCopy>,
+    cx: &mut App,
+) {
     let _group = tracing::info_span!("rich-text-copy", kind, via).entered();
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
     tracing::debug!(bytes = text.len(), "copied rich text");
+    if let Some(on_copy) = on_copy {
+        on_copy(text, cx);
+    }
 }
 
 fn link_fragment_id(revision: u64, index: usize, fragment: usize) -> ElementId {

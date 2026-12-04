@@ -36,6 +36,7 @@ dev = [
     "dep:keys_tour",
     "dep:layout_tour",
     "dep:notification_tour",
+    "dep:rich_text_tour",
     "dep:secrets_tour",
     "dep:settings_tour",
     "dep:text_area_tour",
@@ -84,6 +85,7 @@ keyboard_nav_tour = { path = "../../examples/keyboard_nav_tour", optional = true
 keys_tour = { path = "../../examples/keys_tour", optional = true }
 layout_tour = { path = "../../examples/layout_tour", optional = true }
 notification_tour = { path = "../../examples/notification_tour", optional = true }
+rich_text_tour = { path = "../../examples/rich_text_tour", optional = true }
 secrets_tour = { path = "../../examples/secrets_tour", optional = true }
 settings_tour = { path = "../../examples/settings_tour", optional = true }
 text_area_tour = { path = "../../examples/text_area_tour", optional = true }

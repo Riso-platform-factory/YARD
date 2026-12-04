@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/tree_view.rs"]
 mod support;
 #[path = "support/virtual_list.rs"]

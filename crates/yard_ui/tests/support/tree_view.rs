@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use gpui::{Entity, InteractiveElement, ParentElement, Styled, div, px};
 pub use yard_ui::TreeChildren;
 use yard_ui::{TreeNode, TreeView};

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/tree_view.rs"]
 mod support;
 #[path = "support/text_area_text_system.rs"]

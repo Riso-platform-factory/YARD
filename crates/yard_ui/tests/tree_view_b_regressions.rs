@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/tree_view_part_b.rs"]
 mod support;
 

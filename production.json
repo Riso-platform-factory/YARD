@@ -657,6 +657,15 @@
     },
     "promoted": "2026-12-04"
   },
+  "yard_ui/tree_view": {
+    "files": {
+      "crates/yard_ui/src/tree_view.rs": "6b6230bc7c09d426",
+      "crates/yard_ui/src/tree_view/accessibility.rs": "0bec525018298767",
+      "crates/yard_ui/src/tree_view/interaction.rs": "6c007f6455a4ab5b",
+      "crates/yard_ui/src/tree_view/loading.rs": "5f9217971f845030"
+    },
+    "promoted": "2026-12-04"
+  },
   "yard_ui/user_themes": {
     "files": {
       "crates/yard_ui/src/user_themes.rs": "e906c664e37ec9b0"

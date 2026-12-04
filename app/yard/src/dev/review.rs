@@ -51,6 +51,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("data_peer", data_tour::peer),
         ("data_tour", data_tour::init),
         ("external_open_tour", init_external_open_tour),
+        ("feedback_tour", feedback_tour::init),
         ("file_dialog_tour", file_dialog_tour::init),
         ("http_tour", http_tour::init),
         ("i18n_tour", i18n_tour::init),

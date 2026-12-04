@@ -1,0 +1,527 @@
+#![cfg(feature = "dev")]
+
+mod tour_cards_support;
+
+use gpui::{
+    FocusHandle, Pixels,
+    accesskit::{Live, Role},
+    point, px,
+};
+use serde_json::json;
+use std::{sync::OnceLock, time::Duration};
+use tour_cards_support::{
+    BootedTour, RenderTrace, TourSpec, approx, lock_tests, verify_tour_card_template_with_env,
+    window_bars_support::{bounds, click},
+};
+use yard_test::{Trace, capture_logs};
+use yard_ui::{
+    IconId, IconName,
+    feedback::{Callout, Spinner, debug_a11y_snapshot, debug_visible_text},
+};
+
+const ENV: &str = "FEEDBACK_TOUR";
+const ADVANCE: &str = "feedback-tour-advance";
+const SEND_THREE: &str = "feedback-tour-send-three";
+const SEND_FOLLOW_UP: &str = "feedback-tour-send-follow-up";
+const SEND_25: &str = "feedback-tour-send-25";
+const SPINNERS: [&str; 2] = ["feedback-tour-spinner", "feedback-tour-spinner-small"];
+const EMPTY_TITLES: &[&str] = &["Get started", "No results"];
+const BATCH: &str = "Feedback toast ";
+const WITH_ACTION: &str = "Feedback toast with follow-up";
+const FOLLOW_UP: &str = "Feedback follow-up toast";
+const TOAST_ACTION: &str = "Send follow-up";
+
+fn spec() -> TourSpec {
+    static EXTENSIONS: OnceLock<[(&str, yard_app::Init); 1]> = OnceLock::new();
+    let extensions = EXTENSIONS.get_or_init(|| {
+        let registered = yard::dev::extensions();
+        let mut tours = registered
+            .into_iter()
+            .filter(|(name, _)| *name == "feedback_tour");
+        let tour = tours.next().expect("register feedback_tour in dev review");
+        assert!(tours.next().is_none(), "register feedback_tour only once");
+        [tour]
+    });
+    TourSpec::simple(
+        "feedback_tour",
+        "feedback-tour",
+        ENV,
+        "progress",
+        extensions,
+    )
+    .with_expected_titles(&["Feedback"])
+}
+
+fn open(case: &str) -> BootedTour {
+    BootedTour::open_with_env(spec(), Some(case), 16., 1400., 1200.)
+}
+
+#[test]
+fn each_case_uses_one_template_card_and_the_tour_is_inert_when_unset() {
+    let _lock = lock_tests();
+    let tour = spec();
+    for (case, case_spec) in [
+        (
+            "progress",
+            tour.without_status()
+                .single_control()
+                .with_control_selectors(&[ADVANCE]),
+        ),
+        (
+            "messages",
+            // EmptyState draws its own small Headline inside the card.
+            tour.single_control().with_non_card_texts(EMPTY_TITLES),
+        ),
+        (
+            "queue",
+            tour.with_control_selectors(&[SEND_THREE, SEND_FOLLOW_UP, SEND_25]),
+        ),
+    ] {
+        // SAFETY: all tests in this binary hold the shared tour lock when booting or drawing.
+        unsafe { std::env::remove_var(ENV) };
+        verify_tour_card_template_with_env(case_spec, case);
+        let draw = RenderTrace::default();
+        open(case).redraw_capturing(&draw);
+        assert_eq!(draw.snapshot().cards, 1, "{case}");
+    }
+}
+
+#[test]
+fn unknown_case_warns_and_draws_nothing() {
+    let _lock = lock_tests();
+    let baseline = BootedTour::open_custom(&[], None, &[], 16., 1400., 1200.).shaped_lines();
+    for _ in 0..20 {
+        capture_logs(|trace| {
+            let mut tour = open("unknown-feedback-case");
+            let draw = RenderTrace::default();
+            tour.redraw_capturing(&draw);
+            assert_eq!(draw.snapshot().cards, 0);
+            assert_eq!(tour.shaped_lines(), baseline);
+            assert!(
+                trace.warnings().iter().any(|warning| {
+                    warning.contains(ENV) || warning.contains("unknown-feedback-case")
+                }),
+                "expected an unknown-case WARN, got {:?}",
+                trace.warnings()
+            );
+            trace.assert_no_errors();
+        });
+    }
+}
+
+fn tick(tour: &mut BootedTour, millis: u64) {
+    tour.cx.run_until_parked();
+    tour.cx
+        .executor()
+        .advance_clock(Duration::from_millis(millis));
+    tour.visual()
+        .update(|window, cx| window.simulate_next_frame(cx));
+    tour.redraw();
+}
+
+fn motion(tour: &BootedTour) -> (Pixels, [f32; 2]) {
+    let mut visual = tour.visual();
+    let center = bounds(&mut visual, "feedback-tour-indeterminate/segment")
+        .center()
+        .x;
+    let turns = visual.update(|window, cx| {
+        SPINNERS.map(|id| {
+            let paint = Spinner::debug_paint(id, window, cx).expect(id);
+            assert_eq!(paint.icon_id.as_str(), "yard.load_circle");
+            paint.rotation_turns
+        })
+    });
+    (center, turns)
+}
+
+#[test]
+fn advance_fills_the_bar_and_reduced_motion_freezes_all_indicators() {
+    let _lock = lock_tests();
+    let mut tour = open("progress");
+    tour.visual().update(|_, cx| cx.set_reduce_motion(false));
+    tour.redraw();
+    let mut visual = tour.visual();
+    assert!(tour.shaped_lines().iter().any(|line| line == "Advance"));
+    let fill = |visual: &mut gpui::VisualTestContext| {
+        visual
+            .debug_bounds("feedback-tour-determinate/fill")
+            .map_or(px(0.), |fill| fill.size.width)
+    };
+    let percentage = |visual: &mut gpui::VisualTestContext| {
+        visual.update(|window, cx| {
+            debug_visible_text("feedback-tour-determinate/percentage", window, cx)
+                .expect("visible percentage")
+                .strip_suffix('%')
+                .expect("percentage sign")
+                .parse::<u32>()
+                .expect("numeric percentage")
+        })
+    };
+    let width = bounds(&mut visual, "feedback-tour-determinate/track")
+        .size
+        .width;
+    assert_eq!(fill(&mut visual), px(0.));
+    assert_eq!(percentage(&mut visual), 0);
+    let mut previous = px(0.);
+    for _ in 0..100 {
+        click(&mut visual, ADVANCE);
+        tour.redraw();
+        let next = fill(&mut visual);
+        assert!(next > previous && next <= width, "{previous:?} -> {next:?}");
+        let displayed = percentage(&mut visual) as f32;
+        assert!((100. * next.as_f32() / width.as_f32() - displayed).abs() <= 1.);
+        if next == width {
+            break;
+        }
+        previous = next;
+    }
+    assert!(previous > px(0.), "show a partway value before completion");
+    assert_eq!(fill(&mut visual), width);
+    assert_eq!(percentage(&mut visual), 100);
+
+    let snapshot = visual.update(|window, cx| debug_a11y_snapshot(window, cx));
+    let indicators: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|node| node.role() == Role::ProgressIndicator)
+        .collect();
+    assert_eq!(indicators.len(), 4);
+    assert!(
+        indicators
+            .iter()
+            .all(|node| node.label().is_some_and(|s| !s.is_empty()))
+    );
+    assert_eq!(
+        indicators
+            .iter()
+            .filter(|node| node.numeric_value().is_some())
+            .count(),
+        1
+    );
+    for selector in [
+        "feedback-tour-spinner/label",
+        "feedback-tour-spinner-small/label",
+    ] {
+        bounds(&mut visual, selector);
+    }
+    let start = motion(&tour);
+    tick(&mut tour, 500);
+    let quarter = motion(&tour);
+    assert_ne!(start.0, quarter.0);
+    for (start, moved) in start.1.into_iter().zip(quarter.1) {
+        assert!(((moved - start).rem_euclid(1.) - 0.25).abs() < 0.01);
+    }
+    tick(&mut tour, 1500);
+    assert!(approx(motion(&tour).0, start.0));
+    visual.update(|_, cx| cx.set_reduce_motion(true));
+    tour.redraw();
+    let still = motion(&tour);
+    assert!(approx(
+        still.0,
+        bounds(&mut visual, "feedback-tour-indeterminate/track")
+            .center()
+            .x
+    ));
+    tick(&mut tour, 700);
+    assert_eq!(motion(&tour), still);
+    visual.update(|_, cx| cx.set_reduce_motion(false));
+    tour.redraw();
+    let resumed = motion(&tour);
+    tick(&mut tour, 500);
+    let moved = motion(&tour);
+    assert_ne!(moved.0, resumed.0);
+    for (before, after) in resumed.1.into_iter().zip(moved.1) {
+        assert_ne!(before, after);
+    }
+}
+
+#[test]
+fn messages_draws_each_severity_and_count_and_runs_the_controls() {
+    let _lock = lock_tests();
+    capture_logs(|trace| {
+        let mut tour = open("messages");
+        let mut visual = tour.visual();
+        let callouts = [
+            ("feedback-tour-info", IconName::Info),
+            ("feedback-tour-success", IconName::Check),
+            ("feedback-tour-warning", IconName::Warning),
+            ("feedback-tour-error", IconName::XCircle),
+        ];
+        let paint = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|window, cx| {
+                callouts.map(|(id, icon)| {
+                    let paint = Callout::debug_paint(id, window, cx).expect(id);
+                    assert_eq!(paint.icon_id, IconId::from(icon));
+                    (paint.icon_color, paint.background, paint.border)
+                })
+            })
+        };
+        let dark = paint(&mut visual);
+        tour.app.write_settings(
+            &mut tour.cx,
+            json!({
+                "theme": { "mode": "light", "ui_font_size": 16., "ui_density": "default" },
+                "accessibility": { "scale_text": false }
+            }),
+        );
+        tour.redraw();
+        let light = paint(&mut visual);
+        for (dark, light) in dark.into_iter().zip(light) {
+            assert_ne!(dark, light, "callout paint must follow the theme");
+        }
+        for (selector, display, full) in [
+            ("feedback-tour-badge-zero/count", "0", 0),
+            ("feedback-tour-badge-one/count", "1", 1),
+            ("feedback-tour-badge-limit/count", "99", 99),
+            ("feedback-tour-badge-over/count", "99+", 100),
+        ] {
+            assert_eq!(
+                visual
+                    .update(|w, cx| debug_visible_text(selector, w, cx))
+                    .unwrap()
+                    .as_ref(),
+                display
+            );
+            let tree = visual.update(|w, cx| debug_a11y_snapshot(w, cx));
+            assert!(
+                tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Label
+                        && node.label().is_some_and(|label| {
+                            label.split_once(' ').is_some_and(|(count, description)| {
+                                count.parse() == Ok(full) && !description.is_empty()
+                            })
+                        })
+                }),
+                "badge should announce {full}"
+            );
+        }
+        let tree = visual.update(|w, cx| debug_a11y_snapshot(w, cx));
+        let groups: Vec<_> = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .filter(|node| node.role() == Role::Group)
+            .collect();
+        assert_eq!(groups.len(), 6, "four callouts and two empty states");
+        for title in EMPTY_TITLES {
+            assert!(groups.iter().any(|node| node.label() == Some(*title)));
+        }
+        let mut private: Vec<_> = groups
+            .iter()
+            .flat_map(|node| [node.label(), node.description()])
+            .flatten()
+            .collect();
+        for live in [Live::Polite, Live::Assertive] {
+            let node = tree
+                .nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|node| node.live() == Some(live))
+                .expect("announced callout");
+            assert!(
+                groups.iter().any(|group| {
+                    match (group.label(), group.description(), node.label()) {
+                        (Some(title), Some(body), Some(message)) => {
+                            message.contains(title) && message.contains(body)
+                        }
+                        _ => false,
+                    }
+                }),
+                "announcement should include both the title and body"
+            );
+        }
+        bounds(&mut visual, "feedback-tour-first-use/button");
+        bounds(&mut visual, "feedback-tour-no-results/content");
+        assert!(
+            visual
+                .debug_bounds("feedback-tour-no-results/button")
+                .is_none()
+        );
+        let wide_height = bounds(&mut visual, "feedback-tour-info/body").size.height;
+        tour.resize_and_draw(360., 2400.);
+        assert!(bounds(&mut visual, "feedback-tour-info/body").size.height > wide_height);
+        tour.resize_and_draw(1400., 1200.);
+
+        assert!(
+            !tour
+                .shaped_lines()
+                .iter()
+                .any(|line| line == "Callout action ran")
+        );
+        click(&mut visual, "feedback-tour-info/action");
+        assert!(
+            tour.shaped_lines()
+                .iter()
+                .any(|line| line == "Callout action ran")
+        );
+        click(&mut visual, "feedback-tour-warning/dismiss");
+        tour.redraw();
+        assert!(
+            visual
+                .debug_bounds("feedback-tour-warning/surface")
+                .is_none()
+        );
+        bounds(&mut visual, "feedback-tour-info/surface");
+        private.push("Callout action ran");
+        assert_log_privacy(trace, &private);
+    });
+}
+
+fn assert_queue(tour: &mut BootedTour, visible: Option<&str>, waiting: usize) {
+    let lines = tour.shaped_lines();
+    let displayed: Vec<_> = lines
+        .iter()
+        .filter(|line| line.starts_with(BATCH) || line.as_str() == FOLLOW_UP)
+        .map(String::as_str)
+        .collect();
+    assert_eq!(displayed, visible.into_iter().collect::<Vec<_>>());
+    assert_eq!(
+        tour.visual().debug_bounds("TOAST").is_some(),
+        visible.is_some()
+    );
+    assert!(lines.contains(&format!("Waiting: {waiting}")), "{lines:?}");
+}
+
+fn focus_toast(tour: &BootedTour) -> FocusHandle {
+    let mut visual = tour.visual();
+    visual.update(|window, cx| {
+        let action = window
+            .available_actions(cx)
+            .into_iter()
+            .find(|action| action.name().rsplit("::").next() == Some("FocusToast"))
+            .expect("Focus Toast is available to the command palette");
+        assert!(window.bindings_for_action(action.as_ref()).is_empty());
+        window.dispatch_action(action, cx);
+    });
+    visual.update(|window, cx| window.focused(cx).expect("focused toast button"))
+}
+
+#[test]
+fn queue_exercises_timing_hover_follow_up_capacity_and_keyboard() {
+    let _lock = lock_tests();
+    capture_logs(|trace| {
+        let mut tour = open("queue");
+        let mut visual = tour.visual();
+        visual.update(|window, cx| {
+            window.activate_window();
+            cx.set_reduce_motion(true);
+        });
+        visual.run_until_parked();
+        tour.redraw();
+        for label in ["Send three", "Send with follow-up", "Send 25"] {
+            assert!(tour.shaped_lines().iter().any(|line| line == label));
+        }
+        assert_queue(&mut tour, None, 0);
+        click(&mut visual, SEND_THREE);
+        assert_queue(&mut tour, Some("Feedback toast 1"), 2);
+        tick(&mut tour, 200);
+        let toast = bounds(&mut visual, "TOAST").center();
+        visual.simulate_mouse_move(toast, None, Default::default());
+        tick(&mut tour, 11_000);
+        assert_queue(&mut tour, Some("Feedback toast 1"), 2);
+        visual.simulate_mouse_move(point(px(5.), px(100.)), None, Default::default());
+        tick(&mut tour, 9_700);
+        assert_queue(&mut tour, Some("Feedback toast 1"), 2);
+        tick(&mut tour, 200);
+        assert_queue(&mut tour, Some("Feedback toast 2"), 1);
+        // The previous tick advanced 100 ms beyond toast 2's first frame.
+        tick(&mut tour, 9_899);
+        assert_queue(&mut tour, Some("Feedback toast 2"), 1);
+        tick(&mut tour, 1);
+        assert_queue(&mut tour, Some("Feedback toast 3"), 0);
+        tick(&mut tour, 10_100);
+        assert_queue(&mut tour, None, 0);
+
+        // Capture a card control before toast controls join the tab order.
+        visual.simulate_keystrokes("tab");
+        tour.redraw();
+        let previous = visual.update(|window, cx| window.focused(cx).expect("card focus"));
+        click(&mut visual, SEND_FOLLOW_UP);
+        assert_queue(&mut tour, Some(WITH_ACTION), 0);
+        assert!(tour.shaped_lines().iter().any(|line| line == TOAST_ACTION));
+        click(&mut visual, SEND_THREE);
+        assert_queue(&mut tour, Some(WITH_ACTION), 3);
+        visual.update(|window, cx| previous.focus(window, cx));
+        tour.redraw();
+        let action_focus = focus_toast(&tour);
+        assert_ne!(action_focus, previous);
+        tour.redraw();
+        visual.simulate_keystrokes("tab");
+        let close_focus = visual.update(|window, cx| window.focused(cx).unwrap());
+        assert_ne!(close_focus, action_focus);
+        assert_ne!(close_focus, previous);
+        visual.simulate_keystrokes("shift-tab");
+        assert!(visual.update(|window, _| action_focus.is_focused(window)));
+        visual.simulate_keystrokes("enter");
+        for (number, waiting) in [(1, 3), (2, 2), (3, 1)] {
+            assert_queue(&mut tour, Some(&format!("{BATCH}{number}")), waiting);
+            focus_toast(&tour);
+            tour.redraw();
+            visual.simulate_keystrokes("escape");
+            assert!(visual.update(|window, _| previous.is_focused(window)));
+        }
+        assert_queue(&mut tour, Some(FOLLOW_UP), 0);
+        focus_toast(&tour);
+        tour.redraw();
+        visual.simulate_keystrokes("escape");
+        assert_queue(&mut tour, None, 0);
+
+        click(&mut visual, SEND_25);
+        assert_queue(&mut tour, Some("Feedback toast 1"), 20);
+        click(&mut visual, "TOAST-DISMISS");
+        for number in 6..=25 {
+            assert_queue(&mut tour, Some(&format!("{BATCH}{number}")), 25 - number);
+            click(&mut visual, "TOAST-DISMISS");
+        }
+        assert_queue(&mut tour, None, 0);
+        let enqueues: Vec<_> = trace
+            .groups()
+            .into_iter()
+            .filter(|group| group.name == "toast-enqueue")
+            .collect();
+        assert_eq!(enqueues.len(), 30, "2 + 4 + 24 enqueues");
+        for enqueue in enqueues {
+            assert!(matches!(
+                enqueue.fields["kind"].as_str(),
+                "info" | "warning" | "error"
+            ));
+            assert!((1..=20).contains(&enqueue.fields["waiting"].parse::<usize>().unwrap()));
+        }
+        assert_eq!(
+            trace
+                .lines()
+                .iter()
+                .filter(|line| {
+                    line.level == tracing::Level::INFO
+                        && line.message == "dropped oldest waiting toast"
+                })
+                .count(),
+            4
+        );
+        assert_log_privacy(trace, &[BATCH, FOLLOW_UP, TOAST_ACTION]);
+    });
+}
+
+fn assert_log_privacy(trace: &Trace, private: &[&str]) {
+    let check = |entry: &str| {
+        for &text in private {
+            assert!(
+                !entry.contains(text),
+                "feedback message or action leaked into the log: {text:?}"
+            );
+        }
+    };
+    for group in trace.groups() {
+        check(&group.name);
+        group.fields.values().for_each(|value| check(value));
+    }
+    for line in trace.lines() {
+        check(&line.message);
+        line.fields.values().for_each(|value| check(value));
+    }
+    for record in trace.records() {
+        check(&record.message);
+    }
+    trace.assert_no_errors();
+}

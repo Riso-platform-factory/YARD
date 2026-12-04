@@ -8129,6 +8129,11 @@ pub fn has_toast(window: &Window, cx: &App) -> bool {
     toast_layer(window, cx).is_some_and(|layer| layer.read(cx).has_active_toast())
 }
 
+/// Returns the number of toasts waiting behind the visible toast in this window.
+pub fn toast_waiting_count(window: &Window, cx: &App) -> usize {
+    toast_layer(window, cx).map_or(0, |layer| layer.read(cx).waiting_count())
+}
+
 fn modal_layer(window: &Window, cx: &App) -> Option<Entity<yard_ui::ModalLayer>> {
     let _window_scope = window_context(window, cx);
     let shell = window.root::<Shell>().flatten()?;

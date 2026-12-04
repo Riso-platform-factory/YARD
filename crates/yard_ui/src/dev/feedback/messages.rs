@@ -1,7 +1,7 @@
 use super::{Semantics, part};
 use crate::{
-    Button, ButtonStyle, Headline, HeadlineSize, Icon, IconButton, IconId, IconName, IconSize,
-    Label, LabelSize, Space, Tooltip,
+    Button, ButtonStyle, CardScroll, Headline, HeadlineSize, Icon, IconButton, IconId, IconName,
+    IconSize, Label, LabelSize, Space, Tooltip,
 };
 use gpui::{
     App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -160,7 +160,8 @@ impl RenderOnce for Callout {
                     .tint(icon_color),
             )
             .child(content);
-        let action = action.map(|button| part(&self.id, "action").child(button));
+        let action =
+            action.map(|button| part(&self.id, "action").child(CardScroll::focus_target(button)));
         let dismiss = self.dismiss.zip(dismiss_label).map(|(dismiss, label)| {
             let button = IconButton::new(dismiss_id.clone(), IconName::Close)
                 .style(ButtonStyle::Transparent)
@@ -173,7 +174,8 @@ impl RenderOnce for Callout {
         });
         #[cfg(any(debug_assertions, feature = "test-support"))]
         let (dismiss, dismiss_control) = dismiss.unzip();
-        let dismiss = dismiss.map(|button| part(&self.id, "dismiss").child(button));
+        let dismiss =
+            dismiss.map(|button| part(&self.id, "dismiss").child(CardScroll::focus_target(button)));
         let mut surface = part(&self.id, "surface")
             .id(self.id.clone())
             .relative()
@@ -342,7 +344,10 @@ impl RenderOnce for EmptyState {
                     .w_full()
                     .child(Label::new(body).color(crate::TextColor::Muted))
             }))
-            .children(button.map(|button| part(&self.id, "button").child(button)));
+            .children(
+                button
+                    .map(|button| part(&self.id, "button").child(CardScroll::focus_target(button))),
+            );
         let empty = div()
             .id(self.id)
             .relative()

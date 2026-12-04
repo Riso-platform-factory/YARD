@@ -241,6 +241,7 @@ impl ToastLayer {
                 tracing::info!(kind = dropped.kind.as_str(), "dropped oldest waiting toast");
             }
             self.waiting.push_back(toast);
+            cx.notify();
             return;
         }
         self.promote(toast, cx);
@@ -305,6 +306,11 @@ impl ToastLayer {
             self.pointer = ToastPointer::Untracked;
             cx.notify();
         }
+    }
+
+    /// Returns the number of queued toasts, excluding the visible one.
+    pub fn waiting_count(&self) -> usize {
+        self.waiting.len()
     }
 
     pub fn has_active_toast(&self) -> bool {

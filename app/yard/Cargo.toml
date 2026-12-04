@@ -26,6 +26,7 @@ dev = [
     "dep:data_table_tour",
     "dep:data_tour",
     "dep:external_open_tour",
+    "dep:feedback_tour",
     "dep:file_dialog_tour",
     "dep:http_tour",
     "dep:i18n_tour",
@@ -78,6 +79,7 @@ colors_tour = { path = "../../examples/colors_tour", optional = true }
 data_table_tour = { path = "../../examples/data_table_tour", optional = true }
 data_tour = { path = "../../examples/data_tour", optional = true }
 external_open_tour = { path = "../../examples/external_open_tour", optional = true }
+feedback_tour = { path = "../../examples/feedback_tour", optional = true }
 file_dialog_tour = { path = "../../examples/file_dialog_tour", optional = true }
 http_tour = { path = "../../examples/http_tour", optional = true }
 i18n_tour = { path = "../../examples/i18n_tour", optional = true }

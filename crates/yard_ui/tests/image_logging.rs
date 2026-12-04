@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/image.rs"]
 #[allow(dead_code)]
 mod support;

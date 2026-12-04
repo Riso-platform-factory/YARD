@@ -10,12 +10,11 @@ mod colors;
 mod data_table;
 #[cfg(feature = "dev")]
 mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;
 mod divider;
 mod dropdown;
 mod icon;
 mod icon_registry;
+pub mod image;
 mod key_hint;
 mod list;
 mod menu;
@@ -74,6 +73,7 @@ pub use icon_registry::{
     IconError, IconId, ProductIconTheme, icon_id, register_owned_icon,
     register_owned_product_icon_theme,
 };
+pub use image::{Avatar, AvatarSize, Image, ImageSource};
 pub use key_hint::*;
 pub use list::*;
 pub use menu::*;

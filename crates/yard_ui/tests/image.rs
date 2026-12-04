@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/image.rs"]
 mod support;
 

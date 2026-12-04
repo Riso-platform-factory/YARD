@@ -452,6 +452,11 @@ fn init_app(
         let shell_client = client.clone().unwrap_or_else(HttpClient::unavailable);
         yard_shell::set_http_client(cx, shell_client.clone());
         cx.set_http_client(Arc::new(shell_client.for_caller("gpui")));
+        yard_ui::image::install_remote_images(
+            cx,
+            shell_client.for_caller("images"),
+            Some(paths.cache_dir().to_path_buf()),
+        );
         yard_settings::observe::<NetworkSettings>(cx, move |cx| {
             shell_client.reconfigure(yard_settings::get::<NetworkSettings>(cx));
         })

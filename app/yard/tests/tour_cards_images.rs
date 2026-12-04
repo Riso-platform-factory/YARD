@@ -345,7 +345,7 @@ fn assert_no_image_location(trace: &Trace, private: &[&str]) {
         }
     }
     for line in trace.lines().into_iter().filter(|line| {
-        line.message.starts_with("image-") || line.target.starts_with("yard_ui::dev::image")
+        line.message.starts_with("image-") || line.target.starts_with("yard_ui::image")
     }) {
         check(&line.message);
         for value in line.fields.values() {
@@ -353,7 +353,7 @@ fn assert_no_image_location(trace: &Trace, private: &[&str]) {
         }
     }
     for record in trace.records().into_iter().filter(|record| {
-        record.message.starts_with("image-") || record.target.starts_with("yard_ui::dev::image")
+        record.message.starts_with("image-") || record.target.starts_with("yard_ui::image")
     }) {
         check(&record.message);
     }

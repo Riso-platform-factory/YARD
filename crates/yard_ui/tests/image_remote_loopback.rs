@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/image_remote.rs"]
 #[allow(dead_code)]
 mod remote;

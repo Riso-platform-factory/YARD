@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use gpui::{App, AssetSource, SharedString};
 use std::{
     borrow::Cow,

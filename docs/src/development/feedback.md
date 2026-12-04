@@ -18,7 +18,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## Callout, badge, and empty state
 
-- `Callout::new(id, severity, title)`: `Info`, `Success`, `Warning`, or `Error`; an optional body, one action, and an optional dismiss button. An inline, quiet surface with the severity's icon and colors from the theme. It stays until the application removes it. Accessibility: a group with its title and body; not announced by default, or announced politely (`.announce_politely()`) or urgently (`.announce_urgently()`) when the application asks.
+- `Callout::new(id, severity, title)`: `Info`, `Success`, `Warning`, or `Error`; an optional body, one action, and an optional dismiss button. An inline, quiet surface with the severity's icon and colors from the theme. It stays until the application removes it. Accessibility: a group with its title and body; not announced by default, or announced politely (`.announce_politely()`) or urgently (`.announce_urgently()`) when the application asks. An announced callout's live node carries the whole text (title and body) as its name, so a change of the body alone is announced on every system.
 - `Badge::count(id, count, label)`: a small pill with the count, `99+` above 99, and zero shown as zero; its accessible name is the full count with the label ("120 unread messages"), localized.
 - `EmptyState::new(id, title)`: an optional icon, body, and one button, centered in the space it gets, with a readable width. Accessibility: a group with its title and body; the button is its own control.
 
@@ -39,7 +39,7 @@ The research behind this contract is kept by the lead. Its sources:
 | `toast-enqueue{kind, waiting}` | a toast waits behind the visible one; dropping the oldest is an `info` |
 | `toast-show`, `toast-hide{reason}`, `toast-action` | as today, for the visible toast |
 
-Timer pauses and resumes log at `debug` with the reason; rendering at `trace`. No message text or action label appears in any line. The stateless components log nothing per frame.
+Timer pauses and resumes log at `debug` with the reason; rendering at `trace`. No message text or action label appears in any line. The components add no logging of their own; while an indicator moves, the labels and icons it draws log at `trace` as they always do, and GPUI's animation does its usual work per frame, as in Zed. A moving indicator stops scheduling frames when it leaves the screen and when reduced motion is on.
 
 ## Tests
 

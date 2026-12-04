@@ -1,0 +1,85 @@
+# images: images and avatars, local and remote
+
+Applications show pictures: a product logo, a user's avatar, a thumbnail from a server, an illustration on an empty screen. GPUI can draw images, but YARD has no component for them, no safe way to load one from a URL, and no place for an application's own image files. `images` adds `yard_ui::Image` and `Avatar`, loading from bytes, files, the application's assets, and HTTPS URLs through `yard_http` with a cache in the cache folder.
+
+The research behind this contract is kept by the lead. Its sources:
+- GPUI's `img`, `ImageSource`, `ImageCache`, `AssetSource`, object fit, loading and fallback factories, and `examples/image_loading.rs` at the pin (Apache-2.0);
+- Zed's `ui::Avatar`, the collab panel's and git blame's avatars, and the image viewer, as design only (GPL);
+- YARD's `http-client` (`read_limited`, redirect checks), `cache-dir`, `external-open` (URL checks), `icon-registry`, and `yard_ui::Assets`;
+- Flutter `Image.network` and `CachedNetworkImage`, WinUI `Image`, Qt `QImageReader` (allocation limits), Compose Coil; RFC 9111 for freshness.
+
+GPUI's own URL loader reads a whole body with no limit and can put the URL and body into its errors, so YARD loads remote images itself and hands GPUI decoded frames.
+
+## Image
+
+- `Image::new(source)`: `ImageSource::Bytes`, `File`, `Asset` (a name in the application's assets), or `Url` (HTTPS only).
+- Size from the scale; fit `Contain` (the default), `Cover`, `Fill`, `ScaleDown`, or `None`.
+- **States:** while loading, a quiet placeholder of the same size after a short delay; on failure, a fallback (a muted image icon on a quiet surface). The application can give its own loading and error elements. The size never changes between states.
+- **Formats:** PNG, JPEG, GIF, and WebP, showing the first frame of an animation; SVG only from the application's own assets (code it ships), never from a URL or a file chosen at run time.
+- **Limits:** at most 4096 pixels on each side and 32 MiB of decoded pixels per image, checked before decoding; work is done off the UI thread, a few images at a time.
+- **Accessibility:** an image is either described (`.alt(text)`: an `Image` with that name, in every state) or decorative (`.decorative()`: not in the tree). One of the two is required.
+
+## Avatar
+
+- `Avatar::new(name)` with an optional image source: a circle, `Cover`, sizes `Small`, `Medium`, `Large` from the scale, an optional theme border.
+- Without an image, or while it loads or fails: up to two initials from the name (whole graphemes), or Zed's `Person` icon when there are none, on a theme surface.
+- Its accessible name is the person's name; inside a button or a row that already says the name, it can be decorative.
+
+## Remote images
+
+- **URLs:** HTTPS only; a host, no credentials, no control characters, at most 8 KiB; the fragment is not part of the request. Plain HTTP, `file:`, and other schemes are refused (an `info`, as a refusal).
+- **Transport:** `yard_http`'s client (system certificates, proxy), an anonymous `GET` with no cookies or headers from the application; redirects followed one at a time, at most five, each checked by the same rules (never to HTTP); 15 seconds in all.
+- **Response:** status 200, an image content type that matches the bytes (PNG, JPEG, GIF, WebP), at most 8 MiB read (`read_limited`, whatever the declared length). Anything else is a failure and is never cached.
+- **Disk cache:** `images/v1` in the cache folder; entries named by a hash of the URL (never the URL); written atomically; read with the same limits; a broken entry is a miss. Fresh for 24 hours (or less, as the response says; `no-store` and private responses are not kept); a stale entry is shown when the network fails, up to seven days; at most 128 MiB, least recently used first out. Without a cache folder, images load live.
+- **Memory:** decoded images shared by source, at most 64 MiB, least recently used first out; one load per source at a time; a failure is not retried on every redraw.
+- **Offline:** a cached image shows; an uncached one shows the fallback.
+
+## The application's assets
+
+An application adds its own asset source at startup, beside `yard_ui::Assets`. Names are routed by namespace: `icons/` stays with YARD's icons, and the application's names are under its own prefix. A missing application asset is the application's miss, not an icon warning. Tests can give their own source.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `image-load{source, result}` | an image is loaded (`source` is `bytes`, `file`, `asset`, or `url`; `result` is `loaded`, `cached`, `stale`, `refused`, or `failed`), spawned inside the group |
+| `image-decode{width, height}` | an image is decoded; a limit refusal is an `info` |
+| `image-cache{operation}` | the disk cache is read, written, or swept (`evicted` count) |
+
+No URL, host, path, cache key, asset name, alt text, person's name, body, or decoder message appears in these groups; failures are fixed reasons. The shared `http-request` group of `yard_http` logs the host as it does today; changing that is not part of this slice.
+
+## Tests
+
+- **Image:** each source, fit, sizes from the scale, the delayed placeholder, the fallback, a source change while loading (the old result is dropped), limits (large dimensions, oversized bytes, a decompression bomb), first frame of an animation, SVG refused outside assets, alt text and decorative.
+- **Avatar:** initials from Unicode names, the `Person` icon, sizes, density and font size, a failing image, its accessible name.
+- **Remote:** a fake transport for every rule (schemes, credentials, redirects and their limit, status, content type mismatch, size cap, timeouts), the disk cache (hit, stale on failure, `no-store`, eviction, a broken entry, a missing cache folder, two loads of one URL at once), the memory cache, and a loopback server for one real HTTP round trip.
+- **Assets:** routing by namespace, a missing application asset, test injection.
+- **Logging,** in a file of its own, run 20 times, including that no URL, host, or path appears.
+
+### The test extension
+
+`examples/images_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `IMAGES_TOUR` it does nothing. All images are original fixtures in the example; the remote case uses a local server started by the tour on the loopback address.
+
+| Case | What it shows |
+|---|---|
+| `sources` | One image from bytes, a file, and an asset; `Contain` and `Cover` side by side; a broken image and a missing one with their fallback. |
+| `avatars` | Avatars with a photo, with initials (Vietnamese, CJK, emoji names), with the `Person` icon, in three sizes, and one whose image fails. |
+| `remote` | Images from the local server: a slow one (placeholder), a good one, a refused one (wrong type, too large), a redirect; "Reload" shows the cache hit; "Go offline" stops the server and the cached image still shows. |
+
+## Stages
+
+- **New part,** written in `src/dev/` and promoted after review: `yard_ui/image` (with `Avatar`), and the loader and cache where they belong (`yard_shell` or a new part, as the work shows).
+- **Production parts changed,** stamped after review: `yard_app/startup` (the application asset source and the loader), `yard_ui/icon` (asset routing) if touched, `yard_test` (an asset source in tests).
+
+## Parts
+
+- **A:** `Image` and `Avatar` with bytes, files, and assets; decode limits; placeholders and fallbacks; accessibility; the application asset source.
+- **B:** remote images: URL checks, transport, disk and memory caches, offline, logging.
+- **C:** the tour.
+
+## Not in this slice
+
+- Animation playback, remote SVG, authenticated images, and URLs other than HTTPS.
+- An image viewer (pan, zoom), editing, and cropping.
+- A status indicator on avatars.
+- Changing what the shared HTTP and cache-folder groups log.

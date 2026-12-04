@@ -621,11 +621,12 @@
   },
   "yard_ui/theming": {
     "files": {
-      "crates/yard_ui/src/theming.rs": "42ba86b4d85ccb70",
+      "crates/yard_ui/src/theming.rs": "8fae5dd1f82a9663",
       "crates/yard_ui/src/theming/raised_frame.rs": "9d6656a4fcd193cf",
       "crates/yard_ui/src/theming/rich_text_keys.rs": "f68188ebb1276bab",
       "crates/yard_ui/src/theming/spacing.rs": "1c7a7b8cb6da4cca",
       "crates/yard_ui/src/theming/themes.rs": "2c8b9b5711026300",
+      "crates/yard_ui/src/theming/tree_view_keys.rs": "9e03aacf82a73c20",
       "crates/yard_ui/src/theming/virtual_list_keys.rs": "69dabf92190171c0"
     },
     "promoted": "2026-12-04"

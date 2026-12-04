@@ -1,8 +1,17 @@
 //! Wraps Zed's indent guide decoration from `ui` (GPL-3.0-or-later).
 
+mod interaction;
+mod loading;
+
+pub use interaction::{TreeSelectionMode, TreeViewEvent};
+pub use loading::TreeLoader;
+
+use interaction::{ActiveRow, Selection};
+use loading::{CompletedLoad, LoadState};
+
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     hash::Hash,
     ops::Range,
@@ -10,12 +19,13 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, Context, ElementId, Empty, InteractiveElement, IntoElement,
-    ListSizingBehavior, Overflow, ParentElement, Pixels, Point, Render, ScrollStrategy,
-    SharedString, StatefulInteractiveElement, Styled, UniformListDecoration,
-    UniformListScrollHandle, Window, canvas, div, uniform_list,
+    AnyElement, App, Bounds, Context, ElementId, Empty, FocusHandle, InteractiveElement,
+    IntoElement, ListSizingBehavior, Overflow, ParentElement, Pixels, Point, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    UniformListDecoration, UniformListScrollHandle, Window, canvas, div, point, px, size,
+    uniform_list,
 };
-use ui::{FluentBuilder, IndentGuideColors, WithScrollbar, indent_guides};
+use ui::{FluentBuilder, IndentGuideColors, RenderedIndentGuide, WithScrollbar, indent_guides};
 
 use crate::{
     Icon, IconName, IconSize, Label, ScrollAxes, Space, TextColor, color, h_flex,
@@ -34,12 +44,14 @@ pub enum TreeChildren<Id, Data = ()> {
     Leaf,
     /// A branch whose children are known. The branch can be empty.
     Loaded(Vec<TreeNode<Id, Data>>),
+    /// A branch whose children are requested when it is expanded.
+    Lazy,
 }
 
 impl<Id, Data> TreeChildren<Id, Data> {
     fn nodes(&self) -> &[TreeNode<Id, Data>] {
         match self {
-            Self::Leaf => &[],
+            Self::Leaf | Self::Lazy => &[],
             Self::Loaded(nodes) => nodes,
         }
     }
@@ -67,6 +79,10 @@ impl std::error::Error for TreeViewError {}
 pub struct TreeRowContext {
     pub depth: usize,
     pub is_expanded: bool,
+    pub is_loading: bool,
+    pub is_selected: bool,
+    pub is_active: bool,
+    pub is_focused: bool,
 }
 
 struct NodeLocation<Id> {
@@ -74,11 +90,21 @@ struct NodeLocation<Id> {
     sibling_index: usize,
     depth: usize,
     is_branch: bool,
+    is_lazy: bool,
+    search_label: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    Node,
+    Loading,
+    Error,
 }
 
 struct VisibleRow<Id> {
     id: Id,
     depth: usize,
+    kind: RowKind,
 }
 
 type NodeRenderer<Id, Data> =
@@ -92,6 +118,17 @@ pub struct TreeView<Id, Data = ()> {
     expanded: HashSet<Id>,
     visible: Vec<VisibleRow<Id>>,
     visible_indices: HashMap<Id, usize>,
+    loader: Option<TreeLoader<Id, Data>>,
+    loads: HashMap<Id, LoadState>,
+    next_generation: u64,
+    queued_loads: BTreeMap<u64, Id>,
+    running_loads: usize,
+    completed_loads: Vec<CompletedLoad<Id, Data>>,
+    load_frame: Option<(u64, Subscription)>,
+    selection: Selection<Id>,
+    focus: FocusHandle,
+    focused: bool,
+    focus_subscriptions: Option<[Subscription; 2]>,
     renderer: Option<Box<NodeRenderer<Id, Data>>>,
     empty_text: Option<SharedString>,
     show_indent_guides: bool,
@@ -112,6 +149,17 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             expanded: HashSet::new(),
             visible: Vec::new(),
             visible_indices: HashMap::new(),
+            loader: None,
+            loads: HashMap::new(),
+            next_generation: 0,
+            queued_loads: BTreeMap::new(),
+            running_loads: 0,
+            completed_loads: Vec::new(),
+            load_frame: None,
+            selection: Selection::default(),
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            focused: false,
+            focus_subscriptions: None,
             renderer: None,
             empty_text: None,
             show_indent_guides: true,
@@ -139,10 +187,11 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     ) -> Result<(), TreeViewError> {
         let _span = tracing::info_span!("tree-set-roots", roots = roots.len()).entered();
         let locations = index_nodes(&roots, None, 0).map_err(duplicate_refused)?;
+        self.clear_loads();
         self.roots = roots;
         self.locations = locations;
         self.retain_expanded_branches();
-        self.rebuild_visible(cx);
+        self.rebuild_visible(None, cx);
         tracing::debug!("tree roots set");
         Ok(())
     }
@@ -162,8 +211,24 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             children = children.len()
         )
         .entered();
-        let incoming =
-            index_nodes(&children, Some(parent), location.depth + 1).map_err(duplicate_refused)?;
+        self.replace_children(parent, children)
+            .map_err(duplicate_refused)?;
+        if self.visible_indices.contains_key(parent) && self.is_expanded(parent) {
+            self.rebuild_visible(Some(parent), cx);
+        } else if self.visible_indices.contains_key(parent) {
+            cx.notify();
+        }
+        self.pump_loads(cx);
+        tracing::debug!("tree children set");
+        Ok(())
+    }
+
+    fn replace_children(
+        &mut self,
+        parent: &Id,
+        children: Vec<TreeNode<Id, Data>>,
+    ) -> Result<(), TreeViewError> {
+        let incoming = index_nodes(&children, Some(parent), self.locations[parent].depth + 1)?;
         let path = self.node_path(parent);
         let old_ids: HashSet<_> = descendants(self.node_at_path(&path).children.nodes())
             .map(|node| node.id.clone())
@@ -172,7 +237,12 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             .keys()
             .any(|id| self.locations.contains_key(id) && !old_ids.contains(id))
         {
-            return Err(duplicate_refused(TreeViewError::DuplicateNodeId));
+            return Err(TreeViewError::DuplicateNodeId);
+        }
+
+        self.remove_load(parent);
+        for id in &old_ids {
+            self.remove_load(id);
         }
 
         let mut siblings = &mut self.roots;
@@ -180,7 +250,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         for &index in ancestors.iter().rev() {
             match &mut siblings[index].children {
                 TreeChildren::Loaded(children) => siblings = children,
-                TreeChildren::Leaf => unreachable!("an ancestor has children"),
+                TreeChildren::Leaf | TreeChildren::Lazy => unreachable!("an ancestor has children"),
             }
         }
         siblings[target].children = TreeChildren::Loaded(children);
@@ -195,10 +265,6 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             .expect("indexed parent")
             .is_branch = true;
         self.locations.extend(incoming);
-        if self.visible_indices.contains_key(parent) {
-            self.rebuild_visible(cx);
-        }
-        tracing::debug!("tree children set");
         Ok(())
     }
 
@@ -207,19 +273,30 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     }
 
     pub fn expand(&mut self, id: &Id, cx: &mut Context<Self>) {
+        if self.expand_branch(id, cx) && self.visible_indices.contains_key(id) {
+            self.rebuild_visible(None, cx);
+        }
+    }
+
+    fn expand_branch(&mut self, id: &Id, cx: &mut Context<Self>) -> bool {
         let Some(location) = self.locations.get(id) else {
-            return;
+            return false;
         };
         if !location.is_branch || self.is_expanded(id) {
-            return;
+            return false;
         }
-        let _span =
-            tracing::info_span!("tree-expand", depth = location.depth, lazy = false).entered();
+        let lazy = self.needs_load(id);
+        let _span = tracing::info_span!("tree-expand", depth = location.depth, lazy).entered();
         self.expanded.insert(id.clone());
-        if self.visible_indices.contains_key(id) {
-            self.rebuild_visible(cx);
+        if lazy {
+            self.request_load(id, cx);
         }
+        cx.emit(TreeViewEvent::ExpandedChanged {
+            id: id.clone(),
+            expanded: true,
+        });
         tracing::debug!("tree node expanded");
+        true
     }
 
     pub fn collapse(&mut self, id: &Id, cx: &mut Context<Self>) {
@@ -236,9 +313,15 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         });
         let _span = tracing::info_span!("tree-collapse", depth, hidden_rows).entered();
         self.expanded.remove(id);
+        self.cancel_branch_loads(id);
+        cx.emit(TreeViewEvent::ExpandedChanged {
+            id: id.clone(),
+            expanded: false,
+        });
         if visible_index.is_some() {
-            self.rebuild_visible(cx);
+            self.rebuild_visible(Some(id), cx);
         }
+        self.pump_loads(cx);
         tracing::debug!("tree node collapsed");
     }
 
@@ -254,8 +337,21 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         if !self.expanded.is_empty() {
             let hidden_rows = self.visible.len() - self.roots.len();
             let _span = tracing::info_span!("tree-collapse-all", hidden_rows).entered();
-            self.expanded.clear();
-            self.rebuild_visible(cx);
+            self.cancel_all_loads();
+            let root = self.selection.active.as_ref().map(|active| {
+                let mut id = active.owner();
+                while let Some(parent) = &self.locations[id].parent {
+                    id = parent;
+                }
+                id.clone()
+            });
+            for id in self.expanded.drain() {
+                cx.emit(TreeViewEvent::ExpandedChanged {
+                    id,
+                    expanded: false,
+                });
+            }
+            self.rebuild_visible(root.as_ref(), cx);
             tracing::debug!("tree branches collapsed");
         }
     }
@@ -265,7 +361,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     }
 
     pub fn visible_id_at(&self, index: usize) -> Option<&Id> {
-        self.visible.get(index).map(|row| &row.id)
+        self.visible.get(index).and_then(VisibleRow::node_id)
     }
 
     pub fn built_range(&self) -> Range<usize> {
@@ -337,10 +433,12 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         &siblings[target]
     }
 
-    fn rebuild_visible(&mut self, cx: &mut Context<Self>) {
+    fn rebuild_visible(&mut self, fallback: Option<&Id>, cx: &mut Context<Self>) {
+        let previous_active_index = self.active_index();
         self.visible.clear();
         self.visible_indices.clear();
         let mut pending = vec![(self.roots.iter(), 0)];
+        let mut start_loads = Vec::new();
         while let Some((siblings, depth)) = pending.last_mut() {
             let Some(node) = siblings.next() else {
                 pending.pop();
@@ -352,10 +450,36 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             self.visible.push(VisibleRow {
                 id: node.id.clone(),
                 depth,
+                kind: RowKind::Node,
             });
             if self.expanded.contains(&node.id) {
+                let placeholder = match self.loads.get(&node.id) {
+                    Some(LoadState::Queued { .. } | LoadState::Loading { .. }) => {
+                        Some(RowKind::Loading)
+                    }
+                    Some(LoadState::Failed(_)) => Some(RowKind::Error),
+                    state
+                        if self.loader.is_some()
+                            && (matches!(state, Some(LoadState::Reload))
+                                || matches!(node.children, TreeChildren::Lazy)) =>
+                    {
+                        start_loads.push(node.id.clone());
+                        Some(RowKind::Loading)
+                    }
+                    _ => None,
+                };
+                if let Some(kind) = placeholder {
+                    self.visible.push(VisibleRow {
+                        id: node.id.clone(),
+                        depth: depth + 1,
+                        kind,
+                    });
+                }
                 pending.push((node.children.nodes().iter(), depth + 1));
             }
+        }
+        for id in start_loads {
+            self.request_load(&id, cx);
         }
         {
             let mut scroll = self.scroll.0.borrow_mut();
@@ -367,6 +491,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                 request.item_index = request.item_index.min(self.visible.len() - 1);
             }
         }
+        self.reconcile_selection(fallback, previous_active_index, cx);
         cx.notify();
     }
 
@@ -383,77 +508,186 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         let indent = Space::S16.px(window, cx);
         let gap = Space::S4.px(window, cx);
         let hover = color("ghost_element_hover", cx);
+        let selected_bg = color("ghost_element_selected", cx);
+        let focused = self.focus.is_focused(window);
+        let active_index = self.active_index();
         range
             .map(|index| {
                 let row = &self.visible[index];
-                let expanded = self.is_expanded(&row.id);
-                let node = self.node_at_path(&self.node_path(&row.id));
-                let row_context = TreeRowContext {
-                    depth: row.depth,
-                    is_expanded: expanded,
-                };
-                let content = match &self.renderer {
-                    Some(renderer) => renderer(node, row_context, window, cx),
-                    None => Label::new(node.label.clone()).truncate().into_any_element(),
-                };
-                let slot = h_flex().w(indent).h_full().flex_none().justify_center();
-                let disclosure = if self.locations[&row.id].is_branch {
-                    let node_id = row.id.clone();
-                    let id = self.id.clone();
-                    slot.id("disclosure")
-                        .debug_selector(move || format!("{id}/disclosure/{index}"))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |tree, _, _, cx| {
-                            cx.stop_propagation();
-                            tree.toggle_expanded(&node_id, cx);
-                        }))
-                        .child(
-                            Icon::new(if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(IconSize::Small)
-                            .color(TextColor::Muted),
-                        )
-                        .into_any_element()
-                } else {
-                    slot.into_any_element()
-                };
+                let active = active_index == Some(index);
+                let selected = row.kind == RowKind::Node && self.selected_ids().contains(&row.id);
                 let row_id = self.id.clone();
-                let label_id = self.id.clone();
-                h_flex()
+                let base = h_flex()
                     .id(index)
                     .debug_selector(move || format!("{row_id}/row/{index}"))
+                    .relative()
                     .w_full()
                     .h(height)
                     .overflow_hidden()
                     .pl(inset + indent * row.depth.min(max_indent_depth))
                     .pr(inset)
                     .gap(gap)
-                    .when_some(hover, |row, color| row.hover(|style| style.bg(color)))
-                    .child(disclosure)
-                    .child(
-                        div()
-                            .debug_selector(move || format!("{label_id}/label/{index}"))
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(content),
+                    .when_some(selected_bg.filter(|_| selected), |row, color| row.bg(color))
+                    .when_some(
+                        hover.filter(|_| row.kind != RowKind::Loading),
+                        |row, color| row.hover(|style| style.bg(color)),
                     )
-                    .into_any_element()
+                    .when(
+                        active && focused && window.last_input_was_keyboard(),
+                        |row| {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .border_1()
+                                    .border_color(crate::palette(cx).border_focused),
+                            )
+                        },
+                    );
+                let slot = h_flex().w(indent).h_full().flex_none().justify_center();
+                let label_id = self.id.clone();
+                match row.kind {
+                    RowKind::Node => {
+                        let expanded = self.is_expanded(&row.id);
+                        let node = self.node_at_path(&self.node_path(&row.id));
+                        let row_context = TreeRowContext {
+                            depth: row.depth,
+                            is_expanded: expanded,
+                            is_loading: matches!(
+                                self.loads.get(&row.id),
+                                Some(LoadState::Queued { .. } | LoadState::Loading { .. })
+                            ),
+                            is_selected: selected,
+                            is_active: active,
+                            is_focused: active && focused,
+                        };
+                        let content = match &self.renderer {
+                            Some(renderer) => renderer(node, row_context, window, cx),
+                            None => Label::new(node.label.clone()).truncate().into_any_element(),
+                        };
+                        let disclosure = if self.locations[&row.id].is_branch {
+                            let node_id = row.id.clone();
+                            let id = self.id.clone();
+                            slot.id("disclosure")
+                                .debug_selector(move || format!("{id}/disclosure/{index}"))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |tree, _, _, cx| {
+                                    cx.stop_propagation();
+                                    tree.toggle_expanded(&node_id, cx);
+                                }))
+                                .child(
+                                    Icon::new(if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .size(IconSize::Small)
+                                    .color(TextColor::Muted),
+                                )
+                                .into_any_element()
+                        } else {
+                            slot.into_any_element()
+                        };
+                        let id = row.id.clone();
+                        base.on_click(cx.listener(move |tree, event, window, cx| {
+                            tree.click_node(&id, event, window, cx);
+                        }))
+                        .child(disclosure)
+                        .child(
+                            div()
+                                .debug_selector(move || format!("{label_id}/label/{index}"))
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(content),
+                        )
+                        .into_any_element()
+                    }
+                    RowKind::Loading => base
+                        .child(slot)
+                        .child(
+                            Label::new(yard_i18n::t(cx, "yard_ui.tree_loading"))
+                                .color(TextColor::Muted)
+                                .truncate(),
+                        )
+                        .into_any_element(),
+                    RowKind::Error => {
+                        let Some(LoadState::Failed(message)) = self.loads.get(&row.id) else {
+                            unreachable!("an error row has a failed load");
+                        };
+                        let id = row.id.clone();
+                        base.child(
+                            h_flex()
+                                .id("retry")
+                                .debug_selector(move || format!("{label_id}/error/{index}"))
+                                .w_full()
+                                .h_full()
+                                .min_w_0()
+                                .gap(gap)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |tree, _, window, cx| {
+                                    cx.stop_propagation();
+                                    tree.focus.focus(window, cx);
+                                    tree.reload_children(&id, cx);
+                                }))
+                                .child(
+                                    slot.child(
+                                        Icon::new(IconName::XCircle)
+                                            .size(IconSize::Small)
+                                            .color(TextColor::Error),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Label::new(message.clone())
+                                            .color(TextColor::Error)
+                                            .truncate(),
+                                    ),
+                                )
+                                .child(
+                                    Label::new(yard_i18n::t(cx, "yard_ui.tree_retry"))
+                                        .color(TextColor::Accent),
+                                ),
+                        )
+                        .into_any_element()
+                    }
+                }
             })
             .collect()
+    }
+
+    fn active_guide_branch(&self) -> Option<&Id> {
+        let active = self.selection.active.as_ref()?;
+        let id = active.owner();
+        if matches!(active, ActiveRow::Retry(_)) || self.is_expanded(id) {
+            Some(id)
+        } else {
+            self.locations[id].parent.as_ref()
+        }
+    }
+
+    fn is_descendant(&self, id: &Id, ancestor: &Id) -> bool {
+        let mut parent = self.locations[id].parent.as_ref();
+        while let Some(id) = parent {
+            if id == ancestor {
+                return true;
+            }
+            parent = self.locations[id].parent.as_ref();
+        }
+        false
     }
 }
 
 impl<Id: Clone + Eq + Hash + 'static, Data: 'static> Render for TreeView<Id, Data> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focused = self.focus.is_focused(window);
+        self.flush_completed_loads(cx);
         let root = div()
             .id(self.id.clone())
             .relative()
             .size_full()
             .overflow_hidden();
+        let root = self.interactive_root(root, window, cx);
         if self.visible.is_empty() {
             let text = self
                 .empty_text
@@ -490,12 +724,47 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> Render for TreeView<Id, Dat
             let guide_indent_depth = max_indent_depth.clone();
             list.with_decoration(
                 indent_guides(indent, IndentGuideColors::panel(cx))
-                    .with_left_offset(inset + indent / 2.)
                     .with_compute_indents_fn(cx.entity(), move |tree, range, _, _| {
                         let max_depth = guide_indent_depth.get();
                         tree.visible[range]
                             .iter()
                             .map(|row| row.depth.min(max_depth))
+                            .collect()
+                    })
+                    .with_render_fn(cx.entity(), move |tree, params, _, _| {
+                        let active = tree.active_guide_branch();
+                        params
+                            .indent_guides
+                            .into_iter()
+                            .map(|layout| {
+                                let is_active = active.is_some_and(|branch| {
+                                    let depth = tree.locations[branch].depth;
+                                    if layout.offset.x != depth {
+                                        return false;
+                                    }
+                                    let first_child = tree.visible_indices[branch] + 1;
+                                    let row = layout.offset.y.max(first_child);
+                                    row < layout.offset.y + layout.length && {
+                                        let entry = &tree.visible[row];
+                                        tree.is_descendant(&entry.id, branch)
+                                            || (entry.kind != RowKind::Node && &entry.id == branch)
+                                    }
+                                });
+                                let bounds = Bounds::new(
+                                    point(
+                                        layout.offset.x * params.indent_size + inset + indent / 2.,
+                                        layout.offset.y * params.item_height,
+                                    ),
+                                    // ui-rules: match Zed's one-pixel indent guide stroke.
+                                    size(px(1.), layout.length * params.item_height),
+                                );
+                                RenderedIndentGuide {
+                                    bounds,
+                                    layout,
+                                    is_active,
+                                    hitbox: None,
+                                }
+                            })
                             .collect()
                     }),
             )
@@ -573,7 +842,9 @@ fn index_nodes<Id: Clone + Eq + Hash, Data>(
                 parent: parent.cloned(),
                 sibling_index,
                 depth,
-                is_branch: matches!(node.children, TreeChildren::Loaded(_)),
+                is_branch: !matches!(node.children, TreeChildren::Leaf),
+                is_lazy: matches!(node.children, TreeChildren::Lazy),
+                search_label: node.label.to_lowercase(),
             },
         );
         if previous.is_some() {

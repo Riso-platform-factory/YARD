@@ -288,6 +288,43 @@ fn virtual_list_keys() -> Vec<(&'static str, &'static str)> {
     keys
 }
 
+fn tree_view_keys() -> Vec<(&'static str, &'static str)> {
+    let mut keys = vec![
+        ("up", "MoveTreeCursor"),
+        ("down", "MoveTreeCursor"),
+        ("shift-up", "MoveTreeCursor"),
+        ("shift-down", "MoveTreeCursor"),
+        ("left", "MoveTreeCursor"),
+        ("right", "MoveTreeCursor"),
+        ("pageup", "MoveTreeCursor"),
+        ("pagedown", "MoveTreeCursor"),
+        ("shift-pageup", "MoveTreeCursor"),
+        ("shift-pagedown", "MoveTreeCursor"),
+        ("home", "MoveTreeCursor"),
+        ("end", "MoveTreeCursor"),
+        ("shift-home", "MoveTreeCursor"),
+        ("shift-end", "MoveTreeCursor"),
+        ("ctrl-home", "MoveTreeCursor"),
+        ("ctrl-end", "MoveTreeCursor"),
+    ];
+    #[cfg(target_os = "macos")]
+    keys.extend([("cmd-up", "MoveTreeCursor"), ("cmd-down", "MoveTreeCursor")]);
+    keys.extend([
+        ("enter", "ActivateTreeNode"),
+        ("space", "SelectTreeNode"),
+        ("escape", "ResetTreeSearch"),
+        (
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            "SelectAllTreeNodes",
+        ),
+    ]);
+    keys
+}
+
 fn expected_specs() -> Vec<Spec> {
     use Source::{Extension, Shell, Ui, User};
 
@@ -419,6 +456,14 @@ fn expected_specs() -> Vec<Spec> {
         Ui,
     );
     extend(
+        &tree_view_keys()
+            .into_iter()
+            .map(|(keys, action)| (keys, action, Some("YardTreeView")))
+            .collect::<Vec<_>>(),
+        "yard_tree_view",
+        Ui,
+    );
+    extend(
         &text_input_keys()
             .into_iter()
             .map(|(keys, action)| (keys, action, Some("TextInput")))
@@ -508,6 +553,19 @@ fn assert_specs_and_bindings(cx: &App) -> Vec<Binding> {
                 "ctrl-home" | "cmd-up" => ("first_cell", false),
                 "ctrl-end" | "cmd-down" => ("last_cell", false),
                 _ => panic!("unexpected table cursor binding {keys}"),
+            };
+            Some(serde_json::json!({ "movement": movement, "extend": extend }))
+        } else if action == "yard_tree_view::MoveTreeCursor" {
+            let (key, extend) = keys
+                .strip_prefix("shift-")
+                .map_or((keys, false), |key| (key, true));
+            let movement = match key {
+                "up" | "down" | "left" | "right" => key,
+                "pageup" => "page_up",
+                "pagedown" => "page_down",
+                "home" | "ctrl-home" | "cmd-up" => "first",
+                "end" | "ctrl-end" | "cmd-down" => "last",
+                _ => panic!("unexpected tree cursor binding {key}"),
             };
             Some(serde_json::json!({ "movement": movement, "extend": extend }))
         } else {

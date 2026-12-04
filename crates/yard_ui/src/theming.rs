@@ -9,6 +9,7 @@ mod raised_frame;
 pub(crate) mod rich_text_keys;
 mod spacing;
 pub(crate) mod themes;
+pub(crate) mod tree_view_keys;
 pub(crate) mod virtual_list_keys;
 
 pub use raised_frame::raised_frame;
@@ -116,6 +117,7 @@ fn bind_control_keys(cx: &mut App) {
     crate::data_table::bind_control_keys(cx);
     rich_text_keys::bind_rich_text_keys(cx);
     virtual_list_keys::bind_keys(cx);
+    tree_view_keys::bind_keys(cx);
 }
 
 gpui::actions!(

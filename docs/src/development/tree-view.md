@@ -55,8 +55,9 @@ It follows `ui-design-rules.md`:
 
 ## Accessibility
 
-- The tree is a `Tree` named by the application, multi-selectable in `Multiple`, with the active row as its active descendant.
+- The tree is a `Tree` named by the application, multi-selectable in `Multiple`, with the active row as its active descendant. It carries no set size: the pinned UIA and AT-SPI adapters read an item's set size from its container, so a count on the tree would be reported for every item.
 - Each built row is a `TreeItem` with its label, level, position among its siblings and their count, expanded (branches), and selected (when selectable), with the expand and collapse actions.
+- A loading or error row shown among a branch's children (as when a reload keeps the old children visible) counts as one of those siblings, so positions and counts agree.
 - The active row's description says what the pinned adapters drop (level, open or closed or loading, position, selected), localized.
 - The pinned adapters do not pass everything; the gaps are recorded and do not block the feature.
 

@@ -15,9 +15,9 @@ GPUI's own URL loader reads a whole body with no limit and can put the URL and b
 - `Image::new(source)`: `ImageSource::Bytes`, `File`, `Asset` (a name in the application's assets), or `Url` (HTTPS only).
 - Size from the scale; fit `Contain` (the default), `Cover`, `Fill`, `ScaleDown`, or `None`.
 - **States:** while loading, a quiet placeholder of the same size after a short delay; on failure, a fallback (a muted image icon on a quiet surface). The application can give its own loading and error elements. The size never changes between states.
-- **Formats:** PNG, JPEG, GIF, and WebP, showing the first frame of an animation; SVG only from the application's own assets (code it ships), never from a URL or a file chosen at run time.
-- **Limits:** at most 4096 pixels on each side and 32 MiB of decoded pixels per image, checked before decoding; work is done off the UI thread, a few images at a time.
-- **Accessibility:** an image is either described (`.alt(text)`: an `Image` with that name, in every state) or decorative (`.decorative()`: not in the tree). One of the two is required.
+- **Formats:** PNG (its default image, also for an animated PNG), JPEG, GIF, and WebP (the first frame of an animation); SVG only from the application's own assets (code it ships), never from a URL or a file chosen at run time, and only an SVG with no `<image>` element and no reference outside itself.
+- **Limits:** at most 32 MiB of encoded input from bytes, a file, or an asset (a file is read only that far); at most 4096 pixels on each side and 32 MiB of decoded pixels per image, checked before decoding; work is done off the UI thread, a few images at a time.
+- **Accessibility:** an image is either described (`.alt(text)`: an `Image` with that name, in every state) or decorative (`.decorative()`: not in the tree). One of the two is required by the type: `Image::new` gives a value that cannot be drawn until one is chosen. Alt text that is empty or only spaces is a `WARN`, and the image is treated as decorative.
 
 ## Avatar
 

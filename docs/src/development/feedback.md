@@ -24,11 +24,11 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## The toast queue
 
-- Each window has a queue: one toast is visible, the others wait in order. `show_toast` adds to the queue; a toast that is shown gets its full time (10 seconds) from the moment it appears.
-- **Pausing:** the time stops while the pointer is over the toast, while focus is inside it, and while the window is not active; it resumes when none of these holds, with at least 800 ms left.
+- Each window has a queue: one toast is visible, the others wait in order. `show_toast` adds to the queue; a toast that is shown gets its full time (10 seconds) from its first frame on screen, so work that blocks the window before it is drawn takes nothing from it.
+- **Pausing:** the time stops while the pointer is over the toast (also while a button is held down over it), while focus is inside it, and while the window is not active; it resumes when none of these holds, with at least 800 ms left.
 - **Leaving:** a timeout, the close button, a middle-click, its action, `escape` while it has focus, or the application hiding it each remove the visible toast and show the next one at once. Each removal happens once, whatever arrives late.
 - **Capacity:** at most 20 toasts wait; when another comes, the oldest waiting one is dropped with an `info`. No deduplication.
-- **Keyboard:** a **Focus Toast** command in the command palette (no default shortcut) moves focus to the toast's action, or its close button; `tab` moves between them; when the toast leaves while it has focus, focus returns to where it was.
+- **Keyboard:** a **Focus Toast** command in the command palette (no default shortcut) moves focus to the toast's action, or its close button, and does nothing while a modal is open; `tab` moves between them; when the toast leaves while it has focus, focus returns to where it was.
 - **Accessibility:** each toast is announced once, when it is shown (information politely, warnings and errors urgently, as today); showing a toast never moves focus.
 - **Compatibility:** the toast API keeps its signatures; `Replaced` is no longer emitted for ordinary toasts.
 

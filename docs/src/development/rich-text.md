@@ -95,8 +95,7 @@ Layout, truncation, hover, drag, and paint log at `trace`. No text, link label, 
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/rich_text`.
-- **Production parts changed,** stamped after review: `yard_ui/theming` (the code font, keys), `yard_ui/text_area` and `yard_ui/text_input` (the shared code), `yard_shell` or `yard_app` parts that wire the link opener, and `yard_ui` locales.
+Done. `yard_ui/rich_text` and `yard_shell/rich_text` (the link opener) were written in `src/dev/` and promoted (`9dbd13b`). The production parts they changed were stamped after review: `yard_ui/theming` (the code font, the keys), `yard_ui/tooltip` (the link tooltip), `yard_ui/text_area` and `yard_ui/text_input` (the shared layout and selection code), and `yard_shell/shell` (wiring the link opener).
 
 ## Parts
 

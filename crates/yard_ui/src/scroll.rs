@@ -3,21 +3,71 @@
 //! Copyright Zed Industries, Inc.
 
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, Empty, InteractiveElement, IntoElement,
-    ListSizingBehavior, ParentElement, Pixels, Point, RenderOnce, ScrollHandle,
+    Along, AnyElement, App, Axis, Bounds, Div, Element, ElementId, Empty, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ListSizingBehavior, Overflow,
+    ParentElement, Pixels, Point, RenderOnce, ScrollEvent, ScrollHandle, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, UniformListDecoration,
     UniformListScrollHandle, Window, div, uniform_list,
 };
 use std::ops::Range;
-use ui::{ScrollAxes, Scrollbars, WithScrollbar};
+use ui::{ScrollableHandle, Scrollbars, WithScrollbar};
 
 type Rows = Box<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
 
-/// A vertical scroll container with Zed's scrollbar.
+/// The axes enabled in a scroll area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollAxes {
+    #[default]
+    Vertical,
+    Horizontal,
+    Both,
+}
+
+pub(crate) fn scrollbars<H: ScrollableHandle>(
+    axes: ScrollAxes,
+    id: impl Into<ElementId>,
+    handle: &H,
+) -> Scrollbars<H> {
+    let axes = match axes {
+        ScrollAxes::Vertical => ui::ScrollAxes::Vertical,
+        ScrollAxes::Horizontal => ui::ScrollAxes::Horizontal,
+        ScrollAxes::Both => ui::ScrollAxes::Both,
+    };
+    Scrollbars::new(axes)
+        .id(id)
+        .tracked_scroll_handle(handle)
+        .notify_content()
+}
+
+pub(crate) fn scroll_wheel_step(
+    event: &ScrollEvent,
+    window: &Window,
+    horizontal: Option<&ScrollHandle>,
+    vertical: Option<&ScrollHandle>,
+) -> Option<Axis> {
+    let delta = event.delta.pixel_delta(window.line_height());
+    let (axis, handle) = if delta.x.abs() > delta.y.abs() {
+        (Axis::Horizontal, horizontal?)
+    } else {
+        (Axis::Vertical, vertical?)
+    };
+    let offset = handle.offset();
+    let next = offset.apply_along(axis, |current| {
+        (current + delta.along(axis)).clamp(-handle.max_offset().along(axis), Pixels::ZERO)
+    });
+    if next == offset {
+        return None;
+    }
+    handle.set_offset(next);
+    Some(axis)
+}
+
+/// A scroll container with Zed's scrollbars. Scrolls vertically by default.
 #[derive(IntoElement)]
 pub struct ScrollArea {
     id: ElementId,
     handle: ScrollHandle,
+    axes: ScrollAxes,
     base: Div,
     children: Vec<AnyElement>,
 }
@@ -27,9 +77,15 @@ impl ScrollArea {
         Self {
             id: id.into(),
             handle: handle.clone(),
+            axes: ScrollAxes::default(),
             base: div(),
             children: Vec::new(),
         }
+    }
+
+    pub fn axes(mut self, axes: ScrollAxes) -> Self {
+        self.axes = axes;
+        self
     }
 }
 
@@ -47,21 +103,129 @@ impl Styled for ScrollArea {
 
 impl RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scrollbar = Scrollbars::new(ScrollAxes::Vertical)
-            .id((self.id.clone(), "scrollbar"))
-            .tracked_scroll_handle(&self.handle)
-            .notify_content();
-        self.base
-            .overflow_hidden()
-            .child(
-                div()
-                    .id(self.id)
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.handle)
-                    .children(self.children),
-            )
+        // Zed initializes the visible axes when it creates the keyed scrollbar state.
+        let scrollbar_id = match self.axes {
+            ScrollAxes::Vertical => "vertical-scrollbar",
+            ScrollAxes::Horizontal => "horizontal-scrollbar",
+            ScrollAxes::Both => "both-scrollbars",
+        };
+        let scrollbar = scrollbars(self.axes, (self.id.clone(), scrollbar_id), &self.handle);
+        let horizontal = matches!(self.axes, ScrollAxes::Horizontal | ScrollAxes::Both);
+        let vertical = matches!(self.axes, ScrollAxes::Vertical | ScrollAxes::Both);
+        let offset = self.handle.offset();
+        let mut next = offset;
+        if !horizontal {
+            next.x = Pixels::ZERO;
+        }
+        if !vertical {
+            next.y = Pixels::ZERO;
+        }
+        if next != offset {
+            self.handle.set_offset(next);
+        }
+        let view = window.current_view();
+        let handle = self.handle;
+        // Keep the viewport and its children's identities stable when the scrollbar changes.
+        let base = self.base.id((self.id.clone(), "scroll-area"));
+        let mut viewport = div()
+            .id(self.id)
+            .size_full()
+            .track_scroll(&handle)
+            .children(self.children)
+            .on_scroll(move |event, window, cx| {
+                if let Some(axis) = scroll_wheel_step(
+                    event,
+                    window,
+                    horizontal.then_some(&handle),
+                    vertical.then_some(&handle),
+                ) {
+                    tracing::trace!(?axis, "scroll area wheel");
+                    cx.notify(view);
+                    cx.stop_propagation();
+                }
+            });
+        if horizontal {
+            viewport = viewport.overflow_x_scroll();
+        }
+        if vertical {
+            viewport = viewport.overflow_y_scroll();
+        }
+        base.overflow_hidden()
+            .child(ScrollViewport(viewport))
             .custom_scrollbars(scrollbar, window, cx)
+    }
+}
+
+struct ScrollViewport(Stateful<Div>);
+
+impl IntoElement for ScrollViewport {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for ScrollViewport {
+    type RequestLayoutState = <Div as Element>::RequestLayoutState;
+    type PrepaintState = <Div as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        Element::id(&self.0)
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.0.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.0.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.0
+            .prepaint(id, inspector_id, bounds, request_layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Prepaint records the scrollable axes for ScrollHandle::scroll_to_item.
+        // Paint uses hidden overflow on those axes to suppress GPUI's wheel handler.
+        let overflow = self.0.style().overflow.clone();
+        self.0.style().overflow.x = overflow.x.map(|_| Overflow::Hidden);
+        self.0.style().overflow.y = overflow.y.map(|_| Overflow::Hidden);
+        self.0.paint(
+            id,
+            inspector_id,
+            bounds,
+            request_layout,
+            prepaint,
+            window,
+            cx,
+        );
+        self.0.style().overflow = overflow;
     }
 }
 
@@ -125,10 +289,11 @@ impl Styled for ScrollList {
 
 impl RenderOnce for ScrollList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scrollbar = Scrollbars::new(ScrollAxes::Vertical)
-            .id((self.id.clone(), "scrollbar"))
-            .tracked_scroll_handle(&self.handle)
-            .notify_content();
+        let scrollbar = scrollbars(
+            ScrollAxes::Vertical,
+            (self.id.clone(), "scrollbar"),
+            &self.handle,
+        );
         self.base
             .overflow_hidden()
             .child(

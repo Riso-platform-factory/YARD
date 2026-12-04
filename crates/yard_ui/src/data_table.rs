@@ -9,20 +9,21 @@ use std::{
 };
 
 use gpui::{
-    Along, AnyElement, App, Axis, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div,
-    ElementId, EventEmitter, FocusHandle, Focusable, HoverListenerMode, InteractiveElement,
-    IntoElement, ListSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Overflow, ParentElement, Pixels, Render, Role, ScrollEvent, ScrollHandle,
-    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div, ElementId,
+    EventEmitter, FocusHandle, Focusable, HoverListenerMode, InteractiveElement, IntoElement,
+    ListSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Overflow, ParentElement, Pixels, Render, Role, ScrollEvent, ScrollHandle, ScrollStrategy,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
     UniformListScrollHandle, Window,
     accesskit::{Node, NodeId, SortDirection},
     canvas, div, point, size, uniform_list,
 };
-use ui::{FluentBuilder, ScrollAxes, Scrollbars, WithScrollbar};
+use ui::{FluentBuilder, WithScrollbar};
 
 use crate::{
-    Icon, IconName, IconSize, Label, Menu, Space, TextColor, color, h_flex,
+    Icon, IconName, IconSize, Label, Menu, ScrollAxes, Space, TextColor, color, h_flex,
     menu::{AccessibleContextMenu, attach_context_menu},
+    scroll::{scroll_wheel_step, scrollbars},
     theming::OpenContextMenu,
     v_flex,
 };
@@ -1087,28 +1088,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     }
 
     fn scroll_wheel(&self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(window.line_height());
-        let axis = if delta.x.abs() > delta.y.abs() {
-            Axis::Horizontal
-        } else {
-            Axis::Vertical
-        };
-
-        let vertical_scroll;
-        let handle = match axis {
-            Axis::Horizontal => &self.horizontal_scroll,
-            Axis::Vertical if self.rows.is_empty() => return,
-            Axis::Vertical => {
-                vertical_scroll = self.vertical_scroll.0.borrow();
-                &vertical_scroll.base_handle
-            }
-        };
-        let offset = handle.offset();
-        let next = offset.apply_along(axis, |current| {
-            (current + delta.along(axis)).clamp(-handle.max_offset().along(axis), Pixels::ZERO)
-        });
-        if next != offset {
-            handle.set_offset(next);
+        let vertical_scroll = self.vertical_scroll.0.borrow();
+        let vertical = (!self.rows.is_empty()).then_some(&vertical_scroll.base_handle);
+        if scroll_wheel_step(event, window, Some(&self.horizontal_scroll), vertical).is_some() {
             cx.notify();
             cx.stop_propagation();
         }
@@ -1599,10 +1581,11 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
         } else {
             body_overlay
                 .custom_scrollbars(
-                    Scrollbars::new(ScrollAxes::Vertical)
-                        .id((ElementId::from(self.id.clone()), "vertical-scrollbar"))
-                        .tracked_scroll_handle(&self.vertical_scroll)
-                        .notify_content(),
+                    scrollbars(
+                        ScrollAxes::Vertical,
+                        (ElementId::from(self.id.clone()), "vertical-scrollbar"),
+                        &self.vertical_scroll,
+                    ),
                     window,
                     cx,
                 )
@@ -1687,10 +1670,11 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
             .child(horizontal_viewport)
             .child(body_overlay)
             .custom_scrollbars(
-                Scrollbars::new(ScrollAxes::Horizontal)
-                    .id((ElementId::from(self.id.clone()), "horizontal-scrollbar"))
-                    .tracked_scroll_handle(&self.horizontal_scroll)
-                    .notify_content(),
+                scrollbars(
+                    ScrollAxes::Horizontal,
+                    (ElementId::from(self.id.clone()), "horizontal-scrollbar"),
+                    &self.horizontal_scroll,
+                ),
                 window,
                 cx,
             );

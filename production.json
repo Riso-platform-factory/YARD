@@ -429,7 +429,7 @@
   },
   "yard_ui/data_table": {
     "files": {
-      "crates/yard_ui/src/data_table.rs": "aa33071ea5d03369"
+      "crates/yard_ui/src/data_table.rs": "3a0bddb40403ae0d"
     },
     "promoted": "2026-12-04"
   },
@@ -522,9 +522,9 @@
   },
   "yard_ui/scroll": {
     "files": {
-      "crates/yard_ui/src/scroll.rs": "f141f2a01d88bf78"
+      "crates/yard_ui/src/scroll.rs": "277417073148c1a5"
     },
-    "promoted": "2026-11-14"
+    "promoted": "2026-12-04"
   },
   "yard_ui/slider": {
     "files": {

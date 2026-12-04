@@ -12,6 +12,7 @@ mod data_table;
 mod dev;
 mod divider;
 mod dropdown;
+pub mod feedback;
 mod icon;
 mod icon_registry;
 pub mod image;
@@ -66,8 +67,6 @@ pub use colors::{
     register_window_bar_colors, set_high_contrast,
 };
 pub use data_table::*;
-#[cfg(feature = "dev")]
-pub use dev::feedback;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;

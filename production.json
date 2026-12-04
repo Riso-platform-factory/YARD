@@ -445,6 +445,15 @@
     },
     "promoted": "2026-12-03"
   },
+  "yard_ui/feedback": {
+    "files": {
+      "crates/yard_ui/src/feedback.rs": "169e489028780b39",
+      "crates/yard_ui/src/feedback/debug.rs": "fb5759d754cae813",
+      "crates/yard_ui/src/feedback/messages.rs": "085f6b3705ba66c8",
+      "crates/yard_ui/src/feedback/progress.rs": "dc9811f1d09482a2"
+    },
+    "promoted": "2026-12-05"
+  },
   "yard_ui/icon": {
     "files": {
       "crates/yard_ui/src/icon.rs": "eb2267c3d7d873eb",

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use gpui::{
     App, Bounds, Context, IntoElement, ParentElement, Pixels, Render, Role, Styled, TestAppContext,
     VisualTestContext, Window, div, px, size,

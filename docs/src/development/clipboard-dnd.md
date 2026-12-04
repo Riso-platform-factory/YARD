@@ -10,15 +10,20 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## What the pinned GPUI can and cannot do
 
-At YARD's pin, GPUI reads and writes text on every system and images on macOS and Windows, reads file lists where the system offers them, and delivers files dropped from the system. It cannot put a list of files on the clipboard on any system, nor an image on Linux. YARD does not patch GPUI in this slice: what the pin cannot do is reported as unavailable, never faked (for example, never by writing paths as text). `TODO(clipboard-files)` marks the place; an upstream GPUI change unblocks it.
+YARD uses GPUI's clipboard as it is at the pin and does not patch GPUI in this slice. What the pin cannot do is said here and reported as unavailable, never faked (for example, never by writing paths as text):
 
-GPUI itself may log a refused drop's URL or a clipboard format name in its own messages; that is GPUI's logging, recorded as a known issue (YARD#33), not YARD's groups.
+- **Writing:** text on every system; PNG images on macOS and Windows; file lists nowhere (`TODO(clipboard-files)`). GPUI's write returns no status, so YARD can say that a value passed its checks and was handed to the system, not that the system accepted it.
+- **Reading:** GPUI returns one representation of what is on the clipboard, chosen by the system (macOS and Wayland prefer text, X11 an image); asking for another kind then gives nothing, even if the clipboard also holds it (`TODO(clipboard-typed-reads)`). Linux file-list reads are not supported by the pin.
+- **Size:** GPUI reads the whole clipboard item before YARD sees it; YARD's limits then refuse what is too large, but they cannot stop that first read (`TODO(clipboard-bounded-reads)`).
+- **GPUI's own logs** may contain a refused drop's URL, clipboard format names, or system error text; that is GPUI's logging, a known issue (YARD#33), not YARD's groups.
+
+An upstream GPUI change unblocks each of these.
 
 ## The clipboard on the extension handle
 
-- `ext.read_clipboard(cx, kind)` and `ext.write_clipboard(cx, value)` for `ClipboardValue::Text`, `Image` (encoded PNG), and `Files` (local paths, in order).
+- `ext.read_clipboard(cx, kind)` and `ext.write_clipboard(cx, value)` for `ClipboardValue::Text`, `Image` (encoded PNG only), and `Files` (local paths, in order).
 - **Results:** a read returns the value, nothing of that kind, or a refusal with a fixed reason (unavailable on this system, too large, invalid); a write reports success or a refusal and checks the value before it touches the system's clipboard, so a refused write leaves the clipboard as it was.
-- **Limits:** text at most 4 MiB; an image at most 16 MiB encoded, 8192 pixels on a side, and 16 megapixels; at most 256 paths. Images are decoded with the same care as `images` (limits checked before allocating).
+- **Limits:** text at most 4 MiB; an image at most 16 MiB, a PNG whose header says at most 8192 pixels on a side and 16 megapixels; at most 256 paths. YARD checks a clipboard image's header and does not decode it: an application that shows it uses `yard_ui::Image`, which decodes within its own limits. Other image formats on the clipboard (TIFF, BMP, JPEG) are reported unavailable.
 - **Only on request:** an extension reads or writes the clipboard only in answer to a user's action (a Copy or Paste command or button); YARD never reads it on its own (not on focus, hover, or rendering).
 
 ## Dropping files
@@ -44,8 +49,8 @@ GPUI itself may log a refused drop's URL or a clipboard format name in its own m
 
 | Group | When |
 |---|---|
-| `clipboard-read{kind, result}` | an extension reads the clipboard |
-| `clipboard-write{kind, result}` | an extension writes the clipboard |
+| `clipboard-read{kind}` | an extension reads the clipboard; it ends with a `debug` line carrying `result` |
+| `clipboard-write{kind}` | an extension writes the clipboard; it ends with a `debug` line carrying `result` |
 | `file-drop{files, result}` | files are dropped on a target (`files` is a count) |
 | `component-drag{result}` | a drag between components ends (dropped or cancelled) |
 

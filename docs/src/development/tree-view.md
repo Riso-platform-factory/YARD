@@ -1,0 +1,110 @@
+# tree-view: a tree of nodes with lazy children
+
+A file browser, an outline, a settings index, or a set of folders is a tree: branches that open and close, children that load when first opened, a selection, and keys to move through it. YARD has lists and a table, but no tree. `tree-view` adds `yard_ui::TreeView`.
+
+The research behind this contract is kept by the lead. Its sources:
+- Zed's project panel and outline panel (flattened visible entries, expand and collapse, keyboard), `ui::IndentGuides`, `ui::Disclosure`, and `ui::TreeViewItem`, as design only (GPL); `IndentGuides` may be wrapped inside `yard_ui`;
+- GPUI's `uniform_list` at the pin, and YARD's `DataTable` (rows of one height, selection by id, the active row, accessibility) and `scroll` helpers;
+- the WAI-ARIA tree view pattern; macOS `NSOutlineView`, WinUI `TreeView` (`HasUnrealizedChildren`, `Expanding`), GTK, Qt `QTreeView`;
+- AccessKit at the pin and its macOS, Windows UIA, and AT-SPI adapters.
+
+Zed's `TreeViewItem` has two levels and fixed sizes, so YARD draws its own rows in `yard_ui`.
+
+## What a tree is
+
+- **Nodes** have an id (stable, unique in the tree), a plain-text label (for accessibility and type-to-find), the application's data, and children: none (a leaf), known children (possibly none), or lazy (loaded on first expand).
+- **Lazy children** come from a loader the application gives: expanding a lazy node starts it and shows a "Loading…" row (muted text until #65 `feedback` adds a spinner); collapsing the node or reloading it cancels the work in flight; a failure shows an error row that retries on click, `enter`, or `space`. Loaded children are kept until reloaded.
+- **Validation:** duplicate ids (in the roots, set children, or a load's result) are refused with a `WARN`, and the tree keeps its previous state.
+- **Rows** are drawn by the application (a default draws the label) and hold no focusable controls.
+- **Empty:** a muted line saying there is nothing to show (the application can set the text).
+
+## What it looks like
+
+It follows `ui-design-rules.md`:
+- rows of one height from the scale; the indent per level, the disclosure slot, and gaps from the scale;
+- a branch has Zed's `ChevronRight` or `ChevronDown` through `yard_ui::Icon`, in a slot that a leaf keeps empty so labels align; clicking the chevron opens or closes the branch without selecting;
+- indent guides under each open branch, the active row's branch highlighted, as Zed's panels draw them; they are visual only;
+- rows are transparent at rest; hover is `ghost_element_hover`, selection `ghost_element_selected`, and the keyboard's active row has the `border_focused` ring;
+- long labels end with an ellipsis; the tree does not scroll sideways.
+
+## Size and scroll
+
+- **Virtualized.** The open nodes are flattened into visible rows, and only the visible rows are built; 100,000 nodes are fine.
+- **Wheel and scrollbar** as YARD's table and list: one axis per wheel event, the edges hand the wheel to the parent, YARD's scrollbar.
+- **Reveal.** The active row is kept in view.
+
+## Selection
+
+- `TreeSelectionMode::None`, `Single`, or `Multiple`, by node id, as `DataTable`'s rows:
+  - a click selects one; `shift`-click extends over the visible rows; `cmd`-click (macOS) or `ctrl`-click toggles;
+  - from the keyboard, arrows move the active row only; `space` selects (or toggles in `Multiple`); `shift` with arrows, page keys, and `home`/`end` extends; `cmd-a`/`ctrl-a` selects all visible nodes.
+- Collapsing a branch removes its hidden descendants from the selection, and moves the active row to the branch if it was inside.
+- Events: `ActiveChanged`, `SelectionChanged`, `ExpandedChanged`, `Activated`, `ChildrenLoaded`, `LoadFailed`.
+
+## Keyboard and focus
+
+- The tree is one tab stop with an active row; coming back restores it.
+- `up`/`down` move; `right` opens a closed branch, or moves to the first child of an open one; `left` closes an open branch, or moves to the parent; `home`/`end` (and each system's corner keys, as `DataTable` binds them) go to the first and last visible row; `pageup`/`pagedown` move by a page.
+- `enter` activates the node (`Activated`); double-click opens or closes a branch, and activates a leaf.
+- `*` opens every sibling branch of the active node, lazy ones starting to load.
+- **Type-to-find:** typing letters moves to the next visible node whose label starts with them (case-insensitive), wrapping; the typed text resets after a short pause; typing one letter again cycles through the matches. Hidden descendants of closed branches, loading rows, and error rows are skipped.
+- Keys bound for the tree do not reach the window around it.
+
+## Accessibility
+
+- The tree is a `Tree` named by the application, multi-selectable in `Multiple`, with the active row as its active descendant.
+- Each built row is a `TreeItem` with its label, level, position among its siblings and their count, expanded (branches), and selected (when selectable), with the expand and collapse actions.
+- The active row's description says what the pinned adapters drop (level, open or closed or loading, position, selected), localized.
+- The pinned adapters do not pass everything; the gaps are recorded and do not block the feature.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `tree-set-roots{roots}` | the roots are replaced; a refusal is a `WARN` |
+| `tree-expand{depth, lazy}` | a branch opens |
+| `tree-collapse{depth, hidden_rows}` | a branch closes |
+| `tree-expand-siblings{depth, expanded}` | `*` |
+| `tree-load-children{depth}` | a lazy load runs (spawned inside the group): loaded, cancelled at `debug`, failed at `WARN` |
+| `tree-activate{depth, via}` | a node is activated (`via` is `key` or `click`) |
+
+Movement, selection, type-to-find, and rows built log at `trace`. No label, id, typed text, data, or error text appears in any log line.
+
+## Tests
+
+- **Model:** 0, 1, and 100,000 nodes over several levels, with the built rows bounded; expand, collapse, `set_roots`, set children, duplicate ids refused; a density and UI font size change.
+- **Lazy:** loading row, loaded, empty result, failure and retry, cancel on collapse and on reload, a slow load finishing after collapse (ignored).
+- **Selection:** every gesture and key in each mode; pruning on collapse; events.
+- **Keyboard:** every key above, `*` with lazy siblings, type-to-find (prefix, pause, cycling, wrap, skipping hidden rows), no key leak, focus return.
+- **Accessibility:** roles, names, levels, positions, expanded, selected, actions, active descendant and its description.
+- **Logging,** in a file of its own, run 20 times.
+
+### The test extension
+
+`examples/tree_view_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `TREE_VIEW_TOUR` it does nothing. All data is made up in memory; nothing reads the disk.
+
+| Case | What it shows |
+|---|---|
+| `large` | 100,000 nodes over several levels: open and close all, jump to a deep node, indent guides on and off; the visible count, active depth, and built range in a status line. |
+| `lazy` | A file-system-like tree: lazy folders, an empty one, a slow one (loading row, cancel by closing), a failing one (error row; retry succeeds), and Reload. |
+| `selection` | `Single`, `Multiple`, and `None` trees: pointer and keys, `*`, type-to-find; the selection, active node, and last event in a status line. |
+| `empty` | An empty tree with its text, a one-node tree, and removing the active node while focused. |
+
+## Stages
+
+- **New part,** written in `src/dev/` and promoted after review: `yard_ui/tree_view`.
+- **Production parts changed,** stamped after review: `yard_ui/theming` (the tree's keys), `yard_ui` locales, and any shared helper moved out of `yard_ui/data_table` or `yard_ui/scroll`.
+
+## Parts
+
+- **A:** the model, flattening, rows, disclosure, indent guides, scroll, the empty state, and logging for expand and collapse.
+- **B:** lazy children, selection, keys, and type-to-find.
+- **C:** accessibility and the tour.
+
+## Not in this slice
+
+- Drag and drop and reordering (#66 `clipboard-dnd`).
+- Renaming in place, and focusable controls inside rows.
+- Rows of different heights, columns (a tree grid), sticky ancestors, folding single-child chains, and tri-state checkboxes.
+- A filter bar (type-to-find only moves).
+- A spinner for loading rows (#65 `feedback`).

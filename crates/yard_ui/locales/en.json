@@ -3,6 +3,7 @@
   "redo": "Redo",
   "cut": "Cut",
   "copy": "Copy",
+  "copy_link": "Copy Link",
   "paste": "Paste",
   "select_all": "Select All",
   "decrement": "Decrement",

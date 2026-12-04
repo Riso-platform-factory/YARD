@@ -22,7 +22,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// A run endpoint: the run's index in logical order and the slot in it,
 /// which may be the run's length.
-pub(super) type Endpoint = (usize, usize);
+pub(crate) type Endpoint = (usize, usize);
 
 /// AccessKit indexes a run's characters, and counts their bytes, in a byte.
 const SLOTS: usize = u8::MAX as usize;
@@ -166,17 +166,26 @@ impl Generations {
 
 /// Builds every run in one pass over the value's graphemes. Returns the runs
 /// and the bytes examined.
-fn build(layout: &Layout, text: &str, generations: &mut Generations) -> (Vec<RunInfo>, usize) {
+fn build(
+    layout: &Layout,
+    text: &str,
+    visible_rows: usize,
+    generations: &mut Generations,
+) -> (Vec<RunInfo>, usize) {
     let previous = std::mem::take(&mut generations.lines);
     let mut graphemes = text.grapheme_indices(true).peekable();
     let mut scanned = 0;
     let mut runs: Vec<RunInfo> = Vec::new();
     for line in 0..layout.line_count() {
+        let visual_rows = layout.rows_of_line(line);
+        if visual_rows.start >= visible_rows {
+            break;
+        }
         let bytes = layout.line_bytes(line);
         let generation = generations.of(line, &text[bytes.clone()], &previous);
         let first_run = runs.len();
         // Rows in byte order: right-to-left rows are put back in it.
-        let mut rows: Vec<usize> = layout.rows_of_line(line).collect();
+        let mut rows: Vec<usize> = visual_rows.collect();
         rows.sort_by_key(|row| layout.row_range(*row).start);
         let mut row = 0;
         let mut previous_class = None;
@@ -197,6 +206,12 @@ fn build(layout: &Layout, text: &str, generations: &mut Generations) -> (Vec<Run
             let kind = class(grapheme);
             let word_start = kind != Class::Space && previous_class != Some(kind);
             previous_class = Some(kind);
+            if visual_row >= visible_rows {
+                if lf {
+                    break;
+                }
+                continue;
+            }
             // The real, scalar-aligned pieces decide what fits.
             let piece_count = if grapheme.len() <= SLOTS {
                 1
@@ -233,7 +248,7 @@ fn build(layout: &Layout, text: &str, generations: &mut Generations) -> (Vec<Run
             }
         }
         runs.extend(current.take());
-        if runs.len() == first_run {
+        if runs.len() == first_run && rows[0] < visible_rows {
             // An empty line still has a run to hold the caret.
             runs.push(RunInfo::new(bytes.start, rows[0]));
         }
@@ -266,15 +281,17 @@ fn next_run(current: &mut Option<RunInfo>, runs: &mut Vec<RunInfo>, start: usize
 #[derive(Clone, Debug, PartialEq)]
 struct RunsKey {
     revision: u64,
+    visible_rows: usize,
     width: Pixels,
     font_size: Pixels,
     font: gpui::Font,
 }
 
 impl RunsKey {
-    fn of(revision: u64, key: &LayoutKey) -> Self {
+    fn of(revision: u64, visible_rows: usize, key: &LayoutKey) -> Self {
         Self {
             revision,
+            visible_rows,
             width: key.width,
             font_size: key.font_size,
             font: key.font.clone(),
@@ -297,14 +314,20 @@ struct Published {
 }
 
 /// Run nodes with their ids, in logical order, and the parent's selection.
-pub(super) type PublishedNodes = (Vec<(NodeId, Node)>, Option<TextSelection>);
+type PublishedNodes = (Vec<(NodeId, Node)>, Option<TextSelection>);
+
+/// The latest frame's text and the visual rows it exposes.
+struct Source {
+    layout: Rc<Layout>,
+    value: SharedString,
+    key: RunsKey,
+}
 
 /// The accessibility state the frame and the AccessKit callback share. Each
 /// frame updates the source; the runs are built from it on first use.
 #[derive(Default)]
-pub(super) struct A11yRuns {
-    /// The layout, the value, and its revision of the latest frame.
-    source: Option<(Rc<Layout>, SharedString, u64)>,
+pub(crate) struct A11yRuns {
+    source: Option<Source>,
     /// The selection's anchor and caret offsets, and the caret's row.
     selection: (usize, usize, Affinity),
     built: Option<Built>,
@@ -315,11 +338,18 @@ pub(super) struct A11yRuns {
 }
 
 impl A11yRuns {
-    pub(super) fn set_source(&mut self, layout: Rc<Layout>, value: SharedString, revision: u64) {
-        self.source = Some((layout, value, revision));
+    pub(crate) fn set_source(
+        &mut self,
+        layout: Rc<Layout>,
+        value: SharedString,
+        revision: u64,
+        visible_rows: usize,
+    ) {
+        let key = RunsKey::of(revision, visible_rows, &layout.key);
+        self.source = Some(Source { layout, value, key });
     }
 
-    pub(super) fn set_selection(&mut self, anchor: usize, caret: usize, affinity: Affinity) {
+    pub(crate) fn set_selection(&mut self, anchor: usize, caret: usize, affinity: Affinity) {
         self.selection = (anchor, caret, affinity);
     }
 
@@ -332,15 +362,19 @@ impl A11yRuns {
     }
 
     fn key(&self) -> Option<RunsKey> {
-        let (layout, _, revision) = self.source.as_ref()?;
-        Some(RunsKey::of(*revision, &layout.key))
+        Some(self.source.as_ref()?.key.clone())
     }
 
     fn built(&mut self) -> Option<&Built> {
         let key = self.key()?;
         if self.built.as_ref().is_none_or(|built| built.key != key) {
-            let (layout, value, _) = self.source.as_ref()?;
-            let (runs, scanned) = build(layout, value, &mut self.generations);
+            let source = self.source.as_ref()?;
+            let (runs, scanned) = build(
+                &source.layout,
+                &source.value,
+                key.visible_rows,
+                &mut self.generations,
+            );
             self.scanned += scanned;
             self.builds += 1;
             let nodes = runs.iter().map(node).collect();
@@ -355,15 +389,17 @@ impl A11yRuns {
     }
 
     /// The runs of the latest source, built once per revision and layout.
-    pub(super) fn runs(&mut self) -> Option<Rc<Vec<RunInfo>>> {
+    pub(crate) fn runs(&mut self) -> Option<Rc<Vec<RunInfo>>> {
         self.built().map(|built| built.runs.clone())
     }
 
     fn layout(&self) -> Option<Rc<Layout>> {
-        self.source.as_ref().map(|(layout, ..)| layout.clone())
+        self.source.as_ref().map(|source| source.layout.clone())
     }
 
-    /// The run position of `offset` on the row `affinity` picks.
+    /// The run position of `offset` on the row `affinity` picks. An offset
+    /// on an unexposed row maps to the nearest preceding exposed endpoint,
+    /// or to the first exposed position if no run precedes it.
     fn endpoint(layout: &Layout, runs: &[RunInfo], offset: usize, affinity: Affinity) -> Endpoint {
         let row = layout.row_of(offset, affinity);
         let index = runs
@@ -394,6 +430,9 @@ impl A11yRuns {
     /// soft wrap; a selection's anchor takes the row after it.
     pub(super) fn selection(&mut self) -> Option<(Endpoint, Endpoint)> {
         let runs = self.runs()?;
+        if runs.is_empty() {
+            return None;
+        }
         let layout = self.layout()?;
         let (anchor, caret, affinity) = self.selection;
         let focus = Self::endpoint(&layout, &runs, caret, affinity);
@@ -408,7 +447,7 @@ impl A11yRuns {
     /// The byte offset of a run position, and the caret's row there, or
     /// `None` when the run or the slot does not exist. A slot inside a long
     /// grapheme lands at the grapheme's start.
-    pub(super) fn resolve(&mut self, (run, slot): Endpoint) -> Option<(usize, Affinity)> {
+    pub(crate) fn resolve(&mut self, (run, slot): Endpoint) -> Option<(usize, Affinity)> {
         let runs = self.runs()?;
         let info = runs.get(run)?;
         let len = info.character_lengths.len();
@@ -431,7 +470,7 @@ impl A11yRuns {
 
     /// The run a node of the last published tree belongs to, if that tree
     /// was built from the current text and layout.
-    pub(super) fn published_run(&mut self, node: NodeId) -> Result<usize, &'static str> {
+    pub(crate) fn published_run(&mut self, node: NodeId) -> Result<usize, &'static str> {
         let current = self.key().ok_or("no layout")?;
         let published = self.published.as_ref().ok_or("nothing published")?;
         if published.key != current {
@@ -447,7 +486,7 @@ impl A11yRuns {
     /// The runs as AccessKit nodes with `id_of`'s ids, the selection, and the
     /// ids in logical order. The ids are recorded as published. Only copies
     /// the prepared nodes.
-    pub(super) fn nodes(&mut self, id_of: impl Fn(u64) -> NodeId) -> Option<PublishedNodes> {
+    pub(crate) fn nodes(&mut self, id_of: impl Fn(u64) -> NodeId) -> Option<PublishedNodes> {
         let built = self.built()?;
         let (key, runs, prepared) = (built.key.clone(), built.runs.clone(), built.nodes.clone());
         let ids: Vec<NodeId> = runs.iter().map(|run| id_of(run.id_key)).collect();

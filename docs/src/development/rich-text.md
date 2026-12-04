@@ -55,6 +55,7 @@ RichText::new()
 - **Keys:** `cmd-a`/`ctrl-a` selects all; `cmd-c`/`ctrl-c` copies the selected plain text (nothing when empty); `escape` clears; `shift` with arrows, word and line movement, and `home`/`end` extend the selection, with `TextArea`'s keys on each system; `tab` moves through the links.
 - **Context menu:** Copy (when something is selected), Copy Link (on a link: its URL), and Select All, localized; right-click inside the selection keeps it; `shift-f10` opens it; focus returns after it closes. The application can turn it off or add items, as with `TextArea`.
 - It shares `TextArea`'s layout, selection, and word boundary code, so both behave alike.
+- Its accessible text follows the same rule as static rich text: only rows wholly inside its own height are exposed, while selection and copy by keyboard still cover the whole text. Replacing the content clears the selection and refuses actions aimed at the old content.
 
 ## Accessibility
 
@@ -110,4 +111,4 @@ Layout, truncation, hover, drag, and paint log at `trace`. No text, link label, 
 - Syntax highlighting.
 - Selection across separate blocks of text.
 - Images or controls inside text (#63 `images`).
-- Right-to-left selection (#40 `bidi-rtl`).
+- Right-to-left selection (#40 `bidi-rtl`). Until then, a link on a row that is not left-to-right opens only from the keyboard or assistive technology, never by pointer, so a click never opens the wrong link.

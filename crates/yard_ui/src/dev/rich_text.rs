@@ -603,9 +603,17 @@ struct RenderedA11yTrees(HashMap<(WindowId, ElementId), Weak<RenderedA11y>>);
 impl Global for RenderedA11yTrees {}
 
 impl RenderedA11y {
-    fn new(id: NodeId, role: Role, value: &str, bounds: Bounds<Pixels>, window: &Window) -> Self {
+    fn new(
+        id: NodeId,
+        role: Role,
+        value: Option<&str>,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) -> Self {
         let mut node = Node::new(role);
-        node.set_value(value);
+        if let Some(value) = value {
+            node.set_value(value);
+        }
         set_node_bounds(&mut node, bounds, window);
         Self {
             tree: TreeUpdate {
@@ -803,7 +811,7 @@ impl Element for RichText {
 
         let mut rendered = (self.id.is_some() && cx.is_test()).then(|| {
             let id = window.with_global_id(overlay_id.clone(), |id, _| node_id(id));
-            RenderedA11y::new(id, role, value, bounds, window)
+            RenderedA11y::new(id, role, Some(value), bounds, window)
         });
         for (index, (link, boxes)) in text.layout.links.iter().zip(fragments).enumerate() {
             if boxes.is_empty() {
@@ -952,16 +960,7 @@ impl RichText {
         cx: &App,
     ) -> impl IntoElement {
         let threshold = Space::S4.px(window, cx);
-        let underline = TextColor::Accent.hsla(cx);
-        let private_tooltip = Tooltip::text_with_private_selector(
-            link.url.clone(),
-            Some("yard-rich-text-link-tooltip"),
-        );
-        let mut fragment = fragment
-            .cursor(CursorStyle::PointingHand)
-            .hover(move |style| style.border_b_1().border_color(underline))
-            .on_hover(|hovered, _, _| tracing::trace!(hovered, "link hover"))
-            .tooltip(private_tooltip)
+        let mut fragment = style_link(fragment, &link.url, cx)
             .on_mouse_down(MouseButton::Left, {
                 let press = press.clone();
                 move |event, _, _| {
@@ -1000,3 +999,18 @@ impl RichText {
         fragment
     }
 }
+
+fn style_link(fragment: Stateful<Div>, url: &SharedString, cx: &App) -> Stateful<Div> {
+    let underline = TextColor::Accent.hsla(cx);
+    fragment
+        .cursor(CursorStyle::PointingHand)
+        .hover(move |style| style.border_b_1().border_color(underline))
+        .on_hover(|hovered, _, _| tracing::trace!(hovered, "link hover"))
+        .tooltip(Tooltip::text_with_private_selector(
+            url.clone(),
+            Some("yard-rich-text-link-tooltip"),
+        ))
+}
+
+mod selectable;
+pub use selectable::SelectableRichText;

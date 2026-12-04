@@ -3,8 +3,8 @@
 //! selection, IME composition, and undo.
 
 mod element;
-mod layout;
-mod runs;
+pub(crate) mod layout;
+pub(crate) mod runs;
 
 use crate::text_input::editing::{Edit, Editing, HistoryLimit};
 use element::{Frame, TextAreaElement};
@@ -12,10 +12,10 @@ use gpui::{
     AccessibleAction, App, Bounds, ClipboardItem, Context, Div, ElementId, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, Font, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, Stateful, Subscription, Task,
-    UTF16Selection, Window, accesskit::ActionData, div, fill, point, prelude::*, px, size,
+    UTF16Selection, Window, accesskit::ActionData, div, fill, point, prelude::*, size,
 };
 pub use layout::Affinity;
-use layout::{Layout, LayoutKey};
+use layout::{Layout, LayoutKey, Motion};
 pub use runs::RunInfo;
 use runs::{A11yRuns, Endpoint};
 use std::{
@@ -223,28 +223,6 @@ fn normalize_mapped(text: &str, range_utf16: Option<Range<usize>>) -> (String, R
     let len = normalized.len();
     let start = start.unwrap_or(len);
     (normalized, start..end.unwrap_or(len).max(start))
-}
-
-#[derive(Clone, Copy)]
-enum Motion {
-    Left,
-    Right,
-    WordLeft,
-    WordRight,
-    Up,
-    Down,
-    PageUp,
-    PageDown,
-    RowStart,
-    RowEnd,
-    TextStart,
-    TextEnd,
-}
-
-impl Motion {
-    fn is_vertical(self) -> bool {
-        matches!(self, Self::Up | Self::Down | Self::PageUp | Self::PageDown)
-    }
 }
 
 /// The text style and geometry of the last frame.
@@ -560,15 +538,11 @@ impl TextArea {
     /// state. The runs are built from them only when asked for.
     fn sync_a11y(&mut self, layout: Rc<Layout>) {
         let value = self.a11y_value();
-        let selection = self.editing.selection();
         let cursor = self.editing.cursor();
-        let anchor = if self.editing.reversed() {
-            selection.end
-        } else {
-            selection.start
-        };
+        let anchor = self.editing.anchor();
         let mut a11y = self.a11y.borrow_mut();
-        a11y.set_source(layout, value, self.revision);
+        let rows = layout.row_count();
+        a11y.set_source(layout, value, self.revision, rows);
         a11y.set_selection(anchor, cursor, self.affinity());
     }
 
@@ -955,32 +929,12 @@ impl TextArea {
         ((self.inner().size.height / layout.line_height()).floor() as usize).max(1)
     }
 
-    /// The offset and row under a point in the window. A point above or below
-    /// the rows lands on the first or last row; below the text, at its end.
     fn hit(&self, layout: &Layout, position: Point<Pixels>) -> (usize, Affinity) {
-        let Some(metrics) = &self.metrics else {
-            return (0, Affinity::Downstream);
-        };
-        let content_y = position.y - metrics.text_origin.y + self.scroll_y;
-        if content_y >= layout.content_height() {
-            return (self.text().len(), Affinity::Upstream);
-        }
-        let row = ((content_y.max(Pixels::ZERO) / layout.line_height()).floor() as usize)
-            .min(layout.row_count() - 1);
-        let offset = self.grapheme_boundary_in_row(
-            layout,
-            row,
-            layout.offset_in_row(row, position.x - metrics.text_origin.x),
-        );
-        (offset, row_affinity(layout, row, offset))
-    }
-
-    /// The grapheme boundary at or before `offset`, kept within the logical
-    /// line of `row`. The editing core never scans from the start of the text.
-    fn grapheme_boundary_in_row(&self, layout: &Layout, row: usize, offset: usize) -> usize {
-        let line = layout.line_range_of_row(row);
-        self.editing
-            .grapheme_boundary(offset.clamp(line.start, line.end))
+        layout.hit(
+            self.row_origin(layout, 0),
+            position,
+            &self.editing.boundaries(),
+        )
     }
 
     /// The window rectangle of the caret at `offset` in `row`.
@@ -998,15 +952,9 @@ impl TextArea {
             .metrics
             .as_ref()
             .map_or_else(Point::default, |metrics| metrics.text_origin);
-        point(
-            origin.x,
-            origin.y + layout.line_height() * row as f32 - self.scroll_y,
-        )
+        layout.row_origin(point(origin.x, origin.y - self.scroll_y), row)
     }
 
-    /// One rectangle per visual row of `range` among `rows`, in row order, at
-    /// most `limit` of them. A selected hard break shows as a small space at
-    /// its row's end.
     fn fragments(
         &self,
         layout: &Layout,
@@ -1014,50 +962,7 @@ impl TextArea {
         rows: Range<usize>,
         limit: usize,
     ) -> Vec<Bounds<Pixels>> {
-        let break_width = layout.line_height() * 0.3;
-        // Rows need not be in byte order (right-to-left text): each candidate
-        // row is intersected with the range.
-        let holding = layout.rows_holding(&range);
-        let mut fragments = Vec::new();
-        for row in holding.start.max(rows.start)..holding.end.min(rows.end) {
-            if fragments.len() == limit {
-                break;
-            }
-            let extent = layout.row_range(row);
-            let start = range.start.max(extent.start);
-            let end = range.end.min(extent.end);
-            // The break cell belongs to the row that ends the line, drawn at
-            // its visual end, when the range holds the line's `LF`. A
-            // right-to-left row's byte extent need not end at the `LF`.
-            let selects_break = layout.ends_with_break(row) && {
-                let lf = layout.line_range_of_row(row).end;
-                range.start <= lf && range.end > lf
-            };
-            let intersects = start < end;
-            if !intersects && !selects_break && !(extent.is_empty() && range.is_empty()) {
-                continue;
-            }
-            let origin = self.row_origin(layout, row);
-            let (left, mut right) = if intersects {
-                let left = layout.x_in_row(row, start);
-                (left, layout.x_in_row(row, end).max(left))
-            } else if selects_break {
-                let end = layout.row_width(row);
-                (end, end)
-            } else {
-                let at = layout.x_in_row(row, start);
-                (at, at)
-            };
-            if selects_break {
-                right = right.max(layout.row_width(row)) + break_width;
-            }
-            fragments.push(Bounds::new(
-                point(origin.x + left, origin.y),
-                // ui-rules: 1 px selection line for an empty fragment
-                size((right - left).max(px(1.)), layout.line_height()),
-            ));
-        }
-        fragments
+        layout.fragments(self.row_origin(layout, 0), range, rows, limit, true)
     }
 
     /// Lays out the text for this frame and works out what to paint.
@@ -1170,55 +1075,20 @@ impl TextArea {
     }
 
     fn target(&mut self, motion: Motion, window: &Window) -> Option<(usize, Affinity)> {
-        let cursor = self.editing.cursor();
-        let text_len = self.text().len();
-        Some(match motion {
-            Motion::Left => (self.editing.previous_grapheme(cursor), Affinity::Downstream),
-            Motion::Right => (self.editing.next_grapheme(cursor), Affinity::Upstream),
-            Motion::WordLeft => (self.editing.previous_word(cursor), Affinity::Downstream),
-            Motion::WordRight => (self.editing.next_word(cursor), Affinity::Upstream),
-            Motion::TextStart => (0, Affinity::Downstream),
-            Motion::TextEnd => (text_len, Affinity::Upstream),
-            Motion::RowStart | Motion::RowEnd => {
-                let layout = self.layout(window)?;
-                let row = layout.row_range(layout.row_of(cursor, self.affinity()));
-                match motion {
-                    Motion::RowStart => (row.start, Affinity::Downstream),
-                    _ => (row.end, Affinity::Upstream),
-                }
-            }
-            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
-                let layout = self.layout(window)?;
-                let row = layout.row_of(cursor, self.affinity());
-                let x = *self
-                    .preferred_x
-                    .get_or_insert_with(|| layout.x_in_row(row, cursor));
-                let rows = match motion {
-                    Motion::Up | Motion::Down => 1,
-                    _ => self.page_rows(&layout),
-                };
-                let up = matches!(motion, Motion::Up | Motion::PageUp);
-                let target = if up {
-                    row.saturating_sub(rows)
-                } else {
-                    (row + rows).min(layout.row_count() - 1)
-                };
-                if target == row {
-                    // No row further that way. macOS goes to the edge of the
-                    // text, as native text views do; elsewhere the caret stays.
-                    return Some(if !cfg!(target_os = "macos") {
-                        (cursor, self.affinity())
-                    } else if up {
-                        (0, Affinity::Downstream)
-                    } else {
-                        (text_len, Affinity::Upstream)
-                    });
-                }
-                let offset =
-                    self.grapheme_boundary_in_row(&layout, target, layout.offset_in_row(target, x));
-                (offset, row_affinity(&layout, target, offset))
-            }
-        })
+        let layout = if motion.needs_layout() {
+            self.layout(window)
+        } else {
+            None
+        };
+        let page_rows = layout.as_ref().map_or(1, |layout| self.page_rows(layout));
+        let affinity = self.affinity();
+        motion.target(
+            &self.editing.boundaries(),
+            layout.as_deref(),
+            (self.editing.cursor(), affinity),
+            &mut self.preferred_x,
+            page_rows,
+        )
     }
 
     fn go(&mut self, motion: Motion, select: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1237,16 +1107,8 @@ impl TextArea {
         } else if let Some((target, affinity)) = self.target(motion, window) {
             if !select {
                 self.editing.move_to(target);
-            } else if cfg!(target_os = "macos")
-                && matches!(motion, Motion::TextStart | Motion::TextEnd)
-            {
-                // As native macOS text views do, the selection grows to the
-                // edge of the text from its far end.
-                let far = match motion {
-                    Motion::TextStart => selection.end.max(self.editing.cursor()),
-                    _ => selection.start.min(self.editing.cursor()),
-                };
-                self.editing.move_to(far);
+            } else if let Some(anchor) = motion.selection_anchor(selection) {
+                self.editing.move_to(anchor);
                 self.editing.select_to(target);
             } else {
                 self.editing.select_to(target);
@@ -1463,10 +1325,10 @@ impl TextArea {
             self.editing.select_to(offset);
         } else if event.click_count == 2 {
             // A word never reaches over a hard break.
-            let line = layout.line_range(offset);
-            let word = self.editing.word_at(offset);
-            let start = word.start.clamp(line.start, line.end);
-            self.editing.select(start..word.end.clamp(start, line.end));
+            self.editing
+                .select(layout.word_range(&self.editing.boundaries(), offset));
+        } else if event.click_count >= 3 {
+            self.editing.select(layout.line_range(offset));
         } else {
             self.editing.move_to(offset);
         }
@@ -1585,17 +1447,6 @@ impl TextArea {
             cx.stop_propagation();
             cx.notify();
         }
-    }
-}
-
-/// The affinity of `offset` placed in `row`: the row's end belongs to the row
-/// before a soft break, its start to the row after it.
-fn row_affinity(layout: &Layout, row: usize, offset: usize) -> Affinity {
-    let range = layout.row_range(row);
-    if offset == range.end && offset != range.start {
-        Affinity::Upstream
-    } else {
-        Affinity::Downstream
     }
 }
 

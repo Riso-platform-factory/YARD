@@ -2,7 +2,11 @@
 //! at the inner width, and the visual rows with their byte extents and the x
 //! of each glyph boundary, so that lookups scale with a row, not a paragraph.
 
-use gpui::{Font, Hsla, Pixels, SharedString, TextRun, UnderlineStyle, Window, WrappedLine, px};
+use crate::text_input::editing::Boundaries;
+use gpui::{
+    Bounds, Font, Hsla, Pixels, Point, SharedString, TextRun, UnderlineStyle, Window, WrappedLine,
+    point, px, size,
+};
 use std::ops::Range;
 
 /// Which of two visual rows a caret belongs to when a soft break makes the
@@ -19,14 +23,109 @@ pub enum Affinity {
 /// What the shaped rows depend on. A change of any of them shapes again; a
 /// caret blink or a scroll does not.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct LayoutKey {
-    pub(super) revision: u64,
-    pub(super) width: Pixels,
-    pub(super) font: Font,
-    pub(super) font_size: Pixels,
-    pub(super) line_height: Pixels,
-    pub(super) color: Hsla,
-    pub(super) marked: Option<Range<usize>>,
+pub(crate) struct LayoutKey {
+    pub(crate) revision: u64,
+    pub(crate) width: Pixels,
+    pub(crate) font: Font,
+    pub(crate) font_size: Pixels,
+    pub(crate) line_height: Pixels,
+    pub(crate) color: Hsla,
+    pub(crate) marked: Option<Range<usize>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Motion {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    RowStart,
+    RowEnd,
+    TextStart,
+    TextEnd,
+}
+
+impl Motion {
+    pub(crate) fn is_vertical(self) -> bool {
+        matches!(self, Self::Up | Self::Down | Self::PageUp | Self::PageDown)
+    }
+
+    pub(crate) fn needs_layout(self) -> bool {
+        self.is_vertical() || matches!(self, Self::RowStart | Self::RowEnd)
+    }
+
+    /// macOS extends to a document edge from the far end of the selection.
+    pub(crate) fn selection_anchor(self, range: Range<usize>) -> Option<usize> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        match self {
+            Self::TextStart => Some(range.end),
+            Self::TextEnd => Some(range.start),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn target(
+        self,
+        text: &Boundaries<'_>,
+        layout: Option<&Layout>,
+        (cursor, affinity): (usize, Affinity),
+        preferred_x: &mut Option<Pixels>,
+        page_rows: usize,
+    ) -> Option<(usize, Affinity)> {
+        use Affinity::{Downstream, Upstream};
+        Some(match self {
+            Self::Left => (text.previous_grapheme(cursor), Downstream),
+            Self::Right => (text.next_grapheme(cursor), Upstream),
+            Self::WordLeft => (text.previous_word(cursor), Downstream),
+            Self::WordRight => (text.next_word(cursor), Upstream),
+            Self::TextStart => (0, Downstream),
+            Self::TextEnd => (text.len(), Upstream),
+            Self::RowStart | Self::RowEnd => {
+                let layout = layout?;
+                let row = layout.row_range(layout.row_of(cursor, affinity));
+                if matches!(self, Self::RowStart) {
+                    (row.start, Downstream)
+                } else {
+                    (row.end, Upstream)
+                }
+            }
+            Self::Up | Self::Down | Self::PageUp | Self::PageDown => {
+                let layout = layout?;
+                let row = layout.row_of(cursor, affinity);
+                let x = *preferred_x.get_or_insert_with(|| layout.x_in_row(row, cursor));
+                let rows = if matches!(self, Self::Up | Self::Down) {
+                    1
+                } else {
+                    page_rows
+                };
+                let up = matches!(self, Self::Up | Self::PageUp);
+                let target = if up {
+                    row.saturating_sub(rows)
+                } else {
+                    (row + rows).min(layout.row_count() - 1)
+                };
+                if target == row {
+                    // At the first or last row, native macOS views move to the text edge.
+                    return Some(if !cfg!(target_os = "macos") {
+                        (cursor, affinity)
+                    } else if up {
+                        (0, Downstream)
+                    } else {
+                        (text.len(), Upstream)
+                    });
+                }
+                let offset =
+                    layout.grapheme_boundary_in_row(text, target, layout.offset_in_row(target, x));
+                (offset, layout.row_affinity(target, offset))
+            }
+        })
+    }
 }
 
 struct Line {
@@ -53,17 +152,17 @@ struct Row {
     forward: bool,
 }
 
-pub(super) struct Layout {
-    pub(super) key: LayoutKey,
+pub(crate) struct Layout {
+    pub(crate) key: LayoutKey,
     lines: Vec<Line>,
     rows: Vec<Row>,
     /// The wrap boundaries examined while building the rows.
-    pub(super) wrap_visits: usize,
+    pub(crate) wrap_visits: usize,
 }
 
 impl Layout {
     /// Shapes `text` for `key`, underlining the composing range.
-    pub(super) fn shape(text: &str, key: LayoutKey, window: &Window) -> gpui::Result<Self> {
+    pub(crate) fn shape(text: &str, key: LayoutKey, window: &Window) -> gpui::Result<Self> {
         let run = |len: usize, underlined: bool| TextRun {
             len,
             font: key.font.clone(),
@@ -85,11 +184,20 @@ impl Layout {
             _ => vec![run(text.len(), false)],
         };
         let runs: Vec<_> = runs.into_iter().filter(|run| run.len > 0).collect();
+        Self::shape_runs(text, &runs, key, window)
+    }
+
+    pub(crate) fn shape_runs(
+        text: &str,
+        runs: &[TextRun],
+        key: LayoutKey,
+        window: &Window,
+    ) -> gpui::Result<Self> {
         let shaped = window.text_system().shape_text(
             SharedString::new(text),
             key.font_size,
-            &runs,
-            Some(key.width),
+            runs,
+            (key.width < Pixels::MAX).then_some(key.width),
             None,
         )?;
         let mut lines = Vec::new();
@@ -136,28 +244,150 @@ impl Layout {
         })
     }
 
-    pub(super) fn line_height(&self) -> Pixels {
+    /// The offset and row under a point in the window. A point above or below
+    /// the rows lands on the first or last row; below the text, at its end.
+    pub(crate) fn hit(
+        &self,
+        origin: Point<Pixels>,
+        position: Point<Pixels>,
+        text: &Boundaries<'_>,
+    ) -> (usize, Affinity) {
+        let content_y = position.y - origin.y;
+        if content_y >= self.content_height() {
+            return (text.len(), Affinity::Upstream);
+        }
+        let row = ((content_y.max(Pixels::ZERO) / self.line_height()).floor() as usize)
+            .min(self.row_count() - 1);
+        let offset = self.grapheme_boundary_in_row(
+            text,
+            row,
+            self.offset_in_row(row, position.x - origin.x),
+        );
+        (offset, self.row_affinity(row, offset))
+    }
+
+    /// The end of a visual row belongs to the row before a soft break.
+    fn row_affinity(&self, row: usize, offset: usize) -> Affinity {
+        let range = self.row_range(row);
+        if offset == range.end && offset != range.start {
+            Affinity::Upstream
+        } else {
+            Affinity::Downstream
+        }
+    }
+
+    fn grapheme_boundary_in_row(&self, text: &Boundaries<'_>, row: usize, offset: usize) -> usize {
+        let line = self.line_range_of_row(row);
+        text.grapheme_boundary(offset.clamp(line.start, line.end))
+    }
+
+    pub(crate) fn word_range(&self, text: &Boundaries<'_>, offset: usize) -> Range<usize> {
+        let line = self.line_range(offset);
+        let word = text.word_at(offset);
+        let start = word.start.clamp(line.start, line.end);
+        start..word.end.clamp(start, line.end)
+    }
+
+    pub(crate) fn row_origin(&self, origin: Point<Pixels>, row: usize) -> Point<Pixels> {
+        point(origin.x, origin.y + self.line_height() * row as f32)
+    }
+
+    /// One rectangle per visual row of `range` among `rows`, in row order, at
+    /// most `limit` of them. Selection includes a small space for each hard
+    /// break, while link hit boxes only cover the visible text.
+    pub(crate) fn fragments(
+        &self,
+        origin: Point<Pixels>,
+        range: Range<usize>,
+        rows: Range<usize>,
+        limit: usize,
+        show_hard_breaks: bool,
+    ) -> Vec<Bounds<Pixels>> {
+        self.row_fragments(origin, range, rows, show_hard_breaks)
+            .take(limit)
+            .map(|(_, bounds)| bounds)
+            .collect()
+    }
+
+    pub(crate) fn row_fragments(
+        &self,
+        origin: Point<Pixels>,
+        range: Range<usize>,
+        rows: Range<usize>,
+        show_hard_breaks: bool,
+    ) -> impl Iterator<Item = (usize, Bounds<Pixels>)> + '_ {
+        let break_width = self.line_height() * 0.3;
+        // Rows need not be in byte order (right-to-left text): each candidate
+        // row is intersected with the range.
+        let holding = self.rows_holding(&range);
+        (holding.start.max(rows.start)..holding.end.min(rows.end)).filter_map(move |row| {
+            let extent = self.row_range(row);
+            let start = range.start.max(extent.start);
+            let end = range.end.min(extent.end);
+            // The break cell belongs to the row that ends the logical line.
+            let selects_break = show_hard_breaks && self.ends_with_break(row) && {
+                let lf = self.line_range_of_row(row).end;
+                range.start <= lf && range.end > lf
+            };
+            let intersects = start < end;
+            if !intersects
+                && !selects_break
+                && !(show_hard_breaks && extent.is_empty() && range.is_empty())
+            {
+                return None;
+            }
+            let origin = self.row_origin(origin, row);
+            let (left, mut right) = if intersects {
+                let left = self.x_in_row(row, start);
+                (left, self.x_in_row(row, end).max(left))
+            } else if selects_break {
+                let end = self.row_width(row);
+                (end, end)
+            } else {
+                let at = self.x_in_row(row, start);
+                (at, at)
+            };
+            if selects_break {
+                right = right.max(self.row_width(row)) + break_width;
+            }
+            Some((
+                row,
+                Bounds::new(
+                    point(origin.x + left, origin.y),
+                    // ui-rules: 1 px selection line for an empty fragment
+                    size((right - left).max(px(1.)), self.line_height()),
+                ),
+            ))
+        })
+    }
+
+    /// Whether glyphs on the visual row advance in byte order.
+    pub(crate) fn row_is_forward(&self, row: usize) -> bool {
+        self.rows[row].forward
+    }
+
+    pub(crate) fn line_height(&self) -> Pixels {
         self.key.line_height
     }
 
-    pub(super) fn row_count(&self) -> usize {
+    pub(crate) fn row_count(&self) -> usize {
         self.rows.len()
     }
 
-    pub(super) fn row_range(&self, row: usize) -> Range<usize> {
+    pub(crate) fn row_range(&self, row: usize) -> Range<usize> {
         self.rows[row].range.clone()
     }
 
-    pub(super) fn rows(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.rows.iter().map(|row| row.range.clone())
     }
 
-    pub(super) fn content_height(&self) -> Pixels {
+    pub(crate) fn content_height(&self) -> Pixels {
         self.line_height() * self.rows.len() as f32
     }
 
     /// Whether a hard break (an `LF`) follows the row.
-    pub(super) fn ends_with_break(&self, row: usize) -> bool {
+    pub(crate) fn ends_with_break(&self, row: usize) -> bool {
         let line = self.rows[row].line;
         line + 1 < self.lines.len() && self.lines[line + 1].first_row == row + 1
     }
@@ -178,7 +408,7 @@ impl Layout {
     }
 
     /// The row a caret at `offset` is on.
-    pub(super) fn row_of(&self, offset: usize, affinity: Affinity) -> usize {
+    pub(crate) fn row_of(&self, offset: usize, affinity: Affinity) -> usize {
         let line = self.line_of(offset);
         let rows = self.line_rows(line);
         if !self.lines[line].ordered {
@@ -205,50 +435,51 @@ impl Layout {
 
     /// The rows of the logical lines that hold the bytes of `range`. Rows of
     /// one line need not be in byte order (right-to-left text).
-    pub(super) fn rows_holding(&self, range: &Range<usize>) -> Range<usize> {
+    pub(crate) fn rows_holding(&self, range: &Range<usize>) -> Range<usize> {
         let first = self.lines[self.line_of(range.start)].first_row;
         first..self.line_rows(self.line_of(range.end)).end
     }
 
     /// The x of the row's visual end.
-    pub(super) fn row_width(&self, row: usize) -> Pixels {
+    pub(crate) fn row_width(&self, row: usize) -> Pixels {
         self.rows[row].width
     }
 
-    pub(super) fn line_count(&self) -> usize {
+    pub(crate) fn line_count(&self) -> usize {
         self.lines.len()
     }
 
     /// A logical line's bytes, without its `LF`.
-    pub(super) fn line_bytes(&self, line: usize) -> Range<usize> {
+    pub(crate) fn line_bytes(&self, line: usize) -> Range<usize> {
         let line = &self.lines[line];
         line.start..line.start + line.shaped.len()
     }
 
     /// A logical line's visual rows.
-    pub(super) fn rows_of_line(&self, line: usize) -> Range<usize> {
+    pub(crate) fn rows_of_line(&self, line: usize) -> Range<usize> {
         self.line_rows(line)
     }
 
     /// The logical line `row` belongs to, without its `LF`.
-    pub(super) fn line_range_of_row(&self, row: usize) -> Range<usize> {
+    pub(crate) fn line_range_of_row(&self, row: usize) -> Range<usize> {
         let line = &self.lines[self.rows[row].line];
         line.start..line.start + line.shaped.len()
     }
 
     /// The logical line around `offset`, without its `LF`.
-    pub(super) fn line_range(&self, offset: usize) -> Range<usize> {
+    pub(crate) fn line_range(&self, offset: usize) -> Range<usize> {
         let line = &self.lines[self.line_of(offset)];
         line.start..line.start + line.shaped.len()
     }
 
     /// The x of `offset` in `row`, from the row's start.
-    pub(super) fn x_in_row(&self, row: usize, offset: usize) -> Pixels {
+    pub(crate) fn x_in_row(&self, row: usize, offset: usize) -> Pixels {
+        let forward = self.row_is_forward(row);
         let row = &self.rows[row];
-        if offset >= row.range.end && row.forward {
+        if offset >= row.range.end && forward {
             return row.width;
         }
-        if !row.forward {
+        if !forward {
             // One span: its start on the left, anything else on the right.
             return if offset <= row.range.start {
                 Pixels::ZERO
@@ -265,7 +496,7 @@ impl Layout {
 
     /// The offset in `row` closest to `x`, from the row's start. A glyph's
     /// left half gives its start, its right half the next boundary.
-    pub(super) fn offset_in_row(&self, row: usize, x: Pixels) -> usize {
+    pub(crate) fn offset_in_row(&self, row: usize, x: Pixels) -> usize {
         let row = &self.rows[row];
         if !row.forward {
             return if x < row.width / 2. {
@@ -288,7 +519,7 @@ impl Layout {
     }
 
     /// The logical lines with a row in `rows`, with each line's first row.
-    pub(super) fn lines_in(
+    pub(crate) fn lines_in(
         &self,
         rows: Range<usize>,
     ) -> impl Iterator<Item = (&WrappedLine, usize)> + '_ {

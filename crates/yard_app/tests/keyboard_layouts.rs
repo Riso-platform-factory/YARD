@@ -237,6 +237,40 @@ fn text_area_keys() -> Vec<(&'static str, &'static str)> {
     keys
 }
 
+fn rich_text_selection_keys() -> Vec<(&'static str, &'static str)> {
+    let mut keys = vec![
+        ("shift-left", "SelectLeft"),
+        ("shift-right", "SelectRight"),
+        ("shift-up", "SelectUp"),
+        ("shift-down", "SelectDown"),
+    ];
+    #[cfg(target_os = "macos")]
+    keys.extend([
+        ("alt-shift-left", "SelectWordLeft"),
+        ("alt-shift-right", "SelectWordRight"),
+        ("cmd-shift-left", "SelectRowStart"),
+        ("cmd-shift-right", "SelectRowEnd"),
+        ("ctrl-shift-a", "SelectRowStart"),
+        ("ctrl-shift-e", "SelectRowEnd"),
+        ("cmd-shift-up", "SelectTextStart"),
+        ("cmd-shift-down", "SelectTextEnd"),
+        ("cmd-a", "SelectAll"),
+        ("cmd-c", "Copy"),
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    keys.extend([
+        ("ctrl-shift-left", "SelectWordLeft"),
+        ("ctrl-shift-right", "SelectWordRight"),
+        ("shift-home", "SelectRowStart"),
+        ("shift-end", "SelectRowEnd"),
+        ("ctrl-shift-home", "SelectTextStart"),
+        ("ctrl-shift-end", "SelectTextEnd"),
+        ("ctrl-a", "SelectAll"),
+        ("ctrl-c", "Copy"),
+    ]);
+    keys
+}
+
 fn expected_specs() -> Vec<Spec> {
     use Source::{Extension, Shell, Ui, User};
 
@@ -344,6 +378,19 @@ fn expected_specs() -> Vec<Spec> {
             .map(|(key, action)| (key, action, Some("YardDataTable")))
             .collect::<Vec<_>>(),
         "yard_data_table",
+        Ui,
+    );
+    extend(
+        &[("escape", "ClearSelection", Some("RichText"))],
+        "rich_text",
+        Ui,
+    );
+    extend(
+        &rich_text_selection_keys()
+            .into_iter()
+            .map(|(keys, action)| (keys, action, Some("RichText")))
+            .collect::<Vec<_>>(),
+        "text_area",
         Ui,
     );
     extend(

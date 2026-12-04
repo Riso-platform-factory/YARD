@@ -6,6 +6,7 @@
 //! Copyright Zed Industries, Inc.
 
 mod raised_frame;
+pub(crate) mod rich_text_keys;
 mod spacing;
 pub(crate) mod themes;
 
@@ -107,7 +108,12 @@ pub fn init(cx: &mut App) {
     tracing::debug!("theme settings provider installed");
     bind_menu_keys(cx);
     bind_overlay_keys(cx);
-    crate::bind_control_keys(cx);
+    bind_control_keys(cx);
+}
+
+fn bind_control_keys(cx: &mut App) {
+    crate::data_table::bind_control_keys(cx);
+    rich_text_keys::bind_rich_text_keys(cx);
 }
 
 gpui::actions!(

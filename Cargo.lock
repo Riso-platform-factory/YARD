@@ -8643,6 +8643,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit_consumer",
  "ashpd",
+ "futures",
  "gpui",
  "gpui_apple",
  "image",
@@ -8655,6 +8656,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_json_lenient",
+ "sha2",
  "sum_tree",
  "tempfile",
  "theme",
@@ -8663,6 +8665,7 @@ dependencies = [
  "ui",
  "unicode-segmentation",
  "windows 0.62.2",
+ "yard_http",
  "yard_i18n",
  "yard_keymap",
  "yard_settings",

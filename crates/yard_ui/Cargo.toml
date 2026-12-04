@@ -12,9 +12,11 @@ path = "src/yard_ui.rs"
 default = ["dev"]
 test-support = []
 # Compiles the parts that are not in production.
-dev = ["dep:image", "yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev"]
+dev = ["dep:image", "dep:sha2", "yard_http/dev", "yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev"]
 
 [dependencies]
+yard_http = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 yard_i18n = { workspace = true, default-features = false }
 yard_keymap = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false }
@@ -53,6 +55,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+futures.workspace = true
 accesskit_consumer = "0.38.0"
 tempfile.workspace = true
 tracing-subscriber.workspace = true

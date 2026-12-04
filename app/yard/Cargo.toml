@@ -49,6 +49,7 @@ dev = [
     "dep:window_tour",
     "yard_i18n/dev",
     "yard_test/dev",
+    "dep:yard_ui",
     "yard_ui/dev",
 ]
 
@@ -59,6 +60,7 @@ gpui.workspace = true
 yard_app = { workspace = true, default-features = false }
 yard_shell = { workspace = true, default-features = false }
 yard_product = { workspace = true, default-features = false }
+yard_ui = { workspace = true, default-features = false, optional = true }
 tracing = { workspace = true }
 
 command_palette = { workspace = true, default-features = false }

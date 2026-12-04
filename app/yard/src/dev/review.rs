@@ -19,7 +19,9 @@ pub fn run() -> bool {
         // SAFETY: the logger and GPUI have not started any threads yet.
         unsafe { std::env::set_var(variable, filter) };
     }
-    yard_app::run_with_catalogs(app, &extensions(), menus, crate::menus::CATALOGS);
+    let mut extensions = extensions();
+    extensions.insert(0, ("images", init_images));
+    yard_app::run_with_catalogs(app, &extensions, menus, crate::menus::CATALOGS);
     true
 }
 
@@ -65,6 +67,17 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
     extensions
+}
+
+fn init_images(cx: &mut gpui::App, extension: &yard_shell::Extension) {
+    let client = extension.http_client(cx);
+    // The images extension's folder is <cache>/images. The loader takes
+    // the cache root and manages images/v1 itself.
+    let cache_dir = extension
+        .cache_dir(cx)
+        .ok()
+        .and_then(|dir| dir.parent().map(std::path::Path::to_path_buf));
+    yard_ui::image::install_remote_images(cx, client, cache_dir);
 }
 
 fn init_a11y_tour(cx: &mut gpui::App, extension: &yard_shell::Extension) {

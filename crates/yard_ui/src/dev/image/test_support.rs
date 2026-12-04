@@ -9,11 +9,26 @@ use std::{
     collections::{BTreeMap, HashMap},
     future::poll_fn,
     hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
     sync::{Arc, Mutex},
     task::{Poll, Waker},
+    time::SystemTime,
 };
 
-pub use super::PLACEHOLDER_DELAY;
+pub use super::{
+    PLACEHOLDER_DELAY,
+    remote::{RemoteImageLimits, RemoteTransport},
+};
+
+pub fn install_remote_images_for_test(
+    cx: &mut App,
+    cache_dir: Option<PathBuf>,
+    transport: RemoteTransport,
+    clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    limits: RemoteImageLimits,
+) {
+    super::remote::RemoteImages::install(cx, cache_dir, transport, clock, limits);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeRefusal {
@@ -82,6 +97,8 @@ struct State {
     loads: Gate,
     decodes: Gate,
     completions: Gate,
+    publications: Gate,
+    publication_paths: BTreeMap<Ticket, (PathBuf, PathBuf)>,
     refusals: Vec<DecodeRefusal>,
     starts: Vec<DecodeStart>,
     images: HashMap<ElementId, ImageSnapshot>,
@@ -155,6 +172,51 @@ impl ImageProbe {
 
     pub fn release_completion(&self, ticket: Ticket) {
         self.0.lock().unwrap().completions.release(ticket);
+    }
+
+    pub fn pause_cache_publications(&self) {
+        self.0.lock().unwrap().publications.paused = true;
+    }
+
+    pub fn waiting_cache_publications(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.0
+            .lock()
+            .unwrap()
+            .publication_paths
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn resume_cache_publications(&self) {
+        self.0.lock().unwrap().publications.resume();
+    }
+
+    pub(super) async fn before_cache_publication(
+        &self,
+        ticket: Ticket,
+        staging: PathBuf,
+        final_path: PathBuf,
+    ) {
+        let paths = (staging, final_path);
+        poll_fn(|cx| {
+            let mut state = self.0.lock().unwrap();
+            if state.publications.paused {
+                state
+                    .publication_paths
+                    .entry(ticket)
+                    .or_insert_with(|| paths.clone());
+                state
+                    .publications
+                    .waiting
+                    .insert(ticket, Some(cx.waker().clone()));
+                Poll::Pending
+            } else {
+                state.publication_paths.remove(&ticket);
+                Poll::Ready(())
+            }
+        })
+        .await;
     }
 
     pub fn refusals(&self) -> Vec<DecodeRefusal> {

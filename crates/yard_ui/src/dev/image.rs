@@ -1,7 +1,9 @@
-//! Local images and avatars with a fixed layout across load states.
+//! Images and avatars with a fixed layout across load states.
 
 mod decode;
 mod loader;
+mod remote;
+pub use remote::install_remote_images;
 #[doc(hidden)]
 pub mod test_support;
 
@@ -20,13 +22,13 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub const PLACEHOLDER_DELAY: Duration = Duration::from_millis(150);
 
-/// Encoded bytes, a local file, or a name in the application's bundled assets.
+/// Encoded bytes, a local file, an application asset, or an HTTPS URL.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ImageSource {
     Bytes(Arc<[u8]>),
     File(PathBuf),
     Asset(SharedString),
-    // TODO(images): Add HTTPS sources with the transport policy and caches from part B.
+    Url(SharedString),
 }
 
 type Factory = Box<dyn FnOnce() -> AnyElement>;

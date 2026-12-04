@@ -32,6 +32,7 @@ impl Job {
             ImageSource::File(_) => "file",
             ImageSource::Bytes(_) => "bytes",
             ImageSource::Asset(_) => "asset",
+            ImageSource::Url(_) => "url",
         };
         tracing::info_span!("image-load", source = kind, result = tracing::field::Empty)
     }
@@ -78,36 +79,8 @@ impl Job {
         trusted: bool,
         svg: SvgRenderer,
     ) -> Result<Arc<RenderImage>, Failure> {
-        let cursor = Cursor::new(bytes);
         match image::guess_format(bytes) {
-            Ok(ImageFormat::Png) => {
-                // Read the IHDR dimensions before the PNG constructor processes further chunks.
-                if let Some((width, height)) = png_dimensions(bytes) {
-                    check_size(width, height, 4)?;
-                }
-                let decoder = PngDecoder::with_limits(cursor, limits())?;
-                self.raster(decoder).await
-            }
-            Ok(ImageFormat::Jpeg) => self.raster(JpegDecoder::new(cursor)?).await,
-            Ok(ImageFormat::Gif) => {
-                let decoder = GifDecoder::new(cursor)?;
-                let (width, height) = gif_frame_size(bytes).ok_or(Failure::Failed("gif header"))?;
-                check_size(width, height, 4)?;
-                // GifDecoder::read_image composites the first frame on the logical screen.
-                self.raster(decoder).await
-            }
-            Ok(ImageFormat::WebP) => {
-                let mut decoder = WebPDecoder::new(cursor)?;
-                let dimensions = decoder.dimensions();
-                check_size(dimensions.0, dimensions.1, 4)?;
-                check_webp_bitstream(bytes, dimensions, decoder.has_animation())?;
-                if decoder.has_animation() {
-                    decoder.set_background_color(Rgba([0, 0, 0, 0]))?;
-                }
-                // WebPDecoder::read_image returns only frame zero for animated input.
-                self.raster(decoder).await
-            }
-            Ok(_) => Err(Failure::Failed("unsupported format")),
+            Ok(format) => self.decode_raster(bytes, format).await,
             Err(_) => {
                 let text =
                     std::str::from_utf8(bytes).map_err(|_| Failure::Failed("image format"))?;
@@ -138,6 +111,44 @@ impl Job {
                 )
                 .map_err(|_| Failure::Failed("svg raster"))
             }
+        }
+    }
+
+    pub(super) async fn decode_raster(
+        &self,
+        bytes: &[u8],
+        format: ImageFormat,
+    ) -> Result<Arc<RenderImage>, Failure> {
+        let cursor = Cursor::new(bytes);
+        match format {
+            ImageFormat::Png => {
+                // Read the IHDR dimensions before the PNG constructor processes further chunks.
+                if let Some((width, height)) = png_dimensions(bytes) {
+                    check_size(width, height, 4)?;
+                }
+                let decoder = PngDecoder::with_limits(cursor, limits())?;
+                self.raster(decoder).await
+            }
+            ImageFormat::Jpeg => self.raster(JpegDecoder::new(cursor)?).await,
+            ImageFormat::Gif => {
+                let decoder = GifDecoder::new(cursor)?;
+                let (width, height) = gif_frame_size(bytes).ok_or(Failure::Failed("gif header"))?;
+                check_size(width, height, 4)?;
+                // GifDecoder::read_image composites the first frame on the logical screen.
+                self.raster(decoder).await
+            }
+            ImageFormat::WebP => {
+                let mut decoder = WebPDecoder::new(cursor)?;
+                let dimensions = decoder.dimensions();
+                check_size(dimensions.0, dimensions.1, 4)?;
+                check_webp_bitstream(bytes, dimensions, decoder.has_animation())?;
+                if decoder.has_animation() {
+                    decoder.set_background_color(Rgba([0, 0, 0, 0]))?;
+                }
+                // WebPDecoder::read_image returns only frame zero for animated input.
+                self.raster(decoder).await
+            }
+            _ => Err(Failure::Failed("unsupported format")),
         }
     }
 
@@ -175,6 +186,7 @@ fn read<'a>(source: &'a ImageSource, assets: &dyn AssetSource) -> Result<Cow<'a,
             .map_err(|_| Failure::Failed("asset read"))?
             .ok_or(Failure::Failed("asset missing")),
         ImageSource::Asset(_) => Err(Failure::Failed("asset namespace")),
+        ImageSource::Url(_) => unreachable!("remote images are read by the remote loader"),
     }?;
     if bytes.len() > MAX_ENCODED_BYTES {
         return Err(Failure::Refused(DecodeRefusal::EncodedSize));
@@ -212,7 +224,7 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Failure> {
     result.map(|()| bytes)
 }
 
-enum Failure {
+pub(super) enum Failure {
     Refused(DecodeRefusal),
     Failed(&'static str),
 }

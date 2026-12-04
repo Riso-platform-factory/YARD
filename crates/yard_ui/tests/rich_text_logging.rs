@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 // Alone in this binary: captures tracing output and installs the process-wide
 // diagnostic logger so no other test can race on tracing's callsite cache.
 // Run this test target 20 times in fresh processes once the code exists.
@@ -152,7 +150,7 @@ impl log::Log for DiagnosticLogger {
 }
 
 fn is_rich_text_target(target: &str) -> bool {
-    const MODULES: &[&str] = &["yard_ui::dev::rich_text", "yard_ui::rich_text"];
+    const MODULES: &[&str] = &["yard_ui::rich_text"];
     MODULES.iter().any(|module| {
         target == *module
             || target

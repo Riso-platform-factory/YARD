@@ -313,6 +313,12 @@
     },
     "promoted": "2026-11-29"
   },
+  "yard_shell/rich_text": {
+    "files": {
+      "crates/yard_shell/src/rich_text.rs": "a5c55eeb3690725e"
+    },
+    "promoted": "2026-12-04"
+  },
   "yard_shell/secrets": {
     "files": {
       "crates/yard_shell/src/secrets.rs": "39554d5761b6e7f7"
@@ -506,6 +512,13 @@
       "crates/yard_ui/src/radio_group.rs": "68a3c86ef5a3dd5e"
     },
     "promoted": "2026-12-03"
+  },
+  "yard_ui/rich_text": {
+    "files": {
+      "crates/yard_ui/src/rich_text.rs": "eff720d45fdeea03",
+      "crates/yard_ui/src/rich_text/selectable.rs": "7754402f31e1453e"
+    },
+    "promoted": "2026-12-04"
   },
   "yard_ui/scroll": {
     "files": {

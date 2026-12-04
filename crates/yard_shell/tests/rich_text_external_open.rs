@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 // Integration tests for RichText links wired to yard_shell's checked external-open.
 // Lives alongside crates/yard_shell/tests/external_open.rs because yard_shell depends
 // on yard_ui and owns external-open.

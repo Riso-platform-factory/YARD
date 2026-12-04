@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 // Alone in this binary: captures both yard_ui (`rich-text-link-open`) and
 // yard_shell (`external-open`) tracing spans/events plus diagnostic logs so no
 // other test can race on tracing's callsite cache. Run 20 times once the code exists.
@@ -157,9 +155,7 @@ impl log::Log for DiagnosticLogger {
 
 fn is_under_test_target(target: &str) -> bool {
     const MODULES: &[&str] = &[
-        "yard_ui::dev::rich_text",
         "yard_ui::rich_text",
-        "yard_shell::dev::rich_text",
         "yard_shell::rich_text",
         "yard_shell::external_open",
     ];

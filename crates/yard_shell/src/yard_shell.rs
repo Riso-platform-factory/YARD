@@ -40,6 +40,9 @@ pub use prompt::*;
 
 mod register_strings;
 
+mod rich_text;
+pub use rich_text::init;
+
 mod secrets;
 pub use secrets::*;
 
@@ -57,5 +60,3 @@ pub use window_bounds::*;
 
 #[cfg(feature = "dev")]
 mod dev;
-#[cfg(feature = "dev")]
-pub use dev::init;

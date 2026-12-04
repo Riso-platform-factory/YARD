@@ -10,8 +10,6 @@ mod colors;
 mod data_table;
 #[cfg(feature = "dev")]
 mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;
 mod divider;
 mod dropdown;
 mod icon;
@@ -25,6 +23,7 @@ mod modal_surface;
 mod number_field;
 mod popover;
 mod radio_group;
+mod rich_text;
 mod scroll;
 mod slider;
 mod stack;
@@ -80,6 +79,9 @@ pub use modal_surface::*;
 pub use number_field::*;
 pub use popover::*;
 pub use radio_group::*;
+pub use rich_text::{
+    RichText, RichTextLayout, RichTextLink, SelectableRichText, Span, set_link_opener,
+};
 pub use scroll::*;
 pub use slider::*;
 pub use stack::*;
@@ -97,6 +99,7 @@ pub use theme_catalog::{ThemeAsset, register_theme_asset};
 pub use theme_description::{ThemeSuggestionsChanged, describe_theme_settings};
 pub use theme_list::*;
 pub use theme_setting::*;
+pub use theming::rich_text_keys::bind_rich_text_keys;
 pub use theming::*;
 pub use title_bar::*;
 pub use toast_layer::*;

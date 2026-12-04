@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Pins shared layout, selection, and word-boundary behavior across both
 //! `SelectableRichText` and `TextArea` by running the exact same cases against
 //! each component.

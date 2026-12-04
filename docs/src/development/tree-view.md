@@ -25,11 +25,13 @@ It follows `ui-design-rules.md`:
 - a branch has Zed's `ChevronRight` or `ChevronDown` through `yard_ui::Icon`, in a slot that a leaf keeps empty so labels align; clicking the chevron opens or closes the branch without selecting;
 - indent guides under each open branch, the active row's branch highlighted, as Zed's panels draw them; they are visual only;
 - rows are transparent at rest; hover is `ghost_element_hover`, selection `ghost_element_selected`, and the keyboard's active row has the `border_focused` ring;
-- long labels end with an ellipsis; the tree does not scroll sideways.
+- long labels end with an ellipsis; the tree does not scroll sideways;
+- indentation stops growing where the chevron and a minimum label width from the scale would no longer fit in the tree's width, so a deep row in a narrow sidebar still shows its chevron and the start of its label; indent guides stop with it, and the level stays correct for accessibility.
 
 ## Size and scroll
 
 - **Virtualized.** The open nodes are flattened into visible rows, and only the visible rows are built; 100,000 nodes are fine.
+- **Cost of a change.** Opening, closing, or replacing children under a branch that is itself hidden changes no visible row and costs no work over them. A change that shows or hides rows rebuilds the visible rows once, as Zed's project panel does; never per frame.
 - **Wheel and scrollbar** as YARD's table and list: one axis per wheel event, the edges hand the wheel to the parent, YARD's scrollbar.
 - **Reveal.** The active row is kept in view.
 

@@ -19,7 +19,9 @@ The research behind this contract is kept by the lead. Its sources:
 ## What a list is
 
 - **Rows** are built on demand: the application gives a count, a stable id for each index, and a builder that returns a row for an index. No row data is copied into the list.
-- **Heights** are whatever the row's content takes; a row is measured when it is first built and when the application says it changed (`remeasure_item(s)`). A change of UI font size or density remeasures every row.
+- **Ids are unique.** Two rows with the same id would share their element state. When rows built in one frame share an id, the list keeps drawing and logs a `WARN` without the id: once in the diagnostic log, and in the lifecycle trace at most once per frame.
+- **State lives in the application.** A row's element state (a text field's cursor, an open disclosure) lasts while the row is built; a row scrolled out of the built range is rebuilt fresh. What must last belongs in the application's model.
+- **Heights** are whatever the row's content takes, and at least one step of the spacing scale, so a row can never be empty and the rows built in a frame stay bounded. A row is measured when it is first built and when the application says it changed (`remeasure_item(s)`). A change of UI font size or density remeasures every row.
 - **Changes:** `splice(range, added)`, `push(added)`, `prepend_keeping_position(added)`, and `reset(count)`. A range outside the list is refused with a `WARN`, and the list keeps its previous state.
 - **No selection** in this slice: one row is the keyboard's active row, and `enter`, `space`, or a click activates a row. Selection stays with `DataTable` and #62 `tree-view`.
 - **Empty:** a muted line saying there is nothing to show (the application can set the text).
@@ -31,9 +33,11 @@ It follows `ui-design-rules.md`: rows are transparent at rest, hover is `ghost_e
 ## Size and scroll
 
 - **Virtualized.** Only the visible rows, and a margin from the spacing scale, are built; 100,000 rows of mixed heights scroll smoothly.
-- **Estimated height.** An application can give an estimated row height from the scale (`set_estimated_item_height`), so the scrollbar is proportional before every row is measured; without it, the scrollbar grows as rows are measured.
+- **Estimated height.** An application can give an estimated row height from the scale (`set_estimated_item_height`), so the scrollbar is proportional before every row is measured; without it, the scrollbar grows as rows are measured. The estimate is applied to every row only when it is set and on `reset`; `splice` and `push` give it to the inserted rows alone, so adding a row never costs work over the whole list.
+- **Unmeasured rows count.** Scrolling, by wheel or by dragging the scrollbar, never skips rows that were not measured: each counts as the estimate, or as the smallest row height when there is none. A scroll that lands in a row not yet measured shows that row from its top.
+- **Width.** A change of the list's width remeasures the rows, which costs one pass over them, as GPUI's list does at YARD's pin; adding, removing, measuring, and scrolling never do.
 - **Scroll to a row.** `scroll_to_item(index)` shows that row, even when it was never measured.
-- **Wheel.** As in the scroll area: a wheel event the list uses does not scroll the card around it; at the top or bottom edge it goes on to the parent.
+- **Wheel.** As in the scroll area: each event is taken along the axis it mostly points along before anything moves, so an event that points mostly sideways never moves the list. A wheel event the list uses does not scroll the card around it; at the top or bottom edge it goes on to the parent.
 
 ## Keeping to the bottom
 
@@ -53,7 +57,7 @@ It follows `ui-design-rules.md`: rows are transparent at rest, hover is `ghost_e
 
 ## Accessibility
 
-- The list is a `List` named by the application, with its row count; each built row is a `ListItem` with its position and a label (from the row, or the application's label), and the active row is the list's active descendant.
+- The list is a `List` named by the application, with its row count; each built row is a `ListItem` with its position and the label the application gives it (`VirtualListRow::aria_label`); a row without one is named by its position ("Item 5 of 100,000"), since the list cannot read text out of the row's elements, and the active row is the list's active descendant.
 - The active row's description says its position ("Item 5 of 100,000"), localized, because the macOS adapter at the pin drops position and count.
 - Rows that are not built are not in the tree; the count still tells the total.
 - The pinned adapters do not pass everything; the gaps are recorded and do not block the feature.

@@ -57,3 +57,5 @@ pub use window_bounds::*;
 
 #[cfg(feature = "dev")]
 mod dev;
+#[cfg(feature = "dev")]
+pub use dev::init;

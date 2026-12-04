@@ -3,25 +3,34 @@
 //! Copyright Zed Industries, Inc.
 
 use gpui::{
-    Action, AnyView, App, AppContext, Context, FocusHandle, IntoElement, Render, SharedString,
-    Window,
+    Action, AnyView, App, AppContext, Context, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Window, div,
 };
 
 /// A tooltip in Zed's layout, with optional action keys and detail.
 pub struct Tooltip {
     inner: gpui::Entity<ui::Tooltip>,
+    private_selector: Option<&'static str>,
 }
 
 impl Tooltip {
     pub fn text(title: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        Self::builder(title.into(), None, None, None)
+        Self::text_with_private_selector(title, None)
+    }
+
+    /// A selector marks text that should be displayed without logging the title.
+    pub(crate) fn text_with_private_selector(
+        title: impl Into<SharedString>,
+        private_selector: Option<&'static str>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        Self::builder(title.into(), None, None, None, private_selector)
     }
 
     pub fn for_action<T: Into<SharedString>>(
         title: T,
         action: &dyn Action,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView + use<T> {
-        Self::builder(title.into(), Some(action.boxed_clone()), None, None)
+        Self::builder(title.into(), Some(action.boxed_clone()), None, None, None)
     }
 
     pub fn for_action_in<T: Into<SharedString>>(
@@ -33,6 +42,7 @@ impl Tooltip {
             title.into(),
             Some(action.boxed_clone()),
             Some(focus.clone()),
+            None,
             None,
         )
     }
@@ -47,6 +57,7 @@ impl Tooltip {
             action.map(Action::boxed_clone),
             None,
             Some(meta.into()),
+            None,
         )
     }
 
@@ -55,9 +66,15 @@ impl Tooltip {
         action: Option<Box<dyn Action>>,
         focus: Option<FocusHandle>,
         meta: Option<SharedString>,
+        private_selector: Option<&'static str>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView {
         move |window, cx| {
-            let _group = tracing::info_span!("tooltip-show", title = %title).entered();
+            let span = if private_selector.is_none() {
+                tracing::info_span!("tooltip-show", title = %title)
+            } else {
+                tracing::info_span!("tooltip-show")
+            };
+            let _group = span.entered();
             let keys = action.as_ref().and_then(|action| {
                 if let Some(focus) = focus.as_ref() {
                     window
@@ -79,7 +96,10 @@ impl Tooltip {
                     None => tooltip,
                 }
             });
-            let view = cx.new(|_| Self { inner });
+            let view = cx.new(|_| Self {
+                inner,
+                private_selector,
+            });
             tracing::debug!(
                 keys = keys.as_deref(),
                 meta = meta.is_some(),
@@ -92,6 +112,13 @@ impl Tooltip {
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.inner.clone()
+        if let Some(selector) = self.private_selector {
+            div()
+                .debug_selector(move || selector.into())
+                .child(self.inner.clone())
+                .into_any_element()
+        } else {
+            self.inner.clone().into_any_element()
+        }
     }
 }

@@ -429,7 +429,7 @@ fn lay_out(
     let app = folder.join(PAYLOAD).join(name);
     fs::create_dir_all(&app)?;
     fs::copy(binary, app.join(format!("{name}.exe")))?;
-    fs::write(app.join(super::VSCODE_NOTICE_NAME), super::VSCODE_NOTICE)?;
+    super::write_notices(&app)?;
     let script = folder.join(format!("{name}.iss"));
     fs::write(
         &script,
@@ -505,6 +505,15 @@ pub fn inno_script(product: &BuildConfig, dev: bool, signed: bool, arch: &str) -
     let icon = quoted(&format!("\"{exe}\",0"));
     let command = quoted(&format!("\"{exe}\" {arguments}\"%1\""));
     let file_associations = file_association_registry(product, &icon, &command);
+    let mut notices = String::new();
+    for (file, _) in super::THIRD_PARTY_NOTICES {
+        let source = quoted(&format!("{PAYLOAD}\\{name}\\{file}"));
+        writeln!(
+            notices,
+            "Source: {source}; DestDir: \"{{app}}\"; Flags: ignoreversion"
+        )
+        .expect("writing to a String succeeds");
+    }
     text.push_str(&format!(
         "OutputDir=.\n\
          OutputBaseFilename={setup}\n\
@@ -521,7 +530,7 @@ pub fn inno_script(product: &BuildConfig, dev: bool, signed: bool, arch: &str) -
          \n\
          [Files]\n\
          Source: {source}; DestDir: \"{{app}}\"; Flags: ignoreversion\n\
-         Source: {notice}; DestDir: \"{{app}}\"; Flags: ignoreversion\n\
+         {notices}\
          \n\
          [Icons]\n\
          Name: {shortcut}; Filename: {target}; AppUserModelID: {model}{parameters}\n\
@@ -555,7 +564,6 @@ pub fn inno_script(product: &BuildConfig, dev: bool, signed: bool, arch: &str) -
             String::new()
         },
         source = quoted(&format!("{PAYLOAD}\\{name}\\{name}.exe")),
-        notice = quoted(&format!("{PAYLOAD}\\{name}\\{}", super::VSCODE_NOTICE_NAME)),
         shortcut = quoted(&format!("{{userprograms}}\\{name}")),
         target = quoted(&exe),
         model = quoted(identifier),

@@ -81,7 +81,11 @@ fn each_config_lays_out_its_bundle() {
         let resources = app.join("Contents/Resources");
         let notice = support::vscode_notice_in(&resources)
             .expect("Contents/Resources contains the original VS Code MIT notice");
-        let mut resource_files = vec![format!("{name}.icns"), notice];
+        let fonts_notice = support::fonts_notice_in(&resources)
+            .expect("Contents/Resources contains the fonts NOTICE with the Lilex entry");
+        let lilex_ofl = support::lilex_ofl_in(&resources)
+            .expect("Contents/Resources contains the Lilex OFL licence");
+        let mut resource_files = vec![format!("{name}.icns"), notice, fonts_notice, lilex_ofl];
         resource_files.sort();
         assert_eq!(entries(&resources), resource_files);
 

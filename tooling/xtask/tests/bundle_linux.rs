@@ -129,12 +129,27 @@ fn each_config_lays_out_its_package() {
         );
         let notice = support::vscode_notice_in(&app)
             .expect("the Linux app folder contains the original VS Code MIT notice");
-        let files_without_notice: Vec<_> = files(&app)
+        let fonts_notice = support::fonts_notice_in(&app)
+            .expect("the Linux app folder contains the fonts NOTICE with the Lilex entry");
+        let lilex_ofl = support::lilex_ofl_in(&app)
+            .expect("the Linux app folder contains the Lilex OFL licence");
+        let shipped_notices = [notice.as_str(), fonts_notice.as_str(), lilex_ofl.as_str()];
+        let all_files = files(&app);
+        for shipped in shipped_notices {
+            let expected_mode = if cfg!(unix) { 0o644 } else { 0 };
+            assert!(
+                all_files
+                    .iter()
+                    .any(|(path, mode)| path == shipped && *mode == expected_mode),
+                "{folder}: {shipped} must be shipped with mode {expected_mode:o}: {all_files:?}"
+            );
+        }
+        let files_without_notices: Vec<_> = all_files
             .into_iter()
-            .filter(|(path, _)| path != &notice)
+            .filter(|(path, _)| !shipped_notices.contains(&path.as_str()))
             .collect();
         assert_eq!(
-            files_without_notice,
+            files_without_notices,
             [
                 (format!("bin/{name}"), 0o755),
                 ("install.sh".to_owned(), 0o755),
@@ -340,8 +355,14 @@ fn a_dev_bundle_runs_libexec_with_dev_and_its_environment() {
         .collect();
     let notice = support::vscode_notice_in(app)
         .expect("the Linux dev app folder contains the original VS Code MIT notice");
+    let fonts_notice = support::fonts_notice_in(app)
+        .expect("the Linux dev app folder contains the fonts NOTICE with the Lilex entry");
+    let lilex_ofl = support::lilex_ofl_in(app)
+        .expect("the Linux dev app folder contains the Lilex OFL licence");
     let mut expected_layout = [
         (notice, unix(0o644)),
+        (fonts_notice, unix(0o644)),
+        (lilex_ofl, unix(0o644)),
         ("bin/lab".to_owned(), unix(0o755)),
         ("install.sh".to_owned(), unix(0o755)),
         ("libexec/lab".to_owned(), unix(0o755)),

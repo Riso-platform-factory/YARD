@@ -43,7 +43,8 @@ RichText::new()
 
 - **Opening:** a click, or `enter` on a focused link, opens its URL through YARD's `open_url`, with `external-open`'s checks (allowed schemes, refusals logged). An application can pass `.on_link(..)` to handle links itself.
 - **Click or drag:** a press on a link that moves past a small distance from the scale becomes a text selection (in selectable text) and does not open the link.
-- **Keyboard:** each visible link is a tab stop inside the text; `enter` opens it.
+- **Keyboard:** each visible link is a tab stop inside the text; `enter` opens it. A rich text without an id takes the place in the code where it was built as its identity (under its parent's), so a focused link keeps its focus when the layout moves; rich text built in a loop needs an id.
+- **Visible means whole rows:** when the text is cut by its own height, only rows wholly inside it are interactive: a row cut even by one pixel has no clickable link, no tab stop, and no accessible text, though it is still painted (clipped).
 - **Pointer:** the hand cursor over a link, and a tooltip with its URL.
 
 ## Selectable text

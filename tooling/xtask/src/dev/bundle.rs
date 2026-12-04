@@ -5,9 +5,27 @@
 //! [`linux`], and `cargo xtask bundle windows` in [`windows`]; what they all
 //! do is here.
 
-const VSCODE_NOTICE_NAME: &str = "VSCode-NOTICE";
-const VSCODE_NOTICE: &[u8] =
-    include_bytes!("../../../../crates/yard_ui/assets/themes/vscode/NOTICE");
+const THIRD_PARTY_NOTICES: &[(&str, &[u8])] = &[
+    (
+        "VSCode-NOTICE",
+        include_bytes!("../../../../crates/yard_ui/assets/themes/vscode/NOTICE"),
+    ),
+    (
+        "Fonts-NOTICE",
+        include_bytes!("../../../../crates/yard_ui/assets/fonts/NOTICE"),
+    ),
+    (
+        "Lilex-OFL.txt",
+        include_bytes!("../../../../crates/yard_ui/assets/fonts/lilex/OFL.txt"),
+    ),
+];
+
+fn write_notices(folder: &Path) -> io::Result<()> {
+    for (name, bytes) in THIRD_PARTY_NOTICES {
+        fs::write(folder.join(name), bytes)?;
+    }
+    Ok(())
+}
 
 mod linux;
 mod signing;
@@ -1744,7 +1762,7 @@ pub fn lay_out(
     fs::create_dir_all(contents.join("MacOS"))?;
     let resources = contents.join("Resources");
     fs::create_dir_all(&resources)?;
-    fs::write(resources.join(VSCODE_NOTICE_NAME), VSCODE_NOTICE)?;
+    write_notices(&resources)?;
     let executable = contents.join("MacOS").join(&product.name);
     if options.dev {
         fs::copy(

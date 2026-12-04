@@ -6212,7 +6212,7 @@ pub struct Extension {
 }
 
 impl Extension {
-    fn shell() -> Self {
+    pub(crate) fn shell() -> Self {
         Self {
             name: "yard".into(),
             color_owner: None,

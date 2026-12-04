@@ -831,11 +831,8 @@ pub fn new_app_workspace_targets(root: &Path) {
     )
     .unwrap();
 }
-/// Finds the exact repository notice in the folder shipped to users.
-#[allow(dead_code)] // Only the platform bundle layout tests use this helper.
-pub fn vscode_notice_in(folder: &std::path::Path) -> Option<String> {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/yard_ui/assets/themes/vscode/NOTICE");
+fn shipped_asset_in(folder: &std::path::Path, repo_relative: &str) -> Option<String> {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(repo_relative);
     let expected = std::fs::read(source).ok()?;
     std::fs::read_dir(folder)
         .ok()?
@@ -843,4 +840,24 @@ pub fn vscode_notice_in(folder: &std::path::Path) -> Option<String> {
         .filter(|entry| entry.path().is_file())
         .find(|entry| std::fs::read(entry.path()).is_ok_and(|bytes| bytes == expected))
         .map(|entry| entry.file_name().into_string().expect("notice file name"))
+}
+
+/// Finds the exact repository notice in the folder shipped to users.
+#[allow(dead_code)] // Only the platform bundle layout tests use this helper.
+pub fn vscode_notice_in(folder: &std::path::Path) -> Option<String> {
+    shipped_asset_in(folder, "../../crates/yard_ui/assets/themes/vscode/NOTICE")
+}
+
+/// Finds the exact repository fonts NOTICE (carrying the Lilex entry) in the folder shipped to users.
+#[allow(dead_code)] // Only the platform bundle layout tests use this helper.
+pub fn fonts_notice_in(folder: &std::path::Path) -> Option<String> {
+    let name = shipped_asset_in(folder, "../../crates/yard_ui/assets/fonts/NOTICE")?;
+    let text = std::fs::read_to_string(folder.join(&name)).ok()?;
+    text.contains("Lilex").then_some(name)
+}
+
+/// Finds the exact repository Lilex OFL licence in the folder shipped to users.
+#[allow(dead_code)] // Only the platform bundle layout tests use this helper.
+pub fn lilex_ofl_in(folder: &std::path::Path) -> Option<String> {
+    shipped_asset_in(folder, "../../crates/yard_ui/assets/fonts/lilex/OFL.txt")
 }

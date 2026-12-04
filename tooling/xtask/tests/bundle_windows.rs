@@ -109,6 +109,8 @@ struct Staged {
     ico: Vec<u8>,
     exe: Vec<u8>,
     notice: Option<String>,
+    fonts_notice: Option<String>,
+    lilex_ofl: Option<String>,
 }
 
 /// Keeps what the staging folder holds as `ISCC` starts.
@@ -120,18 +122,15 @@ fn watch_staging(runner: &mut FakeRunner, name: &str) -> Arc<Mutex<Staged>> {
         if command.program == "ISCC" && command.args[0] == "/Q" {
             let script = PathBuf::from(command.args.last().unwrap());
             let folder = script.parent().unwrap();
+            let payload_app = folder.join("payload").join(&name);
             *seen.lock().unwrap() = Staged {
                 files: files(folder),
-                notice: support::vscode_notice_in(&folder.join("payload").join(&name)),
+                notice: support::vscode_notice_in(&payload_app),
+                fonts_notice: support::fonts_notice_in(&payload_app),
+                lilex_ofl: support::lilex_ofl_in(&payload_app),
                 iss: std::fs::read_to_string(&script).unwrap(),
                 ico: std::fs::read(folder.join(format!("{name}.ico"))).unwrap(),
-                exe: std::fs::read(
-                    folder
-                        .join("payload")
-                        .join(&name)
-                        .join(format!("{name}.exe")),
-                )
-                .unwrap(),
+                exe: std::fs::read(payload_app.join(format!("{name}.exe"))).unwrap(),
                 script,
             };
         }
@@ -308,17 +307,31 @@ fn each_config_lays_out_its_installer_and_zip() {
             .notice
             .as_ref()
             .expect("the Windows payload contains the original VS Code MIT notice");
-        let notice_source = format!("Source: \"payload\\{name}\\{notice}\"");
-        let notice_entry = staged
-            .iss
-            .lines()
-            .find(|line| line.starts_with(&notice_source))
-            .expect("Inno Setup installs the VS Code notice from the staged payload");
-        assert!(
-            notice_entry.contains("DestDir: \"{app}\""),
-            "{notice_entry}"
-        );
-        let script_without_notice = staged.iss.replace(&format!("{notice_entry}\n"), "");
+        let fonts_notice = staged
+            .fonts_notice
+            .as_ref()
+            .expect("the Windows payload contains the fonts NOTICE with the Lilex entry");
+        let lilex_ofl = staged
+            .lilex_ofl
+            .as_ref()
+            .expect("the Windows payload contains the Lilex OFL licence");
+        let mut script_without_notices = staged.iss.clone();
+        for (label, file) in [
+            ("VS Code notice", notice),
+            ("fonts NOTICE", fonts_notice),
+            ("Lilex OFL licence", lilex_ofl),
+        ] {
+            let source_prefix = format!("Source: \"payload\\{name}\\{file}\"");
+            let entry = staged
+                .iss
+                .lines()
+                .find(|line| line.starts_with(&source_prefix))
+                .unwrap_or_else(|| {
+                    panic!("Inno Setup must install the {label} ({file}) from the staged payload")
+                });
+            assert!(entry.contains("DestDir: \"{app}\""), "{entry}");
+            script_without_notices = script_without_notices.replace(&format!("{entry}\n"), "");
+        }
         if folder == "plain" {
             let expected = include_str!("configs/no_file_types/Lab.iss")
                 .replace("\r\n", "\n")
@@ -334,7 +347,7 @@ fn each_config_lays_out_its_installer_and_zip() {
                     "",
                 ),
             };
-            assert_eq!(script_without_notice.as_bytes(), expected.as_bytes());
+            assert_eq!(script_without_notices.as_bytes(), expected.as_bytes());
         }
 
         assert_eq!(
@@ -344,6 +357,8 @@ fn each_config_lays_out_its_installer_and_zip() {
                 format!("{name}.iss"),
                 format!("payload/{name}/{name}.exe"),
                 format!("payload/{name}/{notice}"),
+                format!("payload/{name}/{fonts_notice}"),
+                format!("payload/{name}/{lilex_ofl}"),
             ]),
             "{folder}: the staged files"
         );
@@ -352,7 +367,7 @@ fn each_config_lays_out_its_installer_and_zip() {
             "{folder}: the app is the reported binary"
         );
         assert_eq!(
-            settings(&script_without_notice),
+            settings(&script_without_notices),
             sorted(expected_lines(name, version, identifier, scheme, false)),
             "{folder}: every line of the .iss:\n{}",
             staged.iss
@@ -471,10 +486,20 @@ fn a_dev_bundle_runs_dev_from_its_shortcut_and_its_url_command() {
         .notice
         .as_ref()
         .expect("the Windows dev payload contains the original VS Code MIT notice");
+    let fonts_notice = staged
+        .fonts_notice
+        .as_ref()
+        .expect("the Windows dev payload contains the fonts NOTICE with the Lilex entry");
+    let lilex_ofl = staged
+        .lilex_ofl
+        .as_ref()
+        .expect("the Windows dev payload contains the Lilex OFL licence");
     let mut expected = expected_lines("Other Lab", "1.0.0", "test.yard.other", "yardother", true);
-    expected.push(format!(
-        "Source: \"payload\\Other Lab\\{notice}\"; DestDir: \"{{app}}\"; Flags: ignoreversion"
-    ));
+    for file in [notice, fonts_notice, lilex_ofl] {
+        expected.push(format!(
+            "Source: \"payload\\Other Lab\\{file}\"; DestDir: \"{{app}}\"; Flags: ignoreversion"
+        ));
+    }
     let iss = &staged.iss;
     assert_eq!(settings(iss), sorted(expected), "{iss}");
     assert!(

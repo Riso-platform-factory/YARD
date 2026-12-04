@@ -1,5 +1,5 @@
 //! The theme, the UI font, and the UI density: Zed's One themes and IBM Plex
-//! Sans, bundled with the application.
+//! Sans, with Lilex for code, bundled with the application.
 //!
 //! This wraps Zed's `theme` crate at revision
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
@@ -17,10 +17,12 @@ use std::borrow::Cow;
 use theme::ActiveTheme;
 
 pub(crate) const DEFAULT_UI_FONT_FAMILY: &str = "IBM Plex Sans";
+const CODE_FONT_FAMILY: &str = "Lilex";
 pub(crate) const DEFAULT_UI_FONT_SIZE: f32 = 16.;
 
 struct UiFont {
     font: Font,
+    code: Font,
     size: Pixels,
     density: theme::UiDensity,
 }
@@ -35,8 +37,7 @@ impl theme::ThemeSettingsProvider for Provider {
     }
 
     fn buffer_font<'a>(&'a self, cx: &'a App) -> &'a Font {
-        // TODO(code-font): The code font is the UI font until a code font is bundled. Bundle Zed's Lilex when something shows code.
-        &cx.global::<UiFont>().font
+        &cx.global::<UiFont>().code
     }
 
     fn ui_font_size(&self, cx: &App) -> Pixels {
@@ -74,6 +75,10 @@ pub fn init(cx: &mut App) {
         Cow::Borrowed(include_bytes!(
             "../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBoldItalic.ttf"
         )),
+        Cow::Borrowed(include_bytes!("../assets/fonts/lilex/Lilex-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/lilex/Lilex-Italic.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/lilex/Lilex-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/lilex/Lilex-BoldItalic.ttf")),
     ];
     match cx.text_system().add_fonts(fonts) {
         Ok(()) => tracing::debug!(
@@ -94,6 +99,7 @@ pub fn init(cx: &mut App) {
     tracing::debug!(theme = %cx.theme().name, "theme active");
     cx.set_global(UiFont {
         font: font(DEFAULT_UI_FONT_FAMILY),
+        code: font(CODE_FONT_FAMILY),
         size: px(DEFAULT_UI_FONT_SIZE),
         density: theme::UiDensity::Default,
     });
@@ -194,6 +200,11 @@ pub(crate) fn set_ui_density(cx: &mut App, density: theme::UiDensity) {
 
 pub(crate) fn ui_density(cx: &App) -> theme::UiDensity {
     cx.global::<UiFont>().density
+}
+
+/// The bundled buffer font for code.
+pub fn code_font(cx: &App) -> Font {
+    cx.global::<UiFont>().code.clone()
 }
 
 /// The font for UI text.

@@ -227,7 +227,7 @@ fn lay_out(
     let name = yard_product::file_name(&product.name);
     let app = folder.join(format!("{name}.app"));
     fs::create_dir_all(app.join("bin"))?;
-    fs::write(app.join(super::VSCODE_NOTICE_NAME), super::VSCODE_NOTICE)?;
+    super::write_notices(&app)?;
     let executable = app.join("bin").join(&name);
     if options.dev {
         let real = app.join("libexec").join(&name);

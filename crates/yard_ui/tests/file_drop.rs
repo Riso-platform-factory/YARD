@@ -1,0 +1,319 @@
+#![cfg(feature = "dev")]
+
+#[path = "support/file_drop.rs"]
+mod support;
+
+use gpui::{
+    FileDropEvent, TestAppContext, VisualTestContext,
+    accesskit::{Live, Node, Role},
+};
+use std::fs;
+use support::{
+    CHOOSE, Host, LABEL, SUFFIX_REASON, Target, draw, drop_point, enter, init, status_text, submit,
+};
+use yard_ui::drag_drop::FileDropTarget;
+
+const FOLDER_REASON: &str = "Folders are not accepted";
+
+fn status(target: &Target, visual: &mut VisualTestContext, expected: &str) {
+    let update = visual.update(|window, cx| target.entity.read(cx).debug_a11y_snapshot(window, cx));
+    let (_, group) = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Group && node.label() == Some(LABEL))
+        .expect("labelled file target group");
+    let node = |id| -> &Node {
+        &update
+            .nodes
+            .iter()
+            .find(|(key, _)| *key == id)
+            .expect("accessible child")
+            .1
+    };
+    assert!(
+        group
+            .children()
+            .iter()
+            .map(|id| node(*id))
+            .any(|child| { child.role() == Role::Button && child.label() == Some("Choose files") })
+    );
+    assert!(
+        group.children().iter().map(|id| node(*id)).any(|child| {
+            child.role() == Role::Status
+                && child.label() == Some(expected)
+                && child.live() == Some(Live::Polite)
+        }),
+        "expected polite status {expected:?}: {update:?}"
+    );
+}
+
+fn artwork() -> FileDropTarget {
+    FileDropTarget::new("artwork", LABEL).with_suffixes([".png", ".jpg"])
+}
+
+#[gpui::test]
+fn files_arrive_once_in_original_order_and_wrong_suffix_refuses_the_batch(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let good = [fixture.path().join("z.JPG"), fixture.path().join("a.PnG")];
+    let wrong = fixture.path().join("private-file.txt");
+    for path in good.iter().chain([&wrong]) {
+        fs::write(path, []).unwrap();
+    }
+    let target = Target::new(cx, artwork());
+    let mut visual = target.show(cx);
+    assert!(visual.debug_bounds(CHOOSE).is_some(), "chooser is visible");
+
+    enter(&mut visual, &good);
+    assert!(target.batches.borrow().is_empty(), "hover only");
+    status(&target, &mut visual, "Release to drop files");
+    let position = drop_point(&mut visual, CHOOSE);
+    visual.simulate_event(FileDropEvent::Pending { position });
+    draw(&mut visual);
+    assert!(target.batches.borrow().is_empty(), "pending only");
+    submit(&mut visual);
+    assert_eq!(target.batches.borrow().as_slice(), &[good.to_vec()]);
+    status(&target, &mut visual, "Files accepted");
+    visual.simulate_event(FileDropEvent::Ended);
+    visual.run_until_parked();
+    assert_eq!(target.batches.borrow().len(), 1);
+
+    enter(&mut visual, &[good[0].clone(), wrong]);
+    status(&target, &mut visual, SUFFIX_REASON);
+    assert_eq!(hover_tokens(&mut visual), (true, true));
+    submit(&mut visual);
+    status(&target, &mut visual, SUFFIX_REASON);
+    assert_eq!(target.batches.borrow().as_slice(), &[good.to_vec()]);
+}
+
+#[gpui::test]
+fn folders_require_explicit_opt_in(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let folder = fixture.path().join("folder.png");
+    fs::create_dir(&folder).unwrap();
+    for (allow, target) in [(false, artwork()), (true, artwork().with_folders(true))] {
+        let target = Target::new(cx, target);
+        let mut visual = target.show(cx);
+        enter(&mut visual, std::slice::from_ref(&folder));
+        submit(&mut visual);
+        if allow {
+            assert_eq!(target.batches.borrow().as_slice(), &[vec![folder.clone()]]);
+        } else {
+            assert!(target.batches.borrow().is_empty());
+            status(&target, &mut visual, FOLDER_REASON);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn non_utf8_basename_is_matched_by_suffix_and_preserved(cx: &mut TestAppContext) {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    init(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join(OsStr::from_bytes(b"picture-\xff.PnG"));
+    fs::write(&path, []).unwrap();
+    let target = Target::new(cx, artwork());
+    let mut visual = target.show(cx);
+    enter(&mut visual, std::slice::from_ref(&path));
+    submit(&mut visual);
+    assert_eq!(target.batches.borrow().as_slice(), &[vec![path]]);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn symlink_spelling_survives_delivery(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+    init(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let original = fixture.path().join("picture.png");
+    let alias = fixture.path().join("alias.JPG");
+    fs::write(&original, []).unwrap();
+    symlink(&original, &alias).unwrap();
+    let expected = vec![alias, original];
+    let target = Target::new(cx, artwork());
+    let mut visual = target.show(cx);
+    enter(&mut visual, &expected);
+    submit(&mut visual);
+    assert_eq!(target.batches.borrow().as_slice(), &[expected]);
+}
+
+fn hover_tokens(visual: &mut VisualTestContext) -> (bool, bool) {
+    visual.update(|window, cx| {
+        let background =
+            yard_ui::color("drop_target_background", cx).expect("drop background token");
+        let border = yard_ui::color("drop_target_border", cx).expect("drop border token");
+        let quads = window.painted_quads();
+        (
+            quads
+                .iter()
+                .any(|quad| quad.background == background.into()),
+            quads.iter().any(|quad| {
+                quad.border_color == border && quad.border_widths.top > Default::default()
+            }),
+        )
+    })
+}
+
+#[gpui::test]
+fn hover_paints_theme_tokens_and_clears_on_exit_cancel_submit_and_unmount(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("art.png");
+    fs::write(&path, []).unwrap();
+    let target = Target::new(cx, artwork());
+    let mut visual = target.show(cx);
+    assert_eq!(hover_tokens(&mut visual), (false, false));
+    for cancel in [false, true] {
+        enter(&mut visual, std::slice::from_ref(&path));
+        assert_eq!(hover_tokens(&mut visual), (true, true));
+        if cancel {
+            // Ended only clears platform-owned drags in GPUI. Simulate cancellation first.
+            assert!(visual.update(|window, cx| cx.stop_active_drag(window)));
+            visual.simulate_event(FileDropEvent::Ended);
+        } else {
+            visual.simulate_event(FileDropEvent::Exited);
+        }
+        draw(&mut visual);
+        assert_eq!(hover_tokens(&mut visual), (false, false));
+        submit(&mut visual);
+        assert!(target.batches.borrow().is_empty());
+    }
+
+    enter(&mut visual, std::slice::from_ref(&path));
+    assert_eq!(hover_tokens(&mut visual), (true, true));
+    submit(&mut visual);
+    assert_eq!(hover_tokens(&mut visual), (false, false));
+
+    enter(&mut visual, std::slice::from_ref(&path));
+    assert_eq!(hover_tokens(&mut visual), (true, true));
+    let host = visual.update(|window, _| window.root::<Host>().unwrap().unwrap());
+    visual.update(|_, cx| {
+        host.update(cx, |host, cx| {
+            host.0 = None;
+            cx.notify();
+        })
+    });
+    draw(&mut visual);
+    assert!(visual.debug_bounds(CHOOSE).is_none());
+    assert_eq!(hover_tokens(&mut visual), (false, false));
+    visual.simulate_event(FileDropEvent::Pending {
+        position: gpui::point(gpui::px(-1.), gpui::px(-1.)),
+    });
+    visual.update(|_, cx| {
+        host.update(cx, |host, cx| {
+            host.0 = Some(target.entity.clone().into());
+            cx.notify();
+        })
+    });
+    draw(&mut visual);
+    assert_eq!(hover_tokens(&mut visual), (false, false));
+    visual.simulate_event(FileDropEvent::Exited);
+    visual.simulate_event(FileDropEvent::Ended);
+    assert_eq!(target.batches.borrow().as_slice(), &[vec![path]]);
+}
+
+#[gpui::test]
+fn only_the_innermost_target_receives_a_nested_drop(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("nested.jpg");
+    fs::write(&path, []).unwrap();
+    let inner = Target::new(cx, FileDropTarget::new("inner", "Nested artwork"));
+    let outer = Target::new(cx, artwork().with_content(inner.entity.clone().into()));
+    let mut visual = outer.show(cx);
+    enter(&mut visual, std::slice::from_ref(&path));
+    submit(&mut visual);
+    assert_eq!(outer.batches.borrow_mut().pop(), Some(vec![path.clone()]));
+    assert!(inner.batches.borrow().is_empty());
+    // Dispatch at the inner target's actual button, which is also within the outer target.
+    let position = drop_point(&mut visual, "inner/choose-files");
+    visual.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: gpui::ExternalPaths([path.clone()].into_iter().collect()),
+    });
+    visual.simulate_event(FileDropEvent::Pending { position });
+    draw(&mut visual);
+    visual.simulate_event(FileDropEvent::Submit { position });
+    visual.simulate_event(FileDropEvent::Ended);
+    draw(&mut visual);
+    assert!(outer.batches.borrow().is_empty());
+    assert_eq!(inner.batches.borrow().as_slice(), &[vec![path]]);
+}
+
+#[gpui::test]
+fn polite_drop_status_exposes_its_text_as_name_and_value(cx: &mut TestAppContext) {
+    init(cx);
+    let target = Target::new(cx, artwork());
+    let mut visual = target.show(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("picture.png");
+    fs::write(&path, []).unwrap();
+    enter(&mut visual, &[path]);
+    submit(&mut visual);
+
+    let update = visual.update(|window, cx| target.entity.read(cx).debug_a11y_snapshot(window, cx));
+    let (_, node) = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Status)
+        .unwrap();
+    assert_eq!(node.live(), Some(Live::Polite));
+    assert_eq!(node.label(), Some("Files accepted"));
+    assert_eq!(node.value(), node.label());
+}
+
+#[gpui::test]
+fn only_inner_target_shows_hover_when_nested_policies_conflict(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("nested.jpg");
+    fs::write(&path, []).unwrap();
+    let inner = Target::new(
+        cx,
+        FileDropTarget::new("inner", "Nested artwork").with_suffixes([".png"]),
+    );
+    let outer = Target::new(cx, artwork().with_content(inner.entity.clone().into()));
+    let mut visual = outer.show(cx);
+    let idle = status_text(&outer, &mut visual);
+    let position = drop_point(&mut visual, "inner/choose-files");
+    visual.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: gpui::ExternalPaths([path].into_iter().collect()),
+    });
+    visual.simulate_event(FileDropEvent::Pending { position });
+    draw(&mut visual);
+
+    assert_eq!(status_text(&inner, &mut visual), SUFFIX_REASON);
+    assert_eq!(status_text(&outer, &mut visual), idle);
+    let outer_button = drop_point(&mut visual, CHOOSE);
+    visual.update(|window, cx| {
+        let background = yard_ui::color("drop_target_background", cx).unwrap();
+        let border = yard_ui::color("drop_target_border", cx).unwrap();
+        let quads = window.painted_quads();
+        let backgrounds: Vec<_> = quads
+            .iter()
+            .filter(|quad| quad.background == background.into())
+            .map(|quad| quad.bounds)
+            .collect();
+        let borders: Vec<_> = quads
+            .iter()
+            .filter(|quad| {
+                quad.border_color == border && quad.border_widths.top > Default::default()
+            })
+            .map(|quad| quad.bounds)
+            .collect();
+        assert_eq!(backgrounds.len(), 1, "only the inner target paints hover");
+        assert_eq!(borders, backgrounds);
+        assert!(backgrounds[0].contains(&position.scale(window.scale_factor())));
+        assert!(!backgrounds[0].contains(&outer_button.scale(window.scale_factor())));
+    });
+
+    visual.simulate_event(FileDropEvent::Submit { position });
+    draw(&mut visual);
+    assert!(inner.batches.borrow().is_empty());
+    assert!(outer.batches.borrow().is_empty());
+    assert_eq!(status_text(&inner, &mut visual), SUFFIX_REASON);
+    assert_eq!(status_text(&outer, &mut visual), idle);
+}

@@ -11,6 +11,7 @@
   "close": "Đóng",
   "close_tab": "Đóng thẻ",
   "close_named": "Đóng {label}",
+  "toast_dismiss": "Đóng thông báo",
   "dismiss": "Bỏ qua",
   "badge_count": "{count} {label}",
   "minimize": "Thu nhỏ",

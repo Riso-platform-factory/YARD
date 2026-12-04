@@ -1,10 +1,10 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "b55e3d1fe02808eb",
+      "extensions/command_palette/src/palette.rs": "dbdcd04052655ace",
       "extensions/command_palette/src/palette/matching.rs": "0dcb0101b9b3eb6d"
     },
-    "promoted": "2026-11-30"
+    "promoted": "2026-12-05"
   },
   "settings_editor/editor": {
     "files": {
@@ -333,12 +333,12 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "c432bc0700524b76",
+      "crates/yard_shell/src/shell.rs": "a258ce463f3b453f",
       "crates/yard_shell/src/shell/items.rs": "c46634143d49b009",
       "crates/yard_shell/src/shell/pages.rs": "c66fc2805479fd95",
       "crates/yard_shell/src/shell/side_bars.rs": "800439aba386bfdc"
     },
-    "promoted": "2026-12-04"
+    "promoted": "2026-12-05"
   },
   "yard_shell/tray": {
     "files": {
@@ -397,9 +397,9 @@
   },
   "yard_ui/button": {
     "files": {
-      "crates/yard_ui/src/button.rs": "cfd0c34ebc285a31"
+      "crates/yard_ui/src/button.rs": "a3758a494b28210c"
     },
-    "promoted": "2026-12-03"
+    "promoted": "2026-12-05"
   },
   "yard_ui/card": {
     "files": {
@@ -650,9 +650,9 @@
   },
   "yard_ui/toast_layer": {
     "files": {
-      "crates/yard_ui/src/toast_layer.rs": "5e4d9b4b8f157ed9"
+      "crates/yard_ui/src/toast_layer.rs": "ca1b2cd097a8c47f"
     },
-    "promoted": "2026-12-03"
+    "promoted": "2026-12-05"
   },
   "yard_ui/toolbar": {
     "files": {

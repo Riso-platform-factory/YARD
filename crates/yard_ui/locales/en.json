@@ -11,6 +11,7 @@
   "close": "Close",
   "close_tab": "Close Tab",
   "close_named": "Close {label}",
+  "toast_dismiss": "Dismiss Toast",
   "dismiss": "Dismiss",
   "badge_count": "{count} {label}",
   "minimize": "Minimize",

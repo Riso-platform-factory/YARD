@@ -6,7 +6,7 @@ use std::{
 };
 use yard_ui::{Toast, ToastKind};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Captured {
     spans: BTreeMap<u64, String>,
     entered: Vec<u64>,
@@ -239,7 +239,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
     log::set_logger(&Diagnostics).unwrap();
     log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let captured = tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();
         {
             // The startup binds the default keys in `app-init`, before extensions run.
@@ -264,6 +264,10 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
                 .unwrap()
         });
         app.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(600.)));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, _| window.activate_window())
+            .unwrap();
+        app.run_until_parked();
         draw(window, &mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         // A timeout closes the toast on its own.
@@ -271,7 +275,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             &ext,
             window,
             &mut app,
-            Toast::new(ToastKind::Info, "gone soon"),
+            Toast::new(ToastKind::Info, "private-toast-gone-soon"),
         );
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
@@ -287,7 +291,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             &ext,
             window,
             &mut app,
-            Toast::new(ToastKind::Warning, "close me"),
+            Toast::new(ToastKind::Warning, "private-toast-close-me"),
         );
         draw(window, &mut app);
         click(&mut visual, "TOAST-DISMISS");
@@ -303,9 +307,12 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             &ext,
             window,
             &mut app,
-            Toast::new(ToastKind::Error, "failed").action("Retry", |_, _| {
-                tracing::debug!("retry clicked");
-            }),
+            Toast::new(ToastKind::Error, "private-toast-message").action(
+                "private-action-label",
+                |_, _| {
+                    tracing::debug!("retry clicked");
+                },
+            ),
         );
         draw(window, &mut app);
         click(&mut visual, "TOAST-ACTION");
@@ -320,7 +327,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             &ext,
             window,
             &mut app,
-            Toast::new(ToastKind::Info, "middle"),
+            Toast::new(ToastKind::Info, "private-toast-middle"),
         );
         draw(window, &mut app);
         let toast = bounds_of(&mut visual, "TOAST");
@@ -345,31 +352,44 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             &ext,
             window,
             &mut app,
-            Toast::new(ToastKind::Warning, "hidden"),
+            Toast::new(ToastKind::Warning, "private-toast-hidden"),
         );
         draw(window, &mut app);
         hide_toast(&ext, window, &mut app);
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(drawn_toast_kind(&drawn), None);
-        // A second toast replaces the first.
-        show_toast(&ext, window, &mut app, Toast::new(ToastKind::Info, "first"));
+        // The second toast waits while the first is visible.
+        show_toast(
+            &ext,
+            window,
+            &mut app,
+            Toast::new(ToastKind::Info, "private-toast-first"),
+        );
         draw(window, &mut app);
         show_toast(
             &ext,
             window,
             &mut app,
-            Toast::new(ToastKind::Error, "second"),
+            Toast::new(ToastKind::Error, "private-toast-second"),
         );
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_toast_kind(&drawn).as_deref(),
-            Some("error"),
-            "the new toast draws"
+            Some("info"),
+            "the first toast is still drawn while the second waits"
         );
+        hide_toast(&ext, window, &mut app);
+        let drawn = lines_of(&trace, || draw(window, &mut app));
+        assert_eq!(drawn_toast_kind(&drawn).as_deref(), Some("error"));
         advance(&mut app, Duration::from_secs(10));
         draw(window, &mut app);
         // The pointer pauses the timer; what is left is resumed.
-        show_toast(&ext, window, &mut app, Toast::new(ToastKind::Info, "pause"));
+        show_toast(
+            &ext,
+            window,
+            &mut app,
+            Toast::new(ToastKind::Info, "private-toast-pause"),
+        );
         draw(window, &mut app);
         advance(&mut app, Duration::from_secs(2));
         draw(window, &mut app);
@@ -389,7 +409,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             &ext,
             window,
             &mut app,
-            Toast::new(ToastKind::Warning, "nearly gone"),
+            Toast::new(ToastKind::Warning, "private-toast-nearly-gone"),
         );
         draw(window, &mut app);
         advance(
@@ -421,8 +441,34 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             quiet.iter().all(|line| !line.contains("toast")),
             "no captured line mentions `toast`: {quiet:#?}"
         );
+        let baseline = trace.0.lock().unwrap().clone();
+        for index in 0..25 {
+            show_toast(
+                &ext,
+                window,
+                &mut app,
+                Toast::new(ToastKind::Info, format!("private-burst-message-{index}")),
+            );
+        }
+        let captured = trace.0.lock().unwrap();
+        let drops = &captured.lines[baseline.lines.len()..];
+        assert_eq!(
+            drops
+                .iter()
+                .filter(|line| line.contains(": INFO") && line.contains("dropp"))
+                .count(),
+            4,
+            "each capacity drop logs at INFO: {drops:#?}"
+        );
+        assert!(
+            captured
+                .spans
+                .values()
+                .chain(&captured.lines)
+                .all(|line| !line.contains("private-burst-message-"))
+        );
+        baseline
     });
-    let captured = trace.0.lock().unwrap();
     assert!(captured.entered.is_empty());
     let lines: Vec<String> = captured
         .lines
@@ -475,9 +521,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
         ("error", "action"),
         ("info", "middle-click"),
         ("warning", "hide-toast"),
-        ("info", "replaced"),
         ("error", "timeout"),
-        ("info", "hide-toast"),
         ("warning", "timeout"),
     ] {
         let group = format!("toast-hide kind={kind} reason={reason}");
@@ -495,11 +539,30 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
         9,
         "nine hides in total in {ordered:#?}"
     );
-    // A replace closes the shown toast before it shows the new one.
+    let enqueue = ordered
+        .iter()
+        .position(|span| {
+            span.starts_with("toast-enqueue ")
+                && span.contains("kind=error")
+                && field_value(span, "waiting") == Some(1)
+        })
+        .expect("the waiting error toast is logged at depth one");
+    assert_eq!(
+        ordered
+            .iter()
+            .filter(|span| span.as_str() == "toast-hide kind=info reason=hide-toast")
+            .count(),
+        2,
+        "both explicitly hidden information toasts are logged"
+    );
     let hid = ordered
         .iter()
-        .position(|span| span.as_str() == "toast-hide kind=info reason=replaced")
-        .expect("the replaced toast's `toast-hide` group");
+        .position(|span| span.as_str() == "toast-hide kind=info reason=hide-toast")
+        .expect("the first toast's close is logged");
+    assert!(
+        enqueue < hid,
+        "the error toast waits before the first toast closes"
+    );
     let shown = ordered[hid..]
         .iter()
         .position(|span| span.starts_with("toast-show"))
@@ -512,8 +575,8 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
     // The button's group wraps the extension's handler, then `reason=action`.
     let action = ordered
         .iter()
-        .position(|span| span.as_str() == "toast-action kind=error label=Retry")
-        .expect("one `toast-action kind=error label=Retry` group");
+        .position(|span| span.as_str() == "toast-action kind=error")
+        .expect("one `toast-action kind=error` group");
     let hid = ordered
         .iter()
         .position(|span| span.as_str() == "toast-hide kind=error reason=action")
@@ -524,11 +587,11 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
     );
     assert!(
         lines.iter().any(|line| {
-            group_of(line) == "toast-action kind=error label=Retry"
+            group_of(line) == "toast-action kind=error"
                 && line.contains(": DEBUG")
                 && line.contains("retry clicked")
         }),
-        "the handler's line is inside `toast-action kind=error label=Retry`: {lines:#?}"
+        "the handler's line is inside `toast-action kind=error`: {lines:#?}"
     );
     // The pointer pauses and resumes the timer, both at DEBUG with
     // `remaining_ms`; the resumed value is the time that was left, never
@@ -554,10 +617,12 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             "`timer paused` carries `remaining_ms`: {line}"
         );
     }
+    assert!(paused.iter().all(|line| line.contains("reason=hover")));
     let resumed: Vec<u128> = lines
         .iter()
         .filter(|line| line.contains(": DEBUG") && line.contains("timer resumed"))
         .map(|line| {
+            assert!(line.contains("reason=hover"), "{line}");
             field_value(line, "remaining_ms").expect("`timer resumed` carries `remaining_ms`")
         })
         .collect();
@@ -565,6 +630,13 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
         resumed,
         [8000, 800],
         "the resumed values match the time advanced and are never below 800: {lines:#?}"
+    );
+    assert!(
+        ordered
+            .iter()
+            .chain(&lines)
+            .all(|line| !line.contains("private-toast-") && !line.contains("private-action-label")),
+        "toast payload leaked into captured tracing"
     );
     assert_eq!(
         lines.iter().filter(|line| line.contains(": ERROR")).count(),

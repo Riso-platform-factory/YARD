@@ -1,5 +1,6 @@
 {
   "menu_bar.application_menu": "Trình đơn ứng dụng",
+  "focus_toast": "yard: chuyển tiêu điểm đến thông báo",
   "new_item": "Mục mới",
   "saved_files_warning": "Một số tệp đã lưu thuộc phiên bản mới hơn hoặc không đọc được. Chúng được giữ nguyên.",
   "show_data_folder": "Mở thư mục",

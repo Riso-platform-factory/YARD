@@ -352,6 +352,7 @@ pub struct IconButton {
     selected_style: Option<ButtonStyle>,
     parent_focus: bool,
     id: ElementId,
+    focus: Option<FocusHandle>,
     style: ButtonStyle,
     size: ButtonSize,
     layer: Option<ElevationIndex>,
@@ -372,6 +373,7 @@ impl IconButton {
             selected_style: None,
             parent_focus: false,
             id,
+            focus: None,
             style: ButtonStyle::default(),
             size: ButtonSize::default(),
             layer: None,
@@ -447,6 +449,11 @@ impl IconButton {
         self
     }
 
+    pub(crate) fn with_focus_handle(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
+    }
+
     pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
         self.inner = self.inner.tooltip(tooltip);
         self
@@ -513,7 +520,8 @@ impl RenderOnce for IconButton {
             return button.into_any_element();
         }
         let (focus, toolbar) = crate::toolbar::toolbar_control(
-            control_focus(&self.id, window, cx),
+            self.focus
+                .unwrap_or_else(|| control_focus(&self.id, window, cx)),
             self.clickable && !self.disabled,
             window,
             cx,

@@ -357,10 +357,26 @@ fn toast_starts_at_its_final_position_and_opacity_with_reduced_motion(cx: &mut T
     assert!(animated_start.1 < animated_end.1, "normal toast fades in");
 
     cx.update(|cx| detect(cx, Some(true), None));
-    show_toast(&mut visual, &layer);
+    let rendered = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = rendered.clone();
+    visual.update(|_, cx| {
+        layer.update(cx, |layer, cx| {
+            layer.hide_toast(yard_ui::ToastHideReason::HideToast, cx);
+            // Keep the message width identical so the frame can be compared.
+            layer.show_toast(
+                Toast::localized(ToastKind::Info, move |_| {
+                    observed.set(true);
+                    "Scale and motion".into()
+                }),
+                cx,
+            );
+        });
+    });
+    rendered.set(false);
+    let reduced_motion_frame = toast_frame(&mut visual);
+    assert!(rendered.get(), "the frame painted the newly shown toast");
     assert_eq!(
-        toast_frame(&mut visual),
-        animated_end,
+        reduced_motion_frame, animated_end,
         "first reduced-motion paint"
     );
 }
@@ -372,6 +388,8 @@ fn completed_toast_entrance_does_not_restart_when_motion_returns(cx: &mut TestAp
     let window = cx.open_window(size(px(800.), px(600.)), |_, _| ToastLayer::new());
     let layer = window.root(cx).expect("toast layer root");
     let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     show_toast(&mut visual, &layer);
     cx.run_until_parked();
     let completed = toast_frame(&mut visual);
@@ -417,6 +435,12 @@ fn pending_provider_reduces_startup_motion_until_the_first_read(cx: &mut TestApp
     assert!(!cx.read(App::reduce_motion));
 
     show_toast(&mut visual, &layer);
+    assert_eq!(toast_frame(&mut visual), startup_frame);
+    visual.update(|_, cx| {
+        layer.update(cx, |layer, cx| {
+            layer.hide_toast(yard_ui::ToastHideReason::HideToast, cx);
+        });
+    });
     let animated_start = toast_frame(&mut visual);
     assert_ne!(animated_start.0, startup_frame.0, "the new toast slides");
     assert!(animated_start.1 < startup_frame.1, "the new toast fades");

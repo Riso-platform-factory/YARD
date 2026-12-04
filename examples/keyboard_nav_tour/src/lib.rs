@@ -48,6 +48,8 @@ fn activated(
 ) {
     let _group = tracing::info_span!("keyboard-nav-tour-activate", control).entered();
     tracing::debug!(detail, "activated");
+    // This toast reports the latest control activity in the tour.
+    ext.hide_toast(window, cx);
     ext.show_toast(
         Toast::new(ToastKind::Info, format!("{control}: {detail}")),
         window,

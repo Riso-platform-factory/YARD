@@ -61,8 +61,8 @@ The case is chosen with the environment variable `WINDOW_TOUR`. An unknown case 
 | `WINDOW_TOUR=toasts cargo run dev`, click `info` | The toast rises near the bottom of the window, centred, with the muted `Info` icon. `toast-show{kind=info}` in the log. |
 | Wait 10 seconds | It goes away. `toast-hide{kind=info, reason=timeout}`. |
 | Click `warning`, keep the pointer over the toast for 15 seconds, then move it away | It stays while the pointer is over it, and goes away a few seconds after. `timer paused`, `timer resumed`. |
-| Click `error`, then `Retry` | `toast-action{kind=error, label=Retry}` with `retry clicked` inside, then `reason=action`. |
-| Click `info`, then `warning` | The warning replaces the information, `reason=replaced`. |
+| Click `error`, then `Retry` (close any toast in front of it first) | `toast-action{kind=error}` with `retry clicked` inside, then `reason=action`. |
+| Click `info`, then `warning` | The warning waits behind the information (`toast-enqueue{kind=warning, waiting=1}`) and appears when the information leaves, with its own 10 seconds. |
 | Click a toast's close button | It closes, `reason=dismiss-button`. |
 | `{"theme": {"mode": "light"}}` | The toast follows the theme. |
 

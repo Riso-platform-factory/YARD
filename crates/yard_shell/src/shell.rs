@@ -21,6 +21,7 @@ gpui::actions!(
         FocusDown,
         FocusNext,
         FocusPrevious,
+        FocusToast,
         NewWindow
     ]
 );
@@ -8344,7 +8345,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
         });
     }
     state_changed(cx);
-    let toast_layer = cx.new(|_| yard_ui::ToastLayer::new());
+    let toast_layer = cx.new(|cx| yard_ui::ToastLayer::for_window(window, cx));
     if matches!(
         *cx.global::<SavedFiles>().startup_notice.borrow(),
         StartupNotice::Queued(_)
@@ -9587,6 +9588,13 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &FocusPrevious, window, cx| {
                 shell.move_focus(false, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &FocusToast, window, cx| {
+                if !shell.modal_layer.read(cx).has_active_modal() {
+                    shell
+                        .toast_layer
+                        .update(cx, |layer, cx| layer.focus_toast(window, cx));
+                }
             }))
             .when(side_bar_state(cx, SideBar::Left).is_some(), |root| {
                 root.on_action(|_: &ToggleLeftSideBar, window, cx| {

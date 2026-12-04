@@ -371,7 +371,21 @@ fn a_toast_is_not_shown_again_for_the_same_precedence(cx: &mut TestAppContext) {
         ]),
     );
     assert!(has_toast(window, cx), "the first check shows the toast");
-    advance(cx, NEXT_CHECK);
+    let handle = gpui::AnyWindowHandle::from(window);
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+    let toast_lifetime = Duration::from_secs(10);
+    advance(cx, toast_lifetime);
+    assert!(!has_toast(window, cx), "the first toast expired");
+    advance(cx, NEXT_CHECK - toast_lifetime);
     assert_eq!(requests.count(), 2, "the next check ran");
     assert!(
         !has_toast(window, cx),

@@ -242,7 +242,15 @@ fn a_second_check_of_the_same_version_does_not_show_the_toast_again(cx: &mut Tes
     cx.update(move |cx| yard_update::start(cx, &extension, product(), URL, client));
     advance(cx, FIRST_CHECK);
     assert!(has_toast(window, cx), "the first check shows the toast");
-    advance(cx, NEXT_CHECK);
+    gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    draw(window, cx);
+    let toast_lifetime = Duration::from_secs(10);
+    advance(cx, toast_lifetime);
+    assert!(!has_toast(window, cx), "the first toast expired");
+    advance(cx, NEXT_CHECK - toast_lifetime);
     assert_eq!(requests.count(), 2, "the next check ran at 24 h");
     assert!(
         !has_toast(window, cx),

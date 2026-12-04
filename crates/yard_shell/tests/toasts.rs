@@ -2,7 +2,12 @@ use gpui::{
     AppContext, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     TestAppContext,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+    time::Duration,
+};
 use yard_shell::Extension;
 use yard_ui::{Toast, ToastKind};
 
@@ -160,6 +165,7 @@ fn open_app(
             .unwrap()
     });
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(WIDTH), gpui::px(HEIGHT)));
+    activate(window, cx);
     draw(window, cx);
     (ext, window)
 }
@@ -458,6 +464,45 @@ fn with_less_than_0_8_seconds_left_the_toast_closes_0_8_seconds_after_the_pointe
 }
 
 #[gpui::test]
+fn moving_with_the_action_pressed_keeps_the_toast_paused(cx: &mut TestAppContext) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    let runs = Rc::new(Cell::new(0));
+    let count = runs.clone();
+    show_toast(
+        &ext,
+        window,
+        cx,
+        Toast::new(ToastKind::Info, "Saved").action("Undo", move |_, _| {
+            count.set(count.get() + 1);
+        }),
+    );
+    draw(window, cx);
+    advance(cx, TOAST_LIFETIME - Duration::from_millis(500));
+    draw(window, cx);
+
+    let action = bounds_of(&mut visual, "TOAST-ACTION");
+    let start = action.center();
+    let end = gpui::point(start.x + gpui::px(1.), start.y);
+    assert!(action.contains(&end));
+    let left = gpui::MouseButton::Left;
+    visual.simulate_mouse_move(start, None, Default::default());
+    visual.simulate_mouse_down(start, left, Default::default());
+    visual.simulate_mouse_move(end, left, Default::default());
+    advance(cx, MINIMUM_RESUME + Duration::from_millis(1));
+    draw(window, cx);
+    assert!(
+        has_toast(&mut visual),
+        "the held pointer still pauses the toast"
+    );
+    assert_eq!(runs.get(), 0, "the action waits for release");
+
+    visual.simulate_mouse_up(end, left, Default::default());
+    draw(window, cx);
+    assert_eq!(runs.get(), 1, "the click lands on release");
+    assert!(!has_toast(&mut visual));
+}
+
+#[gpui::test]
 fn the_close_button_closes_the_toast(cx: &mut TestAppContext) {
     let (ext, window, mut visual) = open_over_focused_card(cx);
     show_toast(&ext, window, cx, Toast::new(ToastKind::Info, "close me"));
@@ -585,43 +630,181 @@ fn hide_toast_closes_it_and_without_one_nothing_changes(cx: &mut TestAppContext)
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
 }
 
+// The localized message callback runs as the toast is drawn. Recording each
+// distinct message in a frame also detects two different toasts drawn together.
+#[derive(Default, Clone)]
+struct DrawnToasts(Rc<RefCell<BTreeSet<String>>>);
+
+impl DrawnToasts {
+    fn toast(&self, text: impl Into<String>) -> Toast {
+        let text = text.into();
+        let drawn = self.clone();
+        Toast::localized(ToastKind::Info, move |_| {
+            drawn.0.borrow_mut().insert(text.clone());
+            text.clone().into()
+        })
+    }
+
+    fn assert_visible(
+        &self,
+        window: gpui::WindowHandle<yard_shell::Shell>,
+        cx: &mut TestAppContext,
+        visual: &mut gpui::VisualTestContext,
+        expected: Option<&str>,
+    ) {
+        self.0.borrow_mut().clear();
+        draw(window, cx);
+        let drawn = self.0.borrow();
+        assert_eq!(
+            drawn.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!(has_toast(visual), expected.is_some());
+    }
+}
+
+fn activate(window: gpui::WindowHandle<yard_shell::Shell>, cx: &mut TestAppContext) {
+    gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
 #[gpui::test]
-fn a_second_toast_replaces_the_first_and_the_firsts_timer_closes_nothing(cx: &mut TestAppContext) {
+fn a_burst_keeps_its_order_and_each_toast_gets_ten_seconds_when_shown(cx: &mut TestAppContext) {
     let (ext, window, mut visual) = open_over_focused_card(cx);
-    show_toast(&ext, window, cx, Toast::new(ToastKind::Info, "first"));
-    draw(window, cx);
-    advance(cx, Duration::from_secs(5));
-    draw(window, cx);
-    show_toast(&ext, window, cx, Toast::new(ToastKind::Warning, "second"));
-    draw(window, cx);
-    assert!(
-        has_toast(&mut visual),
-        "the second toast replaced the first"
-    );
-    bounds_of(&mut visual, "TOAST");
-    advance(
-        cx,
-        TOAST_LIFETIME - Duration::from_secs(5) - Duration::from_millis(1),
-    );
-    draw(window, cx);
+    let drawn = DrawnToasts::default();
+    for text in ["first", "second", "third"] {
+        show_toast(&ext, window, cx, drawn.toast(text));
+    }
+    for text in ["first", "second", "third"] {
+        drawn.assert_visible(window, cx, &mut visual, Some(text));
+        assert_eq!(focused(&mut visual).as_deref(), Some("a"));
+        let tick = Duration::from_millis(1);
+        advance(cx, TOAST_LIFETIME - tick);
+        drawn.assert_visible(window, cx, &mut visual, Some(text));
+        advance(cx, tick);
+    }
+    drawn.assert_visible(window, cx, &mut visual, None);
+}
+
+#[gpui::test]
+fn the_initial_toast_gets_ten_seconds_from_its_first_frame(cx: &mut TestAppContext) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    let drawn = DrawnToasts::default();
+    visual.update(|window, cx| {
+        ext.show_toast(drawn.toast("first"), window, cx);
+        // Age the toast without yielding to the renderer.
+        cx.background_executor()
+            .advance_clock(Duration::from_secs(5));
+        assert!(
+            drawn.0.borrow().is_empty(),
+            "no frame drew the toast during the stall"
+        );
+    });
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+    advance(cx, TOAST_LIFETIME - Duration::from_millis(1));
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
     advance(cx, Duration::from_millis(1));
-    draw(window, cx);
-    assert!(
-        has_toast(&mut visual),
-        "the first toast's deadline passed and closed nothing"
-    );
-    advance(cx, Duration::from_secs(5) - Duration::from_millis(1));
-    draw(window, cx);
-    assert!(
-        has_toast(&mut visual),
-        "just before the second toast's 10 s it is still shown"
-    );
+    drawn.assert_visible(window, cx, &mut visual, None);
+}
+
+#[gpui::test]
+fn a_queued_successor_gets_ten_seconds_from_its_first_frame(cx: &mut TestAppContext) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    let drawn = DrawnToasts::default();
+    for text in ["first", "second"] {
+        show_toast(&ext, window, cx, drawn.toast(text));
+    }
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+    visual.update(|window, cx| {
+        ext.hide_toast(window, cx);
+        cx.background_executor()
+            .advance_clock(Duration::from_secs(5));
+        assert!(
+            !drawn.0.borrow().contains("second"),
+            "no frame drew the successor during the stall"
+        );
+    });
+    drawn.assert_visible(window, cx, &mut visual, Some("second"));
+    advance(cx, TOAST_LIFETIME - Duration::from_millis(1));
+    drawn.assert_visible(window, cx, &mut visual, Some("second"));
     advance(cx, Duration::from_millis(1));
-    draw(window, cx);
-    assert!(
-        !has_toast(&mut visual),
-        "the second toast's own timer closed it"
-    );
+    drawn.assert_visible(window, cx, &mut visual, None);
+}
+
+#[gpui::test]
+fn early_dismissals_promote_one_toast_and_the_old_deadline_is_harmless(cx: &mut TestAppContext) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    let drawn = DrawnToasts::default();
+    for method in ["close", "middle", "hide"] {
+        for text in ["first", "second", "third"] {
+            show_toast(&ext, window, cx, drawn.toast(text));
+        }
+        drawn.assert_visible(window, cx, &mut visual, Some("first"));
+        advance(cx, Duration::from_secs(5));
+        drawn.assert_visible(window, cx, &mut visual, Some("first"));
+        match method {
+            "close" => click(&mut visual, "TOAST-DISMISS"),
+            "middle" => {
+                let point = bounds_of(&mut visual, "TOAST").center();
+                visual.simulate_mouse_down(point, gpui::MouseButton::Middle, Default::default());
+                visual.simulate_mouse_up(point, gpui::MouseButton::Middle, Default::default());
+            }
+            "hide" => hide_toast(&ext, window, cx),
+            _ => unreachable!(),
+        }
+        drawn.assert_visible(window, cx, &mut visual, Some("second"));
+        visual.simulate_mouse_move(
+            gpui::point(gpui::px(10.), gpui::px(10.)),
+            None,
+            Default::default(),
+        );
+        advance(cx, Duration::from_secs(5));
+        drawn.assert_visible(window, cx, &mut visual, Some("second"));
+        advance(cx, Duration::from_secs(5));
+        drawn.assert_visible(window, cx, &mut visual, Some("third"));
+        hide_toast(&ext, window, cx);
+        drawn.assert_visible(window, cx, &mut visual, None);
+    }
+}
+
+#[gpui::test]
+fn the_queue_keeps_the_visible_toast_and_the_newest_twenty_waiting(cx: &mut TestAppContext) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    let drawn = DrawnToasts::default();
+    for index in 0..25 {
+        show_toast(&ext, window, cx, drawn.toast(index.to_string()));
+    }
+    for index in std::iter::once(0).chain(5..25) {
+        drawn.assert_visible(window, cx, &mut visual, Some(&index.to_string()));
+        hide_toast(&ext, window, cx);
+    }
+    drawn.assert_visible(window, cx, &mut visual, None);
+}
+
+#[gpui::test]
+fn dismissing_in_one_window_never_advances_the_other_queue(cx: &mut TestAppContext) {
+    let (ext, first, mut first_visual) = open_over_focused_card(cx);
+    let second = cx.update(|cx| {
+        cx.open_window(Default::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    let mut second_visual = gpui::VisualTestContext::from_window(second.into(), cx);
+    let drawn = DrawnToasts::default();
+    for (window, texts) in [(first, ["a1", "a2"]), (second, ["b1", "b2"])] {
+        for text in texts {
+            show_toast(&ext, window, cx, drawn.toast(text));
+        }
+    }
+    drawn.assert_visible(first, cx, &mut first_visual, Some("a1"));
+    drawn.assert_visible(second, cx, &mut second_visual, Some("b1"));
+    hide_toast(&ext, first, cx);
+    drawn.assert_visible(first, cx, &mut first_visual, Some("a2"));
+    drawn.assert_visible(second, cx, &mut second_visual, Some("b1"));
+    hide_toast(&ext, second, cx);
+    drawn.assert_visible(second, cx, &mut second_visual, Some("b2"));
+    drawn.assert_visible(first, cx, &mut first_visual, Some("a2"));
 }
 
 #[gpui::test]
@@ -676,4 +859,225 @@ fn a_modal_over_a_toast_closes_on_a_click_and_the_toast_stays(cx: &mut TestAppCo
     );
     assert!(has_toast(&mut visual), "the click did not reach the toast");
     bounds_of(&mut visual, "TOAST");
+}
+
+#[gpui::test]
+fn focus_toast_shortcut_keeps_focus_in_the_open_modal(cx: &mut TestAppContext) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    cx.update(|cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "f8",
+            yard_shell::FocusToast,
+            Some("Shell"),
+        )]);
+    });
+    show_toast(&ext, window, cx, Toast::new(ToastKind::Info, "Under modal"));
+    draw(window, cx);
+    let previous_focus = visual.update(|window, cx| window.focused(cx).unwrap());
+    show_modal::<TestModal>(&ext, window, cx, |_, cx| TestModal::new(cx));
+    draw(window, cx);
+    let modal_focus = visual.update(|window, cx| window.focused(cx).unwrap());
+    assert_ne!(modal_focus, previous_focus);
+    assert!(has_modal(&mut visual) && has_toast(&mut visual));
+
+    visual.simulate_keystrokes("f8");
+    draw(window, cx);
+    assert!(
+        visual.update(|window, _| modal_focus.is_focused(window)),
+        "Focus Toast leaves focus in the modal"
+    );
+    visual.simulate_keystrokes("escape");
+    draw(window, cx);
+    assert!(!has_modal(&mut visual), "Escape still dismisses the modal");
+    assert!(has_toast(&mut visual), "Escape did not dismiss the toast");
+    assert!(visual.update(|window, _| previous_focus.is_focused(window)));
+}
+
+fn focus_toast(visual: &mut gpui::VisualTestContext) -> gpui::FocusHandle {
+    visual.update(|window, cx| {
+        let action = window
+            .available_actions(cx)
+            .into_iter()
+            .find(|action| action.name().rsplit("::").next() == Some("FocusToast"))
+            .expect("Focus Toast is available to the command palette");
+        assert!(window.bindings_for_action(action.as_ref()).is_empty());
+        window.dispatch_action(action, cx);
+    });
+    visual.update(|window, cx| window.focused(cx).expect("toast control has focus"))
+}
+
+#[gpui::test]
+fn focus_toast_tabs_between_controls_and_escape_promotes_and_restores_focus(
+    cx: &mut TestAppContext,
+) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    let drawn = DrawnToasts::default();
+    let runs = Rc::new(Cell::new(0));
+    let count = runs.clone();
+    show_toast(
+        &ext,
+        window,
+        cx,
+        drawn
+            .toast("first")
+            .action("Retry", move |_, _| count.set(count.get() + 1)),
+    );
+    show_toast(&ext, window, cx, drawn.toast("second"));
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+    visual.simulate_keystrokes("escape");
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+    let action_focus = focus_toast(&mut visual);
+    assert_ne!(focused(&mut visual).as_deref(), Some("a"));
+    draw(window, cx);
+    visual.simulate_keystrokes("tab");
+    let close_focus = visual.update(|window, cx| window.focused(cx).unwrap());
+    assert!(close_focus != action_focus);
+    visual.simulate_keystrokes("shift-tab");
+    assert!(visual.update(|window, _| action_focus.is_focused(window)));
+    visual.simulate_keystrokes("tab enter");
+    drawn.assert_visible(window, cx, &mut visual, Some("second"));
+    assert_eq!(runs.get(), 0, "Enter on close did not invoke the action");
+    assert_eq!(focused(&mut visual).as_deref(), Some("a"));
+    show_toast(&ext, window, cx, drawn.toast("third"));
+    focus_toast(&mut visual);
+    assert_ne!(focused(&mut visual).as_deref(), Some("a"));
+    draw(window, cx);
+    visual.simulate_keystrokes("escape");
+    drawn.assert_visible(window, cx, &mut visual, Some("third"));
+    assert_eq!(focused(&mut visual).as_deref(), Some("a"));
+    focus_toast(&mut visual);
+    draw(window, cx);
+    visual.simulate_keystrokes("enter");
+    drawn.assert_visible(window, cx, &mut visual, None);
+    assert_eq!(focused(&mut visual).as_deref(), Some("a"));
+}
+
+#[gpui::test]
+fn hover_focus_and_inactivity_hold_the_timer_until_all_clear(cx: &mut TestAppContext) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    let other = cx.update(|cx| {
+        cx.open_window(Default::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    activate(window, cx);
+    let prior_focus = visual.update(|window, cx| window.focused(cx).unwrap());
+    let drawn = DrawnToasts::default();
+    show_toast(&ext, window, cx, drawn.toast("first"));
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+    advance(cx, TOAST_LIFETIME - Duration::from_millis(500));
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+    let center = bounds_of(&mut visual, "TOAST").center();
+    visual.simulate_mouse_move(center, None, Default::default());
+    advance(cx, TOAST_LIFETIME);
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+
+    focus_toast(&mut visual);
+    activate(other, cx);
+    visual.simulate_mouse_move(
+        gpui::point(gpui::px(10.), gpui::px(10.)),
+        None,
+        Default::default(),
+    );
+    advance(cx, TOAST_LIFETIME);
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+
+    activate(window, cx);
+    advance(cx, TOAST_LIFETIME);
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+    visual.update(|window, cx| prior_focus.focus(window, cx));
+    advance(cx, MINIMUM_RESUME - Duration::from_millis(1));
+    drawn.assert_visible(window, cx, &mut visual, Some("first"));
+    advance(cx, Duration::from_millis(1));
+    drawn.assert_visible(window, cx, &mut visual, None);
+}
+
+#[gpui::test]
+fn an_inactive_window_and_a_toast_promoted_under_the_pointer_pause(cx: &mut TestAppContext) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    let other = cx.update(|cx| {
+        cx.open_window(Default::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    activate(other, cx);
+    assert!(!visual.update(|window, _| window.is_window_active()));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let drawn = DrawnToasts::default();
+    for message in ["toast A", "toast B"] {
+        show_toast(&ext, window, cx, drawn.toast(message));
+    }
+    advance(cx, TOAST_LIFETIME);
+    drawn.assert_visible(window, cx, &mut visual, Some("toast A"));
+    activate(window, cx);
+    advance(cx, ENTRY_SETTLED);
+    draw(window, cx);
+    let center = bounds_of(&mut visual, "TOAST").center();
+    visual.simulate_mouse_move(center, None, Default::default());
+    hide_toast(&ext, window, cx);
+    drawn.assert_visible(window, cx, &mut visual, Some("toast B"));
+    advance(cx, TOAST_LIFETIME);
+    drawn.assert_visible(window, cx, &mut visual, Some("toast B"));
+    visual.simulate_mouse_move(
+        gpui::point(gpui::px(10.), gpui::px(10.)),
+        None,
+        Default::default(),
+    );
+    advance(cx, TOAST_LIFETIME - Duration::from_millis(1));
+    drawn.assert_visible(window, cx, &mut visual, Some("toast B"));
+    advance(cx, Duration::from_millis(1));
+    drawn.assert_visible(window, cx, &mut visual, None);
+}
+
+#[gpui::test]
+fn old_frame_close_action_and_middle_click_cannot_remove_the_next_toast(cx: &mut TestAppContext) {
+    let (ext, window, mut visual) = open_over_focused_card(cx);
+    let drawn = DrawnToasts::default();
+    let runs = Rc::new(Cell::new(0));
+    for (selector, button) in [
+        ("TOAST-DISMISS", gpui::MouseButton::Left),
+        ("TOAST-ACTION", gpui::MouseButton::Left),
+        ("TOAST", gpui::MouseButton::Middle),
+    ] {
+        let count = runs.clone();
+        show_toast(
+            &ext,
+            window,
+            cx,
+            drawn
+                .toast("old")
+                .action("Run", move |_, _| count.set(count.get() + 1)),
+        );
+        show_toast(&ext, window, cx, drawn.toast("next"));
+        drawn.assert_visible(window, cx, &mut visual, Some("old"));
+        let position = bounds_of(&mut visual, selector).center();
+        visual.update(|window, cx| {
+            let down = gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            });
+            // For a button, establish the press before promotion. Middle click
+            // dismisses on the press itself, so deliver its press after promotion.
+            if button == gpui::MouseButton::Left {
+                window.dispatch_event(down.clone(), cx);
+            }
+            ext.hide_toast(window, cx);
+            if button == gpui::MouseButton::Middle {
+                window.dispatch_event(down, cx);
+            }
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
+        drawn.assert_visible(window, cx, &mut visual, Some("next"));
+        assert_eq!(runs.get(), 0);
+        hide_toast(&ext, window, cx);
+    }
 }

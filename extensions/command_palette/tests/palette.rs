@@ -441,3 +441,40 @@ fn a_click_on_a_row_runs_it_and_escape_runs_nothing(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
     assert_eq!(recorded(&runs).len(), 2, "escape ran nothing");
 }
+
+#[gpui::test]
+fn focus_toast_is_searchable_and_runs_from_the_palette(cx: &mut TestAppContext) {
+    let window = open_cards_app(cx, Runs::default());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    click(&mut visual, "CARD-a");
+    let ran = Rc::new(std::cell::Cell::new(false));
+    let clicked = ran.clone();
+    visual.update(|window, cx| {
+        let ext = Extension::new(cx, "toast_test").unwrap();
+        ext.show_toast(
+            yard_ui::Toast::new(yard_ui::ToastKind::Info, "Saved")
+                .action("Undo", move |_, _| clicked.set(true)),
+            window,
+            cx,
+        );
+    });
+    draw(window, cx);
+    assert_eq!(focused(&mut visual).as_deref(), Some("a"));
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    draw(window, cx);
+    visual.simulate_input("Focus Toast");
+    draw(window, cx);
+    assert_eq!(rows(&mut visual), 1);
+    visual.simulate_keystrokes("enter");
+    draw(window, cx);
+    assert!(!has_modal(&mut visual));
+    assert!(
+        !ran.get(),
+        "the command focuses the action without running it"
+    );
+    visual.simulate_keystrokes("enter");
+    draw(window, cx);
+    assert!(ran.get());
+    assert!(!visual.update(|window, cx| yard_shell::has_toast(window, cx)));
+    assert_eq!(focused(&mut visual).as_deref(), Some("a"));
+}

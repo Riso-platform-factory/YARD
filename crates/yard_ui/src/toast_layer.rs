@@ -4,14 +4,18 @@
 //! Copyright Zed Industries, Inc.
 
 use crate::{
-    Icon, IconButton, IconButtonShape, IconName, IconSize, Space, TextColor, raised_frame,
+    Icon, IconButton, IconButtonShape, IconName, IconSize, Space, TextColor, Tooltip, raised_frame,
 };
 use gpui::{
-    AnimationExt, App, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task,
-    Window, accesskit::Live, div,
+    AnimationExt, AnyWindowHandle, App, Context, DispatchPhase, ElementId, FocusHandle, Hitbox,
+    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseExitEvent,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, WeakFocusHandle, Window,
+    accesskit::Live, canvas, div,
 };
 use std::{
+    cell::Cell,
+    collections::VecDeque,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -19,6 +23,7 @@ use ui::{animation::AnimationDuration, prelude::*};
 
 const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(10);
 const MINIMUM_RESUME_DURATION: Duration = Duration::from_millis(800);
+const MAX_WAITING_TOASTS: usize = 20;
 
 type LocalizedText = Box<dyn Fn(&App) -> SharedString>;
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -122,67 +127,278 @@ struct DismissTimer {
     _task: Task<()>,
 }
 
+#[derive(Clone)]
+struct ToastControls {
+    action: Option<FocusHandle>,
+    dismiss: FocusHandle,
+}
+
+impl ToastControls {
+    fn has_focus(&self, window: &Window) -> bool {
+        self.dismiss.is_focused(window)
+            || self
+                .action
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window))
+    }
+}
+
+struct VisibleToast {
+    toast: Toast,
+    controls: ToastControls,
+    action_running: bool,
+    painted: bool,
+    announcement_pending: Rc<Cell<bool>>,
+}
+
+enum ToastPointer {
+    Untracked,
+    Outside,
+    At(Point<Pixels>),
+}
+
 /// A window's transient message layer.
 pub struct ToastLayer {
-    active_toast: Option<Toast>,
+    active_toast: Option<VisibleToast>,
+    waiting: VecDeque<Toast>,
     id: usize,
     entrance_snapped: bool,
     duration_remaining: Duration,
     dismiss_timer: Option<DismissTimer>,
+    timer_generation: usize,
+    hovered: bool,
+    pointer: ToastPointer,
+    focused: bool,
+    inactive: bool,
+    window: Option<AnyWindowHandle>,
+    focus_scope: Option<FocusHandle>,
+    previous_focus: Option<WeakFocusHandle>,
+    _window_subscriptions: Vec<Subscription>,
 }
+
 impl Default for ToastLayer {
     fn default() -> Self {
         Self::new()
     }
 }
+
 impl ToastLayer {
     pub fn new() -> Self {
         Self {
             active_toast: None,
+            waiting: VecDeque::new(),
             id: 0,
             entrance_snapped: false,
             duration_remaining: DEFAULT_TOAST_DURATION,
             dismiss_timer: None,
+            timer_generation: 0,
+            hovered: false,
+            pointer: ToastPointer::Untracked,
+            focused: false,
+            inactive: false,
+            window: None,
+            focus_scope: None,
+            previous_focus: None,
+            _window_subscriptions: Vec::new(),
         }
     }
+
+    /// Creates a layer that follows the window's activation and focus.
+    pub fn for_window(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut layer = Self::new();
+        layer.attach_to_window(window, cx);
+        layer
+    }
+
+    fn attach_to_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus_scope = cx.focus_handle();
+        self._window_subscriptions = vec![
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.inactive = !window.is_window_active();
+                this.sync_timer("inactive", cx);
+            }),
+            cx.on_focus_in(&focus_scope, window, |this, window, cx| {
+                this.sync_focus(window, cx);
+            }),
+            cx.on_focus_out(&focus_scope, window, |this, _, window, cx| {
+                this.sync_focus(window, cx);
+            }),
+        ];
+        self.window = Some(window.window_handle());
+        self.focus_scope = Some(focus_scope);
+        self.inactive = !window.is_window_active();
+        self.sync_timer("inactive", cx);
+    }
+
     pub fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
-        self.hide_toast(ToastHideReason::Replaced, cx);
-        let _group = tracing::info_span!("toast-show", kind = toast.kind.as_str()).entered();
+        if self.has_active_toast() {
+            let waiting = (self.waiting.len() + 1).min(MAX_WAITING_TOASTS);
+            let _group =
+                tracing::info_span!("toast-enqueue", kind = toast.kind.as_str(), waiting).entered();
+            if self.waiting.len() == MAX_WAITING_TOASTS
+                && let Some(dropped) = self.waiting.pop_front()
+            {
+                tracing::info!(kind = dropped.kind.as_str(), "dropped oldest waiting toast");
+            }
+            self.waiting.push_back(toast);
+            return;
+        }
+        self.promote(toast, cx);
+    }
+
+    fn promote(&mut self, toast: Toast, cx: &mut Context<Self>) {
         self.id += 1;
         self.entrance_snapped = false;
-        self.active_toast = Some(toast);
-        self.start_dismiss_timer(DEFAULT_TOAST_DURATION, cx);
-        tracing::debug!(
-            duration_ms = u64::try_from(DEFAULT_TOAST_DURATION.as_millis()).unwrap_or(u64::MAX),
-            "timer started"
-        );
+        self.active_toast = Some(VisibleToast {
+            controls: ToastControls {
+                action: toast
+                    .action
+                    .as_ref()
+                    .map(|_| cx.focus_handle().tab_stop(true)),
+                dismiss: cx.focus_handle(),
+            },
+            toast,
+            action_running: false,
+            painted: false,
+            announcement_pending: Rc::new(Cell::new(true)),
+        });
+        self.duration_remaining = DEFAULT_TOAST_DURATION;
         cx.notify();
     }
+
     pub fn hide_toast(&mut self, reason: ToastHideReason, cx: &mut Context<Self>) {
-        let Some(toast) = self.active_toast.take() else {
+        self.dismiss(self.id, reason.as_str(), cx);
+    }
+
+    fn dismiss(&mut self, id: usize, reason: &'static str, cx: &mut Context<Self>) {
+        if self.id != id {
+            return;
+        }
+        let Some(kind) = self.active_toast.as_ref().map(|active| active.toast.kind) else {
             return;
         };
-        let _group = tracing::info_span!(
-            "toast-hide",
-            kind = toast.kind.as_str(),
-            reason = reason.as_str()
-        )
-        .entered();
-        self.dismiss_timer.take();
-        cx.notify();
+        {
+            let _group = tracing::info_span!("toast-hide", kind = kind.as_str(), reason).entered();
+            let active = self.active_toast.take().unwrap();
+            self.dismiss_timer.take();
+            self.hovered = false;
+            self.focused = false;
+            if let Some(window) = self.window {
+                let controls = active.controls;
+                let previous_focus = self.previous_focus.clone();
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        if controls.has_focus(window) {
+                            if let Some(focus) = previous_focus.and_then(|focus| focus.upgrade()) {
+                                focus.focus(window, cx);
+                            } else {
+                                window.blur(cx);
+                            }
+                        }
+                    });
+                });
+            }
+        }
+        if let Some(next) = self.waiting.pop_front() {
+            self.promote(next, cx);
+        } else {
+            self.pointer = ToastPointer::Untracked;
+            cx.notify();
+        }
     }
+
     pub fn has_active_toast(&self) -> bool {
         self.active_toast.is_some()
     }
+
+    fn is_current(&self, id: usize) -> bool {
+        self.id == id && self.has_active_toast()
+    }
+
+    /// Moves focus to the visible toast's action or dismiss button.
+    pub fn focus_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_focus(window, cx);
+        if let Some(active) = &self.active_toast {
+            let controls = &active.controls;
+            controls
+                .action
+                .as_ref()
+                .unwrap_or(&controls.dismiss)
+                .focus(window, cx);
+            self.sync_focus(window, cx);
+        }
+    }
+
+    fn sync_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.focused = self
+            .active_toast
+            .as_ref()
+            .is_some_and(|active| active.controls.has_focus(window));
+        if !self.focused {
+            self.previous_focus = window.focused(cx).map(|focus| focus.downgrade());
+        }
+        self.sync_timer("focus", cx);
+    }
+
+    fn after_paint(&mut self, id: usize, hitbox: &Hitbox, window: &Window, cx: &mut Context<Self>) {
+        let Some(active) = self.active_toast.as_mut().filter(|_| self.id == id) else {
+            return;
+        };
+        if !active.painted && !matches!(self.pointer, ToastPointer::Outside) {
+            self.pointer = ToastPointer::At(window.mouse_position());
+        }
+        self.hovered = match self.pointer {
+            ToastPointer::At(position) => hitbox.is_hovered_at(position, window),
+            ToastPointer::Untracked | ToastPointer::Outside => false,
+        };
+        if active.painted {
+            self.sync_timer("hover", cx);
+            return;
+        }
+
+        active.painted = true;
+        let _group = tracing::info_span!("toast-show", kind = active.toast.kind.as_str()).entered();
+        self.inactive = !window.is_window_active();
+        self.focused = active.controls.has_focus(window);
+        if !self.is_paused() {
+            self.start_dismiss_timer(DEFAULT_TOAST_DURATION, cx);
+            tracing::debug!(
+                duration_ms = DEFAULT_TOAST_DURATION.as_millis() as u64,
+                "timer started"
+            );
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        self.hovered || self.focused || self.inactive
+    }
+
+    fn sync_timer(&mut self, reason: &'static str, cx: &mut Context<Self>) {
+        if !self
+            .active_toast
+            .as_ref()
+            .is_some_and(|active| active.painted)
+        {
+            return;
+        }
+        if self.is_paused() {
+            self.pause_dismiss_timer(reason, cx);
+        } else {
+            self.restart_dismiss_timer(reason, cx);
+        }
+    }
+
     fn start_dismiss_timer(&mut self, duration: Duration, cx: &mut Context<Self>) {
-        self.dismiss_timer.take();
         let instant_started = cx.background_executor().now();
         let id = self.id;
+        self.timer_generation += 1;
+        let generation = self.timer_generation;
+        let deadline = cx.background_executor().timer(duration);
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(duration).await;
+            deadline.await;
             let _ = this.update(cx, |this, cx| {
-                if this.id == id {
-                    this.hide_toast(ToastHideReason::Timeout, cx);
+                if this.timer_generation == generation && this.dismiss_timer.is_some() {
+                    this.dismiss(id, ToastHideReason::Timeout.as_str(), cx);
                 }
             });
         });
@@ -192,7 +408,7 @@ impl ToastLayer {
             _task: task,
         });
     }
-    fn pause_dismiss_timer(&mut self, cx: &mut Context<Self>) {
+    fn pause_dismiss_timer(&mut self, reason: &'static str, cx: &mut Context<Self>) {
         let Some(timer) = self.dismiss_timer.take() else {
             return;
         };
@@ -203,43 +419,79 @@ impl ToastLayer {
         );
         tracing::debug!(
             remaining_ms = u64::try_from(self.duration_remaining.as_millis()).unwrap_or(u64::MAX),
+            reason,
             "timer paused"
         );
     }
-    fn restart_dismiss_timer(&mut self, cx: &mut Context<Self>) {
-        if self.active_toast.is_none() || self.dismiss_timer.is_some() {
+    fn restart_dismiss_timer(&mut self, reason: &'static str, cx: &mut Context<Self>) {
+        if self.dismiss_timer.is_some() {
             return;
         }
         let duration = self.duration_remaining.max(MINIMUM_RESUME_DURATION);
         self.start_dismiss_timer(duration, cx);
         tracing::debug!(
             remaining_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+            reason,
             "timer resumed"
         );
     }
 }
+fn invoke_action(layer: &WeakEntity<ToastLayer>, id: usize, window: &mut Window, cx: &mut App) {
+    let action = layer
+        .update(cx, |this, _| {
+            let active = this
+                .active_toast
+                .as_mut()
+                .filter(|active| this.id == id && !active.action_running)?;
+            let (_, handler) = active.toast.action.as_ref()?;
+            active.action_running = true;
+            Some((active.toast.kind, handler.clone()))
+        })
+        .ok()
+        .flatten();
+    if let Some((kind, handler)) = action {
+        tracing::info_span!("toast-action", kind = kind.as_str()).in_scope(|| handler(window, cx));
+        let _ = layer.update(cx, |this, cx| {
+            this.dismiss(id, ToastHideReason::Action.as_str(), cx);
+        });
+    }
+}
+
 impl Render for ToastLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(toast) = &self.active_toast else {
+        if self.window.is_none() {
+            self.attach_to_window(window, cx);
+        }
+        self.sync_focus(window, cx);
+        let Some(active) = &self.active_toast else {
             return div().into_any_element();
         };
+        let VisibleToast {
+            toast,
+            controls,
+            announcement_pending,
+            ..
+        } = active;
         let kind = toast.kind;
         tracing::trace!(kind = kind.as_str(), "rendering toast layer");
         let (icon, color) = kind.icon();
         let id = self.id;
         let text = (toast.text)(cx);
+        let announcement_pending = announcement_pending.clone();
         let message = h_flex()
             .id("toast-message")
             .role(kind.a11y_role())
             .aria_label(text.clone())
             .aria_value(text.clone())
             .a11y_synthetic_children(move |builder| {
-                // GPUI's Div has no aria_live builder. Set the live state on
-                // the message so platform adapters can announce its value.
-                builder.parent_node().set_live(match kind {
-                    ToastKind::Info => Live::Polite,
-                    ToastKind::Warning | ToastKind::Error => Live::Assertive,
-                });
+                // Announce on the first accessibility build for this toast, even
+                // if the localized message changes during a later draw.
+                let live = match (announcement_pending.replace(false), kind) {
+                    (true, ToastKind::Info) => Live::Polite,
+                    (true, ToastKind::Warning | ToastKind::Error) => Live::Assertive,
+                    (false, _) => Live::Off,
+                };
+                builder.parent_node().set_live(live);
             })
             .gap_2()
             .child(Icon::new(icon).size(IconSize::Small).color(color))
@@ -253,57 +505,78 @@ impl Render for ToastLayer {
             .pr_1p5()
             .flex_none()
             .child(message);
-        if let Some((label, handler)) = &toast.action {
-            let label = label(cx);
-            let handler = handler.clone();
-            let layer = cx.entity().downgrade();
+        if let Some(((label, _), focus)) = toast.action.as_ref().zip(controls.action.as_ref()) {
+            let layer = cx.weak_entity();
+            let action = Button::new("toast-action", label(cx))
+                .color(Color::Muted)
+                .track_focus(focus)
+                .on_click(move |_, window, cx| invoke_action(&layer, id, window, cx));
             row = row.child(
-                div().debug_selector(|| "TOAST-ACTION".into()).child(
-                    Button::new("toast-action", label.clone())
-                        .color(Color::Muted)
-                        .on_click(move |_, window, cx| {
-                            let active = layer
-                                .read_with(cx, |this, _| {
-                                    this.id == id && this.active_toast.is_some()
-                                })
-                                .unwrap_or(false);
-                            if !active {
-                                return;
-                            }
-                            {
-                                let _group = tracing::info_span!(
-                                    "toast-action",
-                                    kind = kind.as_str(),
-                                    label = label.as_ref()
-                                )
-                                .entered();
-                                handler(window, cx);
-                            }
-                            let _ = layer.update(cx, |this, cx| {
-                                if this.id == id {
-                                    this.hide_toast(ToastHideReason::Action, cx);
-                                }
-                            });
-                        }),
-                ),
+                div()
+                    .debug_selector(|| "TOAST-ACTION".into())
+                    .child(crate::button::with_focus_ring(action, focus, window, cx)),
             );
         }
         let layer = cx.weak_entity();
+        let dismiss_tooltip = yard_i18n::t(cx, "yard_ui.toast_dismiss");
         row = row.child(
             div().debug_selector(|| "TOAST-DISMISS".into()).child(
                 IconButton::new("toast-dismiss", IconName::Close)
                     .aria_label(yard_i18n::t(cx, "yard_ui.dismiss"))
-                    .with_parent_focus()
+                    .tooltip(Tooltip::text(dismiss_tooltip))
+                    .with_focus_handle(controls.dismiss.clone())
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Small)
                     .icon_color(TextColor::Muted)
                     .on_click(move |_, cx| {
                         let _ = layer.update(cx, |this, cx| {
-                            this.hide_toast(ToastHideReason::DismissButton, cx);
+                            this.dismiss(id, ToastHideReason::DismissButton.as_str(), cx);
                         });
                     }),
             ),
         );
+        let layer = cx.weak_entity();
+        let pointer_hitbox = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, cx| {
+                let layer_after_paint = layer.clone();
+                let painted_hitbox = hitbox.clone();
+                // Hit testing uses the completed frame, including overlays above the toast.
+                window.defer(cx, move |window, cx| {
+                    let _ = layer_after_paint.update(cx, |this, cx| {
+                        this.after_paint(id, &painted_hitbox, window, cx);
+                    });
+                });
+
+                let layer_on_move = layer.clone();
+                // Track containment during a press, when Div::on_hover reports false.
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let hovered = hitbox.is_hovered_at(event.position, window);
+                        let _ = layer_on_move.update(cx, |this, cx| {
+                            if this.is_current(id) {
+                                this.pointer = ToastPointer::At(event.position);
+                                this.hovered = hovered;
+                                this.sync_timer("hover", cx);
+                            }
+                        });
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = layer.update(cx, |this, cx| {
+                            if this.is_current(id) {
+                                this.pointer = ToastPointer::Outside;
+                                this.hovered = false;
+                                this.sync_timer("hover", cx);
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
         let container_id = ElementId::from(("toast-layer-container", id));
         let container = v_flex()
             .id(container_id.clone())
@@ -315,21 +588,47 @@ impl Render for ToastLayer {
                 h_flex()
                     .id("active-toast-container")
                     .occlude()
-                    .on_hover(cx.listener(|this, hovering, _, cx| {
-                        if *hovering {
-                            this.pause_dismiss_timer(cx);
-                        } else {
-                            this.restart_dismiss_timer(cx);
-                            cx.stop_propagation();
-                        }
-                    }))
+                    .when_some(self.focus_scope.as_ref(), |element, focus| {
+                        element.track_focus(focus)
+                    })
+                    // Keep mouse presses on the transient surface from moving focus.
+                    .capture_any_mouse_down(|_, window, _| window.prevent_default())
                     .on_click(|_, _, cx| cx.stop_propagation())
+                    .on_key_down({
+                        let layer = cx.weak_entity();
+                        let controls = controls.clone();
+                        move |event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.modifiers.modified()
+                                || event.is_held
+                                || !controls.has_focus(window)
+                            {
+                                return;
+                            }
+                            // Read focus at dispatch time so Tab followed by Enter
+                            // can activate the new control before a redraw.
+                            let reason = match event.keystroke.key.as_str() {
+                                "escape" => "escape",
+                                "enter" | "space" if controls.dismiss.is_focused(window) => {
+                                    ToastHideReason::DismissButton.as_str()
+                                }
+                                "enter" | "space" => {
+                                    cx.stop_propagation();
+                                    invoke_action(&layer, id, window, cx);
+                                    return;
+                                }
+                                _ => return,
+                            };
+                            cx.stop_propagation();
+                            let _ = layer.update(cx, |this, cx| this.dismiss(id, reason, cx));
+                        }
+                    })
                     .on_mouse_down(
                         MouseButton::Middle,
-                        cx.listener(|this, _, _, cx| {
-                            this.hide_toast(ToastHideReason::MiddleClick, cx);
+                        cx.listener(move |this, _, _, cx| {
+                            this.dismiss(id, ToastHideReason::MiddleClick.as_str(), cx);
                         }),
                     )
+                    .child(pointer_hitbox)
                     .child(row),
             );
         self.entrance_snapped |= crate::reduced_motion(cx);

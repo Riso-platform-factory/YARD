@@ -218,6 +218,16 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                         assert!(yard_shell::has_toast(window, cx));
                     });
                 }
+                for _ in 0..2 {
+                    assert!(visual.debug_bounds("TOAST-ACTION").is_none());
+                    let dismiss = visual.debug_bounds("TOAST-DISMISS").unwrap();
+                    visual.simulate_click(dismiss.center(), Default::default());
+                    visual.update(|window, cx| {
+                        window.refresh();
+                        let _ = window.draw(cx);
+                        assert!(yard_shell::has_toast(window, cx));
+                    });
+                }
                 let action = visual.debug_bounds("TOAST-ACTION").unwrap();
                 visual.simulate_click(action.center(), Default::default());
                 visual.update(|window, cx| {
@@ -456,11 +466,13 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
         "toasts" => {
             for span in [
                 "toast-show kind=\"info\"",
+                "toast-enqueue kind=\"warning\" waiting=1",
+                "toast-enqueue kind=\"error\" waiting=2",
                 "toast-show kind=\"warning\"",
                 "toast-show kind=\"error\"",
-                "toast-hide kind=\"info\" reason=\"replaced\"",
-                "toast-hide kind=\"warning\" reason=\"replaced\"",
-                "toast-action kind=\"error\" label=\"Retry\"",
+                "toast-hide kind=\"info\" reason=\"dismiss-button\"",
+                "toast-hide kind=\"warning\" reason=\"dismiss-button\"",
+                "toast-action kind=\"error\"",
                 "toast-hide kind=\"error\" reason=\"action\"",
             ] {
                 assert!(
@@ -472,6 +484,15 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                     captured.spans
                 );
             }
+            assert!(
+                captured
+                    .spans
+                    .values()
+                    .chain(&captured.lines)
+                    .all(|record| !record.contains("Retry")
+                        && !record.contains("reason=\"replaced\"")),
+                "toast logs omit the action label and replacement reason"
+            );
             let retry: Vec<_> = captured
                 .lines
                 .iter()

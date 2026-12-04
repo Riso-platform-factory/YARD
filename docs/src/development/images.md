@@ -43,11 +43,11 @@ An application adds its own asset source at startup, beside `yard_ui::Assets`. N
 
 | Group | When |
 |---|---|
-| `image-load{source, result}` | an image is loaded (`source` is `bytes`, `file`, `asset`, or `url`; `result` is `loaded`, `cached`, `stale`, `refused`, or `failed`), spawned inside the group |
+| `image-load{source}` | an image is loaded (`source` is `bytes`, `file`, `asset`, or `url`), spawned inside the group; it ends with a `debug` line carrying `result` (`loaded`, `cached`, `stale`, `refused`, or `failed`), since the lifecycle trace keeps a group's fields as they were when it opened |
 | `image-decode{width, height}` | an image is decoded; a limit refusal is an `info` |
 | `image-cache{operation}` | the disk cache is read, written, or swept (`evicted` count) |
 
-No URL, host, path, cache key, asset name, alt text, person's name, body, or decoder message appears in these groups; failures are fixed reasons. The shared `http-request` group of `yard_http` logs the host as it does today; changing that is not part of this slice.
+`refused` means one of YARD's own rules said no (a URL check, a size or dimension limit, a content type, a redirect to plain HTTP), an `info` with a fixed reason; `failed` means the network, the server, or the decoder failed. No URL, host, path, cache key, asset name, alt text, person's name, body, or decoder message appears in these groups; failures are fixed reasons. The shared `http-request` group of `yard_http` logs the host as it does today; changing that is not part of this slice.
 
 ## Tests
 
@@ -65,7 +65,7 @@ No URL, host, path, cache key, asset name, alt text, person's name, body, or dec
 |---|---|
 | `sources` | One image from bytes, a file, and an asset; `Contain` and `Cover` side by side; a broken image and a missing one with their fallback. |
 | `avatars` | Avatars with a photo, with initials (Vietnamese, CJK, emoji names), with the `Person` icon, in three sizes, and one whose image fails. |
-| `remote` | Images from the local server: a slow one (placeholder), a good one, a refused one (wrong type, too large), a redirect; "Reload" shows the cache hit; "Go offline" stops the server and the cached image still shows. |
+| `remote` | Images from a local server that lives while the card is shown, reached through a transport that serves only the tour's own images: a slow one (placeholder), a good one, a refused one (wrong type, too large), a redirect; "Reload" shows the cache hit; "Go offline" stops the server and the cached image still shows. |
 
 ## Stages
 

@@ -96,8 +96,7 @@ Movement, selection, type-to-find, and rows built log at `trace`. No label, id, 
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/tree_view`.
-- **Production parts changed,** stamped after review: `yard_ui/theming` (the tree's keys), `yard_ui` locales, and any shared helper moved out of `yard_ui/data_table` or `yard_ui/scroll`.
+Done. `yard_ui/tree_view` was written in `src/dev/` and promoted (`34fedff`). The production part it changed, `yard_ui/theming` (the tree's keys), was stamped after review; the `yard_ui` locales gained the tree's strings.
 
 ## Parts
 

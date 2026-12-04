@@ -447,11 +447,11 @@
   },
   "yard_ui/icon": {
     "files": {
-      "crates/yard_ui/src/icon.rs": "2545201eabc2cdb3",
+      "crates/yard_ui/src/icon.rs": "eb2267c3d7d873eb",
       "crates/yard_ui/src/icon/draw_record.rs": "b13c7ed0aaac353e",
       "crates/yard_ui/src/icon/paint.rs": "ede7bb5eda72db67"
     },
-    "promoted": "2026-12-04"
+    "promoted": "2026-12-05"
   },
   "yard_ui/icon_registry": {
     "files": {

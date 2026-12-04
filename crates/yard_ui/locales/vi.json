@@ -12,6 +12,7 @@
   "close_tab": "Đóng thẻ",
   "close_named": "Đóng {label}",
   "dismiss": "Bỏ qua",
+  "badge_count": "{count} {label}",
   "minimize": "Thu nhỏ",
   "maximize": "Phóng to",
   "restore": "Khôi phục",

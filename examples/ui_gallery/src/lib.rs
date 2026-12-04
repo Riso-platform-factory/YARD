@@ -6,14 +6,14 @@ mod tooltip;
 mod window_controls;
 
 use gpui::{
-    App, AppContext, Context, Div, IntoElement, ParentElement, Render, Role, Styled, Window, div,
-    rems,
+    App, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    StatefulInteractiveElement, Styled, Window, div, rems,
 };
 use yard_ui::{
     Button, ButtonSize, ButtonStyle, Divider, DividerColor, ElevationIndex, Headline, HeadlineSize,
     Icon, IconButton, IconButtonShape, IconName, IconSize, Label, LabelSize, List, ListHeader,
     ListItem, ListItemSpacing, ListSeparator, Modal, ModalFooter, ModalHeader, Section,
-    SectionHeader, TextColor, TintColor, h_flex, v_flex,
+    SectionHeader, Space, TextColor, TintColor, h_flex, v_flex,
 };
 
 const HEADLINE_SIZES: [(&str, HeadlineSize); 5] = [
@@ -205,8 +205,11 @@ impl Render for IconPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!(page = "icon", "rendering page");
         let palette = yard_ui::palette(cx);
+        let icon_gap = Space::S8.rems(cx);
         v_flex()
+            .id("gallery-icon")
             .size_full()
+            .overflow_y_scroll()
             .p(rems(1.))
             .gap(rems(0.75))
             .bg(palette.background)
@@ -216,13 +219,15 @@ impl Render for IconPage {
                     .gap(rems(0.25))
                     .children(ICON_SIZES.into_iter().map(|size| {
                         h_flex()
-                            .gap(rems(0.5))
+                            .w_full()
+                            .flex_wrap()
+                            .gap(icon_gap)
                             .children(IconName::ALL.iter().map(|&name| Icon::new(name).size(size)))
                     })),
             ))
             .child(group(
                 "Color",
-                h_flex().gap(rems(0.5)).children(
+                h_flex().w_full().flex_wrap().gap(icon_gap).children(
                     TEXT_COLORS
                         .into_iter()
                         .map(|(_, color)| Icon::new(IconName::Check).color(color)),

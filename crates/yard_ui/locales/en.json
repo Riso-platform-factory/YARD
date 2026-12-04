@@ -12,6 +12,7 @@
   "close_tab": "Close Tab",
   "close_named": "Close {label}",
   "dismiss": "Dismiss",
+  "badge_count": "{count} {label}",
   "minimize": "Minimize",
   "maximize": "Maximize",
   "restore": "Restore",

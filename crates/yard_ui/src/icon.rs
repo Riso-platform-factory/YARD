@@ -5,7 +5,7 @@
 use crate::{IconId, TextColor};
 use gpui::{
     App, AssetSource, Hsla, IntoElement, Pixels, Rems, RenderOnce, SharedString, Styled, Svg,
-    Window, rems, svg,
+    Transformation, Window, rems, svg,
 };
 use std::borrow::Cow;
 
@@ -25,6 +25,7 @@ pub enum IconName {
     GenericRestore,
     Image,
     Info,
+    LoadCircle,
     Menu,
     Person,
     Plus,
@@ -51,6 +52,7 @@ impl IconName {
         Self::GenericRestore,
         Self::Image,
         Self::Info,
+        Self::LoadCircle,
         Self::Menu,
         Self::Person,
         Self::Plus,
@@ -77,6 +79,7 @@ impl IconName {
             Self::GenericRestore => "icons/generic_restore.svg",
             Self::Image => "icons/image.svg",
             Self::Info => "icons/info.svg",
+            Self::LoadCircle => "icons/load_circle.svg",
             Self::Menu => "icons/menu.svg",
             Self::Person => "icons/person.svg",
             Self::Plus => "icons/plus.svg",
@@ -104,6 +107,7 @@ impl IconName {
             Self::GenericRestore => "yard.generic_restore",
             Self::Image => "yard.image",
             Self::Info => "yard.info",
+            Self::LoadCircle => "yard.load_circle",
             Self::Menu => "yard.menu",
             Self::Person => "yard.person",
             Self::Plus => "yard.plus",
@@ -161,6 +165,7 @@ pub struct Icon {
     size: IconSize,
     color: TextColor,
     tint: Option<Hsla>,
+    transformation: Option<Transformation>,
 }
 
 impl Icon {
@@ -170,6 +175,7 @@ impl Icon {
             size: IconSize::default(),
             color: TextColor::default(),
             tint: None,
+            transformation: None,
         }
     }
 
@@ -188,6 +194,12 @@ impl Icon {
         self.tint = Some(color);
         self
     }
+
+    /// Applies a paint transform to the icon, keeping its layout size.
+    pub fn transform(mut self, transformation: Transformation) -> Self {
+        self.transformation = Some(transformation);
+        self
+    }
 }
 
 impl RenderOnce for Icon {
@@ -201,7 +213,10 @@ impl RenderOnce for Icon {
             size,
             color,
             self.tint.is_none().then_some((self.size, self.color)),
-            std::convert::identity,
+            move |svg| match self.transformation {
+                Some(transform) => svg.with_transformation(transform),
+                None => svg,
+            },
         )
     }
 }
@@ -336,6 +351,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/image.svg"),
     ),
     ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
+    (
+        "icons/load_circle.svg",
+        include_bytes!("../assets/icons/load_circle.svg"),
+    ),
     ("icons/menu.svg", include_bytes!("../assets/icons/menu.svg")),
     (
         "icons/person.svg",

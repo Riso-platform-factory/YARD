@@ -19,8 +19,11 @@ const OWNERS: &[(&str, &str)] = &[
 /// Scaffolded app template (ships `locales/en.json` and `locales/vi.json`, under the `app` namespace).
 const NEW_APP_TEMPLATE_DIR: &str = "tooling/xtask/templates/new-app";
 
-/// Proper names allowed to stay identical between `en` and `vi` catalogs, as `(namespace, key)`.
-const ALLOWED_SAME_EN_VI: &[(&str, &str)] = &[];
+/// Catalog entries allowed to stay identical between `en` and `vi`, as `(namespace, key)`.
+const ALLOWED_SAME_EN_VI: &[(&str, &str)] = &[
+    // This pattern contains only placeholders, and both locales use the same order.
+    ("yard_ui", "badge_count"),
+];
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

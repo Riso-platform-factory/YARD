@@ -66,6 +66,8 @@ pub use colors::{
     register_window_bar_colors, set_high_contrast,
 };
 pub use data_table::*;
+#[cfg(feature = "dev")]
+pub use dev::feedback;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;

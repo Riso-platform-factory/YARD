@@ -69,8 +69,7 @@ An application adds its own asset source at startup, beside `yard_ui::Assets`. N
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/image` (with `Avatar`), and the loader and cache where they belong (`yard_shell` or a new part, as the work shows).
-- **Production parts changed,** stamped after review: `yard_app/startup` (the application asset source and the loader), `yard_ui/icon` (asset routing) if touched, `yard_test` (an asset source in tests).
+Done. `yard_ui/image` (with `Avatar`, the decoder, and the remote loader) was written in `src/dev/` and promoted (`9292d2c`). The production parts it changed were stamped after review: `yard_app/startup` (`ApplicationAssets`, `run_with_assets`, and installing the remote loader), `yard_test/harness` (an asset source in tests), `yard_test/logs` (`capture_logs_on_all_threads`), and `yard_ui/icon` (Zed's `Image` and `Person` icons).
 
 ## Parts
 

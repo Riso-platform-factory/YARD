@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 // Alone in this binary: captures tracing output and installs a diagnostic
 // logger, which would race with any other test reaching the same log lines.
 // Run this target in a fresh process for each repetition.

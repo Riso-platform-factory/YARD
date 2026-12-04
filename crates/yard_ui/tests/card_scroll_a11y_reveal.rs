@@ -12,8 +12,8 @@
 //! card's subtree twice in a single draw frame pushes duplicate AccessKit `NodeId`s (a debug panic
 //! in `A11yNodeBuilder::can_push`, or dropped nodes in release) and calls `set_focus` twice.
 //!
-//! Test (a) uses only plain `yard_ui::Button` controls (no `VirtualList`, runs without `dev`).
-//! Test (b) adds a `VirtualList` (and its rows) above the revealed `yard_ui::Button` (`dev` only).
+//! Test (a) uses only plain `yard_ui::Button` controls (no `VirtualList`).
+//! Test (b) adds a `VirtualList` (and its rows) above the revealed `yard_ui::Button`.
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Element, ElementId, Entity, FocusHandle,
@@ -292,7 +292,6 @@ fn card_scroll_reveal_of_plain_button_below_fold_prepaints_once_per_frame(cx: &m
     );
 }
 
-#[cfg(feature = "dev")]
 mod with_virtual_list {
     use super::*;
     use gpui::Focusable;

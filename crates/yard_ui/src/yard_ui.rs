@@ -10,8 +10,6 @@ mod colors;
 mod data_table;
 #[cfg(feature = "dev")]
 mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;
 mod divider;
 mod dropdown;
 mod icon;
@@ -47,6 +45,7 @@ mod toast_layer;
 mod toolbar;
 mod tooltip;
 mod user_themes;
+mod virtual_list;
 mod window_controls;
 #[cfg(feature = "test-support")]
 pub use a11y_preferences::{
@@ -108,4 +107,5 @@ pub use toast_layer::*;
 pub use toolbar::Toolbar;
 pub use tooltip::*;
 pub use user_themes::*;
+pub use virtual_list::*;
 pub use window_controls::*;

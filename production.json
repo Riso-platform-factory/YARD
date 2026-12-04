@@ -662,6 +662,14 @@
     },
     "promoted": "2026-11-30"
   },
+  "yard_ui/virtual_list": {
+    "files": {
+      "crates/yard_ui/src/virtual_list.rs": "bae98cb82ae3b0ce",
+      "crates/yard_ui/src/virtual_list/accessibility.rs": "d93bd8a68d0d7929",
+      "crates/yard_ui/src/virtual_list/heights.rs": "2a989396859ae1b2"
+    },
+    "promoted": "2026-12-04"
+  },
   "yard_ui/window_controls": {
     "files": {
       "crates/yard_ui/src/window_controls.rs": "448b55af96f431e6"

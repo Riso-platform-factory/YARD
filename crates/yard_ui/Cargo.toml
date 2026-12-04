@@ -12,14 +12,14 @@ path = "src/yard_ui.rs"
 default = ["dev"]
 test-support = []
 # Compiles the parts that are not in production.
-dev = ["dep:sum_tree", "yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev"]
+dev = ["yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev"]
 
 [dependencies]
 yard_i18n = { workspace = true, default-features = false }
 yard_keymap = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false }
 gpui.workspace = true
-sum_tree = { workspace = true, optional = true }
+sum_tree.workspace = true
 theme.workspace = true
 ui.workspace = true
 serde.workspace = true

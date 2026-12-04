@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 #![allow(dead_code)]
 
 use gpui::{

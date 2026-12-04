@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/virtual_list.rs"]
 mod base;
 #[path = "support/virtual_list_interaction.rs"]

@@ -20,10 +20,11 @@ The research behind this contract is kept by the lead. Its sources:
 
 - **Rows** are built on demand: the application gives a count, a stable id for each index, and a builder that returns a row for an index. No row data is copied into the list.
 - **Ids are unique.** Two rows with the same id would share their element state. When rows built in one frame share an id, the list keeps drawing and logs a `WARN` without the id: once in the diagnostic log, and in the lifecycle trace at most once per frame.
-- **State lives in the application.** A row's element state (a text field's cursor, an open disclosure) lasts while the row is built; a row scrolled out of the built range is rebuilt fresh. What must last belongs in the application's model.
+- **State lives in the application.** A row's element state (a hover, an animation) lasts while the row is built; a row scrolled out of the built range is rebuilt fresh. What must last belongs in the application's model.
 - **Heights** are whatever the row's content takes, and at least one step of the spacing scale, so a row can never be empty and the rows built in a frame stay bounded. A row is measured when it is first built and when the application says it changed (`remeasure_item(s)`). A change of UI font size or density remeasures every row.
 - **Changes:** `splice(range, added)`, `push(added)`, `prepend_keeping_position(added)`, and `reset(count)`. A range outside the list is refused with a `WARN`, and the list keeps its previous state.
 - **No selection** in this slice: one row is the keyboard's active row, and `enter`, `space`, or a click activates a row. Selection stays with `DataTable` and #62 `tree-view`.
+- **Rows hold no controls** in this slice, as a table's cells do not: a row is one item of the list's single tab stop, and a focusable control inside it would be a second one.
 - **Empty:** a muted line saying there is nothing to show (the application can set the text).
 
 ## What it looks like
@@ -51,6 +52,7 @@ It follows `ui-design-rules.md`: rows are transparent at rest, hover is `ghost_e
 
 - The list is one tab stop. `tab` enters it on its active row (the first, or the last when it keeps to the bottom and the user has not moved) and leaves it; coming back restores the active row.
 - `up` and `down` move the active row; `pageup` and `pagedown` move by the rows that were visible (at least one); `home` and `end` (with each system's corner keys, as in `DataTable`) go to the first and last row.
+- After `end` on a list that keeps to the bottom, the active row follows the last row as rows arrive, until the user moves it; coming back to the list with `tab` does not stop following.
 - The active row is always brought into view, also when its height is unknown and when it is taller than the view (its top is shown).
 - When the active row is removed, the nearest remaining row becomes active; an empty list has none. Focus stays on the list.
 - Keys bound for the list do not reach the window around it.
@@ -108,6 +110,7 @@ Rows built and the active row moving log at `trace`; a scroll area's wheel step 
 ## Not in this slice
 
 - Row selection and copy (`DataTable`, #62 `tree-view`).
+- Focusable controls inside rows, and moving into them from the keyboard.
 - Virtualizing along the horizontal axis, grids, and sticky section headers.
 - Reordering rows by drag (#66 `clipboard-dnd`).
 - Animated scrolling.

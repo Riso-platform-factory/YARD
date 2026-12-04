@@ -6896,6 +6896,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree_view_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8385,6 +8396,7 @@ dependencies = [
  "toggle_tour",
  "tracing",
  "tray_tour",
+ "tree_view_tour",
  "virtual_list_tour",
  "window_bars_tour",
  "window_tour",

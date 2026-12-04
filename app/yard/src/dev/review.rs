@@ -1,5 +1,5 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &[];
+pub(crate) const UNDER_REVIEW: &[&str] = &["yard_ui/tree_view"];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
@@ -58,6 +58,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("theme_tour", theme_tour::init),
         ("themes_tour", themes_tour::init),
         ("tray_tour", tray_tour::init),
+        ("tree_view_tour", tree_view_tour::init),
         ("virtual_list_tour", virtual_list_tour::init),
         ("window_bars_tour", window_bars_tour::init),
         ("window_tour", window_tour::init),

@@ -129,8 +129,23 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         self
     }
 
+    pub(super) fn selection_mode(&self) -> TreeSelectionMode {
+        self.selection.mode
+    }
+
     pub fn active_id(&self) -> Option<&Id> {
         self.selection.active.as_ref().and_then(ActiveRow::node_id)
+    }
+
+    /// Makes a visible node active and reveals it, keeping the current selection.
+    pub fn set_active(&mut self, id: &Id, cx: &mut Context<Self>) {
+        if let Some(&index) = self.visible_indices.get(id) {
+            self.move_to(index, false, cx);
+        }
+    }
+
+    pub fn active_depth(&self) -> Option<usize> {
+        self.active_index().map(|index| self.visible[index].depth)
     }
 
     pub fn selected_ids(&self) -> &HashSet<Id> {

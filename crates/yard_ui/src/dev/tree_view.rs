@@ -1,5 +1,6 @@
 //! Wraps Zed's indent guide decoration from `ui` (GPL-3.0-or-later).
 
+mod accessibility;
 mod interaction;
 mod loading;
 
@@ -19,10 +20,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, Context, ElementId, Empty, FocusHandle, InteractiveElement,
+    AnyElement, App, Bounds, Context, Edges, ElementId, Empty, FocusHandle, InteractiveElement,
     IntoElement, ListSizingBehavior, Overflow, ParentElement, Pixels, Point, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    UniformListDecoration, UniformListScrollHandle, Window, canvas, div, point, px, size,
+    UniformListDecoration, UniformListScrollHandle, Window, canvas, div, point, px, quad, size,
     uniform_list,
 };
 use ui::{FluentBuilder, IndentGuideColors, RenderedIndentGuide, WithScrollbar, indent_guides};
@@ -86,6 +87,8 @@ pub struct TreeRowContext {
 }
 
 struct NodeLocation<Id> {
+    // Retained across model updates so an AccessKit ID keeps referring to the same row.
+    element_key: u64,
     parent: Option<Id>,
     sibling_index: usize,
     depth: usize,
@@ -113,8 +116,10 @@ type NodeRenderer<Id, Data> =
 /// A virtualized tree with fixed-height rows and expansion tracked by node ID.
 pub struct TreeView<Id, Data = ()> {
     id: ElementId,
+    aria_label: Option<SharedString>,
     roots: Vec<TreeNode<Id, Data>>,
     locations: HashMap<Id, NodeLocation<Id>>,
+    next_element_key: u64,
     expanded: HashSet<Id>,
     visible: Vec<VisibleRow<Id>>,
     visible_indices: HashMap<Id, usize>,
@@ -144,8 +149,10 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     ) -> Result<Self, TreeViewError> {
         let mut tree = Self {
             id: id.into(),
+            aria_label: None,
             roots: Vec::new(),
             locations: HashMap::new(),
+            next_element_key: 1,
             expanded: HashSet::new(),
             visible: Vec::new(),
             visible_indices: HashMap::new(),
@@ -186,7 +193,10 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         cx: &mut Context<Self>,
     ) -> Result<(), TreeViewError> {
         let _span = tracing::info_span!("tree-set-roots", roots = roots.len()).entered();
-        let locations = index_nodes(&roots, None, 0).map_err(duplicate_refused)?;
+        let mut next_element_key = self.next_element_key;
+        let locations = index_nodes(&roots, None, 0, &self.locations, &mut next_element_key)
+            .map_err(duplicate_refused)?;
+        self.next_element_key = next_element_key;
         self.clear_loads();
         self.roots = roots;
         self.locations = locations;
@@ -228,7 +238,14 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         parent: &Id,
         children: Vec<TreeNode<Id, Data>>,
     ) -> Result<(), TreeViewError> {
-        let incoming = index_nodes(&children, Some(parent), self.locations[parent].depth + 1)?;
+        let mut next_element_key = self.next_element_key;
+        let incoming = index_nodes(
+            &children,
+            Some(parent),
+            self.locations[parent].depth + 1,
+            &self.locations,
+            &mut next_element_key,
+        )?;
         let path = self.node_path(parent);
         let old_ids: HashSet<_> = descendants(self.node_at_path(&path).children.nodes())
             .map(|node| node.id.clone())
@@ -264,6 +281,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             .get_mut(parent)
             .expect("indexed parent")
             .is_branch = true;
+        self.next_element_key = next_element_key;
         self.locations.extend(incoming);
         Ok(())
     }
@@ -331,6 +349,23 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         } else {
             self.expand(id, cx);
         }
+    }
+
+    /// Opens every known branch, starting lazy loads through the usual queue.
+    pub fn expand_all(&mut self, cx: &mut Context<Self>) {
+        let _span = tracing::info_span!("tree-expand-all").entered();
+        let branches: Vec<_> = descendants(&self.roots)
+            .filter(|node| !matches!(node.children, TreeChildren::Leaf))
+            .map(|node| node.id.clone())
+            .collect();
+        let mut expanded = 0;
+        for id in branches {
+            expanded += usize::from(self.expand_branch(&id, cx));
+        }
+        if expanded > 0 {
+            self.rebuild_visible(None, cx);
+        }
+        tracing::debug!(expanded, "tree branches expanded");
     }
 
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
@@ -425,12 +460,17 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     }
 
     fn node_at_path(&self, path: &[usize]) -> &TreeNode<Id, Data> {
+        let (siblings, index) = self.siblings_at_path(path);
+        &siblings[index]
+    }
+
+    fn siblings_at_path(&self, path: &[usize]) -> (&[TreeNode<Id, Data>], usize) {
         let (&target, ancestors) = path.split_first().expect("nonempty node path");
         let mut siblings = self.roots.as_slice();
         for &index in ancestors.iter().rev() {
             siblings = siblings[index].children.nodes();
         }
-        &siblings[target]
+        (siblings, target)
     }
 
     fn rebuild_visible(&mut self, fallback: Option<&Id>, cx: &mut Context<Self>) {
@@ -509,16 +549,20 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         let gap = Space::S4.px(window, cx);
         let hover = color("ghost_element_hover", cx);
         let selected_bg = color("ghost_element_selected", cx);
+        let active_bg = color("ghost_element_active", cx);
+        let focus_border = crate::palette(cx).border_focused;
         let focused = self.focus.is_focused(window);
+        let a11y_active = window.is_a11y_active();
         let active_index = self.active_index();
         range
             .map(|index| {
                 let row = &self.visible[index];
                 let active = active_index == Some(index);
                 let selected = row.kind == RowKind::Node && self.selected_ids().contains(&row.id);
+                let keyboard_active = active && focused && window.last_input_was_keyboard();
                 let row_id = self.id.clone();
                 let base = h_flex()
-                    .id(index)
+                    .id(self.row_element_id(row))
                     .debug_selector(move || format!("{row_id}/row/{index}"))
                     .relative()
                     .w_full()
@@ -527,29 +571,49 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                     .pl(inset + indent * row.depth.min(max_indent_depth))
                     .pr(inset)
                     .gap(gap)
-                    .when_some(selected_bg.filter(|_| selected), |row, color| row.bg(color))
+                    .when_some(
+                        selected_bg.filter(|_| selected && !keyboard_active),
+                        |row, color| row.bg(color),
+                    )
                     .when_some(
                         hover.filter(|_| row.kind != RowKind::Loading),
                         |row, color| row.hover(|style| style.bg(color)),
                     )
-                    .when(
-                        active && focused && window.last_input_was_keyboard(),
-                        |row| {
-                            row.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .border_1()
-                                    .border_color(crate::palette(cx).border_focused),
+                    .when(keyboard_active, |row| {
+                        let background = selected_bg
+                            .filter(|_| selected)
+                            .or(active_bg)
+                            .unwrap_or_default();
+                        row.child(
+                            // Paint the fill and focus border together as a single row quad.
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    window.paint_quad(quad(
+                                        bounds,
+                                        gpui::Corners::default(),
+                                        background,
+                                        // ui-rules: retain the tree's standard one-pixel focus border.
+                                        Edges::all(px(1.)),
+                                        focus_border,
+                                        Default::default(),
+                                    ));
+                                },
                             )
-                        },
-                    );
+                            .absolute()
+                            .inset_0(),
+                        )
+                    });
                 let slot = h_flex().w(indent).h_full().flex_none().justify_center();
                 let label_id = self.id.clone();
+                let node = self.row_node(row);
+                let base = base.when(a11y_active, |base| {
+                    self.attach_a11y_row(base, row, node, active, cx)
+                });
                 match row.kind {
                     RowKind::Node => {
                         let expanded = self.is_expanded(&row.id);
-                        let node = self.node_at_path(&self.node_path(&row.id));
+                        let (node, _, _) = node.expect("node row has content");
                         let row_context = TreeRowContext {
                             depth: row.depth,
                             is_expanded: expanded,
@@ -688,6 +752,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> Render for TreeView<Id, Dat
             .size_full()
             .overflow_hidden();
         let root = self.interactive_root(root, window, cx);
+        let root = self.attach_a11y_root(root, cx);
         if self.visible.is_empty() {
             let text = self
                 .empty_text
@@ -827,6 +892,8 @@ fn index_nodes<Id: Clone + Eq + Hash, Data>(
     roots: &[TreeNode<Id, Data>],
     parent: Option<&Id>,
     depth: usize,
+    previous_locations: &HashMap<Id, NodeLocation<Id>>,
+    next_element_key: &mut u64,
 ) -> Result<HashMap<Id, NodeLocation<Id>>, TreeViewError> {
     let mut locations = HashMap::new();
     let mut pending = vec![(roots.iter().enumerate(), parent, depth)];
@@ -839,6 +906,13 @@ fn index_nodes<Id: Clone + Eq + Hash, Data>(
         let previous = locations.insert(
             node.id.clone(),
             NodeLocation {
+                element_key: if let Some(previous) = previous_locations.get(&node.id) {
+                    previous.element_key
+                } else {
+                    let key = *next_element_key;
+                    *next_element_key += 1;
+                    key
+                },
                 parent: parent.cloned(),
                 sibling_index,
                 depth,

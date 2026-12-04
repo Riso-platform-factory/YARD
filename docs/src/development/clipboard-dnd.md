@@ -29,10 +29,12 @@ An upstream GPUI change unblocks each of these.
 ## Dropping files
 
 - `FileDropTarget::new(id, label)` accepts files (and, when asked, folders), optionally only some suffixes.
-- **While dragging over it:** a cheap check of the kinds; the target shows `drop_target_background` and `drop_target_border` from the theme and says whether it will accept; leaving, cancelling, or dropping clears it.
-- **On drop:** the whole batch is checked; an accepted batch reaches the application once, as `FilesDropped { paths }`; a batch with anything refused is refused as a whole, with a fixed reason in an accessible status line.
+- **While dragging over it:** no file system work: a decision from the paths' suffixes and the target's policy alone. Only the innermost target under the pointer shows `drop_target_background` and `drop_target_border` and says whether it will accept; leaving, cancelling, or dropping clears it.
+- **On drop:** at most 256 paths (more are refused before any file system work); the batch is checked off the UI thread, with a time limit (a slow or stalled mount ends as a refusal, never a frozen window); an accepted batch reaches the application once, as `FilesDropped { paths }`; a batch with anything refused is refused as a whole, with a fixed reason.
 - **Paths:** delivered as the system gives them (no symlinks resolved); names that are not UTF-8 are kept as paths.
-- **Keyboard:** each target has a "Choose files" button that opens the system's file dialog and goes through the same checks and the same event.
+- **Keyboard:** each target has a "Choose files" button, and a "Choose folder" button when it takes folders (the system dialogs cannot always choose both at once); their results go through the same checks and the same event. An answer that arrives after the target left the window is ignored.
+- **Status:** a status line says the result; it is announced politely on every system (it carries its text as its value as well as its name, as toasts do).
+- The file dialogs log the chosen paths at `debug` in the lifecycle trace, as their own contract says (`file-dialogs.md`); the `file-drop` group never does.
 
 ## Dragging between components
 

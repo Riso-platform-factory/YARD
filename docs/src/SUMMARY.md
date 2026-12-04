@@ -72,6 +72,7 @@
   - [Tree View](./development/tree-view.md)
   - [Images](./development/images.md)
   - [Feedback](./development/feedback.md)
+  - [Clipboard and Drag and Drop](./development/clipboard-dnd.md)
   - [UI Design Rules](./development/ui-design-rules.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

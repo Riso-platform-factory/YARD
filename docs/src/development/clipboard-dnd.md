@@ -1,0 +1,88 @@
+# clipboard-dnd: the clipboard, dropped files, and drags between components
+
+Applications copy and paste text and images, accept files dragged in from the system's file manager, and let the user drag items between parts of a window. YARD copies text in a few components, but an extension has no clipboard API, no drop target, and no way to drag between its components. `clipboard-dnd` adds a clipboard API on the extension handle, a file drop target in `yard_ui`, and typed drags between components.
+
+The research behind this contract is kept by the lead. Its sources:
+- GPUI at the pin: `ClipboardItem` and its entries, the platform clipboards (macOS, Windows, X11, Wayland), `FileDropEvent` and `ExternalPaths`, `on_drag`, `on_drop::<T>`, drag previews, and `stop_active_drag` (Apache-2.0);
+- Zed's project panel, tabs, and editor drops, as design only (GPL);
+- YARD's file dialogs, `file-open`, the extension handle, and `accessibility.md`;
+- Electron `clipboard` and drag events, Tauri, Qt `QClipboard`/`QDrag`/`QMimeData`, Flutter `desktop_drop` and `super_clipboard`.
+
+## What the pinned GPUI can and cannot do
+
+At YARD's pin, GPUI reads and writes text on every system and images on macOS and Windows, reads file lists where the system offers them, and delivers files dropped from the system. It cannot put a list of files on the clipboard on any system, nor an image on Linux. YARD does not patch GPUI in this slice: what the pin cannot do is reported as unavailable, never faked (for example, never by writing paths as text). `TODO(clipboard-files)` marks the place; an upstream GPUI change unblocks it.
+
+GPUI itself may log a refused drop's URL or a clipboard format name in its own messages; that is GPUI's logging, recorded as a known issue (YARD#33), not YARD's groups.
+
+## The clipboard on the extension handle
+
+- `ext.read_clipboard(cx, kind)` and `ext.write_clipboard(cx, value)` for `ClipboardValue::Text`, `Image` (encoded PNG), and `Files` (local paths, in order).
+- **Results:** a read returns the value, nothing of that kind, or a refusal with a fixed reason (unavailable on this system, too large, invalid); a write reports success or a refusal and checks the value before it touches the system's clipboard, so a refused write leaves the clipboard as it was.
+- **Limits:** text at most 4 MiB; an image at most 16 MiB encoded, 8192 pixels on a side, and 16 megapixels; at most 256 paths. Images are decoded with the same care as `images` (limits checked before allocating).
+- **Only on request:** an extension reads or writes the clipboard only in answer to a user's action (a Copy or Paste command or button); YARD never reads it on its own (not on focus, hover, or rendering).
+
+## Dropping files
+
+- `FileDropTarget::new(id, label)` accepts files (and, when asked, folders), optionally only some suffixes.
+- **While dragging over it:** a cheap check of the kinds; the target shows `drop_target_background` and `drop_target_border` from the theme and says whether it will accept; leaving, cancelling, or dropping clears it.
+- **On drop:** the whole batch is checked; an accepted batch reaches the application once, as `FilesDropped { paths }`; a batch with anything refused is refused as a whole, with a fixed reason in an accessible status line.
+- **Paths:** delivered as the system gives them (no symlinks resolved); names that are not UTF-8 are kept as paths.
+- **Keyboard:** each target has a "Choose files" button that opens the system's file dialog and goes through the same checks and the same event.
+
+## Dragging between components
+
+- A source gives a typed payload with an application id (never the content) and a small preview; a target says which payload types it accepts and checks again when the drop lands.
+- `escape` or a release outside a target cancels: the preview goes away and nothing changes.
+- Within one window. Every drag has a keyboard or menu alternative that runs the same application action (for example "Move to…").
+
+## Accessibility
+
+- A drop target is a labelled group with its "Choose files" button; the result of a drop is announced politely.
+- Drag sources and targets are reachable from the keyboard through their alternatives; a drag never is the only way.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `clipboard-read{kind, result}` | an extension reads the clipboard |
+| `clipboard-write{kind, result}` | an extension writes the clipboard |
+| `file-drop{files, result}` | files are dropped on a target (`files` is a count) |
+| `component-drag{result}` | a drag between components ends (dropped or cancelled) |
+
+Hover changes log at `trace`; expected refusals are an `info` with a fixed reason. No text, image bytes, path, file name, suffix, URI, payload, or system error text appears in any line.
+
+## Tests
+
+- **Clipboard:** each kind read and written with GPUI's test clipboard; nothing of the asked kind; limits (large text, large image, a decompression bomb, too many paths); a refused write leaves the clipboard unchanged; unavailable kinds report unavailable (an injectable adapter simulates each system).
+- **File drops:** simulated drop events (entered, pending, submitted, exited) through the window; accepted and refused kinds and suffixes, folders with and without opt-in, mixed batches refused whole, exactly one delivery, nested targets, hover clearing on exit, cancel, and unmount; non-UTF-8 names; "Choose files" through the same path.
+- **Drags:** a typed drag with its preview; a target refusing a type; `escape` and a release outside cancel without changes; the keyboard alternative runs the same action.
+- **Accessibility:** labels, the status announcement, the keyboard alternatives.
+- **Logging,** in a file of its own, run 20 times, with sentinel text and paths that must not appear.
+
+### The test extension
+
+`examples/clipboard_dnd_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `CLIPBOARD_TOUR` it does nothing. It never touches the real clipboard on its own: it writes only when the person presses a Copy button and reads only when they press a Paste button.
+
+| Case | What it shows |
+|---|---|
+| `clipboard` | Copy text (with Vietnamese and emoji), Copy image (a fixture), Copy files (shows "unavailable" where the pin cannot), and Paste buttons for each kind, with what was read in a status line. |
+| `drop` | Two drop targets (any files; only `.png` and `.jpg`), and one that also takes folders; their status lines; "Choose files". |
+| `drag` | Two lists: drag an item from one to the other, cancel with `escape`, and the "Move to…" button that does the same. |
+
+## Stages
+
+- **New part,** written in `src/dev/` and promoted after review: `yard_ui/drag_drop` (the drop target and drag helpers) and the clipboard service where it belongs (`yard_shell`).
+- **Production parts changed,** stamped after review: `yard_shell/extension` (the handle's clipboard methods), and `yard_ui`/`yard_shell` locales.
+
+## Parts
+
+- **A:** the clipboard service on the handle.
+- **B:** the file drop target.
+- **C:** drags between components.
+- **D:** the tour.
+
+## Not in this slice
+
+- Patching GPUI: writing file lists anywhere and images on Linux (`TODO(clipboard-files)`), and GPUI's own logs.
+- Rich formats, any MIME type, animated or vector images, clipboard history or watching, the Linux primary selection on the handle, cut of files.
+- Dragging out to the system, promised or remote files, and drags between windows.

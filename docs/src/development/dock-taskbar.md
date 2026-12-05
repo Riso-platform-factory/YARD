@@ -1,0 +1,74 @@
+# dock-taskbar: a badge, progress, and an attention request on the Dock and taskbar
+
+A mail or chat application shows its unread count on its icon, an export shows its progress there, and a finished task asks for attention while the window is in the background. GPUI can request attention, but it drops the request's id and has no badge or progress, and YARD exposes none of it. `dock-taskbar` adds them to the extension handle.
+
+The research behind this contract is kept by the lead. Its sources:
+- GPUI at the pin: `request_user_attention` on macOS, Windows, and X11, the native window handles, and `Window::raw_window_handle` (Apache-2.0);
+- YARD's tray (a native service with a memory backend), notifications (COM outside a GPUI borrow on Windows), `feedback` (badge text, reduced motion), app lifecycle, and `window-options`;
+- AppKit `NSDockTile` and `requestUserAttention`, Windows `ITaskbarList3` (progress and overlay icons) and `FlashWindowEx`, the Unity `LauncherEntry` D-Bus API (KDE Plasma, Ubuntu Dock, Dash to Dock), EWMH `_NET_WM_STATE_DEMANDS_ATTENTION`, Wayland `xdg-activation`; Electron `setBadgeCount`, `setProgressBar`, `flashFrame`, Tauri, Qt.
+
+## Badge and progress
+
+- `ext.set_dock_badge(count, cx)` and `ext.set_taskbar_progress(progress, cx)` return a task with the result. `progress` is `None`, `Indeterminate`, `Normal(percent)`, `Error(percent)`, or `Paused(percent)`, with a percent from 0 to 100; 0 and `None` clear.
+- **One badge and one progress for the application,** since macOS and Linux have one icon: the first extension that sets a slot owns it until it clears it; another extension's write is refused with `AlreadyOwned`.
+- **macOS:** the badge label (`99+` above 99); progress drawn on the Dock tile over the application's icon (a track, a fill or a moving segment, distinct paused and error looks); with reduced motion the segment stands still; redrawing stops when progress ends.
+- **Windows:** progress on the taskbar button; the badge as an overlay icon drawn by YARD (digits and `+`, `99+` above 99, readable at high DPI and in high contrast), on one stable taskbar window chosen by the shell; both are replayed when Explorer restarts or that window changes.
+- **Linux:** the `LauncherEntry` API, only when a launcher that understands it owns the bus name and the application's desktop file is installed: the real count (the launcher formats it) and known progress. Indeterminate, paused, and error progress, and everything without such a launcher, are unavailable.
+- **Results:** `Submitted` means the system received it (its own settings may hide it); `Unavailable(reason)` and `Failed(reason)` keep the last state that worked.
+
+## Attention
+
+- `ext.request_dock_attention(window, cx)` asks once, gently (an informational bounce on macOS, a bounded taskbar flash on Windows, the EWMH hint on X11, the launcher's urgent mark on Wayland where a launcher supports it); it returns a request or `AlreadyActive`. It never raises or focuses the window.
+- `ext.cancel_dock_attention(request, cx)`; the request also ends when the window is activated or closed, after a time limit, and on quit. A stale request never clears a newer one.
+- Elsewhere on Wayland it is unavailable.
+
+## Lifetime
+
+- Everything is kept in memory: a new start begins clear, and nothing is saved.
+- Quit clears the badge, progress, and attention before the connection to the system closes; writes after quit has started are refused.
+- The badge is not announced by itself: an application that shows a count says it in its own window (as `Badge::count` does).
+
+## Logging
+
+| Group | When |
+|---|---|
+| `dock-badge-set{extension, backend, clear}` | a badge is set or cleared; it ends with a `debug` line carrying `result` |
+| `taskbar-progress-set{extension, backend, mode}` | progress is set; it ends with a `debug` line carrying `result` |
+| `dock-attention{extension, backend, operation}` | attention is requested or cancelled |
+| `dock-taskbar-clear{backend, reason}` | everything is cleared (quit, owner) |
+
+Expected refusals are an `info` with a fixed reason; a recovered failure is one `WARN` per kind. No count, percentage, window title or handle, path, native error text, or D-Bus payload appears in any line; the Dock animation never logs above `trace`.
+
+## Tests
+
+- **Handle,** with a recording backend and a fake clock: clear, 1, 99, 100, 120, the maximum; both slots and their owners; each progress state and invalid percentages; refusals and failures keeping the last state; several windows and none; stale requests; shutdown.
+- **Adapters,** with fakes below them: the macOS label, the tile view and its redraw, cancelling by request id; Windows progress calls, the overlay and its cleanup, the taskbar button created late or twice, a destroyed window, an Explorer restart; X11 atoms; Linux's message and its properties, the launcher appearing and leaving, a missing desktop file, ordered writes, and the clear on quit; no attention route ever activates a window.
+- **Lifetime:** the first window and none, closing the card or the window, quit, a close racing a delayed request, and nothing written to settings or the session.
+- **Logging,** in a file of its own, run 20 times.
+
+### The test extension
+
+`examples/dock_taskbar_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `DOCK_TASKBAR_TOUR` it does nothing. It changes no system setting; all it sets is cleared when the card closes and on quit.
+
+| Case | What it shows |
+|---|---|
+| `badge` | Buttons for 0, 1, and 120: the badge, `99+` on macOS and Windows, the full count in the card's status line. |
+| `progress` | Buttons for none, indeterminate, 40 %, error, and paused; unavailable states on Linux say so. |
+| `attention` | "Request attention in 3 seconds": switch to another application before it fires; a second press says it is already active; returning to YARD ends it. |
+
+## Stages
+
+- **New part,** written in `src/dev/` and promoted after review: `yard_shell/dock_taskbar` (the handle, the slots, and the native adapters).
+- **Production parts changed,** stamped after review: `yard_app/startup` (installing the backend), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` features (no new package: more features of `objc2-app-kit` and `windows`, and the already locked `raw-window-handle`, `x11rb`, and `zbus` 5).
+
+## Parts
+
+- **A:** the badge and progress, with the native adapters.
+- **B:** attention.
+- **C:** the tour.
+
+## Not in this slice
+
+- Critical or repeating attention, flashing a Wayland surface without a launcher, and a fallback through the tray or notifications.
+- Adding up several extensions' counts, showing background jobs on the icon by itself, badge text other than a count, and changing the icon.
+- Docks other than those that own the `LauncherEntry` name (such as Plank alone), and saving any of it.

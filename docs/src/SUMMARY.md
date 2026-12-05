@@ -77,6 +77,8 @@
   - [Window Options](./development/window-options.md)
   - [WebSocket and Server-Sent Events](./development/websocket.md)
   - [Documents](./development/documents.md)
+  - [System Events](./development/system-events.md)
+  - [Dock and Taskbar](./development/dock-taskbar.md)
   - [UI Design Rules](./development/ui-design-rules.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

@@ -1,0 +1,96 @@
+# background-jobs: named jobs with progress, cancel, and quit
+
+Applications do work that takes a while: indexing, a sync, an export. The user should see that it is running, how far it is, be able to cancel it, and not lose it by quitting. YARD spawns work in many places, but an extension has no named job, no shared place to show it, and quit does not know about it. `background-jobs` adds jobs on the extension handle, a status bar item with a list of jobs, and a quit check.
+
+The research behind this contract is kept by the lead. Its sources:
+- GPUI at the pin: `Task` (dropping cancels), `background_spawn`, `spawn`, timers, `on_app_quit` and its 200 ms budget (Apache-2.0);
+- Zed's activity indicator (one summary, "+ N more", the popover with cancel), its file-system and Git jobs, LSP work-done progress and its 100 ms throttle, and its quit path, as design only (GPL);
+- YARD's extension handle, `window-bars` (status items and popups), `close-guard`, `feedback` (`ProgressBar`, `Spinner`, the toast queue), the image loader and tree loads (queues with a few running), the database's panic guard, and the lifecycle trace;
+- VS Code `window.withProgress` and its cancellation token, Qt `QFuture`/`QFutureWatcher`/`QProgressDialog`, WinRT `IAsyncOperationWithProgress`, `NSProgress`, GNOME Files' operations and KDE `KJob`.
+
+## Jobs on the handle
+
+- `ext.start_job(cx, JobSpec::new(operation, title), |job| async move { … })` starts a job and returns a `Job<T>` at once: `id()`, `cancel()`, and `result()` (an awaitable `Ok(T)`, `Cancelled`, `Failed(error)`, or `Panicked`). `operation` is a fixed key from the code (for example `rebuild-index`); `title` is the localized text the user sees.
+- The job's future and its result are `Send + 'static` and run on GPUI's background executor, never on the UI thread. To change the UI, the job's owner awaits `result()` on the foreground or uses a weak handle.
+- **Ownership:** jobs belong to the application, not to whoever started them: dropping a `Job<T>` or its `result()` does not cancel the job, and it stays in the list until it ends.
+- **States:** queued, running, cancelling, then exactly one of succeeded, failed, cancelled. A job ends once: its result resolves once, its slot is freed once, and progress after the end is ignored. A success that lands while a cancel is in flight stays a success.
+- **Progress:** `job.progress(Progress::Determinate { completed, total })` or `Indeterminate` (the start). Values are clamped; a zero, missing, or invalid total is indeterminate. Only the latest value is kept; the list redraws at most every 100 ms, while state changes show at once.
+- **Cancel:** cooperative. The job's token has a cheap check and an awaitable "cancelled"; a job checks it between pieces of work and before it commits anything. Cancelling a queued job removes it without running it. Cancelling a running job asks, and the job shows "Cancelling" until it returns; a job that ignores the token keeps its slot. Cancel is idempotent.
+- **Limits:** at most four jobs run at a time in the application and two per extension; up to 32 wait, the oldest that may run starting first, so one busy extension does not hold up the others. A start beyond 32 waiting is refused with `JobError::QueueFull`. The limits are fixed in this slice. They limit starts, not GPUI's threads: a job does its work in pieces and leaves long blocking calls to the subsystems that own them.
+- **Timeouts** belong to the job or the subsystem it calls; the scheduler does not stop a job by time.
+- **Panics:** a panic while creating, polling, or dropping the job's future ends that job as `Panicked`, frees its slot, and logs one sanitized `ERROR`; YARD's global panic hook does not see it (the same scoped guard the database uses). A panic anywhere else is handled as today. An abort or crash of the process is a crash.
+- **Window close and extensions:** jobs are application-wide; closing a window that is not the last leaves them running. An extension disabled in settings is not loaded at the next start, so it has no jobs. Unloading an extension while it runs is not part of YARD.
+
+## The status bar item and the list of jobs
+
+- The shell owns one status bar item (right side), named **Background jobs** for accessibility, with the theme's icon. It is hidden while there are no jobs and none ended in this session.
+- **One running job:** its title, then its percentage, or a short state ("Waiting", "Cancelling") when it has none. **Several:** "N jobs" with a small spinner, decorative. **Only ended ones:** the stable label until they are cleared. Long titles end with an ellipsis.
+- Progress updates redraw the item without closing its open popup and without moving focus (the shell redraws its own item from the jobs; extension items keep their current rules).
+- Clicking it (or `enter`/`space` when focused through `F6`) opens a popup: a heading, then one row per job, running and waiting first, then the ten most recent ended ones of this session with their result. A row has the title, a `ProgressBar` for known progress or a decorative `Spinner` with its state for unknown, and a "Cancel <title>" button while it can be cancelled. "Clear finished" removes ended rows. With no jobs, an `EmptyState`. The popup scrolls when long.
+- A **Show Background Jobs** command in the palette (no default shortcut) opens the same list, also when the item is hidden or clipped.
+- **Focus:** `tab` moves through the row buttons; when a cancelled row loses its button, focus moves to the next row's button, or the heading; `escape` closes and returns focus where it was.
+- It follows `ui-design-rules.md`: spacing, density, and type from the scale, colors from the theme, YARD components only.
+
+## Accessibility and announcements
+
+- Each row is a group with its title and state; known progress is a `ProgressIndicator` with value and range (from `feedback`).
+- **Announcements are polite and few:** a job's end (succeeded, failed, cancelled) and a cancel request are announced once, in the active window, while the list is open. Progress is never announced as it moves; it can be read on demand.
+- **Failures:** when jobs fail, one toast in the active window says so (a burst of failures is one toast) with a **Show Jobs** action; it is not shown when the open list already announced it.
+
+## Quit and close
+
+- **Quit with jobs running.** Close-guard gains one application-wide check that runs once per quit attempt, after the windows' and extensions' own guards allow. It also runs when closing the last window would quit the application (per the platform's policy), while that window is still there to host the prompt. Closing a window that does not end the application does not ask.
+- **While the check runs,** new jobs are refused (`JobError::Quitting`); jobs already waiting may still start. With no unfinished job, quit goes on at once.
+- **The prompt** (YARD's prompt on the active window, a warning): "Background jobs are still running" and how many. Buttons, in this order: **Keep Open** (the cancel role, so `escape` and dismissing keep the application open), **Cancel Jobs and Quit**, **Wait and Quit**. YARD's prompt gains a typed cancel role so a localized "Keep Open" is the cancel button on every system.
+- **Wait and Quit** waits for the jobs to end; **Cancel Jobs and Quit** cancels them all and waits for them to stop. Either waits at most 10 seconds from the answer, and quits only when no job is unfinished (checked again in the same turn). When time runs out, the application stays open, new jobs are allowed again, the jobs stay in the list in their real state, and a toast says so. Nothing is force-stopped.
+- With no window (a resident application's Quit), the check waits up to 10 seconds without a prompt and refuses quit if jobs remain, with nothing to show until a window opens.
+- **Not covered:** the updater's restart, the Dock's Quit on macOS, the end of the system session, a forced quit, and direct calls to `cx.quit()` bypass the check, as close-guard already documents. After quit is committed, jobs get only GPUI's shutdown budget.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `job-submit{extension, operation, result}` | a job is offered: queued, or refused with a fixed reason (`queue-full`, `quitting`) as an `info` |
+| `job-run{extension, operation, job}` | a job runs, from its start to its end; the factory, its future, and anything the runner spawns for it are inside the group; it ends with a `debug` line carrying `result` (`succeeded`, `failed`, `cancelled`, `panicked`) |
+| `job-cancel{job, state}` | a cancel is asked |
+| `job-quit-check{jobs, answer}` | the quit check runs; it ends with a `debug` line carrying the outcome (`quit`, `kept-open`, `timed-out`) |
+
+`job` is YARD's number for the job. `operation` is the fixed key from the code, logged because it names the code path. A failure or panic is one sanitized `ERROR` with a fixed reason. Progress changes log at `trace` without values. No title, result, error text, panic message, or progress value appears in any line.
+
+## Tests
+
+- **Jobs:** admission and the limits (four, two per extension, 32 waiting, oldest first, a free slot used at once), work off the UI thread, cancel while waiting (never run) and while running (check and await), a job that ignores cancel, late progress, results kept when the `Job` is dropped, every end race (success during cancel), each slot freed once, a panic in creating, polling, and dropping (in a process of its own), and the global hook not called for them.
+- **Status item and list:** hidden, one, many, only ended; percentages and states; 100 ms coalescing with the popup open and focus kept; row cancel and focus after it; "Clear finished"; the palette command with the item hidden; `escape` and focus return; narrow width and large text; light and dark.
+- **Accessibility:** roles, names, values and ranges, the announcements (once each, none for progress), and one toast for a burst of failures.
+- **Quit:** no jobs (no prompt); Keep Open and dismissing; Wait and Quit after the jobs end; Cancel Jobs and Quit after they stop; the 10-second limit and a second attempt; refusing new jobs during the check; a job that ends before the answer; closing one of two windows; the last window with each platform policy; two closes at once; another window opening during the check; an extension's guard refusing first; no window.
+- **Logging,** in a file of its own, run 20 times, with sentinel titles, error texts, results, and panic messages that must not appear.
+
+### The test extension
+
+`examples/background_jobs_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `BACKGROUND_JOBS_TOUR` it does nothing. Its jobs only wait on timers and count in memory: they write no files, start no processes, and reach no network.
+
+| Case | What it shows |
+|---|---|
+| `progress` | A job with known progress and one without; the status item, the list, and their results. |
+| `many` | A burst that fills the limits, so some wait; cancel a waiting one and a running one (which takes a moment to stop). |
+| `failure` | A job that returns an error: its row and the one toast. |
+| `quit` | A short job and one that stops slowly when cancelled; quitting shows the prompt; one job that never stops shows the 10-second limit. |
+
+## Stages
+
+- **New part,** written in `src/dev/` and promoted after review: `yard_shell/background_jobs` (the registry, the runner, the status item, and the list).
+- **Production parts changed,** stamped after review: `yard_shell/extension` (`start_job`), `yard_shell/close_guard` (the quit check), `yard_shell/prompt` (the typed cancel role), `yard_shell/shell` (the item, the command, and redrawing its own item), `command_palette/palette` (the command's label), and the `yard_shell` locales. If the panic guard needs `yard_log`, `yard_log/diagnostic_log` too.
+
+## Parts
+
+- **A:** jobs on the handle: the registry, limits, cancel, progress, panics, logging.
+- **B:** the status item, the list, the command, announcements, and the failure toast.
+- **C:** the quit check and the prompt.
+- **D:** the tour.
+
+## Not in this slice
+
+- History kept between runs, retrying or resuming jobs, priorities, weighted or nested progress, and settings for the limits.
+- Jobs in other processes, forced stops, and per-window jobs.
+- Turning YARD's own background work (image loads, saves, updates) into listed jobs.
+- Covering the updater's restart and the system's session end.

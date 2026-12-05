@@ -49,7 +49,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 | Group | When |
 |---|---|
-| `window-open{source, width, height}` | a window opens (the group starts before its placement is chosen and the bounds restored) (`source` is where its size came from: `explicit`, `saved`, `window`, `application`, `default`); fitting or a reduced minimum is a `WARN` with a fixed reason |
+| `window-open` | a window opens (the group starts before its placement is chosen and the bounds restored); one `debug` line inside it carries `source`, `width`, and `height` once they are known, since the lifecycle trace keeps a group's fields as they were when it opened (`source` is where its size came from: `explicit`, `saved`, `window`, `application`, `default`); fitting or a reduced minimum is a `WARN` with a fixed reason |
 | `window-fullscreen{window, entering}` | full screen is asked for; it ends with a `debug` line carrying the result |
 | `window-always-on-top{window, on}` | always on top is asked for; it ends with a `debug` line carrying `result` (`on`, `off`, `unavailable`, `failed`) |
 | `window-title-set{window, own}` | a window's title is set or reset |

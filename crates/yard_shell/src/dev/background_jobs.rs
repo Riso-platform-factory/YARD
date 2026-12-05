@@ -1,9 +1,16 @@
 //! Application-owned background work started by extensions.
 
 mod panic_boundary;
+mod status;
+pub use status::install_background_jobs_status;
+pub use status::{background_jobs_debug_a11y_snapshot, background_jobs_debug_visible_text};
 
 use crate::Extension;
-use futures::{FutureExt, channel::oneshot, future::Shared};
+use futures::{
+    FutureExt,
+    channel::{mpsc, oneshot},
+    future::Shared,
+};
 use gpui::{App, BackgroundExecutor, Global, SharedString};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -260,9 +267,15 @@ impl Extension {
     {
         if !cx.has_global::<AppJobs>() {
             panic_boundary::install_hook();
+            let ui = cx
+                .try_global::<status::JobNotifications>()
+                .map(|ui| UiChanges::new(ui.0.clone()));
             cx.set_global(AppJobs(Arc::new(Registry {
                 executor: cx.background_executor().clone(),
-                schedule: Mutex::default(),
+                schedule: Mutex::new(Schedule {
+                    ui,
+                    ..Schedule::default()
+                }),
             })));
         }
         let registry = &cx.global::<AppJobs>().0;
@@ -316,7 +329,9 @@ impl Extension {
                 latest_progress: None,
             });
             let ready = schedule.take_ready(registry);
+            let notify = schedule.note_change();
             drop(schedule);
+            notify_ui(notify);
             let _submission =
                 tracing::info_span!("job-submit", extension, operation, result = "queued")
                     .entered();
@@ -347,6 +362,30 @@ struct Schedule {
     active: BTreeMap<u64, Entry>,
     finished: VecDeque<JobSnapshot>,
     progress_scheduled: bool,
+    ui: Option<UiChanges>,
+}
+
+struct UiChanges {
+    changed: mpsc::UnboundedSender<()>,
+    wake_pending: bool,
+    events: Vec<status::JobEvent>,
+}
+
+impl UiChanges {
+    fn new(changed: mpsc::UnboundedSender<()>) -> Self {
+        Self {
+            changed,
+            wake_pending: false,
+            events: Vec::new(),
+        }
+    }
+}
+
+// A registry without a shell has no UI observer to wake.
+fn notify_ui(changed: Option<mpsc::UnboundedSender<()>>) {
+    if let Some(changed) = changed {
+        let _ = changed.unbounded_send(());
+    }
 }
 
 struct Entry {
@@ -366,6 +405,11 @@ struct Start {
 }
 
 impl Schedule {
+    fn note_change(&mut self) -> Option<mpsc::UnboundedSender<()>> {
+        let ui = self.ui.as_mut()?;
+        (!std::mem::replace(&mut ui.wake_pending, true)).then(|| ui.changed.clone())
+    }
+
     fn can_start(&self, extension: &str) -> bool {
         let mut running = 0;
         let mut owned = 0;
@@ -406,6 +450,10 @@ impl Schedule {
         if let Some(progress) = entry.latest_progress.take() {
             entry.snapshot.progress = progress;
         }
+        if let Some(ui) = &mut self.ui {
+            ui.events
+                .push(status::JobEvent::Ended(entry.snapshot.clone()));
+        }
         self.finished.push_back(entry.snapshot.clone());
         let evicted = if self.finished.len() > FINISHED_LIMIT {
             self.finished.pop_front()
@@ -429,10 +477,15 @@ impl Registry {
     }
 
     fn finish(self: &Arc<Self>, id: u64, state: JobState) {
-        let (finished, ready) = {
+        let (finished, ready, notify) = {
             let mut schedule = self.schedule.lock().unwrap();
-            (schedule.finish(id, state), schedule.take_ready(self))
+            (
+                schedule.finish(id, state),
+                schedule.take_ready(self),
+                schedule.note_change(),
+            )
         };
+        notify_ui(notify);
         drop(finished);
         self.launch(ready);
     }
@@ -442,22 +495,27 @@ impl Registry {
         let Some(entry) = schedule.active.get_mut(&id) else {
             return;
         };
-        let token = entry.token.clone();
-        let (state, finished) = match entry.snapshot.state {
-            JobState::Queued => ("queued", Some(schedule.finish(id, JobState::Cancelled))),
+        let (state, queued) = match entry.snapshot.state {
+            JobState::Queued => ("queued", true),
             JobState::Running => {
                 entry.snapshot.state = JobState::Cancelling;
-                ("running", None)
+                ("running", false)
             }
-            _ => {
-                drop(schedule);
-                return;
-            }
+            _ => return,
         };
+        let token = entry.token.clone();
+        let title = entry.snapshot.title.clone();
+        if let Some(ui) = &mut schedule.ui {
+            ui.events
+                .push(status::JobEvent::CancelRequested { id, title });
+        }
+        let finished = queued.then(|| schedule.finish(id, JobState::Cancelled));
+        let notify = schedule.note_change();
         drop(schedule);
         let group = tracing::info_span!("job-cancel", job = id, state);
         let _cancel = group.enter();
         token.request();
+        notify_ui(notify);
         if let Some((entry, _evicted)) = finished
             && let Some(pending) = entry.pending
         {
@@ -486,11 +544,20 @@ impl Registry {
                         if let Some(registry) = registry.upgrade() {
                             let mut schedule = registry.schedule.lock().unwrap();
                             schedule.progress_scheduled = false;
+                            let mut changed = false;
                             for entry in schedule.active.values_mut() {
                                 if let Some(progress) = entry.latest_progress.take() {
+                                    changed |= progress != entry.snapshot.progress;
                                     entry.snapshot.progress = progress;
                                 }
                             }
+                            let notify = if changed {
+                                schedule.note_change()
+                            } else {
+                                None
+                            };
+                            drop(schedule);
+                            notify_ui(notify);
                         }
                         tracing::trace!(job = id, "progress flushed");
                     }

@@ -478,3 +478,103 @@ fn focus_toast_is_searchable_and_runs_from_the_palette(cx: &mut TestAppContext) 
     assert!(!visual.update(|window, cx| yard_shell::has_toast(window, cx)));
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
 }
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn show_background_jobs_runs_from_the_palette_with_a_hidden_or_clipped_item(
+    cx: &mut TestAppContext,
+) {
+    use gpui::px;
+    use yard_shell::{Bar, Item, JobResult, JobSpec, Side};
+
+    for clipped in [false, true] {
+        let mut app = cx.new_app();
+        app.update(yard_shell::install_background_jobs_status);
+        let window = open_cards_app(&mut app, Runs::default());
+        let mut visual = VisualTestContext::from_window(window.into(), &app);
+        visual.update(|window, _| window.activate_window());
+        if clipped {
+            let ext = app.update(|cx| {
+                let ext = Extension::new(cx, "status_fixture").unwrap();
+                ext.start_job(
+                    cx,
+                    JobSpec::new("palette-test", "Completed work"),
+                    |_| async { JobResult::Ok(()) },
+                )
+                .unwrap();
+                ext
+            });
+            app.run_until_parked();
+            draw(window, &mut app);
+            assert!(visual.debug_bounds("yard-item-background-jobs").is_some());
+            app.update(|cx| {
+                ext.register_item(
+                    cx,
+                    Item::new("oversized")
+                        .at(Bar::Status(Side::Right))
+                        .order(i32::MIN)
+                        .text("Wide status text ".repeat(100)),
+                );
+            });
+            draw(window, &mut app);
+            let group = visual.debug_bounds("yard-status-right");
+            assert!(
+                visual
+                    .debug_bounds("yard-item-background-jobs")
+                    .is_none_or(|item| {
+                        let viewport = gpui::Bounds::new(
+                            gpui::point(px(0.), px(0.)),
+                            gpui::size(px(800.), px(600.)),
+                        );
+                        let clip = group.map_or(viewport, |group| group.intersect(&viewport));
+                        item.intersect(&clip).size.width <= px(0.)
+                    }),
+                "fixture fully clips the jobs item"
+            );
+        } else {
+            assert!(visual.debug_bounds("yard-item-background-jobs").is_none());
+        }
+
+        click(&mut visual, "CARD-a");
+        assert_eq!(focused(&mut visual).as_deref(), Some("a"));
+        visual.simulate_keystrokes(TOGGLE_KEY);
+        draw(window, &mut app);
+        assert!(has_modal(&mut visual));
+        visual.simulate_input("show background jobs");
+        draw(window, &mut app);
+        assert_eq!(rows(&mut visual), 1);
+        visual.simulate_keystrokes("enter");
+        app.run_until_parked();
+        draw(window, &mut app);
+        assert!(!has_modal(&mut visual));
+        assert!(visual.debug_bounds("background-jobs-heading").is_some());
+        visual.simulate_keystrokes("escape");
+        draw(window, &mut app);
+        assert!(visual.debug_bounds("background-jobs-heading").is_none());
+        assert_eq!(focused(&mut visual).as_deref(), Some("a"));
+    }
+}
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn show_background_jobs_is_searchable_in_vietnamese(cx: &mut TestAppContext) {
+    let app = yard_test::TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .boot(cx);
+    cx.update(|cx| {
+        yard_i18n::set_system_locale_for_tests(cx, Some("vi"));
+        yard_shell::install_background_jobs_status(cx);
+        assert_eq!(yard_i18n::locale(cx).as_ref(), "vi");
+    });
+    let mut visual = app.visual(cx);
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(cx);
+    assert!(has_modal(&mut visual));
+    visual.simulate_input("hiện tác vụ nền");
+    app.draw(cx);
+    assert_eq!(rows(&mut visual), 1);
+    visual.simulate_keystrokes("enter");
+    app.draw(cx);
+    assert!(!has_modal(&mut visual));
+    assert!(visual.debug_bounds("background-jobs-heading").is_some());
+}

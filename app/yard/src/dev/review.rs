@@ -1,5 +1,5 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &[];
+pub(crate) const UNDER_REVIEW: &[&str] = &["yard_shell/background_jobs"];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
@@ -94,10 +94,11 @@ fn menus(product: &yard_product::Product, cx: &gpui::App) -> Vec<gpui::Menu> {
     menus
 }
 
-fn announce(_cx: &mut gpui::App, _: &yard_shell::Extension) {
+fn announce(cx: &mut gpui::App, _: &yard_shell::Extension) {
+    yard_shell::install_background_jobs_status(cx);
     #[cfg(target_os = "macos")]
     if std::env::var("APP_MENU_BAR_TOUR").as_deref() == Ok("1") {
-        yard_shell::force_menu_bar(_cx, true);
+        yard_shell::force_menu_bar(cx, true);
     }
     let under_review = if UNDER_REVIEW.is_empty() {
         String::from("nothing")

@@ -22,6 +22,9 @@ const NEW_APP_TEMPLATE_DIR: &str = "tooling/xtask/templates/new-app";
 /// Catalog entries allowed to stay identical between `en` and `vi`, as `(namespace, key)`.
 const ALLOWED_SAME_EN_VI: &[(&str, &str)] = &[
     // This pattern contains only placeholders, and both locales use the same order.
+    ("yard_shell", "background_jobs.summary"),
+    ("yard_shell", "background_jobs.percent"),
+    ("yard_shell", "background_jobs.ended"),
     ("yard_ui", "badge_count"),
 ];
 

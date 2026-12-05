@@ -117,6 +117,7 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         "yard::FocusDown" => t(cx, "command_palette.action.focus_down"),
         "yard::FocusNext" => t(cx, "command_palette.action.focus_next"),
         "yard::FocusPrevious" => t(cx, "command_palette.action.focus_previous"),
+        "yard::ShowBackgroundJobs" => t(cx, "yard_shell.background_jobs.command"),
         "yard::FocusToast" => t(cx, "yard_shell.focus_toast"),
         "yard::NewWindow" => t(cx, "command_palette.action.new_window"),
         "yard::CloseWindow" => t(cx, "command_palette.action.close_window"),

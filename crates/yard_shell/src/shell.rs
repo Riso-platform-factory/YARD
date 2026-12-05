@@ -8398,6 +8398,7 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
                 }
             }),
             _activation: cx.observe_window_activation(window, |_, window, cx| {
+                items::window_activation_changed(window, cx);
                 if window.is_window_active() {
                     remember_active(cx.global::<Registry>(), window.window_handle().window_id());
                     if let Some(provider) = cx.try_global::<TitleMenuProvider>() {

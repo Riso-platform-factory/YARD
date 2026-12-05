@@ -1,19 +1,26 @@
-//! Accept file batches from a system drag or the file chooser.
+//! Drag between components, or accept file batches from the system.
+
+mod component;
+
+pub use component::{
+    ComponentDragSource, ComponentDropTarget, ComponentDropped, ComponentPayload, DragPayload,
+};
 
 use crate::{ActionRow, Button, Label, Space, StatusLine, color, v_flex};
 use gpui::{
-    AnyView, App, Context, Corners, Edges, EventEmitter, ExternalPaths, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowId,
+    A11ySubtreeBuilder, AnyView, App, Bounds, Context, Corners, Div, Edges, Element, ElementId,
+    EntityId, EventEmitter, ExternalPaths, Global, GlobalElementId, Hitbox, HitboxId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
+    PathPromptOptions, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, WindowId,
     accesskit::{Action, Live, Node, NodeId, Role, Tree, TreeId, TreeUpdate},
-    canvas, div,
-    prelude::FluentBuilder as _,
-    px, quad,
+    canvas, div, px, quad,
 };
 use std::{
+    any::TypeId,
     borrow::Cow,
-    cell::Cell,
-    collections::HashMap,
+    cell::{Cell, OnceCell, RefCell},
+    collections::{HashMap, VecDeque},
     fs::Metadata,
     future::{Future, poll_fn},
     io,
@@ -216,7 +223,7 @@ impl FileDropTarget {
                 (Feedback::Refused(reason), "refused")
             }
         };
-        mount.status.set(feedback);
+        mount.status.publish(feedback);
         cx.notify();
         result
     }
@@ -227,9 +234,11 @@ impl FileDropTarget {
             .mounts
             .get(&window.window_handle().window_id())
             .and_then(Weak::upgrade);
-        let feedback = mounted.as_deref().map_or(Feedback::Idle, Mount::feedback);
-        let (group_id, files_id, folder_id, status_id) =
-            (NodeId(0), NodeId(1), NodeId(2), NodeId(3));
+        let (revision, feedback) = mounted
+            .as_deref()
+            .map_or((0, Feedback::Idle), Mount::feedback);
+        let (group_id, files_id, folder_id) = (NodeId(0), NodeId(1), NodeId(2));
+        let status_id = NodeId(revision.wrapping_add(3));
         let mut group = Node::new(Role::Group);
         group.set_label(self.label.as_str());
         let mut nodes = vec![(files_id, Choice::Files.a11y_node(cx))];
@@ -272,7 +281,7 @@ impl FileDropTarget {
                         if let Some(paths) = paths {
                             target.receive(Cow::Owned(paths), mount, cx);
                         } else {
-                            state.status.set(Feedback::Cancelled);
+                            state.status.publish(Feedback::Cancelled);
                             cx.notify();
                         }
                     });
@@ -296,7 +305,13 @@ impl Render for FileDropTarget {
         };
         self.mounts.retain(|_, state| state.strong_count() != 0);
         self.mounts.insert(mount.window, mount.state.clone());
-        let status = yard_i18n::t(cx, state.feedback().key());
+        let (revision, feedback) = state
+            .status
+            .next(window, cx, entity_id)
+            .unwrap_or_else(|| state.feedback());
+        let status = yard_i18n::t(cx, feedback.key());
+        let route = DropRouteSlot::default();
+        let file_type = TypeId::of::<ExternalPaths>();
         let over = Rc::new(Cell::new(false));
         let policy = self.policy.clone();
         let buttons = ActionRow::new()
@@ -306,10 +321,9 @@ impl Render for FileDropTarget {
                     .folders
                     .then(|| self.chooser_button(Choice::Folder, mount.clone(), cx)),
             );
-        let status_label = status.clone();
         let border = color("border_variant", cx).unwrap_or_else(|| crate::palette(cx).border);
 
-        v_flex()
+        let element = v_flex()
             .id(self.id.clone())
             .role(Role::Group)
             .aria_label(self.label.clone())
@@ -320,14 +334,14 @@ impl Render for FileDropTarget {
             .rounded_md()
             .border_1()
             .border_color(border)
-            // A nested target hides the outer hitbox from GPUI's hover and drop checks.
-            .when(cx.has_active_drag(), |element| {
-                element.block_mouse_except_scroll()
-            })
             .drag_over::<ExternalPaths>({
                 let over = over.clone();
                 let state = state.clone();
-                move |style, paths, _, cx| {
+                let route = route.clone();
+                move |style, paths, window, cx| {
+                    if !route.is_destination(file_type, window, cx) {
+                        return style;
+                    }
                     over.set(true);
                     let feedback = Some(policy.hover_feedback(paths.paths()));
                     if state.hover.replace(feedback) != feedback {
@@ -337,14 +351,18 @@ impl Render for FileDropTarget {
                     style.border_color(border.opacity(0.))
                 }
             })
-            // GPUI consumes the drag at the first matching drop handler in bubble order.
-            .on_drop(cx.listener(move |target, paths: &ExternalPaths, _, cx| {
-                target.receive(Cow::Borrowed(paths.paths()), mount.clone(), cx);
-            }))
+            .on_drop({
+                let route = route.clone();
+                cx.listener(move |target, paths: &ExternalPaths, window, cx| {
+                    if route.is_destination(file_type, window, cx) {
+                        target.receive(Cow::Borrowed(paths.paths()), mount.clone(), cx);
+                    }
+                })
+            })
             // Paint the hover fill and outline together behind the target's content.
             .child(
-                canvas(
-                    |_, _, _| (),
+                canvas(|_, _, _| (), {
+                    let state = state.clone();
                     move |bounds, (), window, cx| {
                         if over.get() {
                             if let (Some(background), Some(border)) = (
@@ -365,24 +383,200 @@ impl Render for FileDropTarget {
                             tracing::trace!("file drop hover cleared");
                             cx.defer(move |cx| cx.notify(entity_id));
                         }
-                    },
-                )
+                    }
+                })
                 .absolute()
                 .inset_0(),
             )
             .child(Label::new(self.label.clone()))
             .child(buttons)
-            .child(
-                div()
-                    .id("status")
-                    .role(Role::Status)
-                    .a11y_synthetic_children(move |builder| {
-                        write_status(builder.parent_node(), &status_label);
-                    })
-                    .child(StatusLine::new(status)),
-            )
-            .children(self.content.iter().cloned())
+            .child(polite_status(status, revision))
+            .children(self.content.iter().cloned());
+        route.wrap(element, [file_type].into())
     }
+}
+
+// Use the same clipped hitbox and order as GPUI's typed release handlers.
+#[derive(Clone, Default)]
+struct DropRouteSlot(Rc<OnceCell<Rc<DropRoute>>>);
+
+struct DropRoute {
+    hitbox: OnceCell<HitboxId>,
+    types: Rc<[TypeId]>,
+}
+
+#[derive(Default)]
+struct DropRoutes(HashMap<WindowId, Vec<Weak<DropRoute>>>);
+
+impl Global for DropRoutes {}
+
+impl DropRouteSlot {
+    fn wrap(self, element: Stateful<Div>, types: Rc<[TypeId]>) -> RoutedDrop {
+        RoutedDrop {
+            element,
+            slot: self,
+            types,
+        }
+    }
+
+    fn is_destination(&self, kind: TypeId, window: &Window, cx: &App) -> bool {
+        let Some(own) = self.0.get() else {
+            return false;
+        };
+        cx.global::<DropRoutes>()
+            .0
+            .get(&window.window_handle().window_id())
+            .and_then(|routes| {
+                routes.iter().rev().filter_map(Weak::upgrade).find(|route| {
+                    route.types.contains(&kind)
+                        && route
+                            .hitbox
+                            .get()
+                            .is_some_and(|hitbox| hitbox.is_hovered(window))
+                })
+            })
+            .is_some_and(|winner| Rc::ptr_eq(own, &winner))
+    }
+}
+
+struct RoutedDrop {
+    element: Stateful<Div>,
+    slot: DropRouteSlot,
+    types: Rc<[TypeId]>,
+}
+
+impl IntoElement for RoutedDrop {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for RoutedDrop {
+    type RequestLayoutState = <Stateful<Div> as Element>::RequestLayoutState;
+    type PrepaintState = Option<Hitbox>;
+
+    fn id(&self) -> Option<ElementId> {
+        Element::id(&self.element)
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.element.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.element.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let route = Rc::new(DropRoute {
+            hitbox: OnceCell::new(),
+            types: self.types.clone(),
+        });
+        let routes = &mut cx.default_global::<DropRoutes>().0;
+        routes.retain(|_, routes| {
+            routes.retain(|route| route.strong_count() != 0);
+            !routes.is_empty()
+        });
+        routes
+            .entry(window.window_handle().window_id())
+            .or_default()
+            .push(Rc::downgrade(&route));
+        let hitbox = self
+            .element
+            .prepaint(id, inspector, bounds, layout, window, cx);
+        if let Some(hitbox) = &hitbox {
+            let _ = route.hitbox.set(hitbox.id);
+            let _ = self.slot.0.set(route);
+        }
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .paint(id, inspector, bounds, layout, prepaint, window, cx);
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.element.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut Node) {
+        self.element.write_a11y_info(node);
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        Element::a11y_synthetic_children(&mut self.element, prepaint, builder);
+    }
+}
+
+#[derive(Default)]
+struct DropStatus<T> {
+    latest: RefCell<(u64, T)>,
+    pending: RefCell<VecDeque<(u64, T)>>,
+}
+
+impl<T: Clone> DropStatus<T> {
+    fn publish(&self, value: T) {
+        let mut latest = self.latest.borrow_mut();
+        let revision = latest.0.wrapping_add(1);
+        self.pending
+            .borrow_mut()
+            .push_back((revision, value.clone()));
+        *latest = (revision, value);
+    }
+
+    fn latest(&self) -> (u64, T) {
+        self.latest.borrow().clone()
+    }
+
+    fn next(&self, window: &Window, cx: &mut App, entity: EntityId) -> Option<(u64, T)> {
+        // Validation can finish more than once between draws. Put each result in its own
+        // accessibility update so the platform can announce it even when the text repeats.
+        let mut pending = self.pending.borrow_mut();
+        let result = pending.pop_front();
+        if !pending.is_empty() {
+            window.defer(cx, move |_, cx| cx.notify(entity));
+        }
+        result
+    }
+}
+
+fn polite_status(text: SharedString, revision: u64) -> Stateful<Div> {
+    let label = text.clone();
+    div()
+        .id(("status", revision))
+        .role(Role::Status)
+        .a11y_synthetic_children(move |builder| write_status(builder.parent_node(), &label))
+        .child(StatusLine::new(text))
 }
 
 fn log_result(span: &Span, result: &str) {
@@ -394,6 +588,7 @@ fn write_status(node: &mut Node, text: &SharedString) {
     node.set_label(text.as_str());
     node.set_value(text.as_str());
     node.set_live(Live::Polite);
+    node.set_live_atomic();
 }
 
 #[derive(Clone, Default)]
@@ -496,12 +691,13 @@ impl Choice {
 #[derive(Default)]
 struct Mount {
     hover: Cell<Option<Feedback>>,
-    status: Cell<Feedback>,
+    status: DropStatus<Feedback>,
 }
 
 impl Mount {
-    fn feedback(&self) -> Feedback {
-        self.hover.get().unwrap_or_else(|| self.status.get())
+    fn feedback(&self) -> (u64, Feedback) {
+        let (revision, status) = self.status.latest();
+        (revision, self.hover.get().unwrap_or(status))
     }
 }
 

@@ -317,3 +317,58 @@ fn only_inner_target_shows_hover_when_nested_policies_conflict(cx: &mut TestAppC
     assert_eq!(status_text(&inner, &mut visual), SUFFIX_REASON);
     assert_eq!(status_text(&outer, &mut visual), idle);
 }
+
+fn repeated_file_results(cx: &mut TestAppContext, filename: &str, expected: &str, accepted: bool) {
+    init(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(filename);
+    fs::write(&path, []).unwrap();
+    let mut artwork = artwork();
+    if accepted {
+        let chosen = path.clone();
+        artwork = artwork.with_chooser(move |_, cx, reply| reply(Some(vec![chosen.clone()]), cx));
+    }
+    let target = Target::new(cx, artwork);
+    let mut visual = target.show(cx);
+    let mut results = Vec::new();
+    for _ in 0..2 {
+        if accepted {
+            // Exercise the same completion path without a drag-hover update between results.
+            let button = drop_point(&mut visual, CHOOSE);
+            visual.simulate_click(button, Default::default());
+        } else {
+            enter(&mut visual, std::slice::from_ref(&path));
+            submit(&mut visual);
+            visual.simulate_event(FileDropEvent::Ended);
+        }
+        draw(&mut visual);
+        let update =
+            visual.update(|window, cx| target.entity.read(cx).debug_a11y_snapshot(window, cx));
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Status)
+            .expect("file drop status");
+        assert_eq!(node.live(), Some(Live::Polite));
+        assert_eq!(node.label(), node.value());
+        let value = node.value().expect("nonempty status value");
+        assert!(!value.is_empty());
+        results.push((*id, value.to_owned()));
+    }
+    assert_eq!(target.batches.borrow().len(), if accepted { 2 } else { 0 });
+    assert_eq!(results[0].1, expected);
+    assert_ne!(
+        results[0], results[1],
+        "each completed file drop must publish a status update"
+    );
+}
+
+#[gpui::test]
+fn identical_file_chooser_successes_each_update_polite_status(cx: &mut TestAppContext) {
+    repeated_file_results(cx, "artwork.png", "Files accepted", true);
+}
+
+#[gpui::test]
+fn identical_file_refusals_each_update_polite_status(cx: &mut TestAppContext) {
+    repeated_file_results(cx, "artwork.txt", SUFFIX_REASON, false);
+}

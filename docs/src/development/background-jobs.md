@@ -85,8 +85,7 @@ Every group is an `info` span with exactly these fields. `job` is YARD's number 
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_shell/background_jobs` (the registry, the runner, the status item, and the list).
-- **Production parts changed,** stamped after review: `yard_shell/extension` (`start_job`), `yard_shell/close_guard` (the quit check), `yard_shell/prompt` (the typed cancel role), `yard_shell/shell` (the item, the command, and redrawing its own item), `command_palette/palette` (the command's label), and the `yard_shell` locales. If the panic guard needs `yard_log`, `yard_log/diagnostic_log` too.
+Done. `yard_shell/background_jobs` (the registry, the runner, the status item and list, the command, and the quit check) was written in `src/dev/` and promoted (`6852158`); production startup installs it. The production parts it changed were stamped after review: `yard_shell/shell` and `command_palette/palette` (the shell-drawn item and the command's label, part B), `yard_shell/close_guard`, `yard_shell/prompt`, and `yard_app/startup` (the quit check, the typed cancel role and YARD's own prompt on Linux, the last-window decision, part C, and the installation at promotion); the `yard_shell` locales gained their strings.
 
 ## Parts
 

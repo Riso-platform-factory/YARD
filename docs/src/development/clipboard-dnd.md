@@ -79,8 +79,7 @@ Hover changes log at `trace`; expected refusals are an `info` with a fixed reaso
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/drag_drop` (the drop target and drag helpers) and the clipboard service where it belongs (`yard_shell`).
-- **Production parts changed,** stamped after review: `yard_shell/extension` (the handle's clipboard methods), and `yard_ui`/`yard_shell` locales.
+Done. `yard_shell/clipboard` (the clipboard on the extension handle) and `yard_ui/drag_drop` (the file drop target and drags between components) were written in `src/dev/` and promoted (`ed92bdb`). No other production part changed; the `yard_ui` locales gained their strings.
 
 ## Parts
 

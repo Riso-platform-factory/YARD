@@ -85,6 +85,8 @@
   - [Global Shortcuts](./development/global-shortcuts.md)
   - [Spellcheck](./development/spellcheck.md)
   - [Printing](./development/printing.md)
+  - [OS Permissions](./development/os-permissions.md)
+  - [Linux Flatpak](./development/linux-flatpak.md)
   - [UI Design Rules](./development/ui-design-rules.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

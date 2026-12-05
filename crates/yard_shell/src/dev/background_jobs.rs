@@ -1,6 +1,7 @@
 //! Application-owned background work started by extensions.
 
 mod panic_boundary;
+mod quit;
 mod status;
 pub use status::install_background_jobs_status;
 pub use status::{background_jobs_debug_a11y_snapshot, background_jobs_debug_visible_text};
@@ -21,7 +22,7 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tracing::{Dispatch, Instrument, Span, instrument::WithSubscriber};
 
@@ -265,20 +266,8 @@ impl Extension {
         T: Send + 'static,
         F: Future<Output = JobResult<T>> + Send + 'static,
     {
-        if !cx.has_global::<AppJobs>() {
-            panic_boundary::install_hook();
-            let ui = cx
-                .try_global::<status::JobNotifications>()
-                .map(|ui| UiChanges::new(ui.0.clone()));
-            cx.set_global(AppJobs(Arc::new(Registry {
-                executor: cx.background_executor().clone(),
-                schedule: Mutex::new(Schedule {
-                    ui,
-                    ..Schedule::default()
-                }),
-            })));
-        }
-        let registry = &cx.global::<AppJobs>().0;
+        panic_boundary::install_hook();
+        let registry = AppJobs::ensure(cx);
         let extension = self.name.as_str();
         let JobSpec { operation, title } = spec;
         let subscriber = tracing::dispatcher::get_default(Clone::clone);
@@ -289,10 +278,16 @@ impl Extension {
             .values()
             .filter(|entry| entry.pending.is_some())
             .count();
-        if waiting >= WAITING_LIMIT && !schedule.can_start(extension) {
+        let refusal = if schedule.quitting {
+            Some((JobError::Quitting, "quitting"))
+        } else if waiting >= WAITING_LIMIT && !schedule.can_start(extension) {
+            Some((JobError::QueueFull, "queue-full"))
+        } else {
+            None
+        };
+        if let Some((error, reason)) = refusal {
             drop(schedule);
-            let submit =
-                tracing::info_span!("job-submit", extension, operation, result = "queue-full");
+            let submit = tracing::info_span!("job-submit", extension, operation, result = reason);
             submit.in_scope(|| tracing::info!("refused"));
             dispose(
                 &registry.executor,
@@ -301,7 +296,7 @@ impl Extension {
                 subscriber,
                 "factory-drop-panicked",
             );
-            return Err(JobError::QueueFull);
+            return Err(error);
         }
 
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -352,6 +347,24 @@ impl Extension {
 struct AppJobs(Arc<Registry>);
 impl Global for AppJobs {}
 
+impl AppJobs {
+    fn ensure(cx: &mut App) -> &Arc<Registry> {
+        if !cx.has_global::<AppJobs>() {
+            let ui = cx
+                .try_global::<status::JobNotifications>()
+                .map(|ui| UiChanges::new(ui.0.clone()));
+            cx.set_global(AppJobs(Arc::new(Registry {
+                executor: cx.background_executor().clone(),
+                schedule: Mutex::new(Schedule {
+                    ui,
+                    ..Schedule::default()
+                }),
+            })));
+        }
+        &cx.global::<AppJobs>().0
+    }
+}
+
 struct Registry {
     executor: BackgroundExecutor,
     schedule: Mutex<Schedule>,
@@ -362,6 +375,9 @@ struct Schedule {
     active: BTreeMap<u64, Entry>,
     finished: VecDeque<JobSnapshot>,
     progress_scheduled: bool,
+    quitting: bool,
+    drained: Option<oneshot::Sender<()>>,
+    drained_at: Option<Instant>,
     ui: Option<UiChanges>,
 }
 
@@ -397,6 +413,13 @@ struct Entry {
     latest_progress: Option<Progress>,
 }
 
+struct JobCancellation {
+    id: u64,
+    state: &'static str,
+    token: CancellationToken,
+    pending: Option<Box<dyn PendingJob>>,
+}
+
 struct Start {
     context: JobContext,
     extension: String,
@@ -405,6 +428,15 @@ struct Start {
 }
 
 impl Schedule {
+    fn note_drain(&mut self, executor: &BackgroundExecutor) -> Option<oneshot::Sender<()>> {
+        if !self.active.is_empty() {
+            return None;
+        }
+        let drained = self.drained.take()?;
+        self.drained_at = Some(executor.now());
+        Some(drained)
+    }
+
     fn note_change(&mut self) -> Option<mpsc::UnboundedSender<()>> {
         let ui = self.ui.as_mut()?;
         (!std::mem::replace(&mut ui.wake_pending, true)).then(|| ui.changed.clone())
@@ -444,6 +476,36 @@ impl Schedule {
         ready
     }
 
+    fn prepare_cancel(&mut self, id: u64) -> Option<JobCancellation> {
+        let entry = self.active.get_mut(&id)?;
+        let (state, queued) = match entry.snapshot.state {
+            JobState::Queued => ("queued", true),
+            JobState::Running => {
+                entry.snapshot.state = JobState::Cancelling;
+                ("running", false)
+            }
+            _ => return None,
+        };
+        let token = entry.token.clone();
+        if let Some(ui) = &mut self.ui {
+            ui.events.push(status::JobEvent::CancelRequested {
+                id,
+                title: entry.snapshot.title.clone(),
+            });
+        }
+        let pending = if queued {
+            self.finish(id, JobState::Cancelled).0.pending
+        } else {
+            None
+        };
+        Some(JobCancellation {
+            id,
+            state,
+            token,
+            pending,
+        })
+    }
+
     fn finish(&mut self, id: u64, state: JobState) -> (Entry, Option<JobSnapshot>) {
         let mut entry = self.active.remove(&id).expect("job ends once");
         entry.snapshot.state = state;
@@ -477,14 +539,18 @@ impl Registry {
     }
 
     fn finish(self: &Arc<Self>, id: u64, state: JobState) {
-        let (finished, ready, notify) = {
+        let (finished, ready, notify, drained) = {
             let mut schedule = self.schedule.lock().unwrap();
             (
                 schedule.finish(id, state),
                 schedule.take_ready(self),
                 schedule.note_change(),
+                schedule.note_drain(&self.executor),
             )
         };
+        if let Some(drained) = drained {
+            let _ = drained.send(());
+        }
         notify_ui(notify);
         drop(finished);
         self.launch(ready);
@@ -492,33 +558,50 @@ impl Registry {
 
     fn cancel(&self, id: u64) {
         let mut schedule = self.schedule.lock().unwrap();
-        let Some(entry) = schedule.active.get_mut(&id) else {
+        let Some(cancelled) = schedule.prepare_cancel(id) else {
             return;
         };
-        let (state, queued) = match entry.snapshot.state {
-            JobState::Queued => ("queued", true),
-            JobState::Running => {
-                entry.snapshot.state = JobState::Cancelling;
-                ("running", false)
-            }
-            _ => return,
-        };
-        let token = entry.token.clone();
-        let title = entry.snapshot.title.clone();
-        if let Some(ui) = &mut schedule.ui {
-            ui.events
-                .push(status::JobEvent::CancelRequested { id, title });
-        }
-        let finished = queued.then(|| schedule.finish(id, JobState::Cancelled));
         let notify = schedule.note_change();
+        let drained = schedule.note_drain(&self.executor);
         drop(schedule);
+        let state = cancelled.state;
         let group = tracing::info_span!("job-cancel", job = id, state);
-        let _cancel = group.enter();
-        token.request();
+        self.signal_cancel(cancelled, group);
         notify_ui(notify);
-        if let Some((entry, _evicted)) = finished
-            && let Some(pending) = entry.pending
-        {
+        if let Some(drained) = drained {
+            let _ = drained.send(());
+        }
+    }
+
+    fn cancel_all(&self) {
+        let (cancelled, notify, drained) = {
+            let mut schedule = self.schedule.lock().unwrap();
+            let ids: Vec<_> = schedule.active.keys().copied().collect();
+            let cancelled: Vec<_> = ids
+                .into_iter()
+                .filter_map(|id| schedule.prepare_cancel(id))
+                .collect();
+            let notify = if cancelled.is_empty() {
+                None
+            } else {
+                schedule.note_change()
+            };
+            (cancelled, notify, schedule.note_drain(&self.executor))
+        };
+        for job in cancelled {
+            let group = tracing::info_span!("job-cancel", job = job.id, state = job.state);
+            self.signal_cancel(job, group);
+        }
+        notify_ui(notify);
+        if let Some(drained) = drained {
+            let _ = drained.send(());
+        }
+    }
+
+    fn signal_cancel(&self, job: JobCancellation, group: Span) {
+        let _cancel = group.enter();
+        job.token.request();
+        if let Some(pending) = job.pending {
             pending.cancel(&self.executor, group.clone());
         }
         tracing::debug!("cancellation requested");

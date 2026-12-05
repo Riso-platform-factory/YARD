@@ -50,6 +50,7 @@ pub fn install_background_jobs_status(cx: &mut App) {
     if cx.has_global::<JobNotifications>() {
         return;
     }
+    super::quit::install(cx);
     let (changed, changes) = mpsc::unbounded();
     if let Some(jobs) = cx.try_global::<AppJobs>() {
         jobs.0.schedule.lock().unwrap().ui = Some(UiChanges::new(changed.clone()));

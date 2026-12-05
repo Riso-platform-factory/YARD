@@ -29,5 +29,12 @@
   "background_jobs.cancel_requested": "Đã yêu cầu hủy {title}",
   "background_jobs.ended": "{title}: {state}",
   "background_jobs.failures": "Một hoặc nhiều tác vụ nền thất bại",
-  "background_jobs.show_jobs": "Hiện tác vụ"
+  "background_jobs.show_jobs": "Hiện tác vụ",
+  "background_jobs.quit_title": "Tác vụ nền vẫn đang chạy",
+  "background_jobs.quit_detail_one": "Cần hoàn tất hoặc hủy 1 tác vụ trước khi thoát.",
+  "background_jobs.quit_detail": "Cần hoàn tất hoặc hủy {count} tác vụ trước khi thoát.",
+  "background_jobs.quit_keep": "Giữ ứng dụng mở",
+  "background_jobs.quit_cancel": "Hủy tác vụ và thoát",
+  "background_jobs.quit_wait": "Đợi và thoát",
+  "background_jobs.quit_timeout": "Ứng dụng vẫn mở vì các tác vụ nền chưa kết thúc."
 }

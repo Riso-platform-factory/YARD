@@ -1,14 +1,17 @@
 //! Extension policy for closing a window or quitting the application.
 
-use crate::{Extension, Prompt, shell::CloseRequestHook};
+use crate::{Extension, LastWindowPolicy, Prompt, shell::CloseRequestHook};
 use futures::{
+    FutureExt,
     channel::oneshot,
-    future::{Either, select},
+    future::{Either, Shared, select},
 };
-use gpui::{AnyWindowHandle, App, AsyncApp, Global, Task, Window, WindowId};
+use gpui::{AnyWindowHandle, App, AsyncApp, Global, Subscription, Task, Window, WindowId};
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    future::Future,
     rc::Rc,
+    time::Instant,
 };
 use tracing::Instrument as _;
 
@@ -71,6 +74,178 @@ impl Global for CloseGuards {}
 struct EditedWindows(BTreeMap<WindowId, BTreeSet<String>>);
 
 impl Global for EditedWindows {}
+
+/// A pending application-wide check and its admission hold through the commit.
+pub(crate) struct QuitCheck {
+    pub(crate) allowed: Option<Task<bool>>,
+    pub(crate) ready: Box<dyn Fn() -> bool>,
+    pub(crate) finish: Box<dyn FnOnce(bool)>,
+}
+
+struct QuitCommit {
+    ready: Box<dyn Fn() -> bool>,
+    finish: Box<dyn FnOnce(bool)>,
+    host: Option<PromptHost>,
+}
+
+struct PromptHost {
+    window: AnyWindowHandle,
+    closed: Shared<oneshot::Receiver<()>>,
+    _subscription: Subscription,
+}
+
+impl PromptHost {
+    fn new(window: AnyWindowHandle, cx: &mut App) -> Self {
+        let (sender, receiver) = oneshot::channel();
+        let mut sender = Some(sender);
+        let subscription = cx.on_window_closed(move |cx, id| {
+            if id == window.window_id()
+                && let Some(sender) = sender.take()
+            {
+                if cx.windows().is_empty() {
+                    cx.set_global(LostLastWindowPrompt);
+                }
+                let _ = sender.send(());
+            }
+        });
+        Self {
+            window,
+            closed: receiver.shared(),
+            _subscription: subscription,
+        }
+    }
+}
+
+impl QuitCommit {
+    async fn while_host_open<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        match &self.host {
+            Some(host) => match select(host.closed.clone(), Box::pin(work)).await {
+                Either::Right((result, _)) => Some(result),
+                Either::Left(_) => None,
+            },
+            None => Some(work.await),
+        }
+    }
+
+    fn ready(&self, cx: &App) -> bool {
+        self.host
+            .as_ref()
+            .is_none_or(|host| cx.windows().contains(&host.window))
+            && (self.ready)()
+    }
+}
+
+type BeginQuitCheck = fn(Option<AnyWindowHandle>, bool, &mut App) -> Option<QuitCheck>;
+
+#[derive(Clone, Copy)]
+struct QuitCheckHook {
+    has_work: fn(&App) -> bool,
+    begin: BeginQuitCheck,
+}
+
+impl Global for QuitCheckHook {}
+
+#[allow(
+    dead_code,
+    reason = "the optional background jobs part installs this hook"
+)]
+pub(crate) fn install_quit_check(cx: &mut App, has_work: fn(&App) -> bool, begin: BeginQuitCheck) {
+    cx.default_global::<CloseGuards>();
+    cx.set_global(QuitCheckHook { has_work, begin });
+    cx.set_global(CloseRequestHook { close_window, quit });
+}
+
+fn begin_quit_check(
+    window: Option<AnyWindowHandle>,
+    last_window: bool,
+    cx: &mut App,
+) -> Option<(Option<Task<bool>>, QuitCommit)> {
+    let hook = *cx.try_global::<QuitCheckHook>()?;
+    let QuitCheck {
+        allowed,
+        ready,
+        finish,
+    } = (hook.begin)(window, last_window, cx)?;
+    let host = allowed
+        .as_ref()
+        .and(window)
+        .map(|window| PromptHost::new(window, cx));
+    Some((
+        allowed,
+        QuitCommit {
+            ready,
+            finish,
+            host,
+        },
+    ))
+}
+
+fn has_quit_work(cx: &App) -> bool {
+    cx.try_global::<QuitCheckHook>()
+        .is_some_and(|hook| (hook.has_work)(cx))
+}
+
+struct PendingLastWindow {
+    commit: QuitCommit,
+    guarded: bool,
+}
+
+impl Global for PendingLastWindow {}
+
+struct LostLastWindowPrompt;
+
+impl Global for LostLastWindowPrompt {}
+
+/// Whether the startup close observer needs to settle a last-window attempt.
+pub fn last_window_close_pending(cx: &App) -> bool {
+    cx.has_global::<PendingLastWindow>()
+}
+
+/// Resolves the admission hold at the application's deferred last-window decision.
+pub fn finish_last_window_close(
+    will_quit: bool,
+    cx: &mut App,
+    quit: impl FnOnce(&mut App),
+) -> bool {
+    let host_lost = cx.has_global::<LostLastWindowPrompt>();
+    if host_lost {
+        cx.remove_global::<LostLastWindowPrompt>();
+    }
+    let will_quit = will_quit && !host_lost;
+    if last_window_close_pending(cx) {
+        let PendingLastWindow { commit, guarded } = cx.remove_global();
+        let allowed = will_quit && (commit.ready)();
+        if allowed {
+            quit(cx);
+        }
+        (commit.finish)(allowed);
+        if guarded {
+            cx.global_mut::<CloseGuards>().quitting = false;
+        }
+        allowed
+    } else {
+        // A close may have begun under a resident policy, or a release callback
+        // may have offered work before the application decided to exit.
+        let allowed = will_quit && !has_quit_work(cx);
+        if allowed {
+            quit(cx);
+        }
+        allowed
+    }
+}
+
+fn is_last_window_quit(window: AnyWindowHandle, cx: &App) -> bool {
+    cx.windows() == [window] && last_window_policy_quits(cx)
+}
+
+fn last_window_policy_quits(cx: &App) -> bool {
+    !crate::has_keep_alive(cx)
+        && match crate::last_window_policy(cx) {
+            LastWindowPolicy::PlatformDefault => !cfg!(target_os = "macos"),
+            LastWindowPolicy::Quit => true,
+            LastWindowPolicy::KeepAlive => false,
+        }
+}
 
 impl Extension {
     /// Registers this extension's guard for window close and application quit.
@@ -154,9 +329,15 @@ fn window_group(window: AnyWindowHandle, intent: CloseIntent) -> tracing::Span {
 fn close_window(window: AnyWindowHandle, cx: &mut App) {
     let id = window.window_id();
     let intent = CloseIntent::CloseWindow;
-    let group = window_group(window, intent);
+    let guarded = !cx.global::<CloseGuards>().guards.is_empty()
+        || (is_last_window_quit(window, cx) && has_quit_work(cx));
+    let group = if guarded {
+        window_group(window, intent)
+    } else {
+        tracing::info_span!("window-close-request", window = id.as_u64())
+    };
     let guards = cx.global_mut::<CloseGuards>();
-    if guards.quitting || !guards.closing.insert(id) {
+    if guards.quitting || (guarded && !guards.closing.insert(id)) {
         group.in_scope(|| tracing::info!("already in progress"));
         return;
     }
@@ -165,18 +346,173 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
     cx.spawn(async move |cx| {
         async move {
             let result = run_guards(window, intent, &guards, cx).await;
-            cx.update(|cx| {
+            let check = cx.update(|cx| {
                 cx.global_mut::<CloseGuards>().closing.remove(&id);
-                if result == GuardResult::Allowed
-                    && window
-                        .update(cx, |_, window, _| {
-                            tracing::debug!("removing the window");
-                            window.remove_window();
-                        })
-                        .is_err()
-                {
-                    tracing::debug!("already closed");
+                if result != GuardResult::Allowed {
+                    return None;
                 }
+                if is_last_window_quit(window, cx) {
+                    if cx.global::<CloseGuards>().quitting {
+                        return None;
+                    }
+                    if let Some((allowed, commit)) = begin_quit_check(Some(window), true, cx) {
+                        if let Some(allowed) = allowed {
+                            cx.global_mut::<CloseGuards>().quitting = true;
+                            return Some((allowed, commit));
+                        }
+                        remove_last_window(window, commit, false, cx);
+                        return None;
+                    }
+                }
+                remove_window(window, cx);
+                None
+            });
+            if let Some((allowed, commit)) = check {
+                let allowed = commit.while_host_open(allowed).await == Some(true);
+                cx.update(|cx| {
+                    if allowed && commit.ready(cx) {
+                        remove_last_window(window, commit, true, cx);
+                    } else {
+                        (commit.finish)(false);
+                        cx.global_mut::<CloseGuards>().quitting = false;
+                    }
+                });
+            }
+        }
+        .instrument(group)
+        .await;
+    })
+    .detach();
+}
+
+fn remove_last_window(
+    window: AnyWindowHandle,
+    mut commit: QuitCommit,
+    guarded: bool,
+    cx: &mut App,
+) {
+    // The deliberate removal ends the host obligation. Startup owns the
+    // admission hold until its deferred last-window decision.
+    commit.host = None;
+    cx.set_global(PendingLastWindow { commit, guarded });
+    if !remove_window(window, cx) {
+        finish_last_window_close(false, cx, |_| {});
+    }
+}
+
+fn remove_window(handle: AnyWindowHandle, cx: &mut App) -> bool {
+    let removed = handle
+        .update(cx, |_, window, _| {
+            tracing::debug!("removing the window");
+            window.remove_window();
+        })
+        .is_ok();
+    if !removed {
+        tracing::debug!("already closed");
+    }
+    removed
+}
+
+fn quit(cx: &mut App) {
+    let mut windows = cx.windows();
+    let group = tracing::info_span!("app-quit", windows = windows.len());
+    let guards = cx.global::<CloseGuards>();
+    if guards.quitting {
+        group.in_scope(|| tracing::info!("already in progress"));
+        return;
+    }
+    if guards.guards.is_empty() && !has_quit_work(cx) {
+        group.in_scope(|| {
+            tracing::debug!("quitting");
+            cx.quit();
+        });
+        return;
+    }
+    if !guards.closing.is_empty() {
+        group.in_scope(|| tracing::info!("a close is in progress"));
+        return;
+    }
+    let guards: Vec<_> = guards.guards.values().cloned().collect();
+    cx.global_mut::<CloseGuards>().quitting = true;
+    let active = cx.active_window();
+    windows.sort_by_key(|&window| Some(window) != active);
+    cx.spawn(async move |cx| {
+        async move {
+            let intent = CloseIntent::Quit;
+            let mut checked = BTreeSet::new();
+            let mut round = 1;
+            let mut check_finished: Option<QuitCommit> = None;
+            'pass: loop {
+                tracing::debug!(round, windows = windows.len(), "checking windows");
+                for window in windows {
+                    checked.insert(window.window_id());
+                    let work = run_guards(window, intent, &guards, cx)
+                        .instrument(window_group(window, intent));
+                    let result = if let Some(commit) = &check_finished {
+                        commit.while_host_open(work).await
+                    } else {
+                        Some(work.await)
+                    };
+                    if result.is_none() || result == Some(GuardResult::Cancelled) {
+                        break 'pass;
+                    }
+                }
+                let next = cx.update(|cx| {
+                    let mut windows = cx.windows();
+                    let active = cx.active_window();
+                    windows.sort_by_key(|&window| Some(window) != active);
+                    let host = windows.first().copied();
+                    windows.retain(|window| !checked.contains(&window.window_id()));
+                    if !windows.is_empty() {
+                        return QuitStep::CheckWindows(windows);
+                    }
+                    if check_finished.is_none()
+                        && let Some((Some(allowed), commit)) = begin_quit_check(host, false, cx)
+                    {
+                        return QuitStep::CheckApp(allowed, commit);
+                    }
+                    if check_finished
+                        .as_ref()
+                        .is_some_and(|commit| !commit.ready(cx))
+                    {
+                        return QuitStep::Cancelled;
+                    }
+                    tracing::debug!("quitting");
+                    cx.quit();
+                    if let Some(commit) = check_finished.take() {
+                        (commit.finish)(true);
+                    }
+                    cx.global_mut::<CloseGuards>().quitting = false;
+                    QuitStep::Committed
+                });
+                match next {
+                    QuitStep::Committed => return,
+                    QuitStep::Cancelled => break,
+                    QuitStep::CheckWindows(unchecked) => {
+                        if round == MAX_QUIT_ROUNDS {
+                            tracing::info!("windows keep opening");
+                            break;
+                        }
+                        round += 1;
+                        windows = unchecked;
+                    }
+                    QuitStep::CheckApp(allowed, commit) => {
+                        let allowed = commit.while_host_open(allowed).await == Some(true);
+                        check_finished = Some(commit);
+                        if !allowed {
+                            break;
+                        }
+                        // A new window may have opened while the app check was waiting.
+                        windows = Vec::new();
+                    }
+                }
+            }
+            cx.update(|cx| {
+                if let Some(QuitCommit { finish, .. }) = check_finished {
+                    finish(false);
+                }
+                cx.global_mut::<CloseGuards>().quitting = false;
+                tracing::info!("cancelled");
             });
         }
         .instrument(group)
@@ -185,68 +521,11 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
     .detach();
 }
 
-fn quit(cx: &mut App) {
-    let mut windows = cx.windows();
-    let group = tracing::info_span!("app-quit", windows = windows.len());
-    let guards = cx.global_mut::<CloseGuards>();
-    if guards.quitting {
-        group.in_scope(|| tracing::info!("already in progress"));
-        return;
-    }
-    if !guards.closing.is_empty() {
-        group.in_scope(|| tracing::info!("a close is in progress"));
-        return;
-    }
-    guards.quitting = true;
-    let guards: Vec<_> = guards.guards.values().cloned().collect();
-    let active = cx.active_window();
-    windows.sort_by_key(|&window| Some(window) != active);
-    cx.spawn(async move |cx| {
-        async move {
-            let intent = CloseIntent::Quit;
-            let mut checked = BTreeSet::new();
-            let mut round = 1;
-            let allowed = 'pass: loop {
-                tracing::debug!(round, windows = windows.len(), "checking windows");
-                for window in windows {
-                    checked.insert(window.window_id());
-                    let result = run_guards(window, intent, &guards, cx)
-                        .instrument(window_group(window, intent))
-                        .await;
-                    if result == GuardResult::Cancelled {
-                        break 'pass false;
-                    }
-                }
-                windows = cx.update(|cx| {
-                    let mut windows = cx.windows();
-                    windows.retain(|window| !checked.contains(&window.window_id()));
-                    let active = cx.active_window();
-                    windows.sort_by_key(|&window| Some(window) != active);
-                    windows
-                });
-                if windows.is_empty() {
-                    break true;
-                }
-                if round == MAX_QUIT_ROUNDS {
-                    tracing::info!("windows keep opening");
-                    break false;
-                }
-                round += 1;
-            };
-            cx.update(|cx| {
-                cx.global_mut::<CloseGuards>().quitting = false;
-                if allowed {
-                    tracing::debug!("quitting");
-                    cx.quit();
-                } else {
-                    tracing::info!("cancelled");
-                }
-            });
-        }
-        .instrument(group)
-        .await;
-    })
-    .detach();
+enum QuitStep {
+    CheckWindows(Vec<AnyWindowHandle>),
+    CheckApp(Task<bool>, QuitCommit),
+    Committed,
+    Cancelled,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -317,30 +596,42 @@ async fn answer_prompt(
     on_answer: PromptAnswer,
     cx: &mut AsyncApp,
 ) -> CloseOutcome {
-    let (sender, receiver) = oneshot::channel();
-    let (closed, closed_signal) = oneshot::channel();
-    let mut closed = Some(closed);
-    let id = handle.window_id();
-    let Ok(_subscription) = handle.update(cx, |_, window, cx| {
-        let subscription = cx.on_window_closed(move |_, closed_id| {
-            if closed_id == id
-                && let Some(closed) = closed.take()
-            {
-                let _ = closed.send(());
-            }
-        });
-        crate::activate_window(window, cx);
-        owner.prompt(prompt, window, cx, move |answer, _| {
-            let _ = sender.send(answer);
-        });
-        subscription
-    }) else {
-        return CloseOutcome::Cancel;
-    };
-    if let Either::Right((Ok(Some(answer)), _)) = select(closed_signal, receiver).await
+    if let Some((answer, _)) = prompt_answer(handle, owner, prompt, cx).await
         && let Ok(outcome) = handle.update(cx, |_, window, cx| on_answer(Some(answer), window, cx))
     {
         return outcome;
     }
     CloseOutcome::Cancel
+}
+
+pub(crate) async fn prompt_answer(
+    handle: AnyWindowHandle,
+    owner: &Extension,
+    prompt: Prompt,
+    cx: &mut AsyncApp,
+) -> Option<(usize, Instant)> {
+    let (sender, receiver) = oneshot::channel();
+    let (closed, closed_signal) = oneshot::channel();
+    let mut closed = Some(closed);
+    let id = handle.window_id();
+    let _subscription = handle
+        .update(cx, |_, window, cx| {
+            let subscription = cx.on_window_closed(move |_, closed_id| {
+                if closed_id == id
+                    && let Some(closed) = closed.take()
+                {
+                    let _ = closed.send(());
+                }
+            });
+            crate::activate_window(window, cx);
+            owner.prompt(prompt, window, cx, move |answer, cx| {
+                let _ = sender.send(answer.map(|index| (index, cx.background_executor().now())));
+            });
+            subscription
+        })
+        .ok()?;
+    match select(closed_signal, receiver).await {
+        Either::Right((Ok(answer), _)) => answer,
+        _ => None,
+    }
 }

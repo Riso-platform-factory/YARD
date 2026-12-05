@@ -28,9 +28,9 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "6222302d64a17813"
+      "crates/yard_app/src/startup.rs": "350ef99ae416eec6"
     },
-    "promoted": "2026-12-04"
+    "promoted": "2026-12-05"
   },
   "yard_build_config/build_script": {
     "files": {
@@ -249,9 +249,9 @@
   },
   "yard_shell/close_guard": {
     "files": {
-      "crates/yard_shell/src/close_guard.rs": "9f6d92ccfe9ed53b"
+      "crates/yard_shell/src/close_guard.rs": "55d9628c31629999"
     },
-    "promoted": "2026-12-04"
+    "promoted": "2026-12-05"
   },
   "yard_shell/context_menu": {
     "files": {
@@ -309,9 +309,9 @@
   },
   "yard_shell/prompt": {
     "files": {
-      "crates/yard_shell/src/prompt.rs": "14d4cba5ee0573e7"
+      "crates/yard_shell/src/prompt.rs": "43bfabfe7624ebf8"
     },
-    "promoted": "2026-11-14"
+    "promoted": "2026-12-05"
   },
   "yard_shell/register_strings": {
     "files": {

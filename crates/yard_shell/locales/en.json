@@ -29,5 +29,12 @@
   "background_jobs.cancel_requested": "Cancellation requested for {title}",
   "background_jobs.ended": "{title}: {state}",
   "background_jobs.failures": "One or more background jobs failed",
-  "background_jobs.show_jobs": "Show Jobs"
+  "background_jobs.show_jobs": "Show Jobs",
+  "background_jobs.quit_title": "Background jobs are still running",
+  "background_jobs.quit_detail_one": "1 job needs to finish or be cancelled before quitting.",
+  "background_jobs.quit_detail": "{count} jobs need to finish or be cancelled before quitting.",
+  "background_jobs.quit_keep": "Keep Open",
+  "background_jobs.quit_cancel": "Cancel Jobs and Quit",
+  "background_jobs.quit_wait": "Wait and Quit",
+  "background_jobs.quit_timeout": "The application is still open because background jobs have not finished."
 }

@@ -397,6 +397,9 @@ fn init_app(
         yard_i18n::init(cx);
         yard_shell::init(cx);
         yard_ui::init(cx);
+        if cfg!(target_os = "linux") && !cx.compositor_name().is_empty() {
+            yard_shell::install_prompt_renderer(cx);
+        }
         yard_ui::load_user_themes(cx, &paths.themes_dir());
         yard_ui::register_theme_setting(cx);
         yard_ui::register_accessibility_setting(cx);
@@ -471,7 +474,7 @@ fn init_app(
         yard_shell::handle_quit(cx);
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            if cx.windows().is_empty() || yard_shell::last_window_close_pending(cx) {
                 // Let the shell capture its session and node state on release.
                 cx.defer(last_window_closed);
             }
@@ -599,6 +602,7 @@ fn open_fresh_main_window(cx: &mut App, app: Application, paths: &yard_paths::Pa
 
 fn last_window_closed(cx: &mut App) {
     if !cx.windows().is_empty() {
+        yard_shell::finish_last_window_close(false, cx, |_| {});
         return;
     }
     let policy = yard_shell::last_window_policy(cx);
@@ -610,12 +614,12 @@ fn last_window_closed(cx: &mut App) {
             yard_shell::LastWindowPolicy::Quit => false,
             yard_shell::LastWindowPolicy::KeepAlive => true,
         };
-    if stay_alive {
-        tracing::debug!("staying alive");
-        yard_shell::save_closed_window_state(cx);
-    } else {
+    if !yard_shell::finish_last_window_close(!stay_alive, cx, |cx| {
         tracing::debug!("quitting");
         cx.quit();
+    }) {
+        tracing::debug!("staying alive");
+        yard_shell::save_closed_window_state(cx);
     }
 }
 

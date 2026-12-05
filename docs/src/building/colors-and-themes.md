@@ -1,0 +1,47 @@
+# Colors and Themes
+
+## An Extension's Own Colors
+
+When an extension needs a color the theme does not name (a badge, a chart series), it registers one with a value for each appearance; users can override it in their settings.
+
+```rust
+use gpui::{App, Hsla, rgb};
+use yard_shell::Extension;
+use yard_ui::{Color, ColorDefinition};
+
+fn init(cx: &mut App, ext: &Extension) { // registered as "notes"
+    ext.register_colors(cx, &[
+        ColorDefinition::new("badge", "Notes badge fill")
+            .light(rgb(0xdbeafe))
+            .dark(Color::Token("element_background")),
+    ]);
+}
+
+fn badge(cx: &App) -> Hsla {
+    yard_ui::color("notes.badge", cx).unwrap_or_else(|| yard_ui::palette(cx).background)
+}
+```
+
+- Names are `<extension>.<name>`, lower case. Light and dark are required; high-contrast light and dark are optional. A value is a color or a reference to another color (`Color::Token`).
+- **Order:** the user's override for the theme, the user's global override (`theme.color_customizations` in settings, hex), the theme's own value, then the registered default.
+- A duplicate, a broken reference, or a cycle makes the color unavailable (`None`) with a `WARN`.
+
+## Shipping a Theme
+
+```rust
+use gpui::App;
+use yard_shell::Extension;
+use yard_ui::ThemeAsset;
+
+fn init(cx: &mut App, ext: &Extension) {
+    ext.register_theme(cx, ThemeAsset::vscode("Notes Dark", include_bytes!("../themes/notes-dark.json")));
+}
+```
+
+- A theme is a Zed theme family (`ThemeAsset::zed`) or a VS Code color theme (`ThemeAsset::vscode`, JSON or JSONC, with `.include(path, bytes)` for its includes). Register themes in `init`.
+- Users can also drop theme files in their themes folder; they reload live. For the same name, a user file wins over an extension's theme, which wins over a built-in one.
+- `yard_ui::theme_list(cx)` lists the themes, `choose_theme(cx, name)` selects one (and switches light or dark mode if needed), and `active_theme(cx)` names the one in use. Users pick themes in the theme picker and the settings editor.
+
+## Logging
+
+`color-register{extension, count}`, `color-snapshot{theme}`, `theme-register{extension}`, `theme-load{source, count}`, `theme-apply{mode, theme}`, and `theme-choose{name}`; colors themselves are not logged. The contracts are [`theme-color-registry.md`](../development/theme-color-registry.md) and [`vscode-themes.md`](../development/vscode-themes.md); users read [Themes](../themes.md).

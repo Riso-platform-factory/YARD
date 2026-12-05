@@ -72,6 +72,7 @@ fn test_app() -> Application {
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     }
 }
 

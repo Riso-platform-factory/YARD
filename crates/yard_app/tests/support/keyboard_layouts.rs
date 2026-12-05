@@ -59,6 +59,7 @@ pub fn start(cx: &mut App, paths: &Paths, extensions: &[(&'static str, Init)]) {
             update_url: "",
             window_icon: None,
             bars: yard_app::Bars::default(),
+            window: Default::default(),
         },
         paths,
         extensions,

@@ -201,6 +201,7 @@ fn init_opens_startup_groups_at_info_and_logs_no_error(cx: &mut TestAppContext) 
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
     let extensions: &[(&'static str, Init)] = &[("probe", probe_extension)];
     let open_urls = RefCell::new(OpenUrls::default());

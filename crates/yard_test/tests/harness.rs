@@ -177,6 +177,7 @@ async fn boot_gives_extensions_an_in_memory_secret_store(cx: &mut TestAppContext
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
     let _app = TestApp::builder()
         .application(application)
@@ -235,6 +236,7 @@ fn boot_gives_extensions_an_in_memory_autostart_backend(cx: &mut TestAppContext)
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
     let _app = TestApp::builder()
         .application(application)
@@ -426,6 +428,7 @@ fn custom_application_changes_product_title_and_scheme(cx: &mut TestAppContext) 
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
 
     let app = TestApp::builder()
@@ -507,6 +510,7 @@ fn boot_sets_app_identity_and_delivers_system_notifications(cx: &mut TestAppCont
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
     let _custom_app = TestApp::builder().application(custom).boot(&mut custom_cx);
     assert_eq!(
@@ -634,6 +638,7 @@ fn second_boot_on_same_context_panics_before_changing_identity(cx: &mut TestAppC
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
     let second = Application {
         product: Product {
@@ -645,6 +650,7 @@ fn second_boot_on_same_context_panics_before_changing_identity(cx: &mut TestAppC
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
     let expected_identity = Some(("test.yard.first".into(), "First App".into()));
 
@@ -707,6 +713,7 @@ fn second_boot_after_panicking_extension_init_panics_with_fresh_context_message(
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
     let second = Application {
         product: Product {
@@ -718,6 +725,7 @@ fn second_boot_after_panicking_extension_init_panics_with_fresh_context_message(
         update_url: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
     let expected_identity = Some(("test.yard.first".into(), "First App".into()));
 

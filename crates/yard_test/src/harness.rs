@@ -20,6 +20,7 @@ const DEFAULT_APPLICATION: Application = Application {
     update_url: "",
     window_icon: None,
     bars: yard_app::Bars::DEFAULT,
+    window: yard_app::WindowDefaults::DEFAULT,
 };
 
 /// Sends both phases of a key press, including the key-up that activates focused buttons.

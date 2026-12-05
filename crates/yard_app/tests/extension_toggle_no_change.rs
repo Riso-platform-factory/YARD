@@ -60,6 +60,7 @@ fn reload_without_an_effective_extension_change_has_no_next_start_group(cx: &mut
                     update_url: "",
                     window_icon: None,
                     bars: yard_app::Bars::default(),
+                    window: Default::default(),
                 },
                 &paths,
                 &[("known", |_, _| {})],

@@ -24,6 +24,8 @@ pub(super) struct Group {
     pub(super) name: &'static str,
     pub(super) level: tracing::Level,
     pub(super) fields: Fields,
+    #[allow(dead_code)]
+    pub(super) parent: Option<span::Id>,
 }
 
 #[derive(Debug)]
@@ -57,10 +59,18 @@ impl Subscriber for Trace {
         let mut visitor = Visitor::default();
         attributes.record(&mut visitor);
         let mut records = self.0.lock().unwrap();
+        let parent = attributes.parent().cloned().or_else(|| {
+            records
+                .entered
+                .last()
+                .cloned()
+                .filter(|_| attributes.is_contextual())
+        });
         records.groups.push(Group {
             name: attributes.metadata().name(),
             level: *attributes.metadata().level(),
             fields: visitor.0,
+            parent,
         });
         span::Id::from_u64(records.groups.len() as u64)
     }

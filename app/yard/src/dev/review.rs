@@ -20,7 +20,7 @@ pub fn run() -> bool {
         unsafe { std::env::set_var(variable, filter) };
     }
     let extensions = extensions();
-    yard_app::run_with_assets(
+    yard_app::dev::run_review_with_assets(
         app,
         &extensions,
         menus,
@@ -29,6 +29,7 @@ pub fn run() -> bool {
             images_tour::ASSET_NAMESPACE,
             std::sync::Arc::new(images_tour::Assets),
         ),
+        yard_app::dev::install_options_opener,
     );
     true
 }

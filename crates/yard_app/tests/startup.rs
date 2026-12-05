@@ -55,6 +55,7 @@ fn north_star(window_icon: Option<&'static [u8]>) -> Application {
         update_url: "",
         window_icon,
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     }
 }
 
@@ -164,6 +165,7 @@ fn window_options_decode_each_applications_icon_independently(cx: &mut TestAppCo
         update_url: "",
         window_icon: Some(second_png),
         bars: yard_app::Bars::default(),
+        window: Default::default(),
     };
 
     cx.update(|cx| {

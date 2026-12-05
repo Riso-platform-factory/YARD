@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "d8c34d06235614b0"
+      "crates/yard_app/src/startup.rs": "2baf966a2dc2ac85"
     },
     "promoted": "2026-12-05"
   },
@@ -385,9 +385,9 @@
   },
   "yard_test/harness": {
     "files": {
-      "crates/yard_test/src/harness.rs": "15d1f34d0a17abcd"
+      "crates/yard_test/src/harness.rs": "b29fae6d2c395756"
     },
-    "promoted": "2026-12-04"
+    "promoted": "2026-12-05"
   },
   "yard_test/logs": {
     "files": {

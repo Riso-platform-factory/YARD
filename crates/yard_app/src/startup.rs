@@ -1,4 +1,7 @@
-use gpui::{App, AssetSource, AsyncApp, SharedString, WindowOptions};
+use gpui::{
+    App, AssetSource, AsyncApp, Bounds, DisplayId, Pixels, SharedString, Size, WindowBounds,
+    WindowOptions, point, px,
+};
 use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 use yard_shell::yard_http::{self, HttpClient, NetworkSettings};
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
@@ -21,9 +24,29 @@ pub struct Application {
     pub update_url: &'static str,
     pub window_icon: Option<&'static [u8]>,
     pub bars: Bars,
+    pub window: WindowDefaults,
+}
+
+/// Initial and minimum window sizes in logical pixels.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowDefaults {
+    pub initial_size: Option<Size<Pixels>>,
+    pub min_size: Option<Size<Pixels>>,
+}
+
+impl WindowDefaults {
+    pub const DEFAULT: Self = Self {
+        initial_size: None,
+        min_size: None,
+    };
 }
 
 impl Application {
+    pub fn window_defaults(mut self, defaults: WindowDefaults) -> Self {
+        self.window = defaults;
+        self
+    }
+
     pub fn bars(mut self, bars: Bars) -> Self {
         self.bars = bars;
         self
@@ -48,6 +71,7 @@ macro_rules! application {
             update_url: env!("PRODUCT_UPDATE_URL"),
             window_icon,
             bars: $crate::Bars::default(),
+            window: $crate::WindowDefaults::default(),
         }
     }};
 }
@@ -158,7 +182,15 @@ pub fn run_with_assets(
     catalogs: &[(&'static str, &'static str)],
     assets: ApplicationAssets,
 ) {
-    run_application(app, extensions, menus, catalogs, |_| {}, assets);
+    run_application(
+        app,
+        extensions,
+        menus,
+        catalogs,
+        |_| {},
+        assets,
+        |_, _, _| {},
+    );
 }
 
 pub(crate) fn run_with_preparation(
@@ -175,16 +207,18 @@ pub(crate) fn run_with_preparation(
         catalogs,
         prepare,
         ApplicationAssets::default(),
+        |_, _, _| {},
     );
 }
 
-fn run_application(
+pub(crate) fn run_application(
     app: Application,
     extensions: &[(&'static str, Init)],
     menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     catalogs: &[(&'static str, &'static str)],
     prepare: fn(Product),
     assets: ApplicationAssets,
+    configure: fn(&mut App, Application, &yard_paths::Paths),
 ) {
     let catalogs = catalogs.to_vec();
     let (product, paths) = start_trace(app.product);
@@ -234,6 +268,8 @@ fn run_application(
         for (locale, catalog) in catalogs {
             let _ = yard_i18n::register(cx, "app", locale, catalog);
         }
+        let app = startup_window_defaults(app);
+        configure(cx, app, &paths);
         let updater = init_app(
             cx,
             app,
@@ -576,29 +612,51 @@ fn init_app(
     yard_keymap::watch_keyboard_layout(cx);
     let reopen_paths = paths.clone();
     yard_shell::set_reopen_handler(cx, move |cx| {
+        let app = startup_window_defaults(app);
         if let Some(saved) = yard_shell::kept_session_window(cx) {
             tracing::debug!("restoring last window");
             open_session_window(cx, app, &saved, Some(reopen_paths.window_file()));
         } else {
             tracing::debug!("opening default window");
-            open_fresh_main_window(cx, app, &reopen_paths);
+            open_new_window(cx, app, &reopen_paths, WindowDefaults::DEFAULT)
+                .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name));
         }
     });
     let paths = paths.clone();
     yard_shell::set_window_opener(cx, move |cx| {
-        if cx.windows().is_empty() {
-            open_fresh_main_window(cx, app, &paths);
-        } else {
-            open_window(cx, app, None, None);
-        }
+        open_new_window(
+            cx,
+            startup_window_defaults(app),
+            &paths,
+            WindowDefaults::DEFAULT,
+        )
+        .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name));
     });
     updater
 }
 
-fn open_fresh_main_window(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
-    yard_shell::track_session(cx, paths.session_file());
-    open_window(cx, app, Some(paths.window_file()), None);
-    yard_shell::files_ready(cx);
+pub(crate) fn open_new_window(
+    cx: &mut App,
+    app: Application,
+    paths: &yard_paths::Paths,
+    overrides: WindowDefaults,
+) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
+    let first = cx.windows().is_empty();
+    if first {
+        yard_shell::track_session(cx, paths.session_file());
+    }
+    let window = open_configured_window(
+        cx,
+        app,
+        first.then(|| paths.window_file()),
+        None,
+        overrides,
+        None,
+    )?;
+    if first {
+        yard_shell::files_ready(cx);
+    }
+    Ok(window)
 }
 
 fn last_window_closed(cx: &mut App) {
@@ -685,6 +743,7 @@ fn app_icon(png: &[u8]) -> Option<Arc<image::RgbaImage>> {
 /// Opens the saved session or a fresh window, then enables file delivery
 /// as soon as the first window is open.
 pub fn open_initial_windows(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
+    let app = startup_window_defaults(app);
     let session = yard_shell::saved_session(cx, &paths.session_file());
     yard_shell::track_session(cx, paths.session_file());
     let windows = match session {
@@ -716,34 +775,33 @@ pub fn open_window(
     window_file: Option<std::path::PathBuf>,
     bounds: Option<gpui::WindowBounds>,
 ) -> gpui::AnyWindowHandle {
-    let _group = tracing::info_span!("window-open").entered();
-    let saved = window_file
-        .as_ref()
-        .and_then(|file| yard_shell::saved_window_bounds(cx, file));
-    let options = window_options(app, cx);
-    let window = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: bounds.or(saved.map(|(bounds, _)| bounds)),
-                display_id: saved.map(|(_, display)| display),
-                ..options
-            },
-            |window, cx| {
-                yard_ui::follow_appearance(window, cx);
-                yard_shell::new_shell(window, cx)
-            },
-        )
-        .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name));
-    window
-        .update(cx, |_, window, cx| {
-            if let Some(file) = window_file {
-                yard_shell::track_window_bounds(window, cx, file);
-            }
-            yard_shell::activate_window(window, cx);
-        })
-        .unwrap_or_else(|error| panic!("{} window is open: {error}", app.product.name));
-    cx.activate(true);
-    window.into()
+    try_open_window(cx, app, window_file, bounds)
+        .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name))
+}
+
+/// Opens a window of the product and reports invalid sizes or a platform refusal.
+pub fn try_open_window(
+    cx: &mut App,
+    app: Application,
+    window_file: Option<PathBuf>,
+    bounds: Option<WindowBounds>,
+) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
+    open_configured_window(cx, app, window_file, bounds, WindowDefaults::DEFAULT, None)
+}
+
+fn startup_window_defaults(app: Application) -> Application {
+    if let Err(WindowOpenError::InvalidSize { field }) =
+        validate_window_sizes(app.window, WindowDefaults::DEFAULT, None)
+    {
+        tracing::warn!(
+            reason = "invalid-configured-size",
+            field,
+            "using default window sizes"
+        );
+        log::warn!("invalid {field}; using default window sizes");
+        return app.window_defaults(WindowDefaults::DEFAULT);
+    }
+    app
 }
 
 /// Opens a window of the saved session with its bounds and layers; the
@@ -752,26 +810,285 @@ fn open_session_window(
     cx: &mut App,
     app: Application,
     saved: &yard_shell::SessionWindow,
-    window_file: Option<std::path::PathBuf>,
+    window_file: Option<PathBuf>,
 ) -> gpui::AnyWindowHandle {
-    let _group = tracing::info_span!("window-open").entered();
-    if let Some(file) = &window_file {
-        yard_shell::saved_window_bounds(cx, file);
+    open_configured_window(
+        cx,
+        app,
+        window_file,
+        None,
+        WindowDefaults::DEFAULT,
+        Some(saved),
+    )
+    .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name))
+}
+
+/// Why an application window could not be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowOpenError {
+    InvalidSize { field: &'static str },
+    Platform,
+}
+
+impl std::fmt::Display for WindowOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSize { field } => write!(f, "invalid {field}"),
+            Self::Platform => f.write_str("the platform refused to open the window"),
+        }
     }
-    let options = window_options(app, cx);
-    let window = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: saved.bounds,
-                display_id: saved.display,
-                ..options
-            },
-            |window, cx| {
-                yard_ui::follow_appearance(window, cx);
-                yard_shell::new_session_shell(window, cx, saved)
-            },
+}
+
+impl std::error::Error for WindowOpenError {}
+
+fn valid_size(size: Size<Pixels>) -> bool {
+    [size.width, size.height]
+        .into_iter()
+        .map(f32::from)
+        .all(|axis| axis.is_finite() && axis > 0.)
+}
+
+pub(crate) fn validate_window_sizes(
+    app: WindowDefaults,
+    window: WindowDefaults,
+    bounds: Option<WindowBounds>,
+) -> Result<(), WindowOpenError> {
+    for (field, size) in [
+        (
+            "explicit bounds",
+            bounds.map(|bounds| bounds.get_bounds().size),
+        ),
+        ("window initial size", window.initial_size),
+        ("window minimum size", window.min_size),
+        ("application initial size", app.initial_size),
+        ("application minimum size", app.min_size),
+    ] {
+        if size.is_some_and(|size| !valid_size(size)) {
+            return Err(WindowOpenError::InvalidSize { field });
+        }
+    }
+    Ok(())
+}
+
+fn valid_saved_bounds(bounds: WindowBounds) -> bool {
+    let Bounds { origin, size } = bounds.get_bounds();
+    valid_size(size) && f32::from(origin.x).is_finite() && f32::from(origin.y).is_finite()
+}
+
+struct WindowGeometry {
+    bounds: Option<WindowBounds>,
+    display: Option<DisplayId>,
+    minimum: Option<Size<Pixels>>,
+    size: Size<Pixels>,
+    source: &'static str,
+    minimum_capped: bool,
+    fitted: bool,
+}
+
+fn resolve_window_geometry(
+    cx: &mut App,
+    explicit: Option<WindowBounds>,
+    saved: Option<WindowBounds>,
+    saved_display: Option<DisplayId>,
+    app: WindowDefaults,
+    window: WindowDefaults,
+) -> WindowGeometry {
+    let active = cx.active_window().and_then(|handle| {
+        handle
+            .update(cx, |_, window, cx| {
+                (window.window_bounds(), window.display(cx))
+            })
+            .ok()
+    });
+    let active_bounds = active.as_ref().map(|(bounds, _)| bounds.get_bounds());
+    let placement = explicit.or(saved);
+    let (initial, source) = if let Some(bounds) = placement {
+        let source = if explicit.is_some() {
+            "explicit"
+        } else {
+            "saved"
+        };
+        (Some(bounds.get_bounds().size), source)
+    } else if let Some(size) = window.initial_size {
+        (Some(size), "window")
+    } else if let Some(size) = app.initial_size {
+        (Some(size), "application")
+    } else {
+        (None, "default")
+    };
+    let requested_minimum = window.min_size.or(app.min_size);
+
+    // Preserve legacy placement inputs, including explicit bounds paired with
+    // a saved display and kept bounds without a display.
+    let fit = requested_minimum.is_some()
+        || ((explicit.is_some() || saved.is_none())
+            && (window.initial_size.is_some() || app.initial_size.is_some()));
+    if !fit {
+        let size = initial
+            .or(active_bounds.map(|bounds| bounds.size))
+            .unwrap_or_else(|| {
+                let display = match saved_display {
+                    Some(id) => cx.find_display(id),
+                    None => cx.primary_display(),
+                };
+                display.map_or(gpui::DEFAULT_WINDOW_SIZE, |display| {
+                    display.default_bounds().size
+                })
+            });
+        return WindowGeometry {
+            bounds: placement,
+            display: saved_display,
+            minimum: None,
+            size,
+            source,
+            minimum_capped: false,
+            fitted: false,
+        };
+    }
+
+    let active_display = if placement.is_none() {
+        active.and_then(|(_, display)| display)
+    } else {
+        None
+    };
+    let display = saved_display
+        .and_then(|id| cx.find_display(id))
+        .or(active_display)
+        .or_else(|| cx.primary_display());
+    // TODO(window-options-x11-workarea): Use _NET_WORKAREA once GPUI exposes it
+    // or YARD can query it. The pinned X11 display reports the whole screen.
+    let visible = cx
+        .try_global::<VisibleAreaOverride>()
+        .map(|area| area.0)
+        .or_else(|| display.as_ref().map(|display| display.visible_bounds()));
+    let requested_size = initial
+        .or(active_bounds.map(|bounds| bounds.size))
+        .or_else(|| {
+            display
+                .as_ref()
+                .map(|display| display.default_bounds().size)
+        })
+        .unwrap_or(gpui::DEFAULT_WINDOW_SIZE);
+    let minimum =
+        requested_minimum.map(|minimum| visible.map_or(minimum, |area| minimum.min(&area.size)));
+    let size = minimum.map_or(requested_size, |minimum| requested_size.max(&minimum));
+    let size = visible.map_or(size, |area| size.min(&area.size));
+
+    let last_origin = visible.map(|area| {
+        point(
+            area.origin.x + (area.size.width - size.width),
+            area.origin.y + (area.size.height - size.height),
         )
-        .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name));
+    });
+    let origin = if let Some(bounds) = placement {
+        bounds.get_bounds().origin
+    } else if let Some(base) = active_bounds {
+        let proposed = base.origin + point(px(25.), px(25.));
+        if let Some((area, last)) = visible.zip(last_origin) {
+            match (proposed.x <= last.x, proposed.y <= last.y) {
+                (true, true) => proposed,
+                (false, true) => point(area.origin.x, base.origin.y),
+                (true, false) => point(base.origin.x, area.origin.y),
+                (false, false) => area.origin,
+            }
+        } else {
+            proposed
+        }
+    } else if let Some(area) = visible {
+        let center = area.center();
+        point(center.x - size.width / 2., center.y - size.height / 2.)
+    } else {
+        point(px(0.), px(0.))
+    };
+    let fitted_origin = visible.zip(last_origin).map_or(origin, |(area, last)| {
+        point(
+            origin.x.clamp(area.origin.x, last.x),
+            origin.y.clamp(area.origin.y, last.y),
+        )
+    });
+    let bounds = Bounds::new(fitted_origin, size);
+    let bounds = match placement {
+        Some(WindowBounds::Maximized(_)) => WindowBounds::Maximized(bounds),
+        Some(WindowBounds::Fullscreen(_)) => WindowBounds::Fullscreen(bounds),
+        _ => WindowBounds::Windowed(bounds),
+    };
+    WindowGeometry {
+        bounds: Some(bounds),
+        display: if placement.is_some() {
+            saved_display
+        } else {
+            display.map(|display| display.id())
+        },
+        minimum,
+        size,
+        source,
+        minimum_capped: minimum != requested_minimum,
+        fitted: size != requested_size || fitted_origin != origin,
+    }
+}
+
+fn open_configured_window(
+    cx: &mut App,
+    app: Application,
+    window_file: Option<PathBuf>,
+    explicit: Option<WindowBounds>,
+    overrides: WindowDefaults,
+    session: Option<&yard_shell::SessionWindow>,
+) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
+    validate_window_sizes(app.window, overrides, explicit)?;
+    let _group = tracing::info_span!("window-open").entered();
+    let saved_file = window_file
+        .as_ref()
+        .and_then(|file| yard_shell::saved_window_bounds(cx, file));
+    let (saved, display) = match session {
+        Some(session) => (session.bounds, session.display),
+        None => saved_file.map_or((None, None), |(bounds, display)| {
+            (Some(bounds), Some(display))
+        }),
+    };
+    let (saved, display) = if saved.is_some_and(|bounds| !valid_saved_bounds(bounds)) {
+        (None, None)
+    } else {
+        (saved, display)
+    };
+    let geometry = resolve_window_geometry(cx, explicit, saved, display, app.window, overrides);
+    tracing::debug!(
+        source = geometry.source,
+        width = f32::from(geometry.size.width),
+        height = f32::from(geometry.size.height),
+        "resolved window size"
+    );
+    if geometry.minimum_capped {
+        tracing::warn!(
+            reason = "minimum-exceeds-visible-area",
+            "reduced window minimum"
+        );
+        log::warn!("window minimum reduced to fit the visible area");
+    }
+    if geometry.fitted {
+        tracing::warn!(
+            reason = "fit-visible-area-and-minimum",
+            "adjusted window bounds"
+        );
+    }
+    let options = WindowOptions {
+        window_bounds: geometry.bounds,
+        display_id: geometry.display,
+        window_min_size: geometry.minimum,
+        ..window_options(app, cx)
+    };
+    if let Some(hook) = cx.try_global::<WindowCreationHook>() {
+        (hook.0)(&options).map_err(|_| platform_refused())?;
+    }
+    let window = cx
+        .open_window(options, |window, cx| {
+            yard_ui::follow_appearance(window, cx);
+            match session {
+                Some(saved) => yard_shell::new_session_shell(window, cx, saved),
+                None => yard_shell::new_shell(window, cx),
+            }
+        })
+        .map_err(|_| platform_refused())?;
     window
         .update(cx, |_, window, cx| {
             if let Some(file) = window_file {
@@ -779,7 +1096,26 @@ fn open_session_window(
             }
             yard_shell::activate_window(window, cx);
         })
-        .unwrap_or_else(|error| panic!("{} window is open: {error}", app.product.name));
+        .map_err(|_| platform_refused())?;
     cx.activate(true);
-    window.into()
+    Ok(window.into())
 }
+
+fn platform_refused() -> WindowOpenError {
+    tracing::warn!(
+        reason = "platform-refused",
+        "could not open the requested window"
+    );
+    log::warn!("the platform refused to open the requested window");
+    WindowOpenError::Platform
+}
+
+type CreationHook = dyn Fn(&WindowOptions) -> Result<(), WindowOpenError>;
+
+pub(crate) struct WindowCreationHook(pub(crate) Box<CreationHook>);
+
+impl gpui::Global for WindowCreationHook {}
+
+pub(crate) struct VisibleAreaOverride(pub(crate) Bounds<Pixels>);
+
+impl gpui::Global for VisibleAreaOverride {}

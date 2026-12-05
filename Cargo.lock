@@ -1006,6 +1006,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
+name = "clipboard_dnd_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "close_tour"
 version = "0.1.0"
 dependencies = [
@@ -8388,6 +8399,7 @@ dependencies = [
  "app_menu_bar_tour",
  "autostart_tour",
  "cache_tour",
+ "clipboard_dnd_tour",
  "close_tour",
  "colors_tour",
  "command_palette",

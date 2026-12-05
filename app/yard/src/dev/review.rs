@@ -45,6 +45,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("a11y_tour", init_a11y_tour),
         ("autostart_tour", autostart_tour::init),
         ("cache_tour", cache_tour::init),
+        ("clipboard_dnd_tour", clipboard_dnd_tour::init),
         ("close_tour", close_tour::init),
         ("colors_tour", colors_tour::init),
         ("data_table_tour", data_table_tour::init),

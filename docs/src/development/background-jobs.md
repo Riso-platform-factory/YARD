@@ -25,18 +25,20 @@ The research behind this contract is kept by the lead. Its sources:
 ## The status bar item and the list of jobs
 
 - The shell owns one status bar item (right side), named **Background jobs** for accessibility, with the theme's icon. It is hidden while there are no jobs and none ended in this session.
-- **One running job:** its title, then its percentage, or a short state ("Waiting", "Cancelling") when it has none. **Several:** "N jobs" with a small spinner, decorative. **Only ended ones:** the stable label until they are cleared. Long titles end with an ellipsis.
+- **While under review,** the item, the list, and the command are installed only by the review entry point (`cargo run -p yard dev`) and by tests that ask for them; a plain `cargo run -p yard` installs nothing of them, as for any dev part.
+- **One running job:** its title, then its percentage, or a short state ("Waiting", "Cancelling") when it has none. **Several:** "N jobs" with a small spinner, decorative. **Only ended ones:** the stable label until they are cleared. The whole label (title, state, icon, and gaps) fits the width the bar gives it: the state is kept and the title ends with an ellipsis first. When the bar clips the item entirely, the command still opens the list.
 - Progress updates redraw the item without closing its open popup and without moving focus (the shell redraws its own item from the jobs; extension items keep their current rules).
-- Clicking it (or `enter`/`space` when focused through `F6`) opens a popup: a heading, then one row per job, running and waiting first, then the ten most recent ended ones of this session with their result. A row has the title, a `ProgressBar` for known progress or a decorative `Spinner` with its state for unknown, and a "Cancel <title>" button while it can be cancelled. "Clear finished" removes ended rows. With no jobs, an `EmptyState`. The popup scrolls when long.
-- A **Show Background Jobs** command in the palette (no default shortcut) opens the same list, also when the item is hidden or clipped.
-- **Focus:** `tab` moves through the row buttons; when a cancelled row loses its button, focus moves to the next row's button, or the heading; `escape` closes and returns focus where it was.
+- Clicking it (or `enter`/`space` when focused through `F6`) opens a popup: a heading, then one row per job, running and waiting first, then the ten most recent ended ones of this session with their result. A row has the title, a `ProgressBar` for known progress or a decorative `Spinner` with its state for unknown, and a "Cancel <title>" button while it can be cancelled; a truncated title or button shows its full text in a tooltip. "Clear finished" removes ended rows. With no jobs, an `EmptyState`. The popup scrolls when long.
+- A **Show Background Jobs** command in the palette (no default shortcut) opens the same list, also when the item is hidden or clipped; then the list is placed at the status bar's end. A press outside the list closes it, including where a hidden item used to be.
+- **Focus:** `tab` moves through the row buttons; when a cancelled row loses its button, focus moves to the next row's button, or the heading; `escape` closes and returns focus where it was: to the control that had it before the list opened, or, when the list was opened from a toast's action, to what had focus before the toast was focused (never to the dismissed toast).
 - It follows `ui-design-rules.md`: spacing, density, and type from the scale, colors from the theme, YARD components only.
 
 ## Accessibility and announcements
 
 - Each row is a group with its title and state; known progress is a `ProgressIndicator` with value and range (from `feedback`).
 - **Announcements are polite and few:** a job's end (succeeded, failed, cancelled) and a cancel request are announced once, in the active window, while the list is open. Progress is never announced as it moves; it can be read on demand.
-- **Failures:** when jobs fail, one toast in the active window says so (a burst of failures is one toast) with a **Show Jobs** action; it is not shown when the open list already announced it.
+- **Failures:** when jobs fail, one toast in the active window says so (a burst of failures is one toast) with a **Show Jobs** action; it is not shown only when the open list's announcement of that failure was actually published. If the list closes or the window becomes inactive first, the toast is shown. With no active window, the toast waits and is shown once, in the next window that becomes active.
+- **Testing what is published:** the list's test observations are read-only (reading never consumes an announcement), use ids that stay the same between frames, and come from what the drawn elements publish, not from a separate model.
 
 ## Quit and close
 

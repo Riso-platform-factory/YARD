@@ -13,14 +13,17 @@ The research behind this contract is kept by the lead. Its sources:
 - Minimum and initial size are set when a window is created; GPUI has no call to change the minimum later, so YARD's sizes are creation-only.
 - GPUI has no "always on top" for a normal window. YARD sets it through the native window handle: an AppKit window level on macOS, `HWND_TOPMOST` on Windows, and `_NET_WM_STATE_ABOVE` on X11 when the window manager supports it. Wayland's protocol has no such request, so there, and on X11 without it, it is reported unavailable, never faked.
 - On X11 at the pin, a full-screen window reports ordinary bounds; YARD asks `is_fullscreen()` itself when it saves placement.
+- On X11 at the pin, the visible area of a display is the whole screen (panels are not subtracted), so fitting there uses the whole screen (`TODO(window-options-x11-workarea)`: the work area from `_NET_WORKAREA`, unblocked by a GPUI change or a YARD query).
 - The edited marker is drawn only by macOS (the dot in the close button); other systems show none, as today.
 
 ## Sizes
 
 - **Application defaults:** `Application::window_defaults(WindowDefaults { initial_size, min_size })` at startup, in logical pixels, both optional. Without them, windows open as today.
-- **Per window:** `Extension::open_window(cx, WindowOptions { initial_size, min_size, title, always_on_top })`, all optional, through the shell's normal opening path (session, layout, title, close guards). Per-window values override the application's.
+- **Per window:** `Extension::open_window(cx, WindowOptions { initial_size, min_size, title, always_on_top })`, all optional, through the shell's normal opening path (session, layout, title, close guards). Per-window values override the application's. Invalid options are refused at once; otherwise it returns a task that resolves when the window exists, with its handle or the platform's refusal (as a typed error without the system's text). While under review, only the review entry point installs it.
+- **Application code:** `yard_app::try_open_window` is the fallible form of `yard_app::open_window` (which keeps its signature); startup reports an invalid configured size as a `WARN` and opens with the defaults instead of panicking.
 - **Which size a window gets:** explicit bounds from the application, then its saved placement, then the per-window initial size, then the application's, then GPUI's default. An invalid size (zero, negative, not finite) is refused with a typed error; an invalid saved placement is ignored.
-- **Fitting the screen:** a configured size, or a restored one, is fitted to the visible area of its display; a saved size below the minimum grows to it, keeping the title bar reachable. A minimum larger than the visible area is reduced to it, with a `WARN`. The first window opens centred; later ones cascade from the active window as today. Wayland chooses the placement itself.
+- **Nothing configured, nothing changed:** with no application default and no per-window value, every opening path (first window, new window, session restore of several windows, reopening a kept window, explicit bounds with a saved display) passes the same bounds and display to GPUI as before.
+- **Fitting the screen:** a configured size, or a restored one when a minimum is configured, is fitted to the visible area of its display (computed from the free space, so fractional scale factors never invert the bounds); a saved size below the minimum grows to it, keeping the title bar reachable. A minimum larger than the visible area is reduced to it, with a `WARN`. The first window opens centred; later ones cascade from the active window as today. Wayland chooses the placement itself.
 
 ## Full screen
 
@@ -46,7 +49,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 | Group | When |
 |---|---|
-| `window-open{source, width, height}` | a window opens (`source` is where its size came from: `explicit`, `saved`, `window`, `application`, `default`); fitting or a reduced minimum is a `WARN` with a fixed reason |
+| `window-open{source, width, height}` | a window opens (the group starts before its placement is chosen and the bounds restored) (`source` is where its size came from: `explicit`, `saved`, `window`, `application`, `default`); fitting or a reduced minimum is a `WARN` with a fixed reason |
 | `window-fullscreen{window, entering}` | full screen is asked for; it ends with a `debug` line carrying the result |
 | `window-always-on-top{window, on}` | always on top is asked for; it ends with a `debug` line carrying `result` (`on`, `off`, `unavailable`, `failed`) |
 | `window-title-set{window, own}` | a window's title is set or reset |

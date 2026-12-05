@@ -39,12 +39,13 @@ An upstream GPUI change unblocks each of these.
 ## Dragging between components
 
 - A source gives a typed payload with an application id (never the content) and a small preview; a target says which payload types it accepts and checks again when the drop lands.
-- `escape` or a release outside a target cancels: the preview goes away and nothing changes.
-- Within one window. Every drag has a keyboard or menu alternative that runs the same application action (for example "Move to…").
+- **One destination:** the innermost target under the pointer that takes the payload's type both shows the hover and receives the drop; the same choice decides both. A file drop target takes only files from the system and never stands in the way of a component drag or a tab drag.
+- `escape`, a release outside a target, or the source or the hovered target leaving the window cancels: the preview goes away and nothing changes.
+- Within one window. Every drag has a keyboard or menu alternative ("Move to…") that runs the same application action; focus stays in the window afterwards, on the source if it is still there, or else on the destination.
 
 ## Accessibility
 
-- A drop target is a labelled group with its "Choose files" button; the result of a drop is announced politely.
+- A drop target is a labelled group with its "Choose files" button; the result of a drop or a move is announced politely, every time, also when it is the same as the one before.
 - Drag sources and targets are reachable from the keyboard through their alternatives; a drag never is the only way.
 
 ## Logging

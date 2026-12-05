@@ -241,6 +241,12 @@
     },
     "promoted": "2026-12-01"
   },
+  "yard_shell/clipboard": {
+    "files": {
+      "crates/yard_shell/src/clipboard.rs": "861822d62f87e275"
+    },
+    "promoted": "2026-12-05"
+  },
   "yard_shell/close_guard": {
     "files": {
       "crates/yard_shell/src/close_guard.rs": "9f6d92ccfe9ed53b"
@@ -438,6 +444,13 @@
       "crates/yard_ui/src/divider.rs": "3c8ddc057b198a1f"
     },
     "promoted": "2026-11-13"
+  },
+  "yard_ui/drag_drop": {
+    "files": {
+      "crates/yard_ui/src/drag_drop.rs": "3f35136324844182",
+      "crates/yard_ui/src/drag_drop/component.rs": "f1bb7ecd03a57295"
+    },
+    "promoted": "2026-12-05"
   },
   "yard_ui/dropdown": {
     "files": {

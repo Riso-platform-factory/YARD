@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/file_drop.rs"]
 #[expect(
     dead_code,

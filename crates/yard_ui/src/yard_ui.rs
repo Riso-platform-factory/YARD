@@ -11,6 +11,7 @@ mod data_table;
 #[cfg(feature = "dev")]
 mod dev;
 mod divider;
+pub mod drag_drop;
 mod dropdown;
 pub mod feedback;
 mod icon;
@@ -67,8 +68,6 @@ pub use colors::{
     register_window_bar_colors, set_high_contrast,
 };
 pub use data_table::*;
-#[cfg(feature = "dev")]
-pub use dev::drag_drop;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;

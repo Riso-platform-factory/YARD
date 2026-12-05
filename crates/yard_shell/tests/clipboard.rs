@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 mod clipboard_support;
 
 use clipboard_support::{TestClipboard, grayscale_png, local_path};

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/component_drag.rs"]
 mod support;
 

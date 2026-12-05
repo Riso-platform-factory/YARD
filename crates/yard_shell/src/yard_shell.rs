@@ -6,6 +6,9 @@ pub use autostart::*;
 mod cache;
 pub use cache::*;
 
+mod clipboard;
+pub use clipboard::*;
+
 mod close_guard;
 pub use close_guard::*;
 
@@ -60,5 +63,3 @@ pub use window_bounds::*;
 
 #[cfg(feature = "dev")]
 mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;

@@ -37,6 +37,7 @@ fn image_load_completes_a_real_http_round_trip_on_loopback() {
                 Err(error) => panic!("loopback image connection failed: {error}"),
             }
         };
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();

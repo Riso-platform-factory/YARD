@@ -1,0 +1,78 @@
+# spellcheck: the system's spell checker in text inputs
+
+A note or a message is easier to write when misspelled words are underlined and the context menu offers corrections. YARD's text inputs draw their own text, so they get no spelling from the system, and GPUI has none. `spellcheck` adds opt-in spelling to `TextInput`, `TextArea`, and `TextField`, using the system's checker on macOS and Windows.
+
+The research behind this contract is kept by the lead. Its sources:
+- GPUI at the pin: no desktop spell checker; `paint_underline` with a wavy style; the input handler and its ranges (Apache-2.0);
+- Zed's wavy, theme-coloured diagnostic underline, as design only (GPL);
+- YARD's `TextInput`, `TextArea` and its layout, the shared text context menu (`context-menu.md`), `i18n`, and the data store;
+- AppKit `NSSpellChecker`, Win32 `ISpellCheckerFactory` and `ISpellChecker`, Enchant, Hunspell, Spellbook, zspell; Electron's spell checker and context menu, WinUI `IsSpellCheckEnabled`.
+
+## Linux waits for a licence decision
+
+Linux has no system spell service. The best reader of the installed Hunspell dictionaries is Spellbook, which is MPL-2.0 (file-level copyleft); Hunspell and Enchant are LGPL or GPL options. Choosing one is the user's decision. Until then, spelling on Linux reports `Unavailable` (`TODO(spellcheck-linux)`: a Linux reader of installed Hunspell dictionaries, unblocked by a licence decision).
+
+## In a field
+
+- `.spellcheck(Spellcheck::AppLanguage)` (follows the application's language), `.spellcheck(Spellcheck::Language(tag))`, or `Spellcheck::Off` (the default); `set_spellcheck(option, cx)` changes it live. A field's status is `Off`, `Checking`, `Available { language }`, or `Unavailable { reason }`; the installed languages are listed for a selector.
+- **Language:** an exact match first; a bare language may use a regional dictionary the system prefers. A Vietnamese field never falls back to English; an unavailable language says so.
+- **Never checked:** passwords, numbers, disabled and read-only fields, placeholders, and text being composed by an input method.
+- **The underline:** wavy, in the theme's warning colour, under the misspelled word, for visible text only; spelling never reshapes the text, and input-method marks keep their own look.
+
+## The context menu
+
+- When the pointer or the caret is on a misspelled word, the text menu starts with up to five suggestions (in the system's order), then **Ignore** and **Learn in this app**; "No suggestions" when there are none. Suggestions load off the UI thread; the menu shows a loading row and updates in place while it is still open.
+- Choosing a suggestion replaces only that word, if the text has not changed since, as one undoable edit.
+- **Ignore** accepts that word in that field and language until the field goes away.
+- **Learn in this app** adds it to the application's own word list for that language, in its data folder, written atomically; it never changes the system's dictionary. Words learned are accepted, not suggested.
+
+## Work and privacy
+
+- Checks run 250 ms after typing or scrolling stops (with a maximum wait during long activity), on whole words in the visible lines only, off the UI thread, one at a time per field, newest first; late results for older text are dropped.
+- **macOS:** `NSSpellChecker`, first used on the main thread, then on one worker (verified on each supported version; otherwise its asynchronous call). **Windows:** `ISpellChecker` on one COM thread, from Windows 8.
+- Text goes only to the system's local spell checker. YARD sends nothing over the network and downloads no dictionary.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `spellcheck-discover{backend}` | the languages are listed |
+| `spellcheck-check{backend}` | a check runs; counts only |
+| `spellcheck-suggest{backend}` | suggestions are asked for |
+| `spellcheck-word{action}` | Ignore or Learn |
+
+Waiting, cache hits, and dropped results log at `trace`; an unavailable language is an `info`. No text, word, suggestion, or learned word appears in any line.
+
+## Tests
+
+- **Backends and languages:** tag resolution, no English fallback for Vietnamese, each unavailable reason; UTF-16 and UTF-8 ranges with emoji and composed and decomposed Vietnamese; bad ranges from the system; a fake backend for everything else; on real runners, a smoke test of each system checker.
+- **Fields:** the underline in `TextInput` and `TextArea` (wrapping, clipping, scrolling), the fields never checked, turning it off, an input method composing, late results dropped.
+- **Menu:** suggestions from the pointer and from the keyboard, loading and in-place update, no suggestions, replacing one word as one undo step after the text changed or not, Ignore, Learn writing the app's list (and failing to), focus and selection kept.
+- **Logging,** in a file of its own, run 20 times, with planted text, suggestions, and learned words that must not appear.
+
+### The test extension
+
+`examples/spellcheck_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `SPELLCHECK_TOUR` it does nothing. Each run uses a fresh `YARD_HOME`, so **Learn in this app** writes only there; the tour never touches the system's dictionary.
+
+| Case | What it shows |
+|---|---|
+| `fields` | A text area with misspelled English and Vietnamese words, an English field and a Vietnamese field, a password field (never checked), and a switch to turn spelling off; on Linux, the unavailable status. |
+| `menu` | Right-click and the keyboard menu: suggestions, replace, Ignore, Learn in this app. |
+
+## Stages
+
+- **New part,** written in `src/dev/` and promoted after review: `yard_ui/spellcheck` (the backends, the checker service, and the app word list).
+- **Production parts changed,** stamped after review: `yard_ui/text_input`, `yard_ui/text_area`, `yard_ui/text_field`, `yard_ui/text_menu` (the spelling section), `yard_app/startup` (the data folder for the word list), `yard_ui`'s `Cargo.toml` features (more of `objc2-app-kit` and `windows`; no new package), and the `yard_ui` locales.
+
+## Parts
+
+- **A:** the backends and the service.
+- **B:** the underline in fields.
+- **C:** the menu, Ignore, and Learn.
+- **D:** the tour.
+
+## Not in this slice
+
+- Linux (until the licence decision), grammar, automatic correction, and spelling while composing.
+- Changing the system's dictionary, downloading dictionaries, and syncing learned words.
+- Spelling in text that is not a YARD input (rich text, labels).

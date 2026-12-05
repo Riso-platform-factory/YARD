@@ -1,0 +1,96 @@
+# documents: recent documents, unsaved documents, file watching, and a data folder per extension
+
+A document application remembers what the user opened, asks before closing unsaved work and names what is unsaved, notices when a file changes on disk, and keeps its own files somewhere safe. YARD opens files through associations and has an edited marker per window, but no recent list, no per-document unsaved state, no watcher, and no folder for an extension's own files. `documents` adds these to the extension handle.
+
+The research behind this contract is kept by the lead. Its sources:
+- GPUI at the pin: `add_recent_document` (macOS only; a no-op elsewhere), `set_dock_menu`, `update_jump_list` (folders only on Windows), `PathPromptOptions` (no file type filters), and `set_window_edited` (Apache-2.0);
+- Zed's recent projects and Open Recent picker, its jump list history, its dirty-items prompt (Save All, Discard All, Cancel), and its file watcher over `notify` with a 100 ms batch, as design only (GPL);
+- YARD's file associations and `on_open_files`, close-guard, file dialogs, the data store, `cache-dir`, and `yard_paths`;
+- `notify` 8.2.0 (CC0-1.0, with `notify-types` MIT OR Apache-2.0); AppKit `NSDocument` and `NSDocumentController`, Windows `SHAddToRecentDocs` and jump lists, GTK's recent manager, Electron, Qt `QFileSystemWatcher`.
+
+## What waits for GPUI or a later slice
+
+- **The system's own recent lists** (macOS Open Recent and Finder, the Windows Recent list and document jump list, Linux's shared `recently-used.xbel`) are not written in this slice: GPUI writes macOS only, cannot clear it, and has no Windows or Linux path; Linux's list is shared by every application. YARD keeps its own list; writing the system's lists waits for an app-scoped add and clear on each system (`TODO(documents-system-recents)`).
+- **File type filters** in the open and save dialogs are unavailable at the pin (`TODO(documents-dialog-filters)`), as `file-dialogs.md` already says.
+
+## Recent documents
+
+- `ext.record_recent_document(cx, path)`, called by the extension after it really opened or first saved a document; YARD records nothing by itself (not on a dispatch, an import, a failed read, or a watch event). The path is absolute and of a type the extension handles. An extension may choose not to record a sensitive document.
+- **The list:** the application's 20 most recent, newest first, shared by its windows and extensions, kept in the application's `data.sqlite` under the shell's namespace. A path is kept as the system gave it (non-UTF-8 names too); exact duplicates collapse.
+- **File → Open Recent…** opens a picker (as Zed's): file names, a short parent folder where two names are the same, and **Clear Recent Documents**. On macOS the Dock menu has the same **Open Recent…** item. The menu items do not change with the list; the picker reads it when it opens.
+- **Choosing an entry** checks it again off the UI thread and reopens it through its extension's file handler, opening a window first if none is open. A file confirmed missing is removed with a short message; a file on a disconnected drive or without permission stays and can be retried. An entry whose extension is disabled is hidden, not removed.
+- **Clear** removes the whole list, including hidden entries, and nothing cleared comes back from work already queued.
+
+## Unsaved documents
+
+- `ext.track_document(window, cx, title, save)` registers a document in one window and returns a handle: `set_dirty`, `set_clean`, and `remove`; it is removed when its window closes. The document is not its path, so untitled documents and Save As work. `save` returns a task with the result.
+- **Revisions:** each change is a revision; a save marks clean only the revision it saved, so an edit during the save stays unsaved.
+- **The window's edited marker** shows when any document is dirty or any extension marked the window edited, as today.
+- **On close and quit,** close-guard runs one documents check per window, before the extensions' own guards: one prompt listing that window's unsaved titles, with **Save All**, **Discard All**, and **Cancel** (the cancel role). After saving, the window closes only if every save succeeded and nothing new is unsaved; a failed save keeps it open. Discarding applies only to the revisions shown; nothing is thrown away until the close happens, so a later guard that refuses leaves the documents as they were. The background jobs check keeps its place, last.
+
+## File watching
+
+- `ext.watch_file(cx, path, callback)` watches one file and returns a subscription; dropping it stops the watch. Events arrive on the UI thread in batches, 100 ms after the first change: **Changed**, **Removed**, **Renamed** (old and new path, when the system says so reliably), and **Rescan** (when events were lost).
+- YARD watches the file's folder, so a file replaced by an editor's save is still watched; a file deleted and created again is seen again. When the folder itself goes away, the subscription says so and ends.
+- **Off the UI thread:** registration, the watcher, batching, and checks of the file all run in the background; folders are shared between subscriptions.
+- **Limits:** 64 subscriptions per extension and 256 watched folders in the application; beyond them, a typed refusal. Under too many events, subscriptions get one Rescan instead of an unbounded queue.
+- **Polling** once a second, on request, for files on network or virtual drives where the system's events are unreliable; it counts against the same limits.
+- YARD never reloads a document or changes its path by itself; the extension decides.
+
+## A data folder per extension
+
+- `ext.data_dir(cx)` returns, off the UI thread, `<data>/extensions/ext-<name>/` in the application's data folder, created when first asked for. The `ext-` prefix keeps names such as `con` valid on Windows.
+- A symlink or junction in its place is refused. A folder removed while the application is stopped is created again, empty.
+- Disabling an extension or removing the application does not delete it; there is no delete call in this slice.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `recent-record{extension}` | a document is recorded; the list's size after it |
+| `recent-open{result}` | an entry is chosen (`opened`, `missing`, `unavailable`, `hidden`) |
+| `recent-clear` | the list is cleared |
+| `document-close-check{documents, answer}` | the documents check runs for a window; it ends with a `debug` line carrying the outcome |
+| `document-save{result}` | a save asked for by the check runs |
+| `file-watch{extension, polling}` | a subscription starts; batches at `trace` with counts by kind; a refusal is an `info` with a fixed reason |
+| `extension-data-dir{extension}` | the folder is resolved or created |
+
+No path, file name, title, folder name, or system error text appears in any line; `notify`'s own logs are filtered. Window and document ids may appear.
+
+## Tests
+
+- **Recent:** only explicit recording; order and the cap of 20; duplicates; a non-UTF-8 path on Unix; clear and restart; a disabled extension; missing, unmounted, and denied paths; a stale picker entry; reopening through the handler, with no window open; clear racing an open; and no call to any system recent list (a recording seam).
+- **Unsaved:** two documents and two extensions in one window; the marker; one prompt with the right titles; escape; saves that succeed, one that fails, an edit during a save; discard followed by a refusing guard; closing one window and the last; quit over several windows; the order with the jobs check.
+- **Watching:** a fake backend and clock: batching, renames paired and not, delete and recreate, lost events, the folder going away, sharing and release, the limits, cancel races, polling; callbacks on the UI thread and file checks off it; one real check in a temporary folder with two atomic replaces.
+- **Data folder:** two extensions, absent and recreated, a reserved Windows name, a file in the way, a symlink refused, and an error retried.
+- **Logging,** in a file of its own, run 20 times, with planted paths, names, and titles that must not appear.
+
+### The test extension
+
+`examples/documents_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `DOCUMENTS_TOUR` it does nothing. Each run uses a fresh temporary `YARD_HOME`, and the tour touches only files it creates inside it. It never calls the system's recent lists, never opens Finder, Explorer, or a system file dialog, and passes its own temporary paths to the application through buttons.
+
+| Case | What it shows |
+|---|---|
+| `recent` | Two notes with the same name in different folders and one missing; open them, Open Recent, reopen, the missing one removed, clear, restart with the same home. On macOS, the Dock menu's Open Recent. |
+| `unsaved` | Edit two notes; close shows both names; cancel; a save that fails; save; discard on another run and the original bytes. |
+| `watch` | Buttons change, replace twice, rename, delete, and recreate a note; the events in a status line; closing the card ends the watch; a polling case. |
+| `data` | The extension's folder created on first use, a marker written and read, kept after a restart, created again after removal, and a file in the way. |
+
+## Stages
+
+- **New parts,** written in `src/dev/` and promoted after review: `yard_shell/documents` (recents, the picker, unsaved documents), `yard_shell/file_watch`, and `yard_shell/extension_data`.
+- **Production parts changed,** stamped after review: `yard_shell/close_guard` (the documents check), `yard_shell/shell` (the File and Dock menu items and the picker's command), `yard_app/startup` (the data folder root and the Dock menu), `yard_log/diagnostic_log` (filtering `notify`), and the `yard_shell` locales.
+
+## Parts
+
+- **A:** recent documents and Open Recent.
+- **B:** unsaved documents and the close check.
+- **C:** file watching.
+- **D:** the data folder per extension.
+- **E:** the tour.
+
+## Not in this slice
+
+- Writing the system's recent lists and the Windows document jump list, a per-file menu, pinned items, and the Linux shared list.
+- Dialog file type filters (until GPUI has them).
+- Autosave and recovery, a document shared by several windows, watching whole folders recursively, and a setting to turn history off.

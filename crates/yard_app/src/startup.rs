@@ -468,6 +468,7 @@ fn init_app(
         yard_shell::set_named_layout_files(cx, move |name| named_paths.named_layout_file(name));
         yard_shell::bind_default_keys(cx);
         yard_shell::configure_bars(cx, app.bars);
+        yard_shell::install_background_jobs_status(cx);
         yard_ui::bind_text_input_keys(cx);
         yard_ui::bind_text_area_keys(cx);
         yard_ui::bind_number_field_keys(cx);

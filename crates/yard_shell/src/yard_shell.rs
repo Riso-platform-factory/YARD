@@ -3,6 +3,9 @@
 mod autostart;
 pub use autostart::*;
 
+mod background_jobs;
+pub use background_jobs::*;
+
 mod cache;
 pub use cache::*;
 
@@ -60,8 +63,3 @@ pub use tray::*;
 
 mod window_bounds;
 pub use window_bounds::*;
-
-#[cfg(feature = "dev")]
-mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;

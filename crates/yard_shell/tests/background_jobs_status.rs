@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use futures::channel::oneshot;
 use gpui::{
     AppContext, Bounds, FocusHandle, IntoElement, Pixels, Role, Styled, TestAppContext,

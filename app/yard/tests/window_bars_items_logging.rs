@@ -102,7 +102,9 @@ fn item_operations_have_context_and_refusals_are_the_only_errors(cx: &mut TestAp
         let groups = trace.groups();
         let registrations: Vec<_> = groups
             .iter()
-            .filter(|g| g.name == "item-register")
+            .filter(|g| {
+                g.name == "item-register" && matches!(field(g, "extension"), "probe" | "second")
+            })
             .collect();
         assert_eq!(registrations.len(), 6);
         let mut refusal_lines = Vec::new();

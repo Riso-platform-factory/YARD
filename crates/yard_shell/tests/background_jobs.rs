@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use futures::{FutureExt, channel::oneshot, task::noop_waker_ref};
 use gpui::TestAppContext;
 use std::{future::Future, task::Context, time::Duration};
@@ -420,19 +418,25 @@ impl<F: Fn() + Send + Sync + 'static> tracing::Subscriber for SchedulerSubscribe
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+fn with_scheduler_callback<T>(
+    span: &'static str,
+    callback: impl Fn() + Send + Sync + 'static,
+    operation: impl FnOnce() -> T,
+) -> T {
+    // Install yard_test's global router before using a scoped subscriber.
+    // Otherwise another test can first register the span on a thread with
+    // no subscriber and cache Interest::never for the callback's callsite.
+    yard_test::capture_trace(|_| {});
+    tracing::subscriber::with_default(SchedulerSubscriber { span, callback }, operation)
+}
+
 fn cancel_with_callback(
     handle: JobHandle,
     callback: impl Fn() + Send + Sync + 'static,
 ) -> std::sync::mpsc::Receiver<()> {
     let (finished, completion) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        tracing::subscriber::with_default(
-            SchedulerSubscriber {
-                span: "job-cancel",
-                callback,
-            },
-            || handle.cancel(),
-        );
+        with_scheduler_callback("job-cancel", callback, || handle.cancel());
         let _ = finished.send(());
     });
     completion
@@ -445,20 +449,18 @@ fn logging_a_submission_can_reenter_the_scheduler(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let handle = first.job.handle();
     let (checked, check) = std::sync::mpsc::channel();
-    let second = tracing::subscriber::with_default(
-        SchedulerSubscriber {
-            span: "job-submit",
-            callback: move || {
-                // A separate thread lets the callback time out and return
-                // even if the submitting thread holds the schedule lock.
-                let handle = handle.clone();
-                let (finished, completion) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    handle.cancel();
-                    let _ = finished.send(());
-                });
-                let _ = checked.send(completion.recv_timeout(CALLBACK_TIMEOUT));
-            },
+    let second = with_scheduler_callback(
+        "job-submit",
+        move || {
+            // A separate thread lets the callback time out and return
+            // even if the submitting thread holds the schedule lock.
+            let handle = handle.clone();
+            let (finished, completion) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                handle.cancel();
+                let _ = finished.send(());
+            });
+            let _ = checked.send(completion.recv_timeout(CALLBACK_TIMEOUT));
         },
         || hold(cx, &ext),
     );
@@ -519,9 +521,12 @@ fn completion_overlaps_the_first_cancel_callback(cx: &mut TestAppContext) {
         let _ = exited.send(resumed);
     });
 
-    callback_entered.recv_timeout(CALLBACK_TIMEOUT).unwrap();
+    callback_entered
+        .recv_timeout(CALLBACK_TIMEOUT)
+        .expect("first cancel did not reach its tracing callback");
     assert!(racing.finish.send(JobResult::Ok(())).is_ok());
     cx.run_until_parked();
+    assert_eq!(state_of(cx, handle.id()), JobState::Succeeded);
     assert!(
         resume.send(()).is_ok(),
         "completion waited for the cancel callback"

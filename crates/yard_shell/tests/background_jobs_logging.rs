@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use futures::{FutureExt, channel::oneshot};
 use gpui::TestAppContext;
 use tracing::Level;

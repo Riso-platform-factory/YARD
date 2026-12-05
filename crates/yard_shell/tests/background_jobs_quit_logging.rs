@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use futures::channel::oneshot;
 use gpui::{AnyWindowHandle, TestAppContext};
 use std::time::Duration;

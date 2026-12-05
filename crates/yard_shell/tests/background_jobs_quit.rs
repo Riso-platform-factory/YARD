@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use futures::channel::oneshot;
 use gpui::{
     AnyWindowHandle, PromptLevel, TestAppContext, TestDispatcher, VisualTestContext, WindowHandle,

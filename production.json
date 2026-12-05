@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "350ef99ae416eec6"
+      "crates/yard_app/src/startup.rs": "d8c34d06235614b0"
     },
     "promoted": "2026-12-05"
   },
@@ -234,6 +234,16 @@
       "crates/yard_shell/src/autostart/windows.rs": "e80c57ed3e5d722c"
     },
     "promoted": "2026-11-28"
+  },
+  "yard_shell/background_jobs": {
+    "files": {
+      "crates/yard_shell/src/background_jobs.rs": "3a5208cc1e486805",
+      "crates/yard_shell/src/background_jobs/panic_boundary.rs": "c78ee6351cb579d9",
+      "crates/yard_shell/src/background_jobs/quit.rs": "11a455a65e18b47f",
+      "crates/yard_shell/src/background_jobs/status.rs": "6c225944a7167470",
+      "crates/yard_shell/src/background_jobs/status/debug.rs": "9f94c43ffe8b4bda"
+    },
+    "promoted": "2026-12-05"
   },
   "yard_shell/cache": {
     "files": {

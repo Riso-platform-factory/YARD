@@ -44,6 +44,8 @@ The research behind this contract is kept by the lead. Its sources:
 - `ext.set_window_title(window, title, cx)` gives one window its own title; `ext.reset_window_title(window, cx)` returns it to the application's title. The application-wide `yard_shell::set_window_title` stays the default for windows without their own.
 - An empty or blank title falls back to the application's title. The native title, the drawn title, and the window's accessible name stay the same; the accessible name is the full title even when the drawn one is cut.
 - The latest call for a window wins.
+- A title with a NUL character is refused (the native title APIs cannot carry it), at open and later.
+- The title a window opens with is passed to GPUI when the window is created, so the native title and the accessibility tree start with it. GPUI's accessibility adapter keeps the name it was created with in the snapshot it gives a screen reader that connects later; a rename reaches screen readers through the tree's updates (`TODO(window-options-a11y-title)`: the snapshot follows renames, unblocked by GPUI).
 
 ## Logging
 
@@ -54,7 +56,7 @@ The research behind this contract is kept by the lead. Its sources:
 | `window-always-on-top{window, on}` | always on top is asked for; it ends with a `debug` line carrying `result` (`on`, `off`, `unavailable`, `failed`) |
 | `window-title-set{window, own}` | a window's title is set or reset |
 
-No title appears in any line: titles can carry file names, projects, or people. The current trace of the application title is removed. Sizes are logical pixels; `window` is GPUI's window id.
+No title set by the application or an extension appears in any line: titles can carry file names, projects, or people. The product's name is product identity, not such a title, and may appear (for example in the startup banner). The current trace of the application title is removed. Sizes are logical pixels; `window` is GPUI's window id.
 
 ## Tests
 

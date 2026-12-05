@@ -89,6 +89,7 @@
   - [OS Permissions](./development/os-permissions.md)
   - [Windows MSIX](./development/windows-msix.md)
   - [Linux Flatpak](./development/linux-flatpak.md)
+  - [Windows Forced Colors](./development/windows-forced-colors.md)
   - [UI Design Rules](./development/ui-design-rules.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

@@ -87,6 +87,7 @@
   - [Printing](./development/printing.md)
   - [Managed Config](./development/managed-config.md)
   - [OS Permissions](./development/os-permissions.md)
+  - [Windows MSIX](./development/windows-msix.md)
   - [Linux Flatpak](./development/linux-flatpak.md)
   - [UI Design Rules](./development/ui-design-rules.md)
   - [Packaging](./development/packaging.md)

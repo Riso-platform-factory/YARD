@@ -1,0 +1,79 @@
+# locale-formats: numbers, dates, times, relative times, and lists in the user's language
+
+An application shows `1.234.567` to a Vietnamese user and `1,234,567` to an English one, writes dates in the order its language expects, says "3 phút trước", and joins "A, B và C". YARD translates strings, but a number, a date, or a list is still formatted by hand. `locale-formats` adds formatters to `yard_i18n` with ICU4X, and a language list with endonyms to the settings editor.
+
+The research behind this contract is kept by the lead. Its sources:
+- YARD's `yard_i18n` (catalogs, `t`, the resolved language, plurals with `icu_plurals`), the settings editor's Language section, and `i18n.md`;
+- Zed at the pin, which formats with `chrono` and has no locale formatting, as design only (GPL);
+- ICU4X 2.4 (`icu_decimal`, `icu_datetime`, `icu_calendar`, `icu_list`, `icu_locale_core`, `icu_plurals`, `fixed_decimal`, and `icu_experimental` for relative times; Unicode-3.0), its compiled data and blob providers; `chrono` 0.4 (already locked) for the local time zone;
+- ECMA-402 `Intl`, Flutter `intl`, Qt `QLocale`, .NET `CultureInfo`.
+
+## Which language formats
+
+The application's resolved language, the same one `t` uses: what the user chose in settings, or the system's language. The system's regional formats, a separate region setting, and the time zone are not changed or read for this beyond the local time zone below. A separate regional format setting is left for later.
+
+## The formatters
+
+Each takes `cx` (to read the resolved language) and returns a `SharedString`; a pure form takes an explicit locale for tests and code outside the UI.
+
+| Formatter | What it does |
+|---|---|
+| `format_number(cx, value)` | integers and fixed-scale decimals, with the language's grouping and decimal separator; no currency, unit, parsing, or rounding policy |
+| `format_date(cx, date, length)` | a Gregorian date, `Short`, `Medium`, or `Long` |
+| `format_time(cx, time, length)` | `Short` (hours and minutes) or `Medium` (with seconds); the language chooses the 12 or 24 hour clock |
+| `format_date_time(cx, value, length)` | date and time together, in the three lengths |
+| `format_relative(cx, target, reference)` | "3 minutes ago", "in 2 hours": the largest whole unit among seconds, minutes, hours, days, and weeks; "now" under one second |
+| `format_relative_amount(cx, amount, unit)` | the same for months and years when the caller knows the calendar amount |
+| `format_list(cx, items)` | "A, B, and C" with the language's conjunction; empty and single lists as they are |
+
+- **Time:** dates and times are civil values (`chrono`'s `NaiveDate`, `NaiveTime`, `NaiveDateTime`); converting an instant to local time uses `chrono::Local` at that instant, at the application's edge, so summer and winter offsets are right. Relative times compare instants.
+- **Data:** ICU4X's compiled data, linked into the binary; the size it adds is measured in review on a stripped release build. Relative times use `icu_experimental` behind a private wrapper, so the public API does not change if it does.
+- **Caching:** formatters are built on first use for the resolved language and kept per kind and length; a change of language replaces them. Values and results are never cached.
+- **Fallback:** ICU's own locale fallback first; if a formatter cannot be built, the language's parents and English; if even that fails, a plain form (digits, ISO date and time, a number with a unit, items joined by commas) and one `WARN`.
+
+## The language list in settings
+
+- The Language section's dropdown lists **Follow system** (localized) and each language that has a catalog, by its own name (**English**, **Tiếng Việt**), sorted by that name. Applications give endonyms for their own languages; a language without one shows its tag.
+- A configured tag that is not in the list still shows as selected (with a note when it falls back to English); opening the editor never rewrites it.
+- Choosing writes `language.locale` as today; **Follow system** resets it.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `locale-formatter-init{kind, style}` | a formatter is built on a cache miss; a fallback is one `WARN` per language and kind |
+| `settings-editor-change{section, field}` | the language is changed (as today) |
+
+Formatting itself logs at `trace` with the kind and whether the cache was hit. No value, date, time, zone, list item, result, or configured tag appears in any line; the existing `locale-apply` group stops logging the raw configured tag and logs the resolution's fixed status instead.
+
+## Tests
+
+- **Formatters:** fixed `en`, `en-GB`, and `vi`: signed and large numbers, trailing zeros, every length, 12 and 24 hour clocks, a leap day, a UTC instant on another local day, lists of zero to three items, relative times past, future, zero, and at each unit boundary; a fixed clock and a fixed offset; one build per kind and length, rebuilt after a language change; the fallback and the plain form through an injected failing provider.
+- **Settings:** with `TestApp`, fixture catalogs, and a temporary settings file: the list and its order, choosing each language and Follow system from the keyboard, the bytes written, a custom tag kept, a catalog registered late, labels and formatted values redrawn.
+- **Logging,** in a file of its own, run 20 times, with planted values and tags that must not appear, including through `locale-apply`.
+
+### The test extension
+
+`examples/locale_formats_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `LOCALE_FORMATS_TOUR` it does nothing. Its buttons change only the application's language setting in a fresh `YARD_HOME`, never the system's language, region, or time zone.
+
+| Case | What it shows |
+|---|---|
+| `formats` | `1234567`, `1234567.50`, a date in three lengths, a time in two, date and time in three, three relative times, and the list A, B, C, with buttons for English and Tiếng Việt that redraw everything in place. |
+| `settings` | The settings editor's Language list with its endonyms and Follow system. |
+
+## Stages
+
+- **New part,** written in `src/dev/` and promoted after review: `yard_i18n/formats`.
+- **Production parts changed,** stamped after review: `yard_i18n/catalog` (endonyms and the `locale-apply` fields), `settings_editor/editor` (the Language list), and the `yard_i18n` and `settings_editor` locales.
+
+## Parts
+
+- **A:** the formatters and their cache.
+- **B:** the Language list.
+- **C:** the tour.
+
+## Not in this slice
+
+- Currency, percent, units, compact numbers, custom patterns, and parsing.
+- Date pickers (#75), other calendars, named time zones, and a regional format setting separate from the language.
+- Names for arbitrary languages beyond those with catalogs.

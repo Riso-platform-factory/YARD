@@ -80,6 +80,7 @@
   - [System Events](./development/system-events.md)
   - [Dock and Taskbar](./development/dock-taskbar.md)
   - [Undo Stack](./development/undo-stack.md)
+  - [Locale Formats](./development/locale-formats.md)
   - [UI Design Rules](./development/ui-design-rules.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

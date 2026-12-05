@@ -1,0 +1,74 @@
+# printing: export a document to PDF, and print it
+
+A notes or report application saves a document as a PDF and prints it. GPUI draws with Metal, Direct3D, or Vulkan and has no printing or PDF; Zed has neither. `printing` lays out an extension's rich text on pages, writes a PDF with selectable text, and hands that PDF to the system's print dialog where YARD can.
+
+The research behind this contract is kept by the lead. Its sources:
+- GPUI at the pin: shaped glyph runs, `shape_text`, the save dialog, and the raw window handle (Apache-2.0); Zed has no print action;
+- YARD's `rich-text` spans, the bundled fonts (IBM Plex Sans and Lilex, SIL OFL 1.1, which allows embedding in documents), `file-dialogs`, and `external-open`;
+- `krilla` 0.8 (MIT OR Apache-2.0) over `pdf-writer`, `rustybuzz` (already locked), `objc2-pdf-kit` (macOS), `ashpd`'s Print portal (Linux, already locked), and `lopdf` for tests only;
+- AppKit `NSPrintOperation` and PDFKit, Windows `PrintDlgEx` and XPS print packages, the XDG Print portal, GTK's print dialog, CUPS; Electron `print` and `printToPDF`, Qt `QPrinter` and `QPdfWriter`, WinUI `PrintManager`.
+
+## What each system can do in this slice
+
+- **PDF export:** macOS, Windows, and Linux.
+- **Print:** macOS (the PDF through PDFKit's print operation, with the system's print panel), and Linux through the Print portal when the desktop has one. Windows print needs its own page drawing for GDI or XPS and is unavailable in this slice (`TODO(printing-windows)`). Without a portal or a window, print is unavailable. YARD never falls back to sending a file to CUPS, a virtual printer, a dialog of its own, or opening a viewer.
+
+## The document and its pages
+
+- An extension passes a `PrintDocument` made from its `RichText` spans (all of the text, not what is scrolled into view or clamped on screen).
+- **Paper:** A4 (the default) or US Letter, portrait, 36 pt margins, an optional page number at the foot; no header and no document metadata.
+- **Look:** a print style fixed for paper: white page, dark text, 11 pt body, the span styles (bold, italic, code, links underlined without a link annotation), independent of the theme, density, window size, and scroll.
+- **Layout:** text is shaped with `rustybuzz` from the exact font bytes that are embedded, wrapped at line breaks (and grapheme boundaries for long words), and packed into pages; blank lines are kept.
+- **Text in the PDF is selectable and copyable:** font subsets are embedded with their Unicode mapping, so ligatures and Vietnamese marks extract correctly.
+- **Scripts:** left-to-right text that the bundled fonts cover, including Vietnamese; text they cannot show (CJK, emoji, right-to-left) is refused with a reason, never printed as boxes.
+
+## Export and print
+
+- `ext.export_pdf(document, options, destination, window, cx, done)`: `destination` is `Choose` (the save dialog, suggesting `Document.pdf`) or a path the caller owns (created new, never overwritten). The result arrives once: `Saved { pages }`, `Cancelled`, `Unavailable`, `Refused(reason)`, or `Failed(reason)`. The file is written to a temporary file beside it and moved into place; a failure leaves what was there before.
+- `ext.print(document, options, window, cx, done)`: the system's print dialog over the window; `HandedOff` once the system accepted the job (YARD cannot know whether paper came out), `Cancelled` when the system says so, `Incomplete` when it cannot tell, `Unavailable`, or `Failed(reason)`. One print at a time per window; closing the window first drops it.
+- The PDF for printing stays in memory (macOS) or in an unnamed private file (Linux) until the system has it; nothing is kept.
+- The save dialog is used through a variant that does not log the chosen path.
+
+## Logging
+
+| Group | When |
+|---|---|
+| `pdf-export{pages, destination}` | a PDF is laid out and written (`destination` is `chosen` or `given`); it ends with a `debug` line carrying `result` |
+| `print{backend, pages}` | a print is asked for; it ends with a `debug` line carrying `result` |
+
+Layout and pages log at `trace` with counts. No text, file name, path, printer name, or native error text appears in any line.
+
+## Tests
+
+- **Layout:** span styles, line breaks, the screen clamp ignored, the theme and density not mattering, blank, exact, and overflowing pages, A4 and Letter, margins, page numbers, long words, ligatures and combining marks, Vietnamese, refused scripts, impossible sizes.
+- **PDF:** reopened with `lopdf`: pages, sizes, text operators, embedded fonts and their Unicode map, the extracted text in order, no metadata or link annotations; the same file under the dark and light themes; a new file, an approved overwrite, cancel, and a failed write leaving the old file.
+- **Export and print,** with recording chooser, writer, and print seams: unavailable systems, cancel, one result only, no print adapter on export, nothing submitted on cancel, a closed window, and no native call in headless runs.
+- **Logging,** in a file of its own, run 20 times.
+
+### The test extension
+
+`examples/printing_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `PRINTING_TOUR` it does nothing. It exports only into a fresh temporary folder, opens nothing by itself, and opens the print dialog only when the person presses **Print**; it never prints on its own.
+
+| Case | What it shows |
+|---|---|
+| `export` | A fixed rich-text sample (English and Vietnamese, styles, a long paragraph) exported to A4 and Letter in the temporary folder; the page count in the status line. |
+| `print` | **Print** opens the system dialog (macOS, Linux with a portal); unavailable on Windows and without a portal. |
+| `refused` | A sample with emoji: refused with its reason. |
+
+## Stages
+
+- **New part,** written in `src/dev/` and promoted after review: `yard_ui/print_layout` (the snapshot, the pages, and the PDF) and `yard_shell/printing` (export, print, and the adapters).
+- **Production parts changed,** stamped after review: `yard_ui/rich_text` (a read-only span snapshot), `yard_shell/file_dialog` (the save dialog variant that does not log paths), and the `Cargo.toml` files (`krilla`, `rustybuzz`, `objc2-pdf-kit` on macOS, `ashpd`'s `print` feature on Linux; `lopdf` for tests).
+
+## Parts
+
+- **A:** the pages and the PDF.
+- **B:** export through the save dialog.
+- **C:** print on macOS and Linux.
+- **D:** the tour.
+
+## Not in this slice
+
+- Printing on Windows, and printing a view as it is drawn on screen.
+- CJK, emoji, right-to-left text, other fonts, headers, metadata, and landscape.
+- Print preview of its own, page ranges and scaling beyond what the system dialog does, and opening the PDF afterwards.

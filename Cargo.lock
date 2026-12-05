@@ -600,6 +600,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "background_jobs_tour"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "backtrace"
 version = "0.3.77"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8398,6 +8410,7 @@ dependencies = [
  "a11y_tour",
  "app_menu_bar_tour",
  "autostart_tour",
+ "background_jobs_tour",
  "cache_tour",
  "clipboard_dnd_tour",
  "close_tour",

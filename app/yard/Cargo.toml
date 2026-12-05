@@ -20,6 +20,7 @@ dev = [
     "dep:a11y_prefs_tour",
     "dep:a11y_tour",
     "dep:autostart_tour",
+    "dep:background_jobs_tour",
     "dep:cache_tour",
     "dep:clipboard_dnd_tour",
     "dep:close_tour",
@@ -74,6 +75,7 @@ toggle_tour = { path = "../../examples/toggle_tour", optional = true }
 a11y_prefs_tour = { path = "../../examples/a11y_prefs_tour", optional = true }
 a11y_tour = { path = "../../examples/a11y_tour", optional = true }
 autostart_tour = { path = "../../examples/autostart_tour", optional = true }
+background_jobs_tour = { path = "../../examples/background_jobs_tour", optional = true }
 cache_tour = { path = "../../examples/cache_tour", optional = true }
 clipboard_dnd_tour = { path = "../../examples/clipboard_dnd_tour", optional = true }
 close_tour = { path = "../../examples/close_tour", optional = true }

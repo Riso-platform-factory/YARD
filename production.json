@@ -276,9 +276,9 @@
   },
   "yard_shell/close_guard": {
     "files": {
-      "crates/yard_shell/src/close_guard.rs": "55d9628c31629999"
+      "crates/yard_shell/src/close_guard.rs": "0737379e7a93bfb8"
     },
-    "promoted": "2026-12-05"
+    "promoted": "2026-12-07"
   },
   "yard_shell/context_menu": {
     "files": {

@@ -26,10 +26,10 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## Unsaved documents
 
-- `ext.track_document(window, cx, title, save)` registers a document in one window and returns a handle: `set_dirty`, `set_clean`, and `remove`; it is removed when its window closes. The document is not its path, so untitled documents and Save As work. `save` returns a task with the result.
+- `ext.track_document(window, cx, title, save)` registers a document in one window (the first call wires the documents check into close-guard, as `on_close_request` does) and returns a handle: `set_dirty`, `set_clean`, and `remove`; it is removed when its window closes. The document is not its path, so untitled documents and Save As work. `save` returns a task with the result.
 - **Revisions:** each change is a revision; a save marks clean only the revision it saved, so an edit during the save stays unsaved.
 - **The window's edited marker** shows when any document is dirty or any extension marked the window edited, as today.
-- **On close and quit,** close-guard runs one documents check per window, before the extensions' own guards: one prompt listing that window's unsaved titles, with **Save All**, **Discard All**, and **Cancel** (the cancel role). After saving, the window closes only if every save succeeded and nothing new is unsaved; a failed save keeps it open. Discarding applies only to the revisions shown; nothing is thrown away until the close happens, so a later guard that refuses leaves the documents as they were. The background jobs check keeps its place, last.
+- **On close and quit,** close-guard runs one documents check per window, before the extensions' own guards: one prompt listing that window's unsaved titles, with **Save All**, **Discard All**, and **Cancel** (the cancel role). After saving, the window closes only if every save succeeded and nothing new is unsaved; a failed save keeps it open. Discarding applies only to the revisions shown; nothing is thrown away until the close happens, so a later guard that refuses leaves the documents as they were. The background jobs check keeps its place, last. When no window concerned has a dirty document, close and quit behave exactly as without the documents check, same-turn Close and Quit included; a document becoming dirty before the close commits is caught then. The check's outcome is `discarded` only when the close really happens; a later refusal makes it `kept-open`.
 
 ## File watching
 
@@ -53,8 +53,8 @@ The research behind this contract is kept by the lead. Its sources:
 | `recent-record{extension}` | a document is recorded; the list's size after it |
 | `recent-open` | an entry is chosen; it ends with a `debug` line carrying `result` (`opened`, `missing`, `unavailable`, `hidden`) |
 | `recent-clear` | the list is cleared |
-| `document-close-check{documents, answer}` | the documents check runs for a window; it ends with a `debug` line carrying the outcome |
-| `document-save{result}` | a save asked for by the check runs |
+| `document-close-check{documents}` | the documents check runs for a window; it ends with a `debug` line carrying `answer` (`save-all`, `discard-all`, `cancel`) and `outcome` (`saved`, `discarded`, `cancelled`, `kept-open`) |
+| `document-save` | a save asked for by the check runs; it ends with a `debug` line carrying `result` (`saved`, `failed`, `cancelled`); a failed save is one `WARN` with a fixed reason, in the diagnostic log and the trace |
 | `file-watch{extension, polling}` | a subscription starts; batches at `trace` with counts by kind; a refusal is an `info` with a fixed reason |
 | `extension-data-dir{extension}` | the folder is resolved or created |
 

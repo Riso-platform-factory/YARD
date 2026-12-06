@@ -807,13 +807,100 @@ fn resident_quit_waits_without_a_window_then_refuses_or_commits_from_real_job_st
 
 #[gpui::test]
 fn unguarded_same_turn_close_and_quit_without_the_part(cx: &mut TestAppContext) {
-    assert_same_turn_close_and_quit(cx, Jobs::Absent);
+    assert_same_turn_close_and_quit(cx, Jobs::Absent, Documents::Absent);
 }
 
 #[gpui::test]
 fn idle_jobs_preserve_unguarded_same_turn_close_and_quit(cx: &mut TestAppContext) {
-    assert_same_turn_close_and_quit(cx, Jobs::NoRegistry);
-    assert_same_turn_close_and_quit(cx, Jobs::Drained);
+    assert_same_turn_close_and_quit(cx, Jobs::NoRegistry, Documents::Absent);
+    assert_same_turn_close_and_quit(cx, Jobs::Drained, Documents::Absent);
+}
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn clean_or_removed_documents_preserve_unguarded_same_turn_close_and_quit(cx: &mut TestAppContext) {
+    for jobs in [Jobs::Absent, Jobs::NoRegistry, Jobs::Drained] {
+        assert_same_turn_close_and_quit(cx, jobs, Documents::Removed);
+        assert_same_turn_close_and_quit(cx, jobs, Documents::Clean);
+    }
+}
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn clean_window_becoming_dirty_before_deferred_close_commits_is_caught(cx: &mut TestAppContext) {
+    for start_removed in [false, true] {
+        let mut app = cx.new_app();
+        capture_trace(|trace| {
+            let ext = setup_shell(&app, false);
+            let first = open_window(&mut app);
+            let second = open_window(&mut app);
+
+            let initial = AnyWindowHandle::from(first)
+                .update(&mut app, |_, window, cx| {
+                    ext.track_document(window, cx, "Deferred.md", |_, _| {
+                        gpui::Task::ready(yard_shell::SaveResult::Saved)
+                    })
+                })
+                .unwrap();
+            let doc = if start_removed {
+                app.update(|cx| initial.remove(cx));
+                app.run_until_parked();
+                None
+            } else {
+                Some(initial)
+            };
+
+            // Queue a deferred unguarded close, then dirty the window before it commits.
+            close(&app, first);
+            assert_eq!(app.read(|app| app.windows().len()), 2);
+
+            let dirty_doc = match doc {
+                Some(doc) => {
+                    app.update(|cx| {
+                        let _ = doc.set_dirty(cx);
+                    });
+                    doc
+                }
+                None => AnyWindowHandle::from(first)
+                    .update(&mut app, |_, window, cx| {
+                        let doc = ext.track_document(window, cx, "LateDirty.md", |_, _| {
+                            gpui::Task::ready(yard_shell::SaveResult::Saved)
+                        });
+                        let _ = doc.set_dirty(cx);
+                        doc
+                    })
+                    .unwrap(),
+            };
+
+            app.run_until_parked();
+            let windows = app.read(|app| app.windows());
+            assert_eq!(
+                windows,
+                vec![AnyWindowHandle::from(first), AnyWindowHandle::from(second)],
+                "a clean window becoming dirty before deferred close commits must stay open \
+                 (start_removed={start_removed})"
+            );
+            assert!(app.read(|cx| dirty_doc.is_dirty(cx)));
+            assert!(
+                AnyWindowHandle::from(first)
+                    .update(&mut app, |_, window, cx| yard_shell::is_window_edited(
+                        window, cx
+                    ))
+                    .unwrap()
+            );
+            assert!(trace.group("document-close-check").is_none());
+
+            // A subsequent close runs the documents prompt and closes cleanly on Discard All.
+            close(&app, first);
+            app.run_until_parked();
+            assert!(app.has_pending_prompt());
+            answer(&app, "Discard All");
+            assert_eq!(
+                app.read(|app| app.windows()),
+                vec![AnyWindowHandle::from(second)]
+            );
+        });
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -823,7 +910,16 @@ enum Jobs {
     Drained,
 }
 
-fn assert_same_turn_close_and_quit(cx: &TestAppContext, jobs: Jobs) {
+#[derive(Clone, Copy, Debug)]
+enum Documents {
+    Absent,
+    #[cfg(feature = "dev")]
+    Removed,
+    #[cfg(feature = "dev")]
+    Clean,
+}
+
+fn assert_same_turn_close_and_quit(cx: &TestAppContext, jobs: Jobs, documents: Documents) {
     #[derive(Clone, Copy, Debug)]
     enum Requests {
         CloseThenQuit,
@@ -845,6 +941,34 @@ fn assert_same_turn_close_and_quit(cx: &TestAppContext, jobs: Jobs) {
                 app.run_until_parked();
                 assert_eq!(state(&app, &job), JobState::Succeeded);
             }
+            #[cfg(feature = "dev")]
+            let _tracked = match documents {
+                Documents::Absent => None,
+                Documents::Removed => {
+                    let doc = AnyWindowHandle::from(first)
+                        .update(&mut app, |_, window, cx| {
+                            ext.track_document(window, cx, "Removed.md", |_, _| {
+                                gpui::Task::ready(yard_shell::SaveResult::Saved)
+                            })
+                        })
+                        .unwrap();
+                    app.update(|cx| doc.remove(cx));
+                    app.run_until_parked();
+                    None
+                }
+                Documents::Clean => {
+                    let doc = AnyWindowHandle::from(first)
+                        .update(&mut app, |_, window, cx| {
+                            ext.track_document(window, cx, "Clean.md", |_, _| {
+                                gpui::Task::ready(yard_shell::SaveResult::Saved)
+                            })
+                        })
+                        .unwrap();
+                    Some(doc)
+                }
+            };
+            #[cfg(not(feature = "dev"))]
+            let _ = documents;
 
             let (commits, remaining) = match requests {
                 Requests::CloseThenQuit => {
@@ -866,7 +990,7 @@ fn assert_same_turn_close_and_quit(cx: &TestAppContext, jobs: Jobs) {
             assert_eq!(
                 quit_commits(trace, "app-quit"),
                 commits,
-                "Quit commits in the original turn with {jobs:?}, {requests:?}"
+                "Quit commits in the original turn with {jobs:?}, {documents:?}, {requests:?}"
             );
             assert_eq!(
                 app.read(|app| app.windows().len()),
@@ -875,11 +999,16 @@ fn assert_same_turn_close_and_quit(cx: &TestAppContext, jobs: Jobs) {
             );
             app.run_until_parked();
             let windows = app.read(|app| app.windows());
-            assert_eq!(windows.len(), remaining, "{jobs:?}, {requests:?}");
+            assert_eq!(
+                windows.len(),
+                remaining,
+                "{jobs:?}, {documents:?}, {requests:?}"
+            );
             assert!(windows.contains(&second.into()));
             assert_eq!(quit_commits(trace, "app-quit"), commits);
             assert!(!app.has_pending_prompt());
             assert!(trace.group("job-quit-check").is_none());
+            assert!(trace.group("document-close-check").is_none());
         });
     }
 }

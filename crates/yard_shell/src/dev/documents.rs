@@ -1,10 +1,12 @@
-//! Application-owned recent documents.
+//! Application-owned recent and unsaved documents.
 
 mod picker;
 mod store;
+mod unsaved;
 
 pub use picker::{RecentPickerItem, RecentPickerSnapshot, recent_picker_snapshot};
 pub use store::{RecentDocument, recent_documents};
+pub use unsaved::{DocumentRevision, SaveResult, TrackedDocument};
 
 use crate::{Extension, OpenRecent, Shell, shell};
 use futures::future::{BoxFuture, poll_fn};

@@ -185,6 +185,61 @@ fn has_quit_work(cx: &App) -> bool {
         .is_some_and(|hook| (hook.has_work)(cx))
 }
 
+// A window check can retain a snapshot until commit. Dropping it settles any veto.
+pub(crate) struct WindowCloseReady {
+    pub(crate) ready: Box<dyn Fn(&App) -> bool>,
+    pub(crate) finish: Option<Box<dyn FnOnce(bool)>>,
+}
+
+impl WindowCloseReady {
+    fn commit(mut self) {
+        if let Some(finish) = self.finish.take() {
+            finish(true);
+        }
+    }
+}
+
+impl Drop for WindowCloseReady {
+    fn drop(&mut self) {
+        if let Some(finish) = self.finish.take() {
+            finish(false);
+        }
+    }
+}
+
+type BeginWindowCheck = fn(AnyWindowHandle, &mut App) -> Task<Option<WindowCloseReady>>;
+
+#[derive(Clone, Copy)]
+struct WindowCheckHook {
+    begin: BeginWindowCheck,
+    is_edited: fn(WindowId, &App) -> bool,
+}
+
+impl Global for WindowCheckHook {}
+
+#[allow(dead_code, reason = "the optional documents part installs this hook")]
+pub(crate) fn install_window_check(
+    cx: &mut App,
+    begin: BeginWindowCheck,
+    is_edited: fn(WindowId, &App) -> bool,
+) {
+    cx.default_global::<CloseGuards>();
+    cx.set_global(WindowCheckHook { begin, is_edited });
+    cx.set_global(CloseRequestHook { close_window, quit });
+}
+
+fn check_window_edited(id: WindowId, cx: &App) -> bool {
+    cx.try_global::<WindowCheckHook>()
+        .is_some_and(|hook| (hook.is_edited)(id, cx))
+}
+
+fn window_close_ready(id: WindowId, ready: Option<&WindowCloseReady>, cx: &App) -> bool {
+    match ready {
+        Some(ready) => (ready.ready)(cx),
+        None => !check_window_edited(id, cx),
+    }
+}
+
 struct PendingLastWindow {
     commit: QuitCommit,
     guarded: bool,
@@ -293,7 +348,7 @@ impl Extension {
                 .entry(id)
                 .or_default()
                 .insert(self.name.clone());
-        } else if was_edited
+        } else if cx.has_global::<EditedWindows>()
             && let Entry::Occupied(mut entry) = cx.global_mut::<EditedWindows>().0.entry(id)
         {
             entry.get_mut().remove(extension);
@@ -313,9 +368,13 @@ impl Extension {
 
 /// Reads the combined edited state for a window.
 pub fn is_window_edited(window: &Window, cx: &App) -> bool {
-    let id = window.window_handle().window_id();
+    window_edited(window.window_handle().window_id(), cx)
+}
+
+pub(crate) fn window_edited(id: WindowId, cx: &App) -> bool {
     cx.try_global::<EditedWindows>()
         .is_some_and(|windows| windows.0.contains_key(&id))
+        || check_window_edited(id, cx)
 }
 
 fn window_group(window: AnyWindowHandle, intent: CloseIntent) -> tracing::Span {
@@ -329,7 +388,8 @@ fn window_group(window: AnyWindowHandle, intent: CloseIntent) -> tracing::Span {
 fn close_window(window: AnyWindowHandle, cx: &mut App) {
     let id = window.window_id();
     let intent = CloseIntent::CloseWindow;
-    let guarded = !cx.global::<CloseGuards>().guards.is_empty()
+    let guarded = check_window_edited(id, cx)
+        || !cx.global::<CloseGuards>().guards.is_empty()
         || (is_last_window_quit(window, cx) && has_quit_work(cx));
     let group = if guarded {
         window_group(window, intent)
@@ -345,10 +405,23 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
     let guards: Vec<_> = guards.guards.values().cloned().collect();
     cx.spawn(async move |cx| {
         async move {
-            let result = run_guards(window, intent, &guards, cx).await;
+            let result = if guarded {
+                run_guards(window, intent, &guards, cx).await
+            } else {
+                GuardResult::Allowed(None)
+            };
+            let mut ready = match result {
+                GuardResult::Allowed(ready) => ready,
+                _ => {
+                    cx.update(|cx| cx.global_mut::<CloseGuards>().closing.remove(&id));
+                    return;
+                }
+            };
             let check = cx.update(|cx| {
-                cx.global_mut::<CloseGuards>().closing.remove(&id);
-                if result != GuardResult::Allowed {
+                if guarded {
+                    cx.global_mut::<CloseGuards>().closing.remove(&id);
+                }
+                if !window_close_ready(id, ready.as_ref(), cx) {
                     return None;
                 }
                 if is_last_window_quit(window, cx) {
@@ -360,18 +433,18 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
                             cx.global_mut::<CloseGuards>().quitting = true;
                             return Some((allowed, commit));
                         }
-                        remove_last_window(window, commit, false, cx);
+                        remove_last_window(window, ready.take(), commit, false, cx);
                         return None;
                     }
                 }
-                remove_window(window, cx);
+                remove_window(window, ready.take(), cx);
                 None
             });
             if let Some((allowed, commit)) = check {
                 let allowed = commit.while_host_open(allowed).await == Some(true);
                 cx.update(|cx| {
-                    if allowed && commit.ready(cx) {
-                        remove_last_window(window, commit, true, cx);
+                    if allowed && commit.ready(cx) && window_close_ready(id, ready.as_ref(), cx) {
+                        remove_last_window(window, ready.take(), commit, true, cx);
                     } else {
                         (commit.finish)(false);
                         cx.global_mut::<CloseGuards>().quitting = false;
@@ -387,6 +460,7 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
 
 fn remove_last_window(
     window: AnyWindowHandle,
+    ready: Option<WindowCloseReady>,
     mut commit: QuitCommit,
     guarded: bool,
     cx: &mut App,
@@ -395,19 +469,23 @@ fn remove_last_window(
     // admission hold until its deferred last-window decision.
     commit.host = None;
     cx.set_global(PendingLastWindow { commit, guarded });
-    if !remove_window(window, cx) {
+    if !remove_window(window, ready, cx) {
         finish_last_window_close(false, cx, |_| {});
     }
 }
 
-fn remove_window(handle: AnyWindowHandle, cx: &mut App) -> bool {
+fn remove_window(handle: AnyWindowHandle, ready: Option<WindowCloseReady>, cx: &mut App) -> bool {
     let removed = handle
         .update(cx, |_, window, _| {
             tracing::debug!("removing the window");
             window.remove_window();
         })
         .is_ok();
-    if !removed {
+    if removed {
+        if let Some(ready) = ready {
+            ready.commit();
+        }
+    } else {
         tracing::debug!("already closed");
     }
     removed
@@ -421,7 +499,12 @@ fn quit(cx: &mut App) {
         group.in_scope(|| tracing::info!("already in progress"));
         return;
     }
-    if guards.guards.is_empty() && !has_quit_work(cx) {
+    if guards.guards.is_empty()
+        && !has_quit_work(cx)
+        && !windows
+            .iter()
+            .any(|window| check_window_edited(window.window_id(), cx))
+    {
         group.in_scope(|| {
             tracing::debug!("quitting");
             cx.quit();
@@ -439,13 +522,12 @@ fn quit(cx: &mut App) {
     cx.spawn(async move |cx| {
         async move {
             let intent = CloseIntent::Quit;
-            let mut checked = BTreeSet::new();
+            let mut checked = BTreeMap::new();
             let mut round = 1;
             let mut check_finished: Option<QuitCommit> = None;
             'pass: loop {
                 tracing::debug!(round, windows = windows.len(), "checking windows");
                 for window in windows {
-                    checked.insert(window.window_id());
                     let work = run_guards(window, intent, &guards, cx)
                         .instrument(window_group(window, intent));
                     let result = if let Some(commit) = &check_finished {
@@ -453,18 +535,27 @@ fn quit(cx: &mut App) {
                     } else {
                         Some(work.await)
                     };
-                    if result.is_none() || result == Some(GuardResult::Cancelled) {
-                        break 'pass;
-                    }
+                    let ready = match result {
+                        Some(GuardResult::Allowed(ready)) => ready,
+                        Some(GuardResult::WindowClosed) => None,
+                        _ => break 'pass,
+                    };
+                    checked.insert(window.window_id(), ready);
                 }
                 let next = cx.update(|cx| {
                     let mut windows = cx.windows();
                     let active = cx.active_window();
                     windows.sort_by_key(|&window| Some(window) != active);
                     let host = windows.first().copied();
-                    windows.retain(|window| !checked.contains(&window.window_id()));
+                    windows.retain(|window| !checked.contains_key(&window.window_id()));
                     if !windows.is_empty() {
                         return QuitStep::CheckWindows(windows);
+                    }
+                    if !checked
+                        .iter()
+                        .all(|(&id, ready)| window_close_ready(id, ready.as_ref(), cx))
+                    {
+                        return QuitStep::Cancelled;
                     }
                     if check_finished.is_none()
                         && let Some((Some(allowed), commit)) = begin_quit_check(host, false, cx)
@@ -486,7 +577,12 @@ fn quit(cx: &mut App) {
                     QuitStep::Committed
                 });
                 match next {
-                    QuitStep::Committed => return,
+                    QuitStep::Committed => {
+                        for ready in checked.into_values().flatten() {
+                            ready.commit();
+                        }
+                        return;
+                    }
                     QuitStep::Cancelled => break,
                     QuitStep::CheckWindows(unchecked) => {
                         if round == MAX_QUIT_ROUNDS {
@@ -528,9 +624,8 @@ enum QuitStep {
     Cancelled,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum GuardResult {
-    Allowed,
+    Allowed(Option<WindowCloseReady>),
     Cancelled,
     WindowClosed,
 }
@@ -542,7 +637,7 @@ async fn run_guards(
     cx: &mut AsyncApp,
 ) -> GuardResult {
     let result = evaluate_guards(window, intent, guards, cx).await;
-    if result == GuardResult::WindowClosed {
+    if matches!(result, GuardResult::WindowClosed) {
         tracing::debug!("already closed");
     }
     result
@@ -554,6 +649,22 @@ async fn evaluate_guards(
     guards: &[(Extension, Guard)],
     cx: &mut AsyncApp,
 ) -> GuardResult {
+    let check = cx.update(|cx| {
+        let hook = *cx.try_global::<WindowCheckHook>()?;
+        (hook.is_edited)(window.window_id(), cx).then(|| (hook.begin)(window, cx))
+    });
+    let ready = if let Some(check) = check {
+        let ready = check.await;
+        if !cx.update(|cx| cx.windows().contains(&window)) {
+            return GuardResult::WindowClosed;
+        }
+        let Some(ready) = ready else {
+            return GuardResult::Cancelled;
+        };
+        Some(ready)
+    } else {
+        None
+    };
     for (owner, guard) in guards {
         let extension = owner.name.as_str();
         let Ok(decision) = window.update(cx, |_, window, cx| guard(intent, window, cx)) else {
@@ -586,7 +697,7 @@ async fn evaluate_guards(
         }
         tracing::debug!(extension, "allowed");
     }
-    GuardResult::Allowed
+    GuardResult::Allowed(ready)
 }
 
 async fn answer_prompt(

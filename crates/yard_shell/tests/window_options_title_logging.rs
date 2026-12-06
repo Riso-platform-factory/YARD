@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext, WindowOptions};
 use yard_shell::Extension;
 use yard_test::capture_logs_on_all_threads;

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Sample application Window menu tests for `window-options` (#68), part D (always on top):
 //! - on every desktop platform, `Window` includes **Always on Top** (`yard::ToggleAlwaysOnTop`)
 //!   with no default key;
@@ -436,9 +434,8 @@ fn always_on_top_menu_and_command_require_the_part(cx: &mut TestAppContext) {
 fn open_time_always_on_top_logs_one_request_without_the_title(cx: &mut TestAppContext) {
     const TITLE: &str = "/private/yard/open-topmost-J9H6";
 
-    let app = boot_sample_app(cx, json!({}));
+    let _app = boot_sample_app(cx, json!({}));
     let extension = cx.update(|cx| {
-        yard_app::dev::install_options_opener(cx, yard::startup::application(), app.paths());
         set_always_on_top_backend(cx, Box::new(FakeAlwaysOnTopBackend::new()));
         Extension::new(cx, "open-always-on-top-log-probe").unwrap()
     });

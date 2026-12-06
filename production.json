@@ -28,7 +28,13 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "f0e9dc8ebf902925"
+      "crates/yard_app/src/startup.rs": "8b3975acc06d2d60"
+    },
+    "promoted": "2026-12-06"
+  },
+  "yard_app/window_creation": {
+    "files": {
+      "crates/yard_app/src/window_creation.rs": "8ed17b291ab2d5d9"
     },
     "promoted": "2026-12-06"
   },
@@ -368,6 +374,16 @@
   "yard_shell/window_bounds": {
     "files": {
       "crates/yard_shell/src/window_bounds.rs": "9c54ae7014bbbf09"
+    },
+    "promoted": "2026-12-06"
+  },
+  "yard_shell/window_options": {
+    "files": {
+      "crates/yard_shell/src/window_options.rs": "abba1fd377f3691e",
+      "crates/yard_shell/src/window_options/always_on_top.rs": "553115e9ed0b0ee6",
+      "crates/yard_shell/src/window_options/always_on_top/appkit.rs": "8c222a15e760c2cd",
+      "crates/yard_shell/src/window_options/always_on_top/win32.rs": "3ab4cb588d4f7c97",
+      "crates/yard_shell/src/window_options/always_on_top/x11.rs": "6b1c86a93407c7b6"
     },
     "promoted": "2026-12-06"
   },

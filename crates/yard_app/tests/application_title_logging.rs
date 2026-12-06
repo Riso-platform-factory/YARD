@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[allow(dead_code)]
 #[path = "support/keyboard_layout_trace.rs"]
 mod capture;
@@ -57,7 +55,6 @@ fn window_titles_stay_out_of_both_logs_and_the_saved_session(root: &mut TestAppC
     tracing::subscriber::with_default(trace.clone(), || {
         let (extension, window) = cx.update(|cx| {
             let extension = fixture.init(cx, app);
-            yard_app::dev::install_options_opener(cx, app, &fixture.paths);
             yard_shell::set_window_title(cx, STARTUP_TITLE);
             yard_app::open_initial_windows(cx, app, &fixture.paths);
             (extension, cx.windows()[0])

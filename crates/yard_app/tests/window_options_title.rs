@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[allow(dead_code)]
 #[path = "support/window_sizes.rs"]
 mod support;
@@ -13,7 +11,7 @@ use yard_shell::{Extension, WindowOpenError, WindowOptions};
 fn observe_titles(cx: &mut App) -> Rc<RefCell<Vec<Option<String>>>> {
     let titles = Rc::new(RefCell::new(Vec::new()));
     let observed = titles.clone();
-    yard_app::dev::observe_window_creation(cx, move |options| {
+    yard_app::observe_window_creation(cx, move |options| {
         observed.borrow_mut().push(
             options
                 .titlebar
@@ -61,7 +59,6 @@ fn the_options_opener_applies_a_title_to_the_new_window(cx: &mut TestAppContext)
     app.product.name = "Notes";
     let (extension, initial, observed) = cx.update(|cx| {
         let extension = fixture.init(cx, app);
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         let observed = observe_titles(cx);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
         (extension, cx.windows()[0], observed)
@@ -116,7 +113,6 @@ fn rejected_and_refused_opens_leave_the_next_window_title_unchanged(cx: &mut Tes
     app.product.name = "Notes";
     let (extension, observed, initial) = cx.update(|cx| {
         let extension = fixture.init(cx, app);
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
         (extension, observe_titles(cx), cx.windows()[0])
     });
@@ -156,7 +152,7 @@ fn rejected_and_refused_opens_leave_the_next_window_title_unchanged(cx: &mut Tes
     );
     assert_eq!(cx.windows(), [initial]);
 
-    cx.update(yard_app::dev::refuse_window_creation);
+    cx.update(yard_app::refuse_window_creation);
     assert_eq!(
         request_window(
             &cx,
@@ -226,7 +222,6 @@ fn kept_and_disk_restores_do_not_reuse_the_windows_own_title(root: &mut TestAppC
     let (extension, observed) = restored.update(|cx| {
         let extension = fixture.init(cx, app);
         yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::KeepAlive);
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         let observed = observe_titles(cx);
         assert!(yard_shell::saved_session(cx, &session_file).is_some());
         yard_app::open_initial_windows(cx, app, &fixture.paths);

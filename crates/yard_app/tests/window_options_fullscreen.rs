@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Application startup, persistence, and restore tests for `window-options` (#68), part C
 //! (full screen through `window.json`, `session.json`, and `reopen`).
 //!
@@ -26,7 +24,7 @@ type Placement = (Option<WindowBounds>, Option<DisplayId>);
 fn observe_placements(cx: &mut gpui::App) -> Rc<RefCell<Vec<Placement>>> {
     let observed = Rc::new(RefCell::new(Vec::new()));
     let captured = observed.clone();
-    yard_app::dev::observe_window_creation(cx, move |options| {
+    yard_app::observe_window_creation(cx, move |options| {
         captured
             .borrow_mut()
             .push((options.window_bounds, options.display_id));
@@ -62,7 +60,6 @@ fn session_and_window_files_restore_fullscreen_with_last_normal_size_and_exit_re
     let (extension, first_window, saved_display_uuid) = first_run.update(|cx| {
         let extension = fixture.init(cx, app);
         let display_uuid = cx.primary_display().unwrap().uuid().unwrap().to_string();
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
         (extension, cx.windows()[0], display_uuid)
     });

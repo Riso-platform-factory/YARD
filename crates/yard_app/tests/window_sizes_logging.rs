@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[allow(dead_code)]
 #[path = "support/keyboard_layout_trace.rs"]
 mod capture;
@@ -73,9 +71,8 @@ fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capp
     let minima = Rc::new(RefCell::new(Vec::new()));
     let (extension, visible, file) = cx.update(|cx| {
         let extension = fixture.init(cx, app);
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         let observed = minima.clone();
-        yard_app::dev::observe_window_creation(cx, move |options: &gpui::WindowOptions| {
+        yard_app::observe_window_creation(cx, move |options: &gpui::WindowOptions| {
             observed.borrow_mut().push(options.window_min_size);
         });
         let display = cx.primary_display().unwrap();
@@ -240,7 +237,7 @@ fn invalid_configured_startup_size_warns_and_opens_with_gpui_defaults(root: &mut
     let minima = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
         let minima = minima.clone();
-        yard_app::dev::observe_window_creation(cx, move |options| {
+        yard_app::observe_window_creation(cx, move |options| {
             minima.borrow_mut().push(options.window_min_size);
         });
     });
@@ -278,8 +275,7 @@ fn platform_refusal_resolves_the_task_and_is_traced_inside_window_open(root: &mu
     let extension = cx.update(|cx| {
         let app = application();
         let extension = fixture.init(cx, app);
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
-        yard_app::dev::refuse_window_creation(cx);
+        yard_app::refuse_window_creation(cx);
         extension
     });
     let trace = capture::Trace::default();

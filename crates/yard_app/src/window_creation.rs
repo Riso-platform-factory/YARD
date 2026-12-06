@@ -5,8 +5,8 @@ use std::{
 };
 
 use crate::startup::{
-    Application, ApplicationAssets, Init, Product, VisibleAreaOverride, WindowCreationHook,
-    WindowDefaults, WindowOpenError, open_new_window, run_application, validate_window_sizes,
+    Application, VisibleAreaOverride, WindowCreationHook, WindowDefaults, WindowOpenError,
+    open_new_window, validate_window_sizes,
 };
 
 type Observer = dyn Fn(&WindowOptions);
@@ -43,18 +43,27 @@ fn creation_controls(cx: &mut App) -> Rc<CreationControls> {
 }
 
 /// Observes the options passed to GPUI immediately before a YARD window opens.
+#[doc(hidden)]
 pub fn observe_window_creation(cx: &mut App, observe: impl Fn(&WindowOptions) + 'static) {
-    *creation_controls(cx).observer.borrow_mut() = Some(Box::new(observe));
+    if cx.is_test() {
+        *creation_controls(cx).observer.borrow_mut() = Some(Box::new(observe));
+    }
 }
 
 /// Makes the next YARD window creation return a platform refusal.
+#[doc(hidden)]
 pub fn refuse_window_creation(cx: &mut App) {
-    creation_controls(cx).refuse.set(true);
+    if cx.is_test() {
+        creation_controls(cx).refuse.set(true);
+    }
 }
 
 /// Supplies a visible area for exercising geometry independently of the platform.
+#[doc(hidden)]
 pub fn override_visible_area(cx: &mut App, area: Bounds<Pixels>) {
-    cx.set_global(VisibleAreaOverride(area));
+    if cx.is_test() {
+        cx.set_global(VisibleAreaOverride(area));
+    }
 }
 
 fn extension_error(error: WindowOpenError) -> yard_shell::WindowOpenError {
@@ -94,16 +103,4 @@ pub fn install_options_opener(cx: &mut App, app: Application, paths: &yard_paths
             Ok(handle)
         }))
     });
-}
-
-/// Runs the review application with its explicit startup setup.
-pub fn run_review_with_assets(
-    app: Application,
-    extensions: &[(&'static str, Init)],
-    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
-    catalogs: &[(&'static str, &'static str)],
-    assets: ApplicationAssets,
-    configure: fn(&mut App, Application, &yard_paths::Paths),
-) {
-    run_application(app, extensions, menus, catalogs, |_| {}, assets, configure);
 }

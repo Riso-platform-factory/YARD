@@ -1,12 +1,10 @@
-#![cfg(feature = "dev")]
-
 //! Application startup, `WindowOptions.always_on_top`, and non-persistence tests for
 //! `window-options` (#68), part D.
 //!
 //! Assumed `yard_shell` and `yard_app` seams:
 //! - `yard_shell::ToggleAlwaysOnTop`, `AlwaysOnTopState`, `AlwaysOnTopResult`,
 //!   `AlwaysOnTopBackend`, `set_always_on_top_backend`, and `Extension::always_on_top`;
-//! - `yard_app::dev::install_options_opener` applying `WindowOptions.always_on_top` at open
+//! - `yard_app::install_options_opener` applying `WindowOptions.always_on_top` at open
 //!   through the always-on-top seam (without failing window creation when the seam reports
 //!   `Unavailable` or `Failed`);
 //! - always-on-top never persisted in `window.json`, `session.json`, or `kept_session_window`.
@@ -118,7 +116,6 @@ fn window_options_always_on_top_is_applied_at_open_including_unavailable_and_fai
     let extension = cx.update(|cx| {
         let extension = fixture.init(cx, app);
         set_always_on_top_backend(cx, Box::new(backend.clone()));
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         extension
     });
 
@@ -262,7 +259,6 @@ fn always_on_top_is_not_saved_across_restart_or_keep_alive_reopen(root: &mut Tes
         let extension = fixture.init(cx, app);
         set_always_on_top_backend(cx, Box::new(first_backend.clone()));
         let display_uuid = cx.primary_display().unwrap().uuid().unwrap().to_string();
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
         (extension, cx.windows()[0], display_uuid)
     });

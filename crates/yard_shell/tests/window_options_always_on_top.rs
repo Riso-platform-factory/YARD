@@ -1,8 +1,6 @@
-#![cfg(feature = "dev")]
-
 //! Always-on-top acceptance and pure platform-mapping tests for `window-options` (#68), part D.
 //!
-//! Assumed `yard_shell` seams (re-exported when `feature = "dev"`):
+//! `yard_shell` seams:
 //! - `yard_shell::ToggleAlwaysOnTop` (`gpui::Action` named `"yard::ToggleAlwaysOnTop"`), with no
 //!   default key binding in `yard_shell::bind_default_keys`, acting only on the window it is sent
 //!   to;

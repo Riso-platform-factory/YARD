@@ -1,8 +1,6 @@
-#![cfg(feature = "dev")]
-
 //! Full-screen acceptance tests for `window-options` (#68), part C.
 //!
-//! Assumed `yard_shell` seams (re-exported when `feature = "dev"`):
+//! `yard_shell` seams:
 //! - `yard_shell::ToggleFullScreen` (`gpui::Action` named `"yard::ToggleFullScreen"`),
 //!   bound by `yard_shell::bind_default_keys` to `"ctrl-cmd-f"` on macOS and `"f11"` on
 //!   Windows and Linux, acting only on the window it is dispatched to;

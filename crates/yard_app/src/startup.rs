@@ -182,15 +182,7 @@ pub fn run_with_assets(
     catalogs: &[(&'static str, &'static str)],
     assets: ApplicationAssets,
 ) {
-    run_application(
-        app,
-        extensions,
-        menus,
-        catalogs,
-        |_| {},
-        assets,
-        |_, _, _| {},
-    );
+    run_application(app, extensions, menus, catalogs, |_| {}, assets);
 }
 
 pub(crate) fn run_with_preparation(
@@ -207,18 +199,16 @@ pub(crate) fn run_with_preparation(
         catalogs,
         prepare,
         ApplicationAssets::default(),
-        |_, _, _| {},
     );
 }
 
-pub(crate) fn run_application(
+fn run_application(
     app: Application,
     extensions: &[(&'static str, Init)],
     menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     catalogs: &[(&'static str, &'static str)],
     prepare: fn(Product),
     assets: ApplicationAssets,
-    configure: fn(&mut App, Application, &yard_paths::Paths),
 ) {
     let catalogs = catalogs.to_vec();
     let (product, paths) = start_trace(app.product);
@@ -269,7 +259,6 @@ pub(crate) fn run_application(
             let _ = yard_i18n::register(cx, "app", locale, catalog);
         }
         let app = startup_window_defaults(app);
-        configure(cx, app, &paths);
         let updater = init_app(
             cx,
             app,
@@ -432,6 +421,7 @@ fn init_app(
         yard_settings::watch(cx);
         yard_i18n::init(cx);
         yard_shell::init(cx);
+        crate::window_creation::install_options_opener(cx, app, paths);
         yard_ui::init(cx);
         if cfg!(target_os = "linux") && !cx.compositor_name().is_empty() {
             yard_shell::install_prompt_renderer(cx);

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle and diagnostic logging tests for `window-options` (#68), part D (always on top).
 //!
 //! Assumed `yard_shell` seams and trace contract:

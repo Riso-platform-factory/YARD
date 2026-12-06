@@ -351,7 +351,7 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                 "View menu must remain as today"
             );
 
-            // 5. Window menu: Minimize and Zoom when always-on-top is not installed.
+            // 5. Window menu: Minimize, Zoom, and Always on Top.
             let window_entries = extract_entries(&menus[4], cx);
             #[cfg(target_os = "macos")]
             let minimize_keys: &[&str] = &["cmd-m"];
@@ -362,8 +362,9 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                 vec![
                     action("Minimize", "yard::Minimize", None, minimize_keys),
                     action("Zoom", "yard::Zoom", None, &[]),
+                    action("Always on Top", "yard::ToggleAlwaysOnTop", None, &[]),
                 ],
-                "Window menu must list Minimize and Zoom with their keys"
+                "Window menu must list Minimize, Zoom, and Always on Top with their keys"
             );
         });
 

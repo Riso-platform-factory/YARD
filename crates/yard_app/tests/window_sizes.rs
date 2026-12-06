@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[path = "support/window_sizes.rs"]
 mod support;
 
@@ -18,7 +16,7 @@ type Placement = (Option<WindowBounds>, Option<DisplayId>);
 fn observe_placements(cx: &mut gpui::App) -> Rc<RefCell<Vec<Placement>>> {
     let observed = Rc::new(RefCell::new(Vec::new()));
     let captured = observed.clone();
-    yard_app::dev::observe_window_creation(cx, move |options| {
+    yard_app::observe_window_creation(cx, move |options| {
         captured
             .borrow_mut()
             .push((options.window_bounds, options.display_id));
@@ -27,9 +25,7 @@ fn observe_placements(cx: &mut gpui::App) -> Rc<RefCell<Vec<Placement>>> {
 }
 
 #[gpui::test]
-fn plain_startup_has_no_extension_opener_until_the_review_hook_installs_it(
-    cx: &mut TestAppContext,
-) {
+fn plain_startup_installs_the_extension_opener(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let cx = cx.new_app();
     let pending = cx.update(|cx| {
@@ -38,13 +34,9 @@ fn plain_startup_has_no_extension_opener_until_the_review_hook_installs_it(
         yard_app::open_initial_windows(cx, app, &fixture.paths);
         let initial = cx.windows();
         assert_eq!(initial.len(), 1);
-        assert!(matches!(
-            extension.open_window(cx, WindowOptions::default()),
-            Err(WindowOpenError::NoOpener)
-        ));
+        let pending = extension.open_window(cx, WindowOptions::default()).unwrap();
         assert_eq!(cx.windows(), initial);
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
-        extension.open_window(cx, WindowOptions::default()).unwrap()
+        pending
     });
     cx.run_until_parked();
     let opened = pending.now_or_never().expect("opening completed").unwrap();
@@ -82,7 +74,6 @@ fn opening_the_first_window_through_an_extension_prefers_saved_bounds(cx: &mut T
     });
     let pending = cx.update(|cx| {
         let extension = fixture.init(cx, app);
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         let display = cx.primary_display().unwrap().uuid().unwrap().to_string();
         save_window(
             &fixture.paths.window_file(),
@@ -120,9 +111,8 @@ fn first_configured_window_centers_and_extension_window_cascades_with_its_overri
     let passed_minima = Rc::new(RefCell::new(Vec::new()));
     let (extension, first, visible) = cx.update(|cx| {
         let extension = fixture.init(cx, app);
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         let observed = passed_minima.clone();
-        yard_app::dev::observe_window_creation(cx, move |options: &gpui::WindowOptions| {
+        yard_app::observe_window_creation(cx, move |options: &gpui::WindowOptions| {
             observed.borrow_mut().push(options.window_min_size);
         });
         let visible = cx.primary_display().unwrap().visible_bounds();
@@ -171,7 +161,6 @@ fn invalid_initial_sizes_and_minima_return_a_typed_error_without_opening(cx: &mu
     cx.update(|cx| {
         let app = application();
         let extension = fixture.init(cx, app);
-        yard_app::dev::install_options_opener(cx, app, &fixture.paths);
         for bad in [0., -1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for size in [dimensions(bad, 500.), dimensions(500., bad)] {
                 for (initial_size, min_size) in [(Some(size), None), (None, Some(size))] {
@@ -237,7 +226,7 @@ fn a_window_can_fill_a_fractional_work_area_without_inverting_the_clamp(cx: &mut
     });
     let window = cx.update(|cx| {
         yard_ui::init(cx);
-        yard_app::dev::override_visible_area(cx, visible);
+        yard_app::override_visible_area(cx, visible);
         open_window(cx, app, None, None)
     });
     let actual = bounds(&mut cx, window);

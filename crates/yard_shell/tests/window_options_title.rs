@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 use gpui::{AppContext as _, TestAppContext, VisualTestContext, WindowOptions, px, size};
 use yard_shell::{Extension, Page, PageBars, Tab, Tabs};
 

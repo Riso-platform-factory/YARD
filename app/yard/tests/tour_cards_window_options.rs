@@ -274,7 +274,6 @@ fn exercise(case: &str, check: impl FnOnce(&mut Tour, &Trace)) {
             let app = yard::startup::application();
             cx.set_app_identity(app.product.identifier, app.product.name);
             yard::menus::register_catalogs(cx);
-            yard_app::dev::install_options_opener(cx, app, paths);
             yard_app::init_with_backends(
                 cx,
                 app,
@@ -377,7 +376,7 @@ fn sizes_open_real_windows_with_per_window_bounds_and_minimums() {
         let observed = Rc::new(RefCell::new(Vec::new()));
         tour.cx.update(|cx| {
             let observed = observed.clone();
-            yard_app::dev::observe_window_creation(cx, move |options: &WindowOptions| {
+            yard_app::observe_window_creation(cx, move |options: &WindowOptions| {
                 observed
                     .borrow_mut()
                     .push((options.window_bounds, options.window_min_size));
@@ -405,7 +404,7 @@ fn sizes_open_real_windows_with_per_window_bounds_and_minimums() {
             ),
         ] {
             tour.cx
-                .update(|cx| yard_app::dev::override_visible_area(cx, area));
+                .update(|cx| yard_app::override_visible_area(cx, area));
             let opened = tour.opened_by(selector);
             assert_eq!(
                 tour.visual(opened).update(|window, _| window.bounds().size),
@@ -688,7 +687,7 @@ fn titles_change_only_the_second_window_and_stay_out_of_logs() {
         let opening_titles = Rc::new(RefCell::new(Vec::new()));
         tour.cx.update(|cx| {
             let opening_titles = opening_titles.clone();
-            yard_app::dev::observe_window_creation(cx, move |options| {
+            yard_app::observe_window_creation(cx, move |options| {
                 opening_titles
                     .borrow_mut()
                     .push(options.titlebar.as_ref().and_then(|bar| bar.title.clone()));

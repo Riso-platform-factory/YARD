@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Sample application menu and shortcut tests for `window-options` (#68), part C:
 //! - on Windows and Linux, `View` includes `yard::ToggleFullScreen` and the drawn title-bar
 //!   menu reads **Enter Full Screen** or **Exit Full Screen** from each window's real state

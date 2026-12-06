@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle and diagnostic logging tests for the `yard_http` WebSocket client (part B):
 //! - `websocket-connection{caller, host}` lives from open until the connection ends, and
 //!   closes cleanly on teardown;

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Acceptance tests for `yard_http/streams` part C (SSE parser, limits, and queue bounds):
 //! - chunk splits down to single bytes and adversarial boundaries;
 //! - single leading UTF-8 BOM stripped (second or later BOM preserved);

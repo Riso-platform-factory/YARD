@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Acceptance and regression tests for `yard_http/streams` part A (TLS and proxy routing):
 //! - `wss:` and `https:` WebSocket upgrades with a test trust root on `LoopbackCapability`
 //!   (offering ALPN `http/1.1` only even when the server prefers `h2`);

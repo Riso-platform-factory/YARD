@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle and diagnostic logging tests for the `yard_http` SSE client (part C):
 //! - `sse-stream{caller, host}` lives from open until the subscription ends and closes cleanly;
 //! - each attempt opens a child `sse-connect{attempt}` span under `sse-stream` that closes

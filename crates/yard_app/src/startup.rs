@@ -480,6 +480,7 @@ fn init_app(
             .ok();
         let shell_client = client.clone().unwrap_or_else(HttpClient::unavailable);
         yard_shell::set_http_client(cx, shell_client.clone());
+        yard_shell::install_http_streams(cx);
         cx.set_http_client(Arc::new(shell_client.for_caller("gpui")));
         yard_ui::image::install_remote_images(
             cx,

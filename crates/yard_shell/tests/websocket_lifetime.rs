@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifetime integration tests for `websocket` (#69) part D through `yard_shell`:
 //! - Window-owned and application-owned WebSocket and SSE streams through `ext.http_client(cx)`
 //!   and `ext.http_client_for_window(window, cx)`:
@@ -14,14 +12,14 @@
 //!   - a `network.proxy` settings change applies to the next open and not to open connections.
 //!
 //! Assumed owner API seam (deliberately minimal):
-//! - Explicit installation: `yard_shell::install_http_streams(cx)` (installed by the review entry
-//!   point and test setup after `yard_shell::set_http_client`; without it `http_client_for_window`
+//! - Explicit installation: `yard_shell::install_http_streams(cx)` (installed by application startup
+//!   and test setup after `yard_shell::set_http_client`; without it `http_client_for_window`
 //!   installs nothing and returns an unavailable client whose opens fail with `Unavailable`).
 //! - Application-owned streams: `ext.http_client(cx)` (existing production method; `install_http_streams`
 //!   wires `cx.on_app_quit` to cancel all live streams and await teardown within
 //!   `gpui::SHUTDOWN_TIMEOUT`).
 //! - Window-owned streams: `ext.http_client_for_window(window: &Window, cx: &mut App) -> HttpClient`
-//!   (dev method on `Extension` in `yard_shell`, returning an `HttpClient` sharing the app's
+//!   (method on `Extension` in `yard_shell`, returning an `HttpClient` sharing the app's
 //!   transport and `caller`, scoped to `window`'s lifetime so `cx.on_window_closed` cancels its
 //!   streams with `result = cancelled` and `cx.on_app_quit` cancels them on committed quit).
 

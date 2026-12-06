@@ -51,10 +51,7 @@ use tour_cards_support::{
     no_menus, verify_tour_card_template_with_env,
     window_bars_support::{TextRecorder, bounds, click, draw, resize},
 };
-use yard_shell::{
-    Extension,
-    yard_http::{EventStreamError, EventStreamOptions, WebSocketError, WebSocketOptions},
-};
+use yard_shell::{Extension, yard_http::EventStreamOptions};
 use yard_test::{TestApp, press_key};
 use yard_ui::{A11yPreferences, set_system_a11y_preferences_for_test};
 
@@ -515,8 +512,8 @@ fn spec() -> TourSpec {
         let names: Vec<_> = registered.iter().map(|(name, _)| *name).collect();
         assert_eq!(
             names,
-            ["http_streams", "websocket_tour"],
-            "review entry point must register http_streams before websocket_tour"
+            ["websocket_tour"],
+            "the review entry point registers the tour and startup installs streams"
         );
         registered
     });
@@ -1547,7 +1544,7 @@ fn capture_mirrors_production_http_stack_sanitization_and_log_bridge() {
 }
 
 #[test]
-fn review_entry_point_installs_http_streams_while_ordinary_boot_does_not() {
+fn ordinary_startup_installs_http_streams() {
     use yard_shell::yard_http::LoopbackCapability;
 
     let _lock = lock_tests();
@@ -1558,7 +1555,6 @@ fn review_entry_point_installs_http_streams_while_ordinary_boot_does_not() {
     struct MinimalSseServer {
         addr: SocketAddr,
         stop: Arc<AtomicBool>,
-        closed: Arc<AtomicUsize>,
         handle: Option<JoinHandle<()>>,
     }
 
@@ -1567,9 +1563,7 @@ fn review_entry_point_installs_http_streams_while_ordinary_boot_does_not() {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let stop = Arc::new(AtomicBool::new(false));
-            let closed = Arc::new(AtomicUsize::new(0));
             let stop_t = Arc::clone(&stop);
-            let closed_t = Arc::clone(&closed);
             let handle = thread::spawn(move || {
                 for incoming in listener.incoming() {
                     if stop_t.load(Ordering::Relaxed) {
@@ -1582,7 +1576,6 @@ fn review_entry_point_installs_http_streams_while_ordinary_boot_does_not() {
                         break;
                     }
                     let stop_c = Arc::clone(&stop_t);
-                    let closed_c = Arc::clone(&closed_t);
                     thread::spawn(move || {
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                         let mut buf = [0u8; 2048];
@@ -1607,14 +1600,12 @@ fn review_entry_point_installs_http_streams_while_ordinary_boot_does_not() {
                                 Err(_) => break,
                             }
                         }
-                        closed_c.fetch_add(1, Ordering::SeqCst);
                     });
                 }
             });
             Self {
                 addr,
                 stop,
-                closed,
                 handle: Some(handle),
             }
         }
@@ -1645,185 +1636,82 @@ fn review_entry_point_installs_http_streams_while_ordinary_boot_does_not() {
 
     let server = MinimalSseServer::start();
 
-    // 1. Ordinary startup (no review entry point / no `http_streams`):
-    //    `http_client_for_window` installs nothing and refuses opens as `Unavailable` with one WARN.
-    {
-        reset_capture();
-        *PROBE_EXT.lock().unwrap() = None;
-        let mut cx = TestAppContext::build_with_text_system(
-            gpui::TestDispatcher::new(0),
-            None,
-            Arc::new(TextRecorder::default()),
-        );
-        cx.executor().allow_parking();
-        let mut builder = TestApp::builder()
-            .application(yard::startup::application())
-            .menus(no_menus);
-        for &(name, init) in yard::startup::EXTENSIONS {
-            builder = builder.extension(name, init);
-        }
-        let app = builder
-            .extension("ordinary_probe", capture_probe_ext)
-            .boot(&mut cx);
-        let ext = PROBE_EXT.lock().unwrap().clone().expect("probe extension");
+    let mut cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        Arc::new(TextRecorder::default()),
+    );
+    cx.executor().allow_parking();
+    let mut builder = TestApp::builder()
+        .application(yard::startup::application())
+        .menus(no_menus);
+    for &(name, init) in yard::startup::EXTENSIONS {
+        builder = builder.extension(name, init);
+    }
+    let app = builder
+        .extension("ordinary_probe", capture_probe_ext)
+        .boot(&mut cx);
+    let ext = PROBE_EXT.lock().unwrap().clone().expect("probe extension");
+    cx.update(|cx| yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::KeepAlive));
 
-        let http_app = cx.read(|cx| ext.http_client(cx));
-        let mut app_sse = cx
-            .foreground_executor()
-            .block_test(http_app.open_event_stream(
-                EventStreamOptions::new(server.url("/ordinary-app")).loopback(server.cap()),
-            ))
-            .expect("app SSE opens on ordinary boot");
-        let first = cx
-            .foreground_executor()
+    let window: AnyWindowHandle = app.window().into();
+    let http_win = window
+        .update(&mut cx, |_, window, cx| {
+            ext.http_client_for_window(window, cx)
+        })
+        .unwrap();
+    let http_app = cx.read(|cx| ext.http_client(cx));
+
+    let mut win_sse = cx
+        .foreground_executor()
+        .block_test(http_win.open_event_stream(
+            EventStreamOptions::new(server.url("/ordinary-win")).loopback(server.cap()),
+        ))
+        .expect("ordinary startup window SSE opens");
+    let mut app_sse = cx
+        .foreground_executor()
+        .block_test(http_app.open_event_stream(
+            EventStreamOptions::new(server.url("/ordinary-app")).loopback(server.cap()),
+        ))
+        .expect("ordinary startup app SSE opens");
+    assert_eq!(
+        cx.foreground_executor()
+            .block_test(win_sse.next())
+            .unwrap()
+            .unwrap()
+            .data,
+        "alive"
+    );
+    assert_eq!(
+        cx.foreground_executor()
             .block_test(app_sse.next())
-            .expect("first event")
-            .expect("event ok");
-        assert_eq!(first.data, "alive");
+            .unwrap()
+            .unwrap()
+            .data,
+        "alive"
+    );
 
-        let window: AnyWindowHandle = app.window().into();
-        let http_win = window
-            .update(&mut cx, |_, window, cx| {
-                ext.http_client_for_window(window, cx)
-            })
-            .unwrap();
+    // Closing the window ends only `win_sse`.
+    window.update(&mut cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.foreground_executor().block_test(win_sse.next()), None);
 
-        let diags_before_ws = snapshot_capture().diags.len();
-        let ws_err = cx
-            .foreground_executor()
-            .block_test(
-                http_win.connect_websocket(
-                    WebSocketOptions::new(format!("ws://{}/ordinary-win", server.addr))
-                        .loopback(server.cap()),
-                ),
-            )
-            .err();
-        assert_eq!(ws_err, Some(WebSocketError::Unavailable));
-        let snap_ws = snapshot_capture();
-        let ws_warns: Vec<_> = snap_ws.diags[diags_before_ws..]
-            .iter()
-            .filter(|d| d.level == log::Level::Warn)
-            .collect();
-        assert_eq!(
-            ws_warns.len(),
-            1,
-            "ordinary boot window WS open must emit one WARN: {ws_warns:#?}"
-        );
-        assert_eq!(ws_warns[0].message, "HTTP client unavailable");
+    assert_eq!(
+        std::pin::pin!(app_sse.next()).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Pending,
+        "closing the window must leave application streams open"
+    );
 
-        let diags_before_sse = snap_ws.diags.len();
-        let sse_err = cx
-            .foreground_executor()
-            .block_test(http_win.open_event_stream(
-                EventStreamOptions::new(server.url("/ordinary-win")).loopback(server.cap()),
-            ))
-            .err();
-        assert_eq!(sse_err, Some(EventStreamError::Unavailable));
-        let snap_sse = snapshot_capture();
-        let sse_warns: Vec<_> = snap_sse.diags[diags_before_sse..]
-            .iter()
-            .filter(|d| d.level == log::Level::Warn)
-            .collect();
-        assert_eq!(
-            sse_warns.len(),
-            1,
-            "ordinary boot window SSE open must emit one WARN: {sse_warns:#?}"
-        );
-        assert_eq!(sse_warns[0].message, "HTTP client unavailable");
-        assert!(snap_sse.diags.iter().all(|d| d.level != log::Level::Error));
-
-        // Closing the window and quitting must NOT cancel `app_sse`, proving `http_client_for_window`
-        // silently installed neither a window observer nor an app scope.
-        window.update(&mut cx, |_, w, _| w.remove_window()).unwrap();
-        cx.run_until_parked();
-        cx.quit();
-        cx.run_until_parked();
-        thread::sleep(Duration::from_millis(80));
-        assert_eq!(
-            server.closed.load(Ordering::SeqCst),
-            0,
-            "ordinary boot must not install a quit scope when http_client_for_window is called"
-        );
-        drop(app_sse);
-    }
-
-    // 2. Review entry point installation (`http_streams` from `yard::dev::extensions()`):
-    //    window close ends window streams and committed quit ends app streams.
-    {
-        reset_capture();
-        *PROBE_EXT.lock().unwrap() = None;
-        let http_streams_init = yard::dev::extensions()
-            .into_iter()
-            .find(|(name, _)| *name == "http_streams")
-            .expect("review entry point registers http_streams")
-            .1;
-        let mut cx = TestAppContext::build_with_text_system(
-            gpui::TestDispatcher::new(0),
-            None,
-            Arc::new(TextRecorder::default()),
-        );
-        cx.executor().allow_parking();
-        let app = TestApp::builder()
-            .application(yard::startup::application())
-            .menus(no_menus)
-            .extension("http_streams", http_streams_init)
-            .extension("review_probe", capture_probe_ext)
-            .boot(&mut cx);
-        let ext = PROBE_EXT.lock().unwrap().clone().expect("probe extension");
-
-        let window: AnyWindowHandle = app.window().into();
-        let http_win = window
-            .update(&mut cx, |_, window, cx| {
-                ext.http_client_for_window(window, cx)
-            })
-            .unwrap();
-        let http_app = cx.read(|cx| ext.http_client(cx));
-
-        let mut win_sse = cx
-            .foreground_executor()
-            .block_test(http_win.open_event_stream(
-                EventStreamOptions::new(server.url("/review-win")).loopback(server.cap()),
-            ))
-            .expect("review boot window SSE opens");
-        let mut app_sse = cx
-            .foreground_executor()
-            .block_test(http_app.open_event_stream(
-                EventStreamOptions::new(server.url("/review-app")).loopback(server.cap()),
-            ))
-            .expect("review boot app SSE opens");
-        assert_eq!(
-            cx.foreground_executor()
-                .block_test(win_sse.next())
-                .unwrap()
-                .unwrap()
-                .data,
-            "alive"
-        );
-        assert_eq!(
-            cx.foreground_executor()
-                .block_test(app_sse.next())
-                .unwrap()
-                .unwrap()
-                .data,
-            "alive"
-        );
-
-        // Closing the window ends only `win_sse`.
-        window.update(&mut cx, |_, w, _| w.remove_window()).unwrap();
-        cx.run_until_parked();
-        assert_eq!(cx.foreground_executor().block_test(win_sse.next()), None);
-
-        // Committed quit ends `app_sse` within GPUI's shutdown deadline.
-        let started = Instant::now();
-        cx.quit();
-        assert!(started.elapsed() <= gpui::SHUTDOWN_TIMEOUT);
-        assert_eq!(
-            std::pin::pin!(app_sse.next()).poll(&mut Context::from_waker(Waker::noop())),
-            Poll::Ready(None),
-            "review boot committed quit must end app streams before quit returns"
-        );
-        drop((win_sse, app_sse));
-    }
+    // Committed quit ends `app_sse` within GPUI's shutdown deadline.
+    let started = Instant::now();
+    cx.quit();
+    assert!(started.elapsed() <= gpui::SHUTDOWN_TIMEOUT);
+    assert_eq!(
+        std::pin::pin!(app_sse.next()).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(None),
+        "ordinary startup committed quit must end app streams before quit returns"
+    );
+    drop((win_sse, app_sse));
 }
 
 fn button_disabled_in_render(tour: &mut LiveTour, id: &str) -> bool {

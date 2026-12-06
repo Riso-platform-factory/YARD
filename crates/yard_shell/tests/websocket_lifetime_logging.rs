@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Worker-thread lifecycle trace and diagnostic log tests for `websocket` (#69) part D:
 //! - closing window A ends only A's `websocket-connection` and `sse-stream` spans with
 //!   `DEBUG` `result = cancelled` while window B's and the application's stay open;

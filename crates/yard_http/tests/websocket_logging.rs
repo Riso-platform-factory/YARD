@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Logging groups, levels, production target filtering, and privacy for `yard_http`
 //! WebSocket upgrades:
 //! - opens `websocket-connection{caller, host}` for every attempt;

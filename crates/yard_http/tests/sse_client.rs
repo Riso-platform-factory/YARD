@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Acceptance tests for `yard_http/streams` part C (SSE client):
 //! - response rules: 200 + `text/event-stream` (including parameters), 204 clean end,
 //!   other statuses and wrong/missing/duplicate content types refused with typed errors;

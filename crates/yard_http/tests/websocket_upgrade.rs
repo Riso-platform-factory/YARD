@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Acceptance tests for `yard_http/streams` part A (WebSocket upgrade):
 //! URL validation, loopback capability, header rules, real loopback HTTP/1.1 upgrade
 //! preserving the first coalesced frame, handshake verification, refused redirects,

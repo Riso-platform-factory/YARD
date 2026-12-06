@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! `NO_PROXY` in the environment is treated by `upgrade_websocket` exactly as the
 //! ordinary `HttpClient` treats it for the same `NetworkSettings`:
 //! - explicit `network.proxy` ignores `NO_PROXY` for both;

@@ -10,7 +10,7 @@ path = "src/yard_http.rs"
 
 [features]
 default = ["dev"]
-dev = ["yard_settings/dev", "dep:rustls", "dep:tokio-tungstenite", "tokio/net", "tokio/rt"]
+dev = ["yard_settings/dev"]
 
 [dependencies]
 anyhow = "1"
@@ -19,11 +19,11 @@ http_client.workspace = true
 http_client_tls.workspace = true
 log.workspace = true
 reqwest_client.workspace = true
-rustls = { version = "0.23", optional = true }
+rustls = "0.23"
 serde.workspace = true
 schemars.workspace = true
-tokio = { workspace = true, features = ["time"] }
-tokio-tungstenite = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["net", "rt", "time"] }
+tokio-tungstenite.workspace = true
 tracing.workspace = true
 yard_settings = { workspace = true, default-features = false }
 zed-reqwest.workspace = true

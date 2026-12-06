@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Dropping a WebSocket open during route setup (while a SOCKS proxy's hostname lookup
 //! or connect is pending) opens no connection afterwards, and the open deadline covers
 //! slow SOCKS route setup.
@@ -14,15 +12,20 @@ use std::{
     future::Future,
     io::{ErrorKind, Read},
     net::{IpAddr, SocketAddr, TcpListener},
-    sync::{Arc, mpsc},
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     task::{Context, Poll, Wake, Waker},
     thread,
     time::{Duration, Instant},
 };
 use support::block_on;
 use yard_http::{
-    EventStreamOptions, HttpClient, NetworkSettings, WebSocketError, WebSocketOptions,
-    http_client::Url,
+    EventStreamOptions, HttpClient, NetworkSettings, WebSocketClock, WebSocketError,
+    WebSocketOptions, http_client::Url,
 };
 
 struct ThreadWaker(thread::Thread);
@@ -34,6 +37,20 @@ impl Wake for ThreadWaker {
 
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.unpark();
+    }
+}
+
+struct LookupClock {
+    polling_thread: thread::ThreadId,
+    timers: AtomicUsize,
+}
+
+impl WebSocketClock for LookupClock {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        if thread::current().id() == self.polling_thread {
+            self.timers.fetch_add(1, Ordering::Relaxed);
+        }
+        Box::pin(tokio::time::sleep(duration))
     }
 }
 
@@ -95,45 +112,69 @@ fn assert_no_accept_for(listeners: &[&TcpListener], duration: Duration, label: &
     }
 }
 
-#[test]
-fn dropping_open_during_socks_hostname_lookup_opens_no_connection_afterwards() {
-    let (socks_port, socks_listeners) = bind_all_localhost_listeners();
-    let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let origin_addr = origin_listener.local_addr().unwrap();
-    origin_listener.set_nonblocking(true).unwrap();
-
+fn assert_drop_during_localhost_lookup<F: Future>(
+    scheme: &str,
+    origin: &TcpListener,
+    open: impl Fn(HttpClient, SocketAddr, Arc<dyn WebSocketClock>) -> F,
+) {
     let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
     let mut cx = Context::from_waker(&waker);
+    let mut pending_lookups = Vec::new();
 
-    // Repeat several times so a detached blocking lookup/probe cannot slip past unnoticed.
-    for attempt in 0..5 {
+    for _ in 0..100 {
+        let (socks_port, socks_listeners) = bind_all_localhost_listeners();
         let client = HttpClient::new(
-            "WsRouteCancelLookup/1.0",
+            "StreamRouteCancelLookup/1.0",
             &NetworkSettings {
-                proxy: Some(format!("socks5://localhost:{socks_port}")),
+                proxy: Some(format!("{scheme}://localhost:{socks_port}")),
             },
         )
         .unwrap();
-        {
-            let mut fut = std::pin::pin!(client.upgrade_websocket(WebSocketOptions::new(format!(
-                "wss://{origin_addr}/cancel-lookup-{attempt}"
-            ))));
-            // First poll starts the SOCKS hostname lookup and returns Pending.
-            assert!(
-                matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
-                "first poll of SOCKS hostname route setup must return Pending (attempt {attempt})"
-            );
-            // Leaving this block drops the pinned future while the hostname lookup is pending.
+        let clock = Arc::new(LookupClock {
+            polling_thread: thread::current().id(),
+            timers: AtomicUsize::new(0),
+        });
+        let lookup_pending = {
+            let mut future =
+                std::pin::pin!(open(client, origin.local_addr().unwrap(), clock.clone()));
+            assert!(future.as_mut().poll(&mut cx).is_pending());
+            // One timer is the open deadline. A second timer means this poll passed DNS and
+            // reached the socket probe, so its connection could already be queued for accept.
+            clock.timers.load(Ordering::Relaxed) == 1
+        };
+        if lookup_pending {
+            pending_lookups.push(socks_listeners);
+            if pending_lookups.len() == 5 {
+                break;
+            }
         }
     }
 
-    let mut watched: Vec<&TcpListener> = socks_listeners.iter().collect();
-    watched.push(&origin_listener);
+    assert_eq!(
+        pending_lookups.len(),
+        5,
+        "expected five pending DNS lookups"
+    );
+    let watched: Vec<_> = pending_lookups.iter().flatten().chain([origin]).collect();
     assert_no_accept_for(
         &watched,
         Duration::from_millis(400),
         "dropped SOCKS hostname lookup",
     );
+}
+
+#[test]
+fn dropping_open_during_socks_hostname_lookup_opens_no_connection_afterwards() {
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    origin.set_nonblocking(true).unwrap();
+    assert_drop_during_localhost_lookup("socks5", &origin, |client, addr, clock| async move {
+        client
+            .upgrade_websocket(
+                WebSocketOptions::new(format!("wss://{addr}/cancel-lookup"))
+                    .with_clock_for_test(clock),
+            )
+            .await
+    });
 }
 
 #[test]
@@ -302,78 +343,51 @@ fn dropping_open_during_pending_socks_connect_and_slow_dns_opens_no_connection()
 
 #[test]
 fn dropping_websocket_and_sse_open_during_socks5h_localhost_lookup_on_non_tokio_executor() {
-    let (socks_port, socks_listeners) = bind_all_localhost_listeners();
     let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin_addr = origin_listener.local_addr().unwrap();
     origin_listener.set_nonblocking(true).unwrap();
 
+    // Dropping each open on a non-Tokio executor while the SOCKS5h lookup is pending
+    // must never dial the proxy or origin.
+    assert_drop_during_localhost_lookup(
+        "socks5h",
+        &origin_listener,
+        |client, addr, clock| async move {
+            client
+                .upgrade_websocket(
+                    WebSocketOptions::new(format!("wss://{addr}/cancel-socks5h-up"))
+                        .with_clock_for_test(clock),
+                )
+                .await
+        },
+    );
+    assert_drop_during_localhost_lookup(
+        "socks5h",
+        &origin_listener,
+        |client, addr, clock| async move {
+            client
+                .connect_websocket(
+                    WebSocketOptions::new(format!("wss://{addr}/cancel-socks5h-conn"))
+                        .with_clock_for_test(clock),
+                )
+                .await
+        },
+    );
+    assert_drop_during_localhost_lookup(
+        "socks5h",
+        &origin_listener,
+        |client, addr, clock| async move {
+            client
+                .open_event_stream(
+                    EventStreamOptions::new(format!("https://{addr}/cancel-socks5h-sse"))
+                        .with_clock_for_test(clock),
+                )
+                .await
+        },
+    );
+
     let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
     let mut cx = Context::from_waker(&waker);
-    let proxy_url = format!("socks5h://localhost:{socks_port}");
-
-    // 1. Dropping `upgrade_websocket`, `connect_websocket`, and `open_event_stream` on a
-    //    non-Tokio executor during cold `socks5h://localhost:<port>` lookup must not panic
-    //    and must open no connection afterwards.
-    for attempt in 0..5 {
-        let ws_upgrade_client = HttpClient::new(
-            "WsSocks5hCancelUpgrade/1.0",
-            &NetworkSettings {
-                proxy: Some(proxy_url.clone()),
-            },
-        )
-        .unwrap();
-        {
-            let mut fut = std::pin::pin!(ws_upgrade_client.upgrade_websocket(
-                WebSocketOptions::new(format!("wss://{origin_addr}/cancel-socks5h-up-{attempt}"))
-            ));
-            assert!(
-                matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
-                "first poll of upgrade_websocket socks5h://localhost lookup must be Pending (attempt {attempt})"
-            );
-        }
-
-        let ws_connect_client = HttpClient::new(
-            "WsSocks5hCancelConnect/1.0",
-            &NetworkSettings {
-                proxy: Some(proxy_url.clone()),
-            },
-        )
-        .unwrap();
-        {
-            let mut fut = std::pin::pin!(ws_connect_client.connect_websocket(
-                WebSocketOptions::new(format!("wss://{origin_addr}/cancel-socks5h-conn-{attempt}"))
-            ));
-            assert!(
-                matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
-                "first poll of connect_websocket socks5h://localhost lookup must be Pending (attempt {attempt})"
-            );
-        }
-
-        let sse_client = HttpClient::new(
-            "SseSocks5hCancelOpen/1.0",
-            &NetworkSettings {
-                proxy: Some(proxy_url.clone()),
-            },
-        )
-        .unwrap();
-        {
-            let mut fut = std::pin::pin!(sse_client.open_event_stream(EventStreamOptions::new(
-                format!("https://{origin_addr}/cancel-socks5h-sse-{attempt}")
-            )));
-            assert!(
-                matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
-                "first poll of open_event_stream socks5h://localhost lookup must be Pending (attempt {attempt})"
-            );
-        }
-    }
-
-    let mut watched: Vec<&TcpListener> = socks_listeners.iter().collect();
-    watched.push(&origin_listener);
-    assert_no_accept_for(
-        &watched,
-        Duration::from_millis(400),
-        "dropped socks5h://localhost lookup",
-    );
 
     // 2. Dropping an SSE open while a slow `.local` `socks5h://` hostname lookup is pending
     //    on a non-Tokio executor returns promptly and opens no connection to origin.

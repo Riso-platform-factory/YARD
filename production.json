@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "8b3975acc06d2d60"
+      "crates/yard_app/src/startup.rs": "9512deeca04a4d2c"
     },
     "promoted": "2026-12-06"
   },
@@ -61,6 +61,17 @@
   "yard_http/client": {
     "files": {
       "crates/yard_http/src/client.rs": "c9fddc283466ad20"
+    },
+    "promoted": "2026-12-06"
+  },
+  "yard_http/streams": {
+    "files": {
+      "crates/yard_http/src/streams.rs": "b5f3f347d485b190",
+      "crates/yard_http/src/streams/lifetime.rs": "9c0b3d3e924c25c1",
+      "crates/yard_http/src/streams/sse.rs": "0e0cc0aa40920fd8",
+      "crates/yard_http/src/streams/sse/parser.rs": "6602f28e4339c4c5",
+      "crates/yard_http/src/streams/websocket.rs": "07362ac5bb9a6cd2",
+      "crates/yard_http/src/streams/websocket/wire.rs": "b0a1bbb21fc8827b"
     },
     "promoted": "2026-12-06"
   },
@@ -304,6 +315,12 @@
       "crates/yard_shell/src/http.rs": "bee13facbc12f88b"
     },
     "promoted": "2026-11-27"
+  },
+  "yard_shell/http_streams": {
+    "files": {
+      "crates/yard_shell/src/http_streams.rs": "110ff6585ee49dea"
+    },
+    "promoted": "2026-12-06"
   },
   "yard_shell/instance": {
     "files": {

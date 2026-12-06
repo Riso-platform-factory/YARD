@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Acceptance tests for `yard_http/streams` part B (the WebSocket client):
 //! text and binary both ways, owner and peer close (including code/reason validation,
 //! 2 s close timeout, and closing with a full send queue), 30 s idle ping and 10 s

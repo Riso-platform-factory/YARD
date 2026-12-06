@@ -32,6 +32,9 @@ mod http;
 pub use http::*;
 pub use yard_http;
 
+mod http_streams;
+pub use http_streams::*;
+
 mod instance;
 pub use instance::*;
 
@@ -66,8 +69,3 @@ pub use window_bounds::*;
 
 mod window_options;
 pub use window_options::*;
-
-#[cfg(feature = "dev")]
-mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;

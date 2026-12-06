@@ -80,9 +80,7 @@ Messages, frames (each continuation frame too), pings, and events log at `trace`
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_http/streams` (the upgrade profile, the WebSocket and SSE clients, the parser, and the fake).
-- **New part,** written in `src/dev/` and promoted after review: `yard_shell/http_streams` (`ext.http_client_for_window(window, cx)`, which ties streams to a window, and ending every stream on committed quit).
-- **Production parts changed,** stamped after review: `yard_http/client` (the shared settings and route for the upgrade profile, the private upgrade and streaming paths, and the crate-private owner scope of streams), `yard_log/diagnostic_log` (filtering `tungstenite`'s and the TLS verifier's targets), and `yard_shell/http` if the handle needs to re-export the types.
+Done. `yard_http/streams` (the upgrade, the WebSocket and SSE clients, the parser) and `yard_shell/http_streams` (window ownership and the quit ending) were written in `src/dev/` and promoted (`37f2b54`); production startup installs `install_http_streams`. The production parts it changed were stamped after review: `yard_http/client` (the shared route and TLS construction for the upgrade, the crate-private streaming hook and owner scope, parts A, C, and D), `yard_log/diagnostic_log` and `yard_log/lifecycle_trace` (filtering the TLS verifier's and `tungstenite`'s targets, parts A and B), and `yard_app/startup` (the installation at promotion). `yard_shell/http` did not change.
 
 ## Parts
 

@@ -15,6 +15,10 @@ The research behind this contract is kept by the lead. Its sources:
 - **URLs:** `wss:` and `https:` only; a host, no credentials, no fragment, no control characters, at most 8 KiB. Redirects are refused. A plain `ws:` or `http:` URL is allowed only by a test and tour capability tied to one exact loopback address and port.
 - **Headers:** the application may set `Authorization`, its own headers, and subprotocols, at most 16 KiB in all; `Host`, `Cookie`, `Proxy-Authorization`, hop-by-hop headers, and the WebSocket handshake headers are refused. SSE's `Last-Event-ID` is set only through its option.
 - **Proxy settings** apply to new connections and to SSE reconnects; an open connection keeps its route until it closes.
+- **Handshake, exactly:** one `Upgrade` field whose value is `websocket` (any case) and nothing else; `Connection` is a token list that contains `upgrade`. The upgrade profile offers only HTTP/1.1 in TLS (ALPN `http/1.1`), set on its own copy of the shared TLS configuration, so the shared client is never changed.
+- **The loopback capability** connects directly to its one address and port, never through a proxy, whatever the settings say. Its test trust root (a certificate the test or tour made) is honoured only for that address and only on the upgrade profile; every other connection, and every ordinary client, keeps the platform's verifier unchanged.
+- **Errors say what failed:** `Proxy` only when the proxy itself refused or could not be reached; a TLS failure after a tunnel is `Tls`; the open deadline is `Timeout`; anything else is `Transport`. YARD does not guess the route the system chose.
+- **Cancel:** dropping the open stops every step YARD controls; a system name lookup already started may finish, but no connection is opened after the cancel.
 
 ## WebSocket
 
@@ -44,11 +48,11 @@ The research behind this contract is kept by the lead. Its sources:
 | `websocket-connection{caller, host}` | a WebSocket opens and lives, until it ends; it ends with a `debug` line carrying `result` (`closed`, `peer-closed`, `failed`, `refused`, `cancelled`) and the close code |
 | `sse-stream{caller, host}` | an SSE subscription lives, until it ends; each attempt is a child `sse-connect{attempt}`; it ends with a `debug` line carrying `result` |
 
-Messages, frames, pings, and events log at `trace` with only their direction and type. Expected refusals are an `info` with a fixed reason; a transport failure is one sanitized `WARN`. No URL path or query, header, event id, event name, data, message content, close reason, or raw error appears in any line; `tungstenite`'s own logs are filtered as HTTP's are. The host is logged as `http-request` logs it today.
+Messages, frames, pings, and events log at `trace` with only their direction and type. Expected refusals are an `info` with a fixed reason; a transport failure is one sanitized `WARN`. No URL path or query, header, event id, event name, data, message content, close reason, or raw error appears in any line; `tungstenite`'s own logs, and the TLS verifier's (which carry the raw certificate error), are filtered as HTTP's are, so a refused certificate is exactly one sanitized `WARN` and no `ERROR`. The host is logged as `http-request` logs it today.
 
 ## Tests
 
-- **Upgrade:** a real loopback HTTP/1.1 upgrade with a frame arriving with the 101; bad status, accept key, headers, and subprotocol; refused redirects; cancel and the open deadline; TLS with a test trust root, and refused without it; through loopback HTTP CONNECT and SOCKS proxies, with no direct fallback; plain HTTP unchanged.
+- **Upgrade:** a real loopback HTTP/1.1 upgrade with a frame arriving with the 101; bad status, accept key, headers (an extra `Upgrade` token, a repeated `Upgrade` field), and subprotocol; refused redirects; cancel and the open deadline, including during route setup; TLS with a test trust root, refused without it (one `WARN`, no `ERROR`, through the production log filter), and the trust root ignored for any other address; the loopback capability never using a configured proxy; through loopback HTTP and HTTPS CONNECT and SOCKS proxies, with no direct fallback, `NO_PROXY` as the ordinary client treats it, and a tunnel followed by a TLS failure (`Tls`) or a silent origin (`Timeout`); an open connection keeping its route after the settings change; plain HTTP unchanged.
 - **WebSocket:** a scripted peer with a fake clock: text and binary, both closes, close with a full queue, ping and pong (late or wrong), stalled reader and writer, over-limit and fragmented messages, owner drop, cancel racing close, no reconnect; one real loopback echo.
 - **SSE:** every chunk split down to single bytes, BOM, multi-byte and invalid UTF-8, all line endings, comments, `event`/`data`/`id`/`retry`, empty and NUL ids, end before a blank line, over-limit lines and events, a stalled reader, idle; reconnect with its delays, `Last-Event-ID`, stops on 204 and refusals, cancel during connect, read, and wait; one real loopback stream that resumes.
 - **Lifetime:** two window owners and an application owner, quit ending active and waiting connections, a settings change applying to the next open.
@@ -68,7 +72,7 @@ Messages, frames, pings, and events log at `trace` with only their direction and
 ## Stages
 
 - **New part,** written in `src/dev/` and promoted after review: `yard_http/streams` (the upgrade profile, the WebSocket and SSE clients, the parser, and the fake).
-- **Production parts changed,** stamped after review: `yard_http/client` (the shared settings and route for the upgrade profile, and the private upgrade path), `yard_log/diagnostic_log` (filtering `tungstenite`'s targets), and `yard_shell/http` if the handle needs to re-export the types.
+- **Production parts changed,** stamped after review: `yard_http/client` (the shared settings and route for the upgrade profile, and the private upgrade path), `yard_log/diagnostic_log` (filtering `tungstenite`'s and the TLS verifier's targets), and `yard_shell/http` if the handle needs to re-export the types.
 
 ## Parts
 

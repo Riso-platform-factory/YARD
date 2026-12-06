@@ -60,9 +60,9 @@
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "08664010cc7272af"
+      "crates/yard_http/src/client.rs": "44615710cbc30081"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-12-06"
   },
   "yard_i18n/catalog": {
     "files": {
@@ -104,19 +104,19 @@
   },
   "yard_log/diagnostic_log": {
     "files": {
-      "crates/yard_log/src/diagnostic_log.rs": "6ffb99f0aa9a7bb3"
+      "crates/yard_log/src/diagnostic_log.rs": "fe3daa3d0a0b2c55"
     },
-    "promoted": "2026-11-27"
+    "promoted": "2026-12-06"
   },
   "yard_log/lifecycle_trace": {
     "files": {
       "crates/yard_log/src/lifecycle_trace.rs": "b4c19d1735171ed0",
       "crates/yard_log/src/lifecycle_trace/known_errors.rs": "dcb86aaa2538fa72",
-      "crates/yard_log/src/lifecycle_trace/lifecycle.rs": "fd94b58730096137",
+      "crates/yard_log/src/lifecycle_trace/lifecycle.rs": "d9f111463227c541",
       "crates/yard_log/src/lifecycle_trace/record.rs": "ea754fdee914644c",
       "crates/yard_log/src/lifecycle_trace/writer.rs": "436e091b6110dd08"
     },
-    "promoted": "2026-11-27"
+    "promoted": "2026-12-06"
   },
   "yard_migrate/migrate": {
     "files": {

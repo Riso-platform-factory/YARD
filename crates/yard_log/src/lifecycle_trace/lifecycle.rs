@@ -3,7 +3,7 @@ use super::{
     known_errors::{self, KnownError},
     writer::Message,
 };
-use crate::diagnostic_log::{http_stack_message, is_http_stack, write_diagnostic};
+use crate::diagnostic_log::{http_stack_message, is_http_stack, is_tls_verifier, write_diagnostic};
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
@@ -191,7 +191,9 @@ where
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
         let metadata = attrs.metadata();
         let http_stack = is_http_stack(metadata.target());
-        if http_stack && *metadata.level() > tracing::Level::WARN {
+        if is_tls_verifier(metadata.target())
+            || (http_stack && *metadata.level() > tracing::Level::WARN)
+        {
             return;
         }
         let span = ctx.span(id).expect("new span exists");
@@ -236,6 +238,9 @@ where
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         let normalized = event.normalized_metadata();
         let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
+        if is_tls_verifier(metadata.target()) {
+            return;
+        }
         let group = ctx
             .event_span(event)
             .and_then(|span| span.extensions().get::<GroupData>().map(|data| data.id));

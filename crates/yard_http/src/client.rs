@@ -258,6 +258,61 @@ impl HttpClient {
             caller: Arc::from(caller),
         }
     }
+
+    // Used by the streams part while it is in dev.
+    #[allow(dead_code)]
+    pub(crate) fn caller(&self) -> &str {
+        &self.caller
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn upgrade_route(
+        &self,
+        url: &Url,
+        direct: bool,
+    ) -> Result<UpgradeRoute, UpgradeRouteError> {
+        let shared = self.shared.get().ok_or(UpgradeRouteError::Unavailable)?;
+        let (proxy, automatic) = if direct {
+            (None, false)
+        } else {
+            let routes = shared.transport.read().unwrap();
+            let transport = routes
+                .as_ref()
+                .map_err(|_| UpgradeRouteError::InvalidProxy)?
+                .select(url);
+            (transport.proxy.clone(), transport.automatic)
+        };
+        Ok(UpgradeRoute {
+            user_agent: shared.user_agent.clone(),
+            proxy,
+            automatic,
+        })
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) enum UpgradeRouteError {
+    Unavailable,
+    InvalidProxy,
+}
+
+#[allow(dead_code)]
+pub(crate) struct UpgradeRoute {
+    user_agent: HeaderValue,
+    pub(crate) proxy: Option<Url>,
+    automatic: bool,
+}
+
+impl UpgradeRoute {
+    #[allow(dead_code)]
+    pub(crate) fn builder(self) -> Result<zed_reqwest::ClientBuilder, &'static str> {
+        let proxy = self.proxy.map(explicit_proxy).transpose()?;
+        Ok(apply_proxy(
+            client_builder_without_tls(self.user_agent),
+            proxy,
+            self.automatic,
+        ))
+    }
 }
 
 impl http_client::HttpClient for HttpClient {
@@ -335,7 +390,7 @@ fn configure(network: &NetworkSettings) -> Result<Arc<Routes>, &'static str> {
     })
 }
 
-fn is_socks(url: &Url) -> bool {
+pub(crate) fn is_socks(url: &Url) -> bool {
     matches!(url.scheme(), "socks4" | "socks4a" | "socks5" | "socks5h")
 }
 
@@ -486,7 +541,6 @@ fn build_client(
             .map_err(|_| "HTTP transport could not be configured");
     }
 
-    // Zed's explicit proxy constructor attaches NO_PROXY. Build this route without exclusions.
     let socks_deadline = proxy
         .as_ref()
         .filter(|proxy| is_socks(proxy))
@@ -494,15 +548,10 @@ fn build_client(
     let proxy = proxy
         .map(|proxy| resolve_socks_proxy(proxy, connect_deadline))
         .transpose()?
-        .map(zed_reqwest::Proxy::all)
-        .transpose()
-        .map_err(|_| "HTTP proxy could not be configured")?;
+        .map(explicit_proxy)
+        .transpose()?;
     let builder = client_builder(user_agent, socks_deadline)?;
-    let builder = match proxy {
-        Some(proxy) => builder.proxy(proxy),
-        None => builder.no_proxy(),
-    };
-    builder
+    apply_proxy(builder, proxy, false)
         .build()
         .map(ReqwestClient::from)
         .map_err(|_| "HTTP proxy could not be configured")
@@ -512,23 +561,43 @@ fn client_builder(
     user_agent: HeaderValue,
     socks_deadline: Option<Instant>,
 ) -> Result<zed_reqwest::ClientBuilder, &'static str> {
-    let mut headers = http_client::http::HeaderMap::new();
-    headers.insert(header::USER_AGENT, user_agent);
     let tls = http_client_tls::tls_config();
     if socks_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         return Err("HTTP proxy connection timed out");
     }
     // Probe time belongs to the build. A cached transport gets a fresh
     // connection budget when it opens any connection.
-    Ok(zed_reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
+    Ok(client_builder_without_tls(user_agent).use_preconfigured_tls(tls))
+}
+
+fn client_builder_without_tls(user_agent: HeaderValue) -> zed_reqwest::ClientBuilder {
+    let mut headers = http_client::http::HeaderMap::new();
+    headers.insert(header::USER_AGENT, user_agent);
+    zed_reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .tcp_keepalive(Duration::from_secs(30))
         .pool_idle_timeout(Duration::from_secs(30))
         .http2_keep_alive_interval(Duration::from_secs(15))
         .http2_keep_alive_timeout(Duration::from_secs(10))
         .http2_keep_alive_while_idle(true)
-        .default_headers(headers))
+        .default_headers(headers)
+}
+
+fn explicit_proxy(proxy: Url) -> Result<zed_reqwest::Proxy, &'static str> {
+    // Zed's explicit proxy constructor attaches NO_PROXY. Build this route without exclusions.
+    zed_reqwest::Proxy::all(proxy).map_err(|_| "HTTP proxy could not be configured")
+}
+
+fn apply_proxy(
+    builder: zed_reqwest::ClientBuilder,
+    proxy: Option<zed_reqwest::Proxy>,
+    automatic: bool,
+) -> zed_reqwest::ClientBuilder {
+    match proxy {
+        Some(proxy) => builder.proxy(proxy),
+        None if automatic => builder,
+        None => builder.no_proxy(),
+    }
 }
 
 fn parse_proxy(value: &str) -> Result<Url, &'static str> {

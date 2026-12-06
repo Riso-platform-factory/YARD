@@ -332,11 +332,15 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
         captured.lines
     );
     assert!(
-        captured.lines.iter().any(|line| {
-            line.contains(": DEBUG") && line.contains("window title") && line.contains("Test Title")
-        }),
-        "missing the window-title line in {:#?}",
-        captured.lines
+        !captured
+            .lines
+            .iter()
+            .any(|line| line.contains("Test Title"))
+            && !captured
+                .spans
+                .values()
+                .any(|span| span.contains("Test Title")),
+        "the window title leaked into the lifecycle trace"
     );
     // Startup placements into the frame's slots, and of a frame component, are
     // refused inside their `node-place` group.

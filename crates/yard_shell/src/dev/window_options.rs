@@ -1,8 +1,8 @@
 use futures::channel::oneshot;
-use gpui::{AnyWindowHandle, App, Global, Pixels, Size, Task};
+use gpui::{AnyWindowHandle, App, Global, Pixels, SharedString, Size, Task, Window};
 use std::rc::Rc;
 
-use crate::Extension;
+use crate::{Extension, shell::set_own_window_title};
 
 /// Optional settings for a window opened by an extension.
 #[derive(Clone, Debug, Default)]
@@ -15,6 +15,7 @@ pub struct WindowOptions {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowOpenError {
+    InvalidTitle,
     InvalidSize { field: &'static str },
     NoOpener,
     Platform,
@@ -23,6 +24,7 @@ pub enum WindowOpenError {
 impl std::fmt::Display for WindowOpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidTitle => f.write_str("window title contains a NUL character"),
             Self::InvalidSize { field } => write!(f, "invalid {field}"),
             Self::NoOpener => f.write_str("no window opener registered"),
             Self::Platform => f.write_str("the platform refused to open the window"),
@@ -49,6 +51,22 @@ pub fn set_window_options_opener(
 }
 
 impl Extension {
+    /// Gives this window its own title. A blank title restores the application title.
+    /// A title containing a NUL character is refused.
+    pub fn set_window_title(
+        &self,
+        window: &mut Window,
+        title: impl Into<SharedString>,
+        cx: &mut App,
+    ) {
+        set_own_window_title(window, Some(title.into()), cx);
+    }
+
+    /// Restores this window's application title.
+    pub fn reset_window_title(&self, window: &mut Window, cx: &mut App) {
+        set_own_window_title(window, None, cx);
+    }
+
     /// Validates and requests a window through the application opener.
     /// The returned task reports the outcome of the deferred creation.
     pub fn open_window(
@@ -56,6 +74,13 @@ impl Extension {
         cx: &mut App,
         options: WindowOptions,
     ) -> Result<WindowOpenTask, WindowOpenError> {
+        if options
+            .title
+            .as_deref()
+            .is_some_and(|title| title.contains('\0'))
+        {
+            return Err(WindowOpenError::InvalidTitle);
+        }
         let open = cx
             .try_global::<Opener>()
             .ok_or(WindowOpenError::NoOpener)?

@@ -1,4 +1,4 @@
-use gpui::{App, Bounds, Global, Pixels, WindowOptions};
+use gpui::{App, Bounds, Global, Pixels, SharedString, WindowOptions};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -77,7 +77,14 @@ pub fn install_options_opener(cx: &mut App, app: Application, paths: &yard_paths
         validate_window_sizes(app.window, overrides, None).map_err(extension_error)?;
         let paths = paths.clone();
         Ok(yard_shell::defer_window_open(cx, move |cx| {
-            open_new_window(cx, app, &paths, overrides).map_err(extension_error)
+            open_new_window(
+                cx,
+                app,
+                &paths,
+                overrides,
+                options.title.map(SharedString::from),
+            )
+            .map_err(extension_error)
         }))
     });
 }

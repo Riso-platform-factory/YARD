@@ -618,7 +618,7 @@ fn init_app(
             open_session_window(cx, app, &saved, Some(reopen_paths.window_file()));
         } else {
             tracing::debug!("opening default window");
-            open_new_window(cx, app, &reopen_paths, WindowDefaults::DEFAULT)
+            open_new_window(cx, app, &reopen_paths, WindowDefaults::DEFAULT, None)
                 .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name));
         }
     });
@@ -629,6 +629,7 @@ fn init_app(
             startup_window_defaults(app),
             &paths,
             WindowDefaults::DEFAULT,
+            None,
         )
         .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name));
     });
@@ -640,6 +641,7 @@ pub(crate) fn open_new_window(
     app: Application,
     paths: &yard_paths::Paths,
     overrides: WindowDefaults,
+    title: Option<SharedString>,
 ) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
     let first = cx.windows().is_empty();
     if first {
@@ -652,6 +654,7 @@ pub(crate) fn open_new_window(
         None,
         overrides,
         None,
+        title,
     )?;
     if first {
         yard_shell::files_ready(cx);
@@ -786,7 +789,15 @@ pub fn try_open_window(
     window_file: Option<PathBuf>,
     bounds: Option<WindowBounds>,
 ) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
-    open_configured_window(cx, app, window_file, bounds, WindowDefaults::DEFAULT, None)
+    open_configured_window(
+        cx,
+        app,
+        window_file,
+        bounds,
+        WindowDefaults::DEFAULT,
+        None,
+        None,
+    )
 }
 
 fn startup_window_defaults(app: Application) -> Application {
@@ -819,6 +830,7 @@ fn open_session_window(
         None,
         WindowDefaults::DEFAULT,
         Some(saved),
+        None,
     )
     .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name))
 }
@@ -1034,6 +1046,7 @@ fn open_configured_window(
     explicit: Option<WindowBounds>,
     overrides: WindowDefaults,
     session: Option<&yard_shell::SessionWindow>,
+    requested_title: Option<SharedString>,
 ) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
     validate_window_sizes(app.window, overrides, explicit)?;
     let _group = tracing::info_span!("window-open").entered();
@@ -1071,12 +1084,23 @@ fn open_configured_window(
             "adjusted window bounds"
         );
     }
-    let options = WindowOptions {
+    let mut options = WindowOptions {
         window_bounds: geometry.bounds,
         display_id: geometry.display,
         window_min_size: geometry.minimum,
         ..window_options(app, cx)
     };
+    let own_title = requested_title.filter(|title| !title.trim().is_empty());
+    let opening_title = own_title
+        .as_ref()
+        .or_else(|| yard_shell::application_window_title(cx));
+    // TODO(window-options-a11y-title): GPUI's accessibility activation snapshot
+    // keeps the creation title. Update it after renames when GPUI supports it.
+    if let Some(title) = opening_title
+        && let Some(titlebar) = options.titlebar.as_mut()
+    {
+        titlebar.title = Some(title.clone());
+    }
     if let Some(hook) = cx.try_global::<WindowCreationHook>() {
         (hook.0)(&options).map_err(|_| platform_refused())?;
     }
@@ -1085,7 +1109,7 @@ fn open_configured_window(
             yard_ui::follow_appearance(window, cx);
             match session {
                 Some(saved) => yard_shell::new_session_shell(window, cx, saved),
-                None => yard_shell::new_shell(window, cx),
+                None => yard_shell::new_shell_with_title(window, cx, own_title),
             }
         })
         .map_err(|_| platform_refused())?;

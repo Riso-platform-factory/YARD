@@ -799,11 +799,7 @@ impl Render for TitleBarFrame {
         if let Some(zone) = claim {
             bar = bar.zone(pages::zone_element(window, cx, zone, true));
         } else if center.is_empty() {
-            let title = cx
-                .global::<Registry>()
-                .window_title
-                .clone()
-                .unwrap_or_default();
+            let title = effective_window_title(window, cx).unwrap_or_default();
             let selector = format!("WINDOW-TITLE-{title}");
             bar = bar.center(
                 div().debug_selector(move || selector.clone()).child(
@@ -1606,6 +1602,7 @@ struct Registry {
 }
 
 struct WindowState {
+    own_title: Option<SharedString>,
     pending_states: WindowStates,
     state_errors: RefCell<BTreeSet<NodeId>>,
     main: bool,
@@ -1954,6 +1951,7 @@ impl WindowState {
 
     fn new(tree: Tree) -> Self {
         Self {
+            own_title: None,
             pending_states: WindowStates::new(),
             state_errors: RefCell::new(BTreeSet::new()),
             main: false,
@@ -3636,19 +3634,18 @@ pub fn set_layout_file(cx: &mut App, path: PathBuf) {
     cx.default_global::<Registry>().layout_file = Some(path);
 }
 
-/// Sets the system title and the title shown in the title bar when its `left` slot is empty.
+/// Sets the default title for windows that inherit the application's title.
 pub fn set_window_title(cx: &mut App, title: impl Into<SharedString>) {
     let title = title.into();
-
-    if cx
-        .try_global::<Registry>()
-        .and_then(|registry| registry.window_title.as_ref())
-        == Some(&title)
-    {
+    if title.contains('\0') {
+        tracing::info!(reason = "nul-character", "application window title refused");
         return;
     }
 
-    tracing::debug!(title = %title, "window title");
+    if application_window_title(cx) == Some(&title) {
+        return;
+    }
+
     let registry = cx.default_global::<Registry>();
     registry.window_title = Some(title);
     if registry.window_title_pending.is_some() {
@@ -3662,7 +3659,10 @@ pub fn set_window_title(cx: &mut App, title: impl Into<SharedString>) {
         let titled_windows = registry.window_title_pending.take().unwrap_or_default();
         if let Some(title) = registry.window_title.clone() {
             for handle in cx.windows() {
-                if titled_windows.get(&handle.window_id()) != Some(&title) {
+                let id = handle.window_id();
+                let owns_title = session_window_state(cx, id)
+                    .is_some_and(|state| state.borrow().own_title.is_some());
+                if !owns_title && titled_windows.get(&id) != Some(&title) {
                     let _ =
                         cx.update_window(handle, |_, window, _| window.set_window_title(&title));
                 }
@@ -3670,6 +3670,39 @@ pub fn set_window_title(cx: &mut App, title: impl Into<SharedString>) {
             cx.refresh_windows();
         }
     });
+}
+
+/// Returns the title that newly created windows inherit from the application.
+#[doc(hidden)]
+pub fn application_window_title(cx: &App) -> Option<&SharedString> {
+    cx.try_global::<Registry>()?.window_title.as_ref()
+}
+
+fn effective_window_title(window: &Window, cx: &App) -> Option<SharedString> {
+    session_window_state(cx, window.window_handle().window_id())
+        .and_then(|state| state.borrow().own_title.clone())
+        .or_else(|| application_window_title(cx).cloned())
+}
+
+pub(crate) fn set_own_window_title(window: &mut Window, title: Option<SharedString>, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let title = title.filter(|title| !title.trim().is_empty());
+    let _group = tracing::info_span!(
+        "window-title-set",
+        window = id.as_u64(),
+        own = title.is_some()
+    )
+    .entered();
+    if title.as_ref().is_some_and(|title| title.contains('\0')) {
+        tracing::info!(reason = "nul-character", "window title refused");
+        return;
+    }
+    if let Some(state) = session_window_state(cx, id) {
+        state.borrow_mut().own_title = title;
+        let effective = effective_window_title(window, cx).unwrap_or_default();
+        window.set_window_title(&effective);
+        window.refresh();
+    }
 }
 
 /// Initializes the shell registry and registers its built-in strings.
@@ -8193,7 +8226,17 @@ impl Shell {
 
 /// Creates the initial nodes once, parent before children, when the window opens.
 pub fn new_shell(window: &mut Window, cx: &mut App) -> Entity<Shell> {
-    create_shell(window, cx, None)
+    create_shell(window, cx, None, None)
+}
+
+/// Creates a shell with the title override supplied in the window's creation options.
+#[doc(hidden)]
+pub fn new_shell_with_title(
+    window: &mut Window,
+    cx: &mut App,
+    title: Option<SharedString>,
+) -> Entity<Shell> {
+    create_shell(window, cx, None, title)
 }
 
 fn request_window_close(window: &mut Window, cx: &mut App) {
@@ -8229,10 +8272,15 @@ pub fn new_session_shell(
     cx: &mut App,
     saved: &SessionWindow,
 ) -> Entity<Shell> {
-    create_shell(window, cx, Some(saved))
+    create_shell(window, cx, Some(saved), None)
 }
 
-fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>) -> Entity<Shell> {
+fn create_shell(
+    window: &mut Window,
+    cx: &mut App,
+    saved: Option<&SessionWindow>,
+    opening_title: Option<SharedString>,
+) -> Entity<Shell> {
     init(cx);
     if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
         (provider.window_activated)(window, cx);
@@ -8257,7 +8305,9 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
     };
     {
         let registry = cx.default_global::<Registry>();
-        if let Some(title) = &registry.window_title {
+        if opening_title.is_none()
+            && let Some(title) = &registry.window_title
+        {
             window.set_window_title(title);
             if let Some(titled_windows) = &mut registry.window_title_pending {
                 titled_windows.insert(id, title.clone());
@@ -8266,6 +8316,9 @@ fn create_shell(window: &mut Window, cx: &mut App, saved: Option<&SessionWindow>
         registry.windows.insert(id, Rc::downgrade(&owned_state));
         registry.ever_opened = true;
         remember_active(registry, id);
+    }
+    if let Some(title) = opening_title {
+        set_own_window_title(window, Some(title), cx);
     }
     register_shell_states(cx);
     super::session::window_opened(window, cx);

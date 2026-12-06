@@ -11,6 +11,7 @@ path = "src/yard_shell.rs"
 [features]
 default = ["dev"]
 dev = [
+    "dep:notify",
     "yard_data/dev",
     "yard_http/dev",
     "yard_i18n/dev",
@@ -41,6 +42,7 @@ yard_ui = { workspace = true, default-features = false }
 futures.workspace = true
 image.workspace = true
 log.workspace = true
+notify = { workspace = true, optional = true }
 serde.workspace = true
 schemars.workspace = true
 serde_json.workspace = true
@@ -95,6 +97,7 @@ x11rb = { version = "0.13.2", features = ["allow-unsafe-code"] }
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",

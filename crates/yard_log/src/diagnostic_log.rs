@@ -43,10 +43,14 @@ static OPENED: AtomicBool = AtomicBool::new(false);
 
 struct Logger;
 
-// TLS verification failures are handled and logged by the HTTP caller.
-pub(crate) fn is_tls_verifier(target: &str) -> bool {
+// HTTP callers handle TLS verification failures. Watcher errors are reported
+// by YARD because notify diagnostics may contain document paths.
+pub(crate) fn is_suppressed_dependency(target: &str) -> bool {
     let name = target.split_once("::").map_or(target, |(name, _)| name);
-    matches!(name, "rustls_platform_verifier" | "rustls_native_certs")
+    matches!(
+        name,
+        "rustls_platform_verifier" | "rustls_native_certs" | "notify"
+    )
 }
 
 pub(crate) fn is_http_stack(target: &str) -> bool {
@@ -81,13 +85,13 @@ pub(crate) fn write_diagnostic(record: &log::Record<'_>) {
 
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        !is_tls_verifier(metadata.target())
+        !is_suppressed_dependency(metadata.target())
             && !(metadata.level() > log::Level::Warn && is_http_stack(metadata.target()))
             && (zlog::Zlog {}.enabled(metadata) || LIFECYCLE.get().is_some())
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        if is_tls_verifier(record.target()) {
+        if is_suppressed_dependency(record.target()) {
             return;
         }
         if is_http_stack(record.target()) {
@@ -190,7 +194,7 @@ pub fn start(product: Product) {
         tracing::subscriber::set_global_default(tracing_subscriber::registry().with(filter).with(
             LifecycleLayer(lifecycle).with_filter(tracing_subscriber::filter::filter_fn(
                 |metadata| {
-                    !is_tls_verifier(metadata.target())
+                    !is_suppressed_dependency(metadata.target())
                         && (*metadata.level() <= tracing::Level::WARN
                             || !is_http_stack(metadata.target()))
                 },

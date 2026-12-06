@@ -37,7 +37,13 @@ The research behind this contract is kept by the lead. Its sources:
 - YARD watches the file's folder, so a file replaced by an editor's save is still watched; a file deleted and created again is seen again. When the folder itself goes away, the subscription says so and ends.
 - **Off the UI thread:** registration, the watcher, batching, and checks of the file all run in the background; folders are shared between subscriptions.
 - **Limits:** 64 subscriptions per extension and 256 watched folders in the application; beyond them, a typed refusal. Under too many events, subscriptions get one Rescan instead of an unbounded queue.
-- **Polling** once a second, on request, for files on network or virtual drives where the system's events are unreliable; it counts against the same limits.
+- **Polling** once a second, on request (`ext.watch_file_polling(cx, path, callback)`), for files on network or virtual drives where the system's events are unreliable; it counts against the same limits.
+- **What the system's events can miss:** at the pin, `notify` loses some loss signals (a Windows buffer overflow, a macOS FSEvents loss flag on an ancestor folder or the root, the gap while macOS restarts its stream, a registration that never started). YARD therefore also checks every natively watched file every 5 seconds, off the UI thread: a different identity (file id), size, or modification time is reported as Changed, an absent file as Removed (`TODO(documents-watch-native-loss)`: the backends report every loss themselves, unblocked by a `notify` fix or YARD's own backends).
+- **The folder is the one registered:** YARD keeps the identity of the folder it registered (device and file id), not only its path. When the path stops leading to it (a symlink retargeted or removed, the folder replaced or moved), the subscription ends as if the folder went away. The quota counts real folders: two paths to one folder are one.
+- **Names as the volume compares them:** on a volume that ignores case, an event for `Memo.note` reaches a watch of `memo.note`; on one that does not, they stay apart. Rename events keep the caller's paths.
+- **A rename then a new file with the old name** in one batch gives both: the rename and a Changed for the new file.
+- **A slow drive never stalls the others:** checks and polling run with a time limit, on their own, so a disconnected network share delays only its own subscriptions, and a dropped subscription is released at once.
+- **Polling** compares identity, size, and modification time; a replacement with the same size and time but another identity is seen; where a volume gives no identity, a same-size, same-time replacement may be missed.
 - YARD never reloads a document or changes its path by itself; the extension decides.
 
 ## A data folder per extension
@@ -55,10 +61,10 @@ The research behind this contract is kept by the lead. Its sources:
 | `recent-clear` | the list is cleared |
 | `document-close-check{documents}` | the documents check runs for a window; it ends with a `debug` line carrying `answer` (`save-all`, `discard-all`, `cancel`) and `outcome` (`saved`, `discarded`, `cancelled`, `kept-open`) |
 | `document-save` | a save asked for by the check runs; it ends with a `debug` line carrying `result` (`saved`, `failed`, `cancelled`); a failed save is one `WARN` with a fixed reason, in the diagnostic log and the trace |
-| `file-watch{extension, polling}` | a subscription starts; batches at `trace` with counts by kind; a refusal is an `info` with a fixed reason |
+| `file-watch{extension, polling}` | a subscription starts and lives; its registration, checks, batches (at `trace` with counts by kind), and callbacks run inside it; a refusal is an `info` with a fixed reason; a failure that touches several subscriptions is one diagnostic `WARN` and a trace `WARN` in each group concerned |
 | `extension-data-dir{extension}` | the folder is resolved or created |
 
-No path, file name, title, folder name, or system error text appears in any line; `notify`'s own logs are filtered. The public types print without their paths (`Debug` is redacted). No source in YARD calls a system recent list; a source check enforces it. Window and document ids may appear.
+No path, file name, title, folder name, or system error text appears in any line; `notify`'s own logs are dropped at every level; YARD reports a watcher failure itself, with a fixed reason. The public types print without their paths (`Debug` is redacted). No source in YARD calls a system recent list; a source check enforces it. Window and document ids may appear.
 
 ## Tests
 
@@ -82,7 +88,7 @@ No path, file name, title, folder name, or system error text appears in any line
 ## Stages
 
 - **New parts,** written in `src/dev/` and promoted after review: `yard_shell/documents` (recents, the picker, unsaved documents), `yard_shell/file_watch`, and `yard_shell/extension_data`.
-- **Production parts changed,** stamped after review: `yard_shell/close_guard` (the documents check), `yard_shell/shell` (the File and Dock menu items and the picker's command, and dropping them while the part is absent), `yard/menus` (the File item), `command_palette/palette` (the command's label), `yard_app/startup` (the data folder root and the Dock menu), `yard_log/diagnostic_log` (filtering `notify`), and the `yard_shell` locales.
+- **Production parts changed,** stamped after review: `yard_shell/close_guard` (the documents check), `yard_shell/shell` (the File and Dock menu items and the picker's command, and dropping them while the part is absent), `yard/menus` (the File item), `command_palette/palette` (the command's label), `yard_app/startup` (the data folder root and the Dock menu), `yard_log/diagnostic_log` and `yard_log/lifecycle_trace` (filtering `notify`), and the `yard_shell` locales.
 
 ## Parts
 

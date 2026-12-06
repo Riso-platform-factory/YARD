@@ -41,6 +41,7 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
         Menu::new(product.name).items(app_items),
         Menu::new(t(cx, "app.menu.file")).items(vec![
             MenuItem::action(t(cx, "app.menu.new_window"), yard_shell::NewWindow),
+            yard_shell::open_recent_menu_item(cx),
             MenuItem::action(t(cx, "app.menu.close_window"), yard_shell::CloseWindow),
         ]),
         Menu::new(t(cx, "app.menu.edit")).items(vec![
@@ -143,6 +144,7 @@ mod tests {
                 ],
                 vec![
                     ("New Window", "yard::NewWindow"),
+                    ("Open Recent…", "yard::OpenRecent"),
                     ("Close Window", "yard::CloseWindow"),
                 ],
                 vec![

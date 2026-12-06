@@ -1,4 +1,10 @@
 {
+  "recent.open": "Open Recent…",
+  "recent.title": "Recent Documents",
+  "recent.clear": "Clear Recent Documents",
+  "recent.empty": "No recent documents",
+  "recent.missing": "This document is missing.",
+  "recent.unavailable": "This document is unavailable. Try again later.",
   "menu_bar.application_menu": "Application menu",
   "menu_bar.enter_full_screen": "Enter Full Screen",
   "menu_bar.exit_full_screen": "Exit Full Screen",

@@ -122,6 +122,7 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         "yard::ShowBackgroundJobs" => t(cx, "yard_shell.background_jobs.command"),
         "yard::FocusToast" => t(cx, "yard_shell.focus_toast"),
         "yard::NewWindow" => t(cx, "command_palette.action.new_window"),
+        "yard::OpenRecent" => t(cx, "yard_shell.recent.open"),
         "yard::CloseWindow" => t(cx, "command_palette.action.close_window"),
         "yard::Minimize" => t(cx, "command_palette.action.minimize"),
         "yard::Zoom" => t(cx, "command_palette.action.zoom"),

@@ -1,4 +1,10 @@
 {
+  "recent.open": "Mở gần đây…",
+  "recent.title": "Tài liệu gần đây",
+  "recent.clear": "Xóa danh sách tài liệu gần đây",
+  "recent.empty": "Không có tài liệu gần đây",
+  "recent.missing": "Không tìm thấy tài liệu này.",
+  "recent.unavailable": "Không thể truy cập tài liệu này. Hãy thử lại sau.",
   "menu_bar.always_on_top": "Luôn ở trên cùng",
   "menu_bar.always_on_top_unavailable": "Cửa sổ này không hỗ trợ chế độ luôn ở trên cùng.",
   "action.toggle_always_on_top": "yard: bật/tắt chế độ luôn ở trên cùng",

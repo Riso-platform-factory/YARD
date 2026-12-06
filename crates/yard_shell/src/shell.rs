@@ -29,6 +29,7 @@ gpui::actions!(
 
 gpui::actions!(yard, [Dismiss]);
 gpui::actions!(yard, [Quit]);
+gpui::actions!(yard, [OpenRecent]);
 gpui::actions!(yard, [Minimize, Zoom, ToggleFullScreen, ToggleAlwaysOnTop]);
 #[cfg(target_os = "macos")]
 gpui::actions!(yard, [HideApp, HideOthers, ShowAll]);
@@ -85,7 +86,7 @@ pub enum Origin {
 type WindowOpener = Rc<dyn Fn(&mut App)>;
 type AppActionHandler = Rc<dyn Fn(&dyn Action, &mut App)>;
 type UrlHandler = Rc<dyn Fn(&str, &mut App)>;
-type FileHandler = Rc<dyn Fn(&[PathBuf], &mut App)>;
+pub(crate) type FileHandler = Rc<dyn Fn(&[PathBuf], &mut App)>;
 
 #[derive(Default)]
 struct AppActionHandlers(BTreeMap<TypeId, AppActionHandler>);
@@ -6221,10 +6222,7 @@ fn dispatch_files(cx: &mut App, batch: Vec<PathBuf>) {
             tracing::info!(reason = "no extension", "refused");
             continue;
         };
-        let owners = &cx.global::<Registry>().files.owners;
-        let claim = extension
-            .to_str()
-            .and_then(|extension| owners.get_key_value(&extension.to_lowercase()));
+        let claim = file_claim(cx, extension);
         let Some((extension, owner)) = claim else {
             let _group = tracing::info_span!("file-open").entered();
             tracing::info!(reason = "no handler", "refused");
@@ -6241,10 +6239,25 @@ fn dispatch_files(cx: &mut App, batch: Vec<PathBuf>) {
             count = paths.len()
         )
         .entered();
-        let handler = cx.global::<Registry>().files.handlers[&owner].clone();
-        handler(&paths, cx);
-        tracing::debug!("delivered");
+        if let Some(handler) = document_file_handler(cx, &owner, &paths[0]) {
+            handler(&paths, cx);
+            tracing::debug!("delivered");
+        }
     }
+}
+
+fn file_claim<'a>(cx: &'a App, extension: &std::ffi::OsStr) -> Option<(&'a String, &'a String)> {
+    let owners = &cx.try_global::<Registry>()?.files.owners;
+    owners.get_key_value(&extension.to_str()?.to_lowercase())
+}
+
+pub(crate) fn document_file_handler(cx: &App, owner: &str, path: &Path) -> Option<FileHandler> {
+    let registry = cx.try_global::<Registry>()?;
+    let (_, claimed_owner) = file_claim(cx, path.extension()?)?;
+    if claimed_owner != owner || !registry.extensions.contains_key(owner) {
+        return None;
+    }
+    registry.files.handlers.get(owner).cloned()
 }
 
 /// The application-assigned namespace for an extension's contributions.
@@ -9970,6 +9983,10 @@ pub fn set_app_action_handler<A: Action>(cx: &mut App, handler: impl Fn(&A, &mut
         );
     }));
     cx.on_action(|action: &A, cx| dispatch_to_app_handler(cx, action));
+    if TypeId::of::<A>() == TypeId::of::<OpenRecent>() && cx.has_global::<ApplicationMenus>() {
+        publish_menus(cx, true);
+        install_dock_menu(cx);
+    }
 }
 
 fn dispatch_to_app_handler(cx: &mut App, action: &dyn Action) {
@@ -9992,6 +10009,44 @@ pub fn dispatch_action(cx: &mut App, action: &dyn Action) {
         dispatch_to_app_handler(cx, action);
     } else {
         cx.dispatch_action(action);
+    }
+}
+
+/// The shared File and Dock menu item for recent documents.
+pub fn open_recent_menu_item(cx: &App) -> MenuItem {
+    MenuItem::action(yard_i18n::t(cx, "yard_shell.recent.open"), OpenRecent)
+}
+
+fn has_open_recent_handler(cx: &App) -> bool {
+    cx.try_global::<AppActionHandlers>()
+        .is_some_and(|handlers| handlers.0.contains_key(&TypeId::of::<OpenRecent>()))
+}
+
+#[cfg(target_os = "macos")]
+type DockMenuRecorder = Box<dyn Fn(&[MenuItem])>;
+
+#[cfg(target_os = "macos")]
+pub(crate) struct TestDockMenuRecorder(pub(crate) DockMenuRecorder);
+
+#[cfg(target_os = "macos")]
+impl Global for TestDockMenuRecorder {}
+
+/// Installs the static recent documents item in the macOS Dock menu.
+pub fn install_dock_menu(_cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        let cx = _cx;
+        if !has_open_recent_handler(cx) {
+            return;
+        }
+        let items = vec![open_recent_menu_item(cx)];
+        if cx.is_test()
+            && let Some(recorder) = cx.try_global::<TestDockMenuRecorder>()
+        {
+            (recorder.0)(&items);
+            return;
+        }
+        cx.set_dock_menu(items);
     }
 }
 
@@ -10104,7 +10159,7 @@ fn publish_menus(cx: &mut App, drawn_changed: bool) {
     let ApplicationMenus { menus, state, .. } = cx.global::<ApplicationMenus>();
     let _group = tracing::info_span!("menus-set", count = menus.len()).entered();
     let state = *state;
-    let menus = menus
+    let menus = application_menus(cx)
         .iter()
         .cloned()
         .map(|menu| gpui_menu(menu, state))
@@ -10130,33 +10185,38 @@ fn publish_menus(cx: &mut App, drawn_changed: bool) {
 
 pub(crate) fn application_menus(cx: &App) -> Rc<[OwnedMenu]> {
     if let Some(menus) = cx.try_global::<ApplicationMenus>() {
-        if menus.state == AlwaysOnTopMenuState::Hidden {
-            return menus
-                .menus
-                .iter()
-                .cloned()
-                .map(without_always_on_top)
-                .collect();
+        let show_always_on_top = menus.state != AlwaysOnTopMenuState::Hidden;
+        let show_open_recent = has_open_recent_handler(cx);
+        if show_always_on_top && show_open_recent {
+            return menus.menus.clone();
         }
-        // The drawn menu reads the state in its own window when it opens.
-        return menus.menus.clone();
+        // The drawn menu reads always-on-top state in its own window when it opens.
+        return menus
+            .menus
+            .iter()
+            .cloned()
+            .map(|menu| filter_menu(menu, show_always_on_top, show_open_recent))
+            .collect();
     }
     cx.get_menus().unwrap_or_default().into()
 }
 
-fn without_always_on_top(mut menu: OwnedMenu) -> OwnedMenu {
+fn filter_menu(mut menu: OwnedMenu, show_always_on_top: bool, show_open_recent: bool) -> OwnedMenu {
     menu.items = menu
         .items
         .into_iter()
         .filter_map(|item| match item {
             OwnedMenuItem::Action { ref action, .. }
-                if action.as_any().is::<ToggleAlwaysOnTop>() =>
+                if (!show_always_on_top && action.as_any().is::<ToggleAlwaysOnTop>())
+                    || (!show_open_recent && action.as_any().is::<OpenRecent>()) =>
             {
                 None
             }
-            OwnedMenuItem::Submenu(menu) => {
-                Some(OwnedMenuItem::Submenu(without_always_on_top(menu)))
-            }
+            OwnedMenuItem::Submenu(menu) => Some(OwnedMenuItem::Submenu(filter_menu(
+                menu,
+                show_always_on_top,
+                show_open_recent,
+            ))),
             item => Some(item),
         })
         .collect();

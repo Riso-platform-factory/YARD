@@ -17,9 +17,12 @@ The research behind this contract is kept by the lead. Its sources:
 
 - `ext.record_recent_document(cx, path)`, called by the extension after it really opened or first saved a document; YARD records nothing by itself (not on a dispatch, an import, a failed read, or a watch event). The path is absolute and of a type the extension handles. An extension may choose not to record a sensitive document.
 - **The list:** the application's 20 most recent, newest first, shared by its windows and extensions, kept in the application's `data.sqlite` under the shell's namespace. A path is kept as the system gave it (non-UTF-8 names too); exact duplicates collapse.
-- **File → Open Recent…** opens a picker (as Zed's): file names, a short parent folder where two names are the same, and **Clear Recent Documents**. On macOS the Dock menu has the same **Open Recent…** item. The menu items do not change with the list; the picker reads it when it opens.
+- **File → Open Recent…** opens a picker (as Zed's): file names, a short parent folder where two names are the same (with as many folders above it as it takes to tell them apart), and **Clear Recent Documents**. On macOS the Dock menu has the same **Open Recent…** item. The menu items do not change with the list; the picker reads it when it opens.
 - **Choosing an entry** checks it again off the UI thread and reopens it through its extension's file handler, opening a window first if none is open. A file confirmed missing is removed with a short message; a file on a disconnected drive or without permission stays and can be retried. An entry whose extension is disabled is hidden, not removed.
-- **Clear** removes the whole list, including hidden entries, and nothing cleared comes back from work already queued.
+- **Clear** removes the whole list, including hidden entries, and nothing cleared comes back from work already queued. A recording of a document whose reopen started before the clear is dropped, even when the extension records it after reading the file.
+- **Missing or unavailable:** an entry is removed as missing only when YARD is sure: the file is absent, its folder is reachable, and it is on the same volume it was on when recorded. Anything less certain (an unreachable folder, a different volume, a link to somewhere unreachable, a failed database read) keeps the entry as unavailable. The message for a missing file is kept for the next window if the last one closed meanwhile.
+- **The picker** is used from the keyboard and by screen readers: the selected row is announced as it moves, and Clear is reachable. Two names that read the same (non-UTF-8 bytes shown the same way) are told apart by their escaped bytes.
+- **Only where it can act:** without the part installed, there is no Open Recent item in File or the Dock and no command in the palette.
 
 ## Unsaved documents
 
@@ -48,14 +51,14 @@ The research behind this contract is kept by the lead. Its sources:
 | Group | When |
 |---|---|
 | `recent-record{extension}` | a document is recorded; the list's size after it |
-| `recent-open{result}` | an entry is chosen (`opened`, `missing`, `unavailable`, `hidden`) |
+| `recent-open` | an entry is chosen; it ends with a `debug` line carrying `result` (`opened`, `missing`, `unavailable`, `hidden`) |
 | `recent-clear` | the list is cleared |
 | `document-close-check{documents, answer}` | the documents check runs for a window; it ends with a `debug` line carrying the outcome |
 | `document-save{result}` | a save asked for by the check runs |
 | `file-watch{extension, polling}` | a subscription starts; batches at `trace` with counts by kind; a refusal is an `info` with a fixed reason |
 | `extension-data-dir{extension}` | the folder is resolved or created |
 
-No path, file name, title, folder name, or system error text appears in any line; `notify`'s own logs are filtered. Window and document ids may appear.
+No path, file name, title, folder name, or system error text appears in any line; `notify`'s own logs are filtered. The public types print without their paths (`Debug` is redacted). No source in YARD calls a system recent list; a source check enforces it. Window and document ids may appear.
 
 ## Tests
 
@@ -79,7 +82,7 @@ No path, file name, title, folder name, or system error text appears in any line
 ## Stages
 
 - **New parts,** written in `src/dev/` and promoted after review: `yard_shell/documents` (recents, the picker, unsaved documents), `yard_shell/file_watch`, and `yard_shell/extension_data`.
-- **Production parts changed,** stamped after review: `yard_shell/close_guard` (the documents check), `yard_shell/shell` (the File and Dock menu items and the picker's command), `yard_app/startup` (the data folder root and the Dock menu), `yard_log/diagnostic_log` (filtering `notify`), and the `yard_shell` locales.
+- **Production parts changed,** stamped after review: `yard_shell/close_guard` (the documents check), `yard_shell/shell` (the File and Dock menu items and the picker's command, and dropping them while the part is absent), `yard/menus` (the File item), `command_palette/palette` (the command's label), `yard_app/startup` (the data folder root and the Dock menu), `yard_log/diagnostic_log` (filtering `notify`), and the `yard_shell` locales.
 
 ## Parts
 

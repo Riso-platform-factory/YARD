@@ -596,7 +596,11 @@ fn init_app(
     yard_keymap::watch_user_keymap(cx, paths.keymap_file());
     let product = app.product;
     install_menus(cx, &product, menus);
-    yard_i18n::on_locale_change(cx, move |cx| install_menus(cx, &product, menus));
+    yard_shell::install_dock_menu(cx);
+    yard_i18n::on_locale_change(cx, move |cx| {
+        install_menus(cx, &product, menus);
+        yard_shell::install_dock_menu(cx);
+    });
     // A layout change or a keymap.json reload rebuilds every binding; the
     // menus are set again so that their key labels follow.
     yard_keymap::on_bindings_rebuilt(cx, move |cx| install_menus(cx, &product, menus));

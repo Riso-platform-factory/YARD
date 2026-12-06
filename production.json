@@ -1,7 +1,7 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "b1a7d01889b4b022",
+      "extensions/command_palette/src/palette.rs": "9c5aefe1bd299770",
       "extensions/command_palette/src/palette/matching.rs": "0dcb0101b9b3eb6d"
     },
     "promoted": "2026-12-06"
@@ -16,7 +16,7 @@
   },
   "yard/menus": {
     "files": {
-      "app/yard/src/menus.rs": "2e437528afbab84d"
+      "app/yard/src/menus.rs": "5d44f8e49a9b2609"
     },
     "promoted": "2026-12-06"
   },
@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "9512deeca04a4d2c"
+      "crates/yard_app/src/startup.rs": "243726baec1f8a77"
     },
     "promoted": "2026-12-06"
   },
@@ -372,7 +372,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "4daff7a2ee8bd508",
+      "crates/yard_shell/src/shell.rs": "21fa48ff59ef3c3d",
       "crates/yard_shell/src/shell/items.rs": "688f799932af9729",
       "crates/yard_shell/src/shell/pages.rs": "c66fc2805479fd95",
       "crates/yard_shell/src/shell/side_bars.rs": "800439aba386bfdc"

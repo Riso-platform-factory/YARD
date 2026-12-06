@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace, diagnostic log, and privacy tests for `documents` (#70) part C:
 //! - `file-watch{extension, polling}` (`Level::INFO`) per subscription (both `polling = false`
 //!   and `polling = true`);

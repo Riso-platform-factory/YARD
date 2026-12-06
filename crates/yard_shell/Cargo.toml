@@ -11,7 +11,6 @@ path = "src/yard_shell.rs"
 [features]
 default = ["dev"]
 dev = [
-    "dep:notify",
     "yard_data/dev",
     "yard_http/dev",
     "yard_i18n/dev",
@@ -42,7 +41,7 @@ yard_ui = { workspace = true, default-features = false }
 futures.workspace = true
 image.workspace = true
 log.workspace = true
-notify = { workspace = true, optional = true }
+notify.workspace = true
 serde.workspace = true
 schemars.workspace = true
 serde_json.workspace = true

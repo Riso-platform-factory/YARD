@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace and diagnostic log tests for `documents` (#70) part A:
 //! - `recent-record{extension}` (`Level::INFO`) with the list's size after recording
 //!   (`count` or `size` field on the span or a `DEBUG` event inside it), and `INFO` refusal

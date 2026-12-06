@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Integration tests for `documents` (#70) part D: a data folder per extension.
 //!
 //! Assumed APIs and test seams in `yard_shell` (kept intentionally small):

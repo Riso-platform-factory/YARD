@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace, diagnostic log, and privacy tests for `documents` (#70) part B:
 //! - `document-close-check{documents}` (`Level::INFO`) surrounds the live check
 //!   (opened before the prompt is answered, with no terminal outcome until the close or quit

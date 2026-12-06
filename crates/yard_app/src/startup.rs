@@ -404,12 +404,6 @@ fn install_menus(cx: &mut App, product: &Product, menus: fn(&Product, &App) -> V
     yard_keymap::menus_installed(cx);
 }
 
-#[allow(
-    dead_code,
-    reason = "used when the extension data folder part is absent"
-)]
-pub(crate) fn ignore_data_dir(_: &mut App, _: PathBuf) {}
-
 fn init_app(
     cx: &mut App,
     app: Application,
@@ -441,8 +435,9 @@ fn init_app(
         yard_shell::set_state_file(cx, paths.state_file());
         yard_shell::set_store_dir(cx, paths.store_dir());
         yard_shell::set_cache_dir(cx, paths.cache_dir().to_path_buf());
-        crate::set_data_dir(cx, paths.data_dir().to_path_buf());
+        yard_shell::set_data_dir(cx, paths.data_dir().to_path_buf());
         yard_shell::set_data_file(cx, paths.data_file());
+        yard_shell::install_recent_documents(cx);
         let product = app.product;
         match backends.secret_store {
             Some(store) => {

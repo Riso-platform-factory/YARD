@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Production-logger tests for `documents` (#70) part D: a data folder per extension.
 //!
 //! Exercises `yard_shell`'s `Extension::data_dir` through `yard_log::start` and

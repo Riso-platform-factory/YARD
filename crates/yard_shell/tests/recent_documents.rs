@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Integration tests for `documents` (#70) part A: recent documents and Open Recent.
 //!
 //! Assumed APIs and test seams in `yard_shell` (kept intentionally small):

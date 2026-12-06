@@ -179,7 +179,7 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                 "non-macOS App menu must have Quit"
             );
 
-            // 2. File menu: New Window, Close Window.
+            // 2. File menu: New Window, Open Recent, Close Window.
             let file_entries = extract_entries(&menus[1], cx);
             #[cfg(target_os = "macos")]
             let (new_window_keys, close_window_keys): (&[&str], &[&str]) =
@@ -191,9 +191,10 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                 action_entries(&file_entries),
                 vec![
                     action("New Window", "yard::NewWindow", None, new_window_keys),
+                    action("Open Recent…", "yard::OpenRecent", None, &[]),
                     action("Close Window", "yard::CloseWindow", None, close_window_keys),
                 ],
-                "File menu must list New Window and Close Window with their keys"
+                "File menu must list New Window, Open Recent, and Close Window with their keys"
             );
 
             // 3. Edit menu: Undo, Redo, Cut, Copy, Paste, Select All, each with its OsAction.

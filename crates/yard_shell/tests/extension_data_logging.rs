@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace, diagnostic log, and privacy tests for `documents` (#70) part D:
 //! - `extension-data-dir{extension}` (`Level::INFO`) opens once per `ext.data_dir(cx)` resolution
 //!   (first creation, subsequent resolution of an existing folder, and every error case) and

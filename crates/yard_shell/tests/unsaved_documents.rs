@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Integration tests for `documents` (#70) part B: unsaved documents and the close check.
 //!
 //! Assumed APIs and seams in `yard_shell` (kept intentionally small):

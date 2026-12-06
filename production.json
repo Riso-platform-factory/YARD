@@ -28,7 +28,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "990993da22ed3910"
+      "crates/yard_app/src/startup.rs": "99eaccf999dd6ffd"
     },
     "promoted": "2026-12-07"
   },
@@ -292,11 +292,26 @@
     },
     "promoted": "2026-11-27"
   },
+  "yard_shell/documents": {
+    "files": {
+      "crates/yard_shell/src/documents.rs": "ebef02d898d80116",
+      "crates/yard_shell/src/documents/picker.rs": "9f8f894a54f249b0",
+      "crates/yard_shell/src/documents/store.rs": "09f2d2bd6bbb36b7",
+      "crates/yard_shell/src/documents/unsaved.rs": "54e89ec616d3fc33"
+    },
+    "promoted": "2026-12-07"
+  },
   "yard_shell/editable_settings": {
     "files": {
       "crates/yard_shell/src/editable_settings.rs": "3f272ff7ace265d8"
     },
     "promoted": "2026-11-28"
+  },
+  "yard_shell/extension_data": {
+    "files": {
+      "crates/yard_shell/src/extension_data.rs": "0e92361867dd4528"
+    },
+    "promoted": "2026-12-07"
   },
   "yard_shell/external_open": {
     "files": {
@@ -309,6 +324,15 @@
       "crates/yard_shell/src/file_dialog.rs": "f01c54b233bde6e2"
     },
     "promoted": "2026-11-25"
+  },
+  "yard_shell/file_watch": {
+    "files": {
+      "crates/yard_shell/src/file_watch.rs": "9b1e85eb76cecccd",
+      "crates/yard_shell/src/file_watch/backend.rs": "0a3d3bde68082658",
+      "crates/yard_shell/src/file_watch/worker.rs": "ac7cfa197cf482eb",
+      "crates/yard_shell/src/file_watch/worker/batches.rs": "5387ed4bbdd8f242"
+    },
+    "promoted": "2026-12-07"
   },
   "yard_shell/http": {
     "files": {

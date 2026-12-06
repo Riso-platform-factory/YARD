@@ -1,10 +1,8 @@
-#![cfg(feature = "dev")]
-
 //! Sample application File and Dock menu gating tests for `documents` (#70) part A:
 //! - without the `documents` part installed, `yard::menus::menus` through
 //!   `yard_shell::set_menus` omits Open Recent from File and `install_dock_menu`
 //!   installs no Dock menu item;
-//! - with the part installed through the hidden test installer, File includes
+//! - with the part installed through application startup, File includes
 //!   enabled `Open Recent…` (`yard::OpenRecent`) and on macOS the Dock menu
 //!   receives `Open Recent…` (`yard::OpenRecent`), both translated in `vi`.
 
@@ -69,10 +67,11 @@ fn record_dock_calls(cx: &mut gpui::App, dock_calls: &DockCalls) {
 
 #[gpui::test]
 fn without_documents_installed_file_and_dock_menus_omit_open_recent(cx: &mut TestAppContext) {
-    let _app = init_menus_app(cx);
     let dock_calls = DockCalls::default();
     cx.update(|cx| {
         let product = yard::startup::application().product;
+        yard_shell::init(cx);
+        yard::menus::register_catalogs(cx);
         yard_i18n::set_system_locale_for_tests(cx, Some("en"));
         record_dock_calls(cx, &dock_calls);
         yard_shell::set_menus(cx, yard::menus::menus(&product, cx));
@@ -100,7 +99,7 @@ fn without_documents_installed_file_and_dock_menus_omit_open_recent(cx: &mut Tes
 }
 
 #[gpui::test]
-fn plain_sample_app_boot_omits_open_recent_in_file_menu(cx: &mut TestAppContext) {
+fn plain_sample_app_boot_includes_open_recent_in_file_menu(cx: &mut TestAppContext) {
     capture_logs(|trace| {
         let application = yard::startup::application();
         let mut builder = TestApp::builder()
@@ -118,8 +117,8 @@ fn plain_sample_app_boot_omits_open_recent_in_file_menu(cx: &mut TestAppContext)
             assert!(
                 file_actions
                     .iter()
-                    .all(|(_, action, _)| *action != "yard::OpenRecent"),
-                "plain sample app boot without documents installed must not expose yard::OpenRecent: {file_actions:?}"
+                    .any(|(_, action, disabled)| *action == "yard::OpenRecent" && !disabled),
+                "plain sample app boot must expose enabled yard::OpenRecent: {file_actions:?}"
             );
         });
 
@@ -128,17 +127,13 @@ fn plain_sample_app_boot_omits_open_recent_in_file_menu(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn with_documents_installed_file_and_dock_menus_include_open_recent(cx: &mut TestAppContext) {
-    let _app = init_menus_app(cx);
+fn startup_installs_open_recent_in_file_and_dock_menus(cx: &mut TestAppContext) {
     let dock_calls = DockCalls::default();
     cx.update(|cx| {
-        let product = yard::startup::application().product;
         yard_i18n::set_system_locale_for_tests(cx, Some("en"));
-        yard_shell::install_recent_documents_for_tests(cx);
         record_dock_calls(cx, &dock_calls);
-        yard_shell::set_menus(cx, yard::menus::menus(&product, cx));
-        yard_shell::install_dock_menu(cx);
     });
+    let _app = init_menus_app(cx);
 
     cx.read(|cx| {
         let menus = cx.get_menus().expect("GPUI test platform exposes menus");
@@ -157,11 +152,7 @@ fn with_documents_installed_file_and_dock_menus_include_open_recent(cx: &mut Tes
     #[cfg(target_os = "macos")]
     {
         let recorded = dock_calls.borrow();
-        assert_eq!(
-            recorded.len(),
-            1,
-            "with documents installed, install_dock_menu must install the Dock menu once"
-        );
+        assert_eq!(recorded.len(), 1, "startup must install the Dock menu once");
         assert_eq!(
             recorded[0],
             vec![("Open Recent…".to_owned(), "yard::OpenRecent", false)],

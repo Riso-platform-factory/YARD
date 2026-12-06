@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Production-logger tests for `documents` (#70) part C: file watching.
 //!
 //! Exercises `yard_shell`'s file watcher through `yard_log::start` and

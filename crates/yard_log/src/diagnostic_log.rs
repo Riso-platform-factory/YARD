@@ -53,7 +53,15 @@ pub(crate) fn is_http_stack(target: &str) -> bool {
     let name = target.split_once("::").map_or(target, |(name, _)| name);
     matches!(
         name,
-        "reqwest" | "zed_reqwest" | "hyper" | "hyper_util" | "hyper_rustls" | "h2" | "rustls"
+        "reqwest"
+            | "zed_reqwest"
+            | "hyper"
+            | "hyper_util"
+            | "hyper_rustls"
+            | "h2"
+            | "rustls"
+            | "tungstenite"
+            | "tokio_tungstenite"
     )
 }
 

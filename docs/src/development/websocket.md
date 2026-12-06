@@ -25,6 +25,10 @@ The research behind this contract is kept by the lead. Its sources:
 - `http.connect_websocket(options).await` returns a connection: `send_text`, `send_binary`, a receiver of messages, and `close(code, reason)`. A send means written to the socket, not delivered. A close has a valid code and a reason of at most 123 bytes; the peer's close code and reason come back to the owner as the last event, and a broken connection as a typed error.
 - **Limits:** 1 MiB per received message and frame, 1 MiB per sent message; at most 16 queued messages and 2 MiB each way. A full send queue refuses with `QueueFull`; a reader that does not read for 10 seconds ends the connection.
 - **Timeouts:** 10 seconds to open (route, connect, TLS, and upgrade), 10 seconds for a stalled write, 2 seconds for a close. After 30 seconds without input YARD sends a ping and expects a pong within 10 seconds; quiet healthy connections live on.
+- **Backpressure:** when the receive queue is full, YARD stops reading from the socket; a message being assembled counts toward the 16 messages and 2 MiB. Beyond the queue, YARD holds at most one frame being read (1 MiB), and a fragmented message that would pass 1 MiB ends the connection at the header of the frame that would pass it.
+- **Peer close:** an invalid close code from the peer, whoever closed first, is a `Protocol` error, never a close event. A valid close from the peer is delivered as the last event even when YARD's reply cannot be written.
+- **Ping:** each ping carries a fresh unpredictable token and counts as answered only by a pong after it was written; the close deadline (2 s) counts from the `close()` call, and every deadline, the open's included, is measured on the same clock.
+- **Close and pong:** a close the peer never answers ends after 2 seconds and still counts as closed by the owner (`result = closed`). A pong that does not answer the pending ping is ignored, as RFC 6455 says for unsolicited pongs, so the pong deadline still applies.
 - **No reconnect:** one connection per call. Reconnecting, logging in again, and resubscribing are the extension's; YARD never resends.
 
 ## Server-sent events
@@ -48,7 +52,7 @@ The research behind this contract is kept by the lead. Its sources:
 | `websocket-connection{caller, host}` | a WebSocket opens and lives, until it ends; it ends with a `debug` line carrying `result` (`closed`, `peer-closed`, `failed`, `refused`, `cancelled`) and the close code |
 | `sse-stream{caller, host}` | an SSE subscription lives, until it ends; each attempt is a child `sse-connect{attempt}`; it ends with a `debug` line carrying `result` |
 
-Messages, frames, pings, and events log at `trace` with only their direction and type. Expected refusals are an `info` with a fixed reason; a transport failure is one sanitized `WARN`. No URL path or query, header, event id, event name, data, message content, close reason, or raw error appears in any line; `tungstenite`'s own logs, and the TLS verifier's (which carry the raw certificate error), are filtered as HTTP's are, so a refused certificate is exactly one sanitized `WARN` and no `ERROR`. The host is logged as `http-request` logs it today.
+Messages, frames (each continuation frame too), pings, and events log at `trace` with only their direction and type. The public message types print without their content (`Debug` shows the kind and size only). Expected refusals are an `info` with a fixed reason; a transport failure is one sanitized `WARN`. No URL path or query, header, event id, event name, data, message content, close reason, or raw error appears in any line; `tungstenite`'s own logs, and the TLS verifier's (which carry the raw certificate error), are filtered as HTTP's are, so a refused certificate is exactly one sanitized `WARN` and no `ERROR`. The host is logged as `http-request` logs it today.
 
 ## Tests
 

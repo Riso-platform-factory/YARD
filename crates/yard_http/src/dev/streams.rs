@@ -2,6 +2,7 @@ use crate::{
     HttpClient,
     client::{UpgradeRoute, UpgradeRouteError, is_socks},
 };
+use futures::future::{Either, select};
 use http_client::{
     StatusCode, Url,
     http::{HeaderMap, HeaderName, HeaderValue, Version, header},
@@ -23,7 +24,10 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
-use tracing::Instrument as _;
+
+mod websocket;
+pub use websocket::*;
+use websocket::{ConnectionSpan, RuntimeClock};
 
 const MAX_URL_BYTES: usize = 8 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -72,6 +76,7 @@ pub struct WebSocketOptions {
     protocols: Vec<String>,
     loopback: Option<LoopbackCapability>,
     open_timeout: Duration,
+    clock: Arc<dyn WebSocketClock>,
 }
 
 impl WebSocketOptions {
@@ -82,6 +87,7 @@ impl WebSocketOptions {
             protocols: Vec::new(),
             loopback: None,
             open_timeout: OPEN_TIMEOUT,
+            clock: Arc::new(RuntimeClock),
         }
     }
 
@@ -111,6 +117,12 @@ impl WebSocketOptions {
     #[doc(hidden)]
     pub fn with_open_timeout_for_test(mut self, timeout: Duration) -> Self {
         self.open_timeout = OPEN_TIMEOUT.min(timeout);
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_clock_for_test(mut self, clock: Arc<dyn WebSocketClock>) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -230,7 +242,7 @@ impl WebSocketUpgrade {
     }
 }
 
-/// A WebSocket opening failure with no raw URL, headers, or transport error.
+/// A WebSocket failure with no raw URL, headers, payload, or transport error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebSocketError {
     InvalidUrl,
@@ -246,6 +258,13 @@ pub enum WebSocketError {
     Proxy,
     Tls,
     Transport,
+    QueueFull,
+    MessageTooLarge,
+    InvalidCloseCode,
+    CloseReasonTooLong,
+    Protocol,
+    Closed,
+    Cancelled,
 }
 
 impl fmt::Display for WebSocketError {
@@ -274,10 +293,17 @@ impl WebSocketError {
             Self::RedirectRefused(_) => "WebSocket redirect refused",
             Self::InvalidHandshake => "invalid WebSocket handshake",
             Self::Unavailable => "HTTP client unavailable",
-            Self::Timeout => "WebSocket open timed out",
+            Self::Timeout => "WebSocket timed out",
             Self::Proxy => "WebSocket proxy route failed",
             Self::Tls => "WebSocket TLS handshake failed",
             Self::Transport => "WebSocket transport failed",
+            Self::QueueFull => "WebSocket send queue is full",
+            Self::MessageTooLarge => "WebSocket message or frame exceeds the size limit",
+            Self::InvalidCloseCode => "invalid WebSocket close code",
+            Self::CloseReasonTooLong => "WebSocket close reason exceeds the size limit",
+            Self::Protocol => "WebSocket protocol error",
+            Self::Closed => "WebSocket is closed",
+            Self::Cancelled => "WebSocket was cancelled",
         }
     }
 
@@ -294,73 +320,98 @@ impl HttpClient {
         &self,
         options: WebSocketOptions,
     ) -> Result<WebSocketUpgrade, WebSocketError> {
-        let deadline = Instant::now() + options.open_timeout;
+        let deadline = OpenDeadline::new(&options);
         let url = options.parse_url();
-        let span = tracing::info_span!(
-            "websocket-connection",
-            caller = %self.caller(),
-            host = url.as_ref().ok().and_then(Url::host_str).unwrap_or(""),
-        );
+        let mut span = ConnectionSpan::new(self, &url);
+        let result = self
+            .open_websocket(options, url, &deadline, &mut span)
+            .await;
+        if result.is_ok() {
+            span.take();
+        }
+        result
+    }
 
-        async move {
-            let result = async {
-                let url = options.upgrade_url(url?)?;
-                let headers = options.request_headers()?;
-                let loopback = options.loopback.filter(|cap| cap.matches(&url));
-                let route = self
-                    .upgrade_route(&url, loopback.is_some())
+    async fn open_websocket(
+        &self,
+        options: WebSocketOptions,
+        url: Result<Url, WebSocketError>,
+        deadline: &OpenDeadline,
+        span: &mut ConnectionSpan,
+    ) -> Result<WebSocketUpgrade, WebSocketError> {
+        let mut open = std::pin::pin!(async {
+            let url = options.upgrade_url(url?)?;
+            let headers = options.request_headers()?;
+            let loopback = options.loopback.filter(|cap| cap.matches(&url));
+            let route =
+                self.upgrade_route(&url, loopback.is_some())
                     .map_err(|error| match error {
                         UpgradeRouteError::Unavailable => WebSocketError::Unavailable,
                         UpgradeRouteError::InvalidProxy => WebSocketError::Proxy,
                     })?;
-                let test_root = loopback.and_then(|cap| cap.test_root);
-                let mut open = std::pin::pin!(async {
-                    tokio::time::timeout_at(
-                        deadline.into(),
-                        open_websocket(route, url, headers, options.protocols, deadline, test_root),
-                    )
-                    .await
-                    .map_err(|_| WebSocketError::Timeout)?
-                });
-                poll_fn(|cx| {
-                    check_deadline(deadline)?;
-                    let _runtime = reqwest_client::runtime().enter();
-                    open.as_mut().poll(cx)
-                })
-                .await
-            }
-            .await;
-            if let Err(error) = result.as_ref() {
-                let reason = error.reason();
-                if error.is_transport_failure() {
-                    log::warn!("{reason}");
-                } else {
-                    tracing::info!(reason, "WebSocket open refused");
+            let test_root = loopback.and_then(|cap| cap.test_root);
+            let mut open = std::pin::pin!(open_websocket(
+                route,
+                url,
+                headers,
+                options.protocols,
+                deadline,
+                test_root,
+            ));
+            let mut timeout = None;
+            poll_fn(|cx| {
+                let remaining = deadline.remaining()?;
+                let _runtime = reqwest_client::runtime().enter();
+                let timeout = timeout.get_or_insert_with(|| deadline.clock.sleep(remaining));
+                if timeout.as_mut().poll(cx).is_ready() {
+                    return std::task::Poll::Ready(Err(WebSocketError::Timeout));
                 }
-            }
-            result
+                open.as_mut().poll(cx)
+            })
+            .await
+        });
+        let result = poll_fn(|cx| span.as_span().in_scope(|| open.as_mut().poll(cx))).await;
+        if let Err(error) = result {
+            span.finish_open_error(error);
         }
-        .instrument(span)
-        .await
+        result
     }
 }
 
-fn check_deadline(deadline: Instant) -> Result<Duration, WebSocketError> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(WebSocketError::Timeout);
-    }
-    Ok(remaining)
+#[derive(Clone)]
+struct OpenDeadline {
+    at: Instant,
+    clock: Arc<dyn WebSocketClock>,
 }
 
-async fn resolve_socks_proxy(mut proxy: Url, deadline: Instant) -> Result<Url, WebSocketError> {
+impl OpenDeadline {
+    fn new(options: &WebSocketOptions) -> Self {
+        Self {
+            at: options.clock.now() + options.open_timeout,
+            clock: options.clock.clone(),
+        }
+    }
+
+    fn remaining(&self) -> Result<Duration, WebSocketError> {
+        let remaining = self.at.saturating_duration_since(self.clock.now());
+        if remaining.is_zero() {
+            return Err(WebSocketError::Timeout);
+        }
+        Ok(remaining)
+    }
+}
+
+async fn resolve_socks_proxy(
+    mut proxy: Url,
+    deadline: &OpenDeadline,
+) -> Result<Url, WebSocketError> {
     let host = proxy.host_str().expect("validated proxy has a host");
     if host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
         return Ok(proxy);
     }
     let host = host.to_owned();
     let port = proxy.port().unwrap_or(1080);
-    check_deadline(deadline)?;
+    deadline.remaining()?;
     // Dropping the task set aborts a queued lookup. Only a system lookup already
     // executing can outlive the open, and it never dials anything.
     let mut lookup = JoinSet::new();
@@ -373,10 +424,11 @@ async fn resolve_socks_proxy(mut proxy: Url, deadline: Instant) -> Result<Url, W
         .map_err(|_| WebSocketError::Proxy)?;
     while let Some(address) = addresses.next() {
         // Reserve part of the remaining budget for later addresses.
-        let attempt = check_deadline(deadline)?.div_f64(addresses.len() as f64 + 1.0);
+        let attempt = deadline.remaining()?.div_f64(addresses.len() as f64 + 1.0);
+        let connect = std::pin::pin!(TcpStream::connect(address));
         if matches!(
-            tokio::time::timeout(attempt, TcpStream::connect(address)).await,
-            Ok(Ok(_))
+            select(connect, deadline.clock.sleep(attempt)).await,
+            Either::Left((Ok(_), _))
         ) {
             proxy
                 .set_ip_host(address.ip())
@@ -384,7 +436,7 @@ async fn resolve_socks_proxy(mut proxy: Url, deadline: Instant) -> Result<Url, W
             return Ok(proxy);
         }
     }
-    check_deadline(deadline)?;
+    deadline.remaining()?;
     Err(WebSocketError::Proxy)
 }
 
@@ -393,7 +445,7 @@ async fn open_websocket(
     url: Url,
     mut headers: HeaderMap,
     protocols: Vec<String>,
-    deadline: Instant,
+    deadline: &OpenDeadline,
     test_root: Option<CertificateDer<'static>>,
 ) -> Result<WebSocketUpgrade, WebSocketError> {
     let explicit_proxy = route.proxy.is_some();
@@ -401,7 +453,7 @@ async fn open_websocket(
         let proxy = route.proxy.take().expect("SOCKS route has a proxy");
         route.proxy = Some(resolve_socks_proxy(proxy, deadline).await?);
     }
-    check_deadline(deadline)?;
+    deadline.remaining()?;
     // Shared verifier initialization may block. The task does no per-open
     // resolution or dialing.
     let mut tls = reqwest_client::runtime()
@@ -420,12 +472,13 @@ async fn open_websocket(
             .with_no_client_auth();
     }
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-    check_deadline(deadline)?;
+    deadline.remaining()?;
     // Reqwest can consult the system proxy settings while building. Drop
     // queued setup with the open and let a running system call return on its own.
     let mut setup = JoinSet::new();
+    let setup_deadline = deadline.clone();
     setup.spawn_blocking(move || {
-        check_deadline(deadline)?;
+        setup_deadline.remaining()?;
         route
             .builder()
             .map_err(|_| WebSocketError::Transport)?
@@ -455,7 +508,7 @@ async fn open_websocket(
     );
     headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
     headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-    check_deadline(deadline)?;
+    deadline.remaining()?;
     let response = client
         .get(url)
         .headers(headers)

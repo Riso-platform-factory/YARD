@@ -104,7 +104,7 @@
   },
   "yard_log/diagnostic_log": {
     "files": {
-      "crates/yard_log/src/diagnostic_log.rs": "fe3daa3d0a0b2c55"
+      "crates/yard_log/src/diagnostic_log.rs": "fd35e009ee4a6ce2"
     },
     "promoted": "2026-12-06"
   },

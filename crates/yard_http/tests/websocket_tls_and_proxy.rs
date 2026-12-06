@@ -29,8 +29,8 @@ use std::{
     time::{Duration, Instant},
 };
 use support::{
-    ConnectProxy, Socks5Proxy, block_on, encode_server_text_frame, read_exact_upgraded,
-    write_101_response, write_http_response,
+    ConnectProxy, CountingListener, Socks5Proxy, block_on, encode_server_text_frame,
+    read_exact_upgraded, write_101_response, write_http_response,
 };
 use tls_support::{TEST_ROOT_CA_DER, TlsWsServer};
 use yard_http::{
@@ -474,4 +474,71 @@ fn upgraded_tls_stream_keeps_reading_after_reconfigure_to_refusing_proxy() {
     let got_after = block_on(read_exact_upgraded(&mut upgraded, frame_after.len()))
         .expect("already-upgraded TLS stream must keep reading after proxy reconfigure");
     assert_eq!(got_after, frame_after);
+}
+
+#[test]
+fn socks5h_localhost_hostname_reaches_proxy_on_non_tokio_executor() {
+    // 1. Refusing `socks5h://localhost:<port>` on a plain `futures::executor` reaches the
+    //    proxy for both `upgrade_websocket` and `connect_websocket` without panicking.
+    let refusing_socks = Socks5Proxy::start_localhost_refusing();
+    let origin = CountingListener::start();
+    let proxy_url = format!("socks5h://localhost:{}", refusing_socks.port());
+
+    let upgrade_client = HttpClient::new(
+        "WsSocks5hLocalhostUpgrade/1.0",
+        &NetworkSettings {
+            proxy: Some(proxy_url.clone()),
+        },
+    )
+    .unwrap();
+    let upgrade_err = futures::executor::block_on(upgrade_client.upgrade_websocket(
+        WebSocketOptions::new(format!("wss://{}/via-socks5h-localhost", origin.addr)),
+    ))
+    .err()
+    .expect("refusing socks5h://localhost proxy must fail upgrade_websocket");
+    assert_eq!(upgrade_err, WebSocketError::Proxy);
+    assert_eq!(refusing_socks.connect_hits.load(Ordering::SeqCst), 1);
+
+    let connect_client = HttpClient::new(
+        "WsSocks5hLocalhostConnect/1.0",
+        &NetworkSettings {
+            proxy: Some(proxy_url),
+        },
+    )
+    .unwrap();
+    let connect_err = futures::executor::block_on(connect_client.connect_websocket(
+        WebSocketOptions::new(format!("wss://{}/via-socks5h-localhost", origin.addr)),
+    ))
+    .err()
+    .expect("refusing socks5h://localhost proxy must fail connect_websocket");
+    assert_eq!(connect_err, WebSocketError::Proxy);
+    assert_eq!(refusing_socks.connect_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        origin.tcp_accepts.load(Ordering::SeqCst),
+        0,
+        "refused socks5h://localhost proxy must never fall back direct to origin"
+    );
+
+    // 2. Tunneling `socks5h://localhost:<port>` on `futures::executor` reaches origin and
+    //    classifies untrusted TLS as `Tls` (not `Proxy`).
+    let tls_origin = TlsWsServer::start_with_alpn(vec![b"http/1.1".to_vec()], |req, stream| {
+        let key = req.header("sec-websocket-key").unwrap();
+        write_101_response(stream, key, &[], &[]);
+    });
+    let tunnel_socks = Socks5Proxy::start_localhost_tunnel();
+    let tunnel_client = HttpClient::new(
+        "WsSocks5hLocalhostTunnel/1.0",
+        &NetworkSettings {
+            proxy: Some(format!("socks5h://localhost:{}", tunnel_socks.port())),
+        },
+    )
+    .unwrap();
+    let tls_err = futures::executor::block_on(
+        tunnel_client.connect_websocket(WebSocketOptions::new(tls_origin.wss_url("/socks5h-tls"))),
+    )
+    .err()
+    .expect("untrusted origin behind socks5h://localhost tunnel must fail TLS");
+    assert_eq!(tls_err, WebSocketError::Tls);
+    assert_eq!(tunnel_socks.connect_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(tls_origin.tcp_accepts.load(Ordering::SeqCst), 1);
 }

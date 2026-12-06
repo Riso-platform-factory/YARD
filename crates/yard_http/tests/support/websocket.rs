@@ -3,7 +3,9 @@
 use std::{
     future::Future,
     io::{self, Read, Write},
-    net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{
+        IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs,
+    },
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -442,31 +444,20 @@ fn handle_connect(
     relay_bidirectional(client, upstream)
 }
 
-/// Loopback SOCKS5 proxy (no auth, CONNECT only; either tunneling or refusing).
-pub struct Socks5Proxy {
+/// Loopback TCP listener that counts every accepted connection immediately and drops it.
+pub struct CountingListener {
     pub addr: SocketAddr,
     pub tcp_accepts: Arc<AtomicUsize>,
-    pub connect_hits: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
-impl Socks5Proxy {
-    pub fn start_tunnel() -> Self {
-        Self::start(false)
-    }
-
-    pub fn start_refusing() -> Self {
-        Self::start(true)
-    }
-
-    fn start(refuse: bool) -> Self {
+impl CountingListener {
+    pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let tcp_accepts = Arc::new(AtomicUsize::new(0));
         let tcp_accepts_thread = Arc::clone(&tcp_accepts);
-        let connect_hits = Arc::new(AtomicUsize::new(0));
-        let connect_hits_thread = Arc::clone(&connect_hits);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
         let handle = thread::spawn(move || {
@@ -481,18 +472,136 @@ impl Socks5Proxy {
                     break;
                 }
                 tcp_accepts_thread.fetch_add(1, Ordering::SeqCst);
-                let connect_hits_conn = Arc::clone(&connect_hits_thread);
-                thread::spawn(move || {
-                    let _ = handle_socks5(stream, refuse, connect_hits_conn);
-                });
+                drop(stream);
             }
         });
         Self {
             addr,
             tcp_accepts,
-            connect_hits,
             stop,
             handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for CountingListener {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Loopback SOCKS5 proxy (no auth, CONNECT only; either tunneling or refusing).
+pub struct Socks5Proxy {
+    pub addr: SocketAddr,
+    pub tcp_accepts: Arc<AtomicUsize>,
+    pub connect_hits: Arc<AtomicUsize>,
+    addrs: Vec<SocketAddr>,
+    stop: Arc<AtomicBool>,
+    handles: Vec<JoinHandle<()>>,
+}
+
+impl Socks5Proxy {
+    pub fn start_tunnel() -> Self {
+        Self::start(false)
+    }
+
+    pub fn start_refusing() -> Self {
+        Self::start(true)
+    }
+
+    /// Starts a tunneling SOCKS5 proxy bound to one shared port across every resolved `localhost` IP.
+    pub fn start_localhost_tunnel() -> Self {
+        Self::start_localhost(false)
+    }
+
+    /// Starts a refusing SOCKS5 proxy bound to one shared port across every resolved `localhost` IP.
+    pub fn start_localhost_refusing() -> Self {
+        Self::start_localhost(true)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    fn start(refuse: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::from_listeners(vec![listener], refuse)
+    }
+
+    fn start_localhost(refuse: bool) -> Self {
+        let mut ips: Vec<IpAddr> = Vec::new();
+        for addr in ("localhost", 0)
+            .to_socket_addrs()
+            .expect("localhost must resolve")
+        {
+            if !ips.contains(&addr.ip()) {
+                ips.push(addr.ip());
+            }
+        }
+        assert!(!ips.is_empty(), "localhost resolved to no addresses");
+
+        for _ in 0..16 {
+            let first = TcpListener::bind(SocketAddr::new(ips[0], 0)).unwrap();
+            let port = first.local_addr().unwrap().port();
+            let mut listeners = vec![first];
+            let mut all_bound = true;
+            for &ip in &ips[1..] {
+                match TcpListener::bind(SocketAddr::new(ip, port)) {
+                    Ok(listener) => listeners.push(listener),
+                    Err(_) => {
+                        all_bound = false;
+                        break;
+                    }
+                }
+            }
+            if all_bound {
+                return Self::from_listeners(listeners, refuse);
+            }
+        }
+        panic!("could not bind a shared port across all resolved localhost addresses");
+    }
+
+    fn from_listeners(listeners: Vec<TcpListener>, refuse: bool) -> Self {
+        let addrs: Vec<SocketAddr> = listeners.iter().map(|l| l.local_addr().unwrap()).collect();
+        let addr = addrs[0];
+        let tcp_accepts = Arc::new(AtomicUsize::new(0));
+        let connect_hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::with_capacity(listeners.len());
+        for listener in listeners {
+            let tcp_accepts_thread = Arc::clone(&tcp_accepts);
+            let connect_hits_thread = Arc::clone(&connect_hits);
+            let stop_thread = Arc::clone(&stop);
+            handles.push(thread::spawn(move || {
+                for incoming in listener.incoming() {
+                    if stop_thread.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(stream) = incoming else {
+                        break;
+                    };
+                    if stop_thread.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    tcp_accepts_thread.fetch_add(1, Ordering::SeqCst);
+                    let connect_hits_conn = Arc::clone(&connect_hits_thread);
+                    thread::spawn(move || {
+                        let _ = handle_socks5(stream, refuse, connect_hits_conn);
+                    });
+                }
+            }));
+        }
+        Self {
+            addr,
+            tcp_accepts,
+            connect_hits,
+            addrs,
+            stop,
+            handles,
         }
     }
 }
@@ -500,8 +609,10 @@ impl Socks5Proxy {
 impl Drop for Socks5Proxy {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = TcpStream::connect(self.addr);
-        if let Some(handle) = self.handle.take() {
+        for &addr in &self.addrs {
+            let _ = TcpStream::connect(addr);
+        }
+        for handle in self.handles.drain(..) {
             let _ = handle.join();
         }
     }

@@ -25,7 +25,9 @@ use tokio::{
 };
 use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
 
+mod sse;
 mod websocket;
+pub use sse::*;
 pub use websocket::*;
 use websocket::{ConnectionSpan, RuntimeClock};
 
@@ -33,7 +35,7 @@ const MAX_URL_BYTES: usize = 8 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Allows a test or tour to open a WebSocket directly to one loopback endpoint.
+/// Allows a test or tour to open a stream directly to one loopback endpoint.
 #[derive(Clone, Debug)]
 pub struct LoopbackCapability {
     addr: SocketAddr,
@@ -52,7 +54,7 @@ impl LoopbackCapability {
         self.addr
     }
 
-    /// Trusts a fixture certificate authority on this endpoint alone.
+    /// Trusts a fixture certificate authority for WebSocket upgrades to this endpoint.
     #[doc(hidden)]
     pub fn trust_root_der(mut self, der: &[u8]) -> Self {
         self.test_root = Some(CertificateDer::from(der.to_vec()));
@@ -127,28 +129,7 @@ impl WebSocketOptions {
     }
 
     fn parse_url(&self) -> Result<Url, WebSocketError> {
-        if self.url.len() > MAX_URL_BYTES {
-            return Err(WebSocketError::UrlTooLong);
-        }
-        if self.url.chars().any(char::is_control) {
-            return Err(WebSocketError::InvalidUrl);
-        }
-        let url = Url::parse(&self.url).map_err(|_| WebSocketError::InvalidUrl)?;
-        if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") {
-            return Err(WebSocketError::DisallowedScheme);
-        }
-        // The URL parser can repair missing slashes or treat the path as a host.
-        let authority = self
-            .url
-            .split_once("://")
-            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default());
-        if authority.is_none_or(|value| value.is_empty() || value.contains(['@', '\\']))
-            || !url.has_host()
-            || url.fragment().is_some()
-        {
-            return Err(WebSocketError::InvalidUrl);
-        }
-        Ok(url)
+        parse_stream_url(&self.url, &["http", "https", "ws", "wss"])
     }
 
     fn upgrade_url(&self, mut url: Url) -> Result<Url, WebSocketError> {
@@ -163,39 +144,7 @@ impl WebSocketOptions {
     }
 
     fn request_headers(&self) -> Result<HeaderMap, WebSocketError> {
-        let mut headers = HeaderMap::new();
-        let mut bytes = 0;
-        for (name, value) in &self.headers {
-            bytes += name.len() + value.len() + 4; // ": " and CRLF
-            if bytes > MAX_HEADER_BYTES {
-                return Err(WebSocketError::HeadersTooLarge);
-            }
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| WebSocketError::DisallowedHeader)?;
-            if name.as_str().starts_with("sec-websocket-")
-                || matches!(
-                    name.as_str(),
-                    "host"
-                        | "cookie"
-                        | "cookie2"
-                        | "proxy-authorization"
-                        | "proxy-authenticate"
-                        | "proxy-connection"
-                        | "connection"
-                        | "keep-alive"
-                        | "te"
-                        | "trailer"
-                        | "transfer-encoding"
-                        | "upgrade"
-                )
-            {
-                return Err(WebSocketError::DisallowedHeader);
-            }
-            let mut value =
-                HeaderValue::from_str(value).map_err(|_| WebSocketError::DisallowedHeader)?;
-            value.set_sensitive(true);
-            headers.append(name, value);
-        }
+        let (mut headers, mut bytes) = stream_request_headers(&self.headers, None)?;
 
         if !self.protocols.is_empty() {
             bytes += header::SEC_WEBSOCKET_PROTOCOL.as_str().len() + 4;
@@ -215,6 +164,75 @@ impl WebSocketOptions {
         }
         Ok(headers)
     }
+}
+
+fn parse_stream_url(raw: &str, schemes: &[&str]) -> Result<Url, WebSocketError> {
+    if raw.len() > MAX_URL_BYTES {
+        return Err(WebSocketError::UrlTooLong);
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(WebSocketError::InvalidUrl);
+    }
+    let url = Url::parse(raw).map_err(|_| WebSocketError::InvalidUrl)?;
+    if !schemes.contains(&url.scheme()) {
+        return Err(WebSocketError::DisallowedScheme);
+    }
+    // The URL parser can repair missing slashes or treat the path as a host.
+    let authority = raw
+        .split_once(':')
+        .and_then(|(_, rest)| rest.strip_prefix("//"))
+        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default());
+    if authority.is_none_or(|value| value.is_empty() || value.contains(['@', '\\']))
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(WebSocketError::InvalidUrl);
+    }
+    Ok(url)
+}
+
+fn stream_request_headers(
+    fields: &[(String, String)],
+    reserved: Option<&str>,
+) -> Result<(HeaderMap, usize), WebSocketError> {
+    let mut headers = HeaderMap::new();
+    let mut bytes = 0;
+    for (name, value) in fields {
+        bytes += name.len() + value.len() + 4; // ": " and CRLF
+        if bytes > MAX_HEADER_BYTES {
+            return Err(WebSocketError::HeadersTooLarge);
+        }
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| WebSocketError::DisallowedHeader)?;
+        if reserved == Some(name.as_str())
+            || name.as_str().starts_with("sec-websocket-")
+            || matches!(
+                name.as_str(),
+                "host"
+                    | "cookie"
+                    | "cookie2"
+                    | "proxy-authorization"
+                    | "proxy-authenticate"
+                    | "proxy-connection"
+                    | "connection"
+                    | "keep-alive"
+                    | "te"
+                    | "trailer"
+                    | "transfer-encoding"
+                    | "upgrade"
+            )
+        {
+            return Err(WebSocketError::DisallowedHeader);
+        }
+        let mut value =
+            HeaderValue::from_str(value).map_err(|_| WebSocketError::DisallowedHeader)?;
+        value.set_sensitive(true);
+        headers.append(name, value);
+    }
+
+    Ok((headers, bytes))
 }
 
 /// A validated upgrade and the HTTP/1.1 connection handed over by reqwest.
@@ -361,7 +379,6 @@ impl HttpClient {
             let mut timeout = None;
             poll_fn(|cx| {
                 let remaining = deadline.remaining()?;
-                let _runtime = reqwest_client::runtime().enter();
                 let timeout = timeout.get_or_insert_with(|| deadline.clock.sleep(remaining));
                 if timeout.as_mut().poll(cx).is_ready() {
                     return std::task::Poll::Ready(Err(WebSocketError::Timeout));
@@ -370,7 +387,11 @@ impl HttpClient {
             })
             .await
         });
-        let result = poll_fn(|cx| span.as_span().in_scope(|| open.as_mut().poll(cx))).await;
+        let result = poll_fn(|cx| {
+            let _runtime = reqwest_client::runtime().enter();
+            span.as_span().in_scope(|| open.as_mut().poll(cx))
+        })
+        .await;
         if let Err(error) = result {
             span.finish_open_error(error);
         }

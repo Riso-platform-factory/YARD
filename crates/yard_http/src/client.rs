@@ -77,6 +77,18 @@ enum BuildState {
     Ready(Arc<ReqwestClient>),
 }
 
+impl BuildState {
+    fn pending(&self) -> Option<Build> {
+        match self {
+            Self::Ready(client) => {
+                Some(futures::future::ready(Ok(client.clone())).boxed().shared())
+            }
+            Self::Building(build) => Some(build.clone()),
+            Self::Idle => None,
+        }
+    }
+}
+
 impl Transport {
     fn new(proxy: Option<Url>, automatic: bool) -> Arc<Self> {
         Arc::new(Self {
@@ -88,12 +100,8 @@ impl Transport {
 
     fn build(self: &Arc<Self>, build: impl FnOnce() -> BuildResult + Send + 'static) -> Build {
         let mut state = self.state.lock().unwrap();
-        match &*state {
-            BuildState::Ready(client) => {
-                return futures::future::ready(Ok(client.clone())).boxed().shared();
-            }
-            BuildState::Building(build) => return build.clone(),
-            BuildState::Idle => {}
+        if let Some(build) = state.pending() {
+            return build;
         }
         let (sender, receiver) = oneshot::channel();
         let pending = receiver
@@ -265,6 +273,70 @@ impl HttpClient {
         &self.caller
     }
 
+    // The stream owns the open deadline, logging, and error redaction.
+    #[allow(dead_code)]
+    pub(crate) async fn send_streaming_get(
+        &self,
+        url: &Url,
+        headers: http_client::http::HeaderMap,
+        direct: bool,
+        prepare_socks: impl AsyncFnOnce(Url) -> Result<Url, StreamingError>,
+    ) -> Result<Response<AsyncBody>, StreamingError> {
+        let shared = self.shared.get().ok_or(StreamingError::Unavailable)?;
+        let transport = if direct {
+            Transport::new(None, false)
+        } else {
+            let routes = shared.transport.read().unwrap();
+            routes
+                .as_ref()
+                .map_err(|_| StreamingError::Proxy)?
+                .select(url)
+                .clone()
+        };
+        let explicit_proxy = transport.proxy.is_some();
+        let mut request = Request::builder()
+            .method(Method::GET)
+            .uri(url.as_str())
+            .follow_redirects(RedirectPolicy::NoFollow)
+            .body(AsyncBody::empty())
+            .map_err(|_| StreamingError::InvalidUrl)?;
+        *request.headers_mut() = headers;
+        let cached = transport.state.lock().unwrap().pending();
+        let pending = if let Some(cached) = cached {
+            cached
+        } else {
+            // For a cold route, keep any SOCKS DNS and probes in the cancellable open.
+            // The shared build may outlive this waiter and only configures the client.
+            let proxy = match transport.proxy.clone() {
+                Some(proxy) if is_socks(&proxy) => Some(prepare_socks(proxy).await?),
+                proxy => proxy,
+            };
+            let user_agent = shared.user_agent.clone();
+            let automatic = transport.automatic;
+            transport.build(move || {
+                build_client(
+                    proxy,
+                    automatic,
+                    user_agent,
+                    Instant::now() + CONNECT_TIMEOUT,
+                )
+                .map(Arc::new)
+            })
+        };
+        let client = pending.await.map_err(|reason| match reason {
+            "HTTP proxy connection timed out" => StreamingError::Timeout,
+            _ if explicit_proxy => StreamingError::Proxy,
+            _ => StreamingError::Transport,
+        })?;
+        client.send(request).await.map_err(|error| {
+            let Ok(error) = error.downcast::<zed_reqwest::Error>() else {
+                return StreamingError::Transport;
+            };
+            transport.send_failure(&client, error.is_timeout(), error.is_connect());
+            StreamingError::Request(error, explicit_proxy)
+        })
+    }
+
     #[allow(dead_code)]
     pub(crate) fn upgrade_route(
         &self,
@@ -288,6 +360,16 @@ impl HttpClient {
             automatic,
         })
     }
+}
+
+#[allow(dead_code)]
+pub(crate) enum StreamingError {
+    Unavailable,
+    InvalidUrl,
+    Timeout,
+    Proxy,
+    Transport,
+    Request(zed_reqwest::Error, bool),
 }
 
 #[allow(dead_code)]

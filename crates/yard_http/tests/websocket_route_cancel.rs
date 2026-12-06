@@ -20,7 +20,10 @@ use std::{
     time::{Duration, Instant},
 };
 use support::block_on;
-use yard_http::{HttpClient, NetworkSettings, WebSocketError, WebSocketOptions, http_client::Url};
+use yard_http::{
+    EventStreamOptions, HttpClient, NetworkSettings, WebSocketError, WebSocketOptions,
+    http_client::Url,
+};
 
 struct ThreadWaker(thread::Thread);
 
@@ -294,5 +297,110 @@ fn dropping_open_during_pending_socks_connect_and_slow_dns_opens_no_connection()
         &[&origin_listener],
         Duration::from_millis(300),
         "dropped stalling SOCKS handshake",
+    );
+}
+
+#[test]
+fn dropping_websocket_and_sse_open_during_socks5h_localhost_lookup_on_non_tokio_executor() {
+    let (socks_port, socks_listeners) = bind_all_localhost_listeners();
+    let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_addr = origin_listener.local_addr().unwrap();
+    origin_listener.set_nonblocking(true).unwrap();
+
+    let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let proxy_url = format!("socks5h://localhost:{socks_port}");
+
+    // 1. Dropping `upgrade_websocket`, `connect_websocket`, and `open_event_stream` on a
+    //    non-Tokio executor during cold `socks5h://localhost:<port>` lookup must not panic
+    //    and must open no connection afterwards.
+    for attempt in 0..5 {
+        let ws_upgrade_client = HttpClient::new(
+            "WsSocks5hCancelUpgrade/1.0",
+            &NetworkSettings {
+                proxy: Some(proxy_url.clone()),
+            },
+        )
+        .unwrap();
+        {
+            let mut fut = std::pin::pin!(ws_upgrade_client.upgrade_websocket(
+                WebSocketOptions::new(format!("wss://{origin_addr}/cancel-socks5h-up-{attempt}"))
+            ));
+            assert!(
+                matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
+                "first poll of upgrade_websocket socks5h://localhost lookup must be Pending (attempt {attempt})"
+            );
+        }
+
+        let ws_connect_client = HttpClient::new(
+            "WsSocks5hCancelConnect/1.0",
+            &NetworkSettings {
+                proxy: Some(proxy_url.clone()),
+            },
+        )
+        .unwrap();
+        {
+            let mut fut = std::pin::pin!(ws_connect_client.connect_websocket(
+                WebSocketOptions::new(format!("wss://{origin_addr}/cancel-socks5h-conn-{attempt}"))
+            ));
+            assert!(
+                matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
+                "first poll of connect_websocket socks5h://localhost lookup must be Pending (attempt {attempt})"
+            );
+        }
+
+        let sse_client = HttpClient::new(
+            "SseSocks5hCancelOpen/1.0",
+            &NetworkSettings {
+                proxy: Some(proxy_url.clone()),
+            },
+        )
+        .unwrap();
+        {
+            let mut fut = std::pin::pin!(sse_client.open_event_stream(EventStreamOptions::new(
+                format!("https://{origin_addr}/cancel-socks5h-sse-{attempt}")
+            )));
+            assert!(
+                matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
+                "first poll of open_event_stream socks5h://localhost lookup must be Pending (attempt {attempt})"
+            );
+        }
+    }
+
+    let mut watched: Vec<&TcpListener> = socks_listeners.iter().collect();
+    watched.push(&origin_listener);
+    assert_no_accept_for(
+        &watched,
+        Duration::from_millis(400),
+        "dropped socks5h://localhost lookup",
+    );
+
+    // 2. Dropping an SSE open while a slow `.local` `socks5h://` hostname lookup is pending
+    //    on a non-Tokio executor returns promptly and opens no connection to origin.
+    let pid = std::process::id();
+    let slow_sse_client = HttpClient::new(
+        "SseSocks5hCancelSlowDns/1.0",
+        &NetworkSettings {
+            proxy: Some(format!("socks5h://yard-sse-cancel-{pid}.local:1080")),
+        },
+    )
+    .unwrap();
+    let drop_started = {
+        let mut fut = std::pin::pin!(slow_sse_client.open_event_stream(EventStreamOptions::new(
+            format!("https://{origin_addr}/slow-sse-dns-cancel")
+        )));
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        thread::sleep(Duration::from_millis(50));
+        Instant::now()
+    };
+    assert!(
+        drop_started.elapsed() < Duration::from_millis(200),
+        "dropping a pending slow socks5h SSE open must return promptly, took {:?}",
+        drop_started.elapsed()
+    );
+    assert_no_accept_for(
+        &[&origin_listener],
+        Duration::from_millis(300),
+        "dropped slow socks5h SSE open",
     );
 }

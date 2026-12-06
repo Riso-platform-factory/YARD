@@ -19,8 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 use support::{
-    ConnectProxy, ParsedRequest, Socks5Proxy, WsServer, block_on, encode_server_text_frame,
-    read_exact_upgraded, read_http_request, write_101_response, write_http_response, ws_accept_key,
+    ConnectProxy, CountingListener, ParsedRequest, Socks5Proxy, WsServer, block_on,
+    encode_server_text_frame, read_exact_upgraded, read_http_request, write_101_response,
+    write_http_response, ws_accept_key,
 };
 use yard_http::{
     HttpClient, LoopbackCapability, NetworkSettings, WebSocketError, WebSocketOptions,
@@ -103,6 +104,146 @@ fn url_requires_host_and_rejects_credentials_fragment_and_control_chars() {
             "unexpected error for {url:?}"
         );
     }
+}
+
+#[test]
+fn malformed_urls_and_parser_normalized_userinfo_are_refused_before_route_or_connection() {
+    let listener = CountingListener::start();
+    let proxy = ConnectProxy::start_refusing("407 Proxy Authentication Required");
+    let proxied_client = HttpClient::new(
+        "WsMalformedUrlProxy/1.0",
+        &NetworkSettings {
+            proxy: Some(format!("http://{}", proxy.addr)),
+        },
+    )
+    .unwrap();
+    let invalid_route_client = HttpClient::new(
+        "WsMalformedUrlInvalidRoute/1.0",
+        &NetworkSettings {
+            proxy: Some("not a proxy url".to_owned()),
+        },
+    )
+    .unwrap();
+    let cap = cap_for(listener.addr);
+
+    let malformed: Vec<(String, bool)> = vec![
+        // Missing `//` after scheme with `://` later in path so a raw `split_once("://")` misses userinfo.
+        (
+            "https:user:pass@example.test/events://placeholder".into(),
+            false,
+        ),
+        ("wss:user@host//x".into(), false),
+        ("wss:user:pass@example.test/ws://placeholder".into(), false),
+        ("wss:/user:pass@example.test/ws://placeholder".into(), false),
+        (
+            "wss:\\\\user:pass@example.test/ws://placeholder".into(),
+            false,
+        ),
+        (
+            "https:/user:pass@example.test/events://placeholder".into(),
+            false,
+        ),
+        (
+            "https:\\\\user:pass@example.test/events://placeholder".into(),
+            false,
+        ),
+        (
+            "https:user%3Apass@example.test/events://placeholder".into(),
+            false,
+        ),
+        ("WSS:user:pass@example.test/ws://placeholder".into(), false),
+        (
+            "HTTPS:user:pass@example.test/events://placeholder".into(),
+            false,
+        ),
+        // Scheme not followed directly by `//` (with or without `://` later in path).
+        ("wss:example.test/ws".into(), false),
+        ("wss:/example.test/ws".into(), false),
+        ("wss:/example.test/ws://placeholder".into(), false),
+        ("wss:\\\\example.test/ws://placeholder".into(), false),
+        ("https:example.test/events".into(), false),
+        ("https:/example.test/events".into(), false),
+        ("https:/example.test/events://placeholder".into(), false),
+        ("https:\\\\example.test/events://placeholder".into(), false),
+        // Targeting the counting loopback listener directly (with and without loopback capability).
+        (
+            format!("wss:user:pass@{}/ws://placeholder", listener.addr),
+            false,
+        ),
+        (
+            format!("https:user:pass@{}/events://placeholder", listener.addr),
+            false,
+        ),
+        (format!("wss:{}/ws://placeholder", listener.addr), false),
+        (
+            format!("https:{}/events://placeholder", listener.addr),
+            false,
+        ),
+        (
+            format!("ws:user:pass@{}/ws://placeholder", listener.addr),
+            true,
+        ),
+        (format!("ws:{}/ws://placeholder", listener.addr), true),
+        (
+            format!("http:user:pass@{}/events://placeholder", listener.addr),
+            true,
+        ),
+        (format!("http:{}/events://placeholder", listener.addr), true),
+    ];
+
+    for (url, with_cap) in &malformed {
+        for (client_label, client) in [
+            ("counting-proxy", &proxied_client),
+            ("invalid-route", &invalid_route_client),
+        ] {
+            let make_opts = || {
+                let opts = WebSocketOptions::new(url);
+                if *with_cap {
+                    opts.loopback(cap.clone())
+                } else {
+                    opts
+                }
+            };
+
+            let upgrade_err = block_on(client.upgrade_websocket(make_opts()))
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("upgrade_websocket ({client_label}) must refuse malformed URL {url:?}")
+                });
+            assert_eq!(
+                upgrade_err,
+                WebSocketError::InvalidUrl,
+                "upgrade_websocket ({client_label}) unexpected error for {url:?}"
+            );
+
+            let connect_err = block_on(client.connect_websocket(make_opts()))
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("connect_websocket ({client_label}) must refuse malformed URL {url:?}")
+                });
+            assert_eq!(
+                connect_err,
+                WebSocketError::InvalidUrl,
+                "connect_websocket ({client_label}) unexpected error for {url:?}"
+            );
+        }
+    }
+
+    assert_eq!(
+        listener.tcp_accepts.load(Ordering::SeqCst),
+        0,
+        "malformed WebSocket URLs must be refused before opening any connection to listener"
+    );
+    assert_eq!(
+        proxy.tcp_accepts.load(Ordering::SeqCst),
+        0,
+        "malformed WebSocket URLs must be refused before opening any connection to proxy"
+    );
+    assert_eq!(
+        proxy.connect_hits.load(Ordering::SeqCst),
+        0,
+        "malformed WebSocket URLs must be refused before sending CONNECT to proxy"
+    );
 }
 
 #[test]

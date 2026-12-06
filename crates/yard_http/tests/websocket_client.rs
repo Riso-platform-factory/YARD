@@ -605,6 +605,16 @@ fn close_succeeds_even_with_full_send_queue() {
     }
 }
 
+// The peer can see the Ping before the driver arms the Pong timer. Receiving the
+// text also proves that any preceding Pong from the peer has been processed.
+fn wait_for_peer_input(peer: &ScriptedPeer, rx: &mut WebSocketReceiver) {
+    peer.send_text("peer-input-barrier");
+    assert_eq!(
+        block_on_timeout(rx.recv(), WAIT).unwrap().unwrap().unwrap(),
+        WebSocketMessage::Text("peer-input-barrier".into())
+    );
+}
+
 #[test]
 fn idle_ping_after_30s_and_matching_pong_keeps_quiet_connection_alive() {
     let (conn, mut rx, peer, clock) = connect_scripted();
@@ -639,12 +649,14 @@ fn idle_ping_after_30s_and_matching_pong_keeps_quiet_connection_alive() {
         ping_tokens.push(ping.payload.clone());
 
         // Wait 5 s (within the 10 s Pong deadline), then reply with the exact Ping payload.
+        wait_for_peer_input(&peer, &mut rx);
         assert!(
             clock.wait_for_sleep(Duration::from_secs(10), WAIT),
             "cycle {cycle}: driver must arm 10 s pong deadline after Ping"
         );
         clock.advance(Duration::from_secs(5));
         peer.send_pong(&ping.payload);
+        assert!(clock.wait_for_fresh_sleep(Duration::from_secs(30), WAIT));
         assert!(!peer.is_client_closed());
     }
     let sequential_tokens: Vec<Vec<u8>> = (1u64..=5).map(|n| n.to_be_bytes().to_vec()).collect();
@@ -701,6 +713,7 @@ fn late_pong_ends_connection_after_10s() {
     clock.advance(Duration::from_secs(30));
     let ping = peer.recv_frame(WAIT);
     assert_eq!(ping.opcode, OPCODE_PING);
+    wait_for_peer_input(&peer, &mut rx);
 
     // At 9 s the connection is still open; once the 10 s deadline expires, a matching Pong
     // sent after the deadline cannot recover the connection.
@@ -738,6 +751,7 @@ fn wrong_pong_does_not_keep_connection_alive() {
         clock.advance(Duration::from_secs(30));
         let ping = peer.recv_frame(WAIT);
         assert_eq!(ping.opcode, OPCODE_PING);
+        wait_for_peer_input(&peer, &mut rx);
         assert!(
             clock.wait_for_sleep(Duration::from_secs(10), WAIT),
             "driver must arm 10 s pong deadline after sending Ping"
@@ -753,11 +767,7 @@ fn wrong_pong_does_not_keep_connection_alive() {
 
         clock.advance(Duration::from_secs(4));
         peer.send_pong(&wrong_payload);
-        assert!(
-            peer.wait_server_bytes_drained(WAIT),
-            "driver must read the mismatched Pong frame"
-        );
-        thread::sleep(SHORT_WAIT);
+        wait_for_peer_input(&peer, &mut rx);
         assert!(
             !peer.is_client_closed(),
             "wrong Pong must be ignored rather than closing immediately"
@@ -789,6 +799,7 @@ fn wrong_pong_does_not_keep_connection_alive() {
         clock.advance(Duration::from_secs(30));
         let ping = peer.recv_frame(WAIT);
         assert_eq!(ping.opcode, OPCODE_PING);
+        wait_for_peer_input(&peer, &mut rx);
         assert!(clock.wait_for_sleep(Duration::from_secs(10), WAIT));
 
         let mut wrong_payload = ping.payload.clone();
@@ -799,7 +810,8 @@ fn wrong_pong_does_not_keep_connection_alive() {
 
         clock.advance(Duration::from_secs(3));
         peer.send_pong(&ping.payload);
-        assert!(peer.wait_server_bytes_drained(WAIT));
+        // Delivery of the following text proves the driver processed the matching Pong.
+        wait_for_peer_input(&peer, &mut rx);
 
         // Advancing past the original 10 s deadline must leave the connection open.
         clock.advance(Duration::from_secs(5));
@@ -1567,10 +1579,7 @@ fn paused_ping_write_ignores_early_matching_pong_until_written() {
 
         // Peer sends a Pong with the exact token while the Ping write is still paused.
         peer.send_pong(&stalled_ping.payload);
-        assert!(
-            peer.wait_server_bytes_drained(WAIT),
-            "driver must read the early Pong while Ping write is paused"
-        );
+        wait_for_peer_input(&peer, &mut rx);
         // Advance 1 s while the write is still paused so the old 10 s write-stall timer has
         // deadline 40 s while the post-write 10 s Pong timer gets a fresh deadline at 41 s.
         clock.advance(Duration::from_secs(1));
@@ -1611,7 +1620,7 @@ fn paused_ping_write_ignores_early_matching_pong_until_written() {
         assert_eq!(stalled_ping.opcode, OPCODE_PING);
 
         peer.send_pong(&stalled_ping.payload);
-        assert!(peer.wait_server_bytes_drained(WAIT));
+        wait_for_peer_input(&peer, &mut rx);
         clock.advance(Duration::from_secs(1));
 
         peer.resume_writes();
@@ -1622,7 +1631,7 @@ fn paused_ping_write_ignores_early_matching_pong_until_written() {
 
         clock.advance(Duration::from_secs(5));
         peer.send_pong(&ping.payload);
-        assert!(peer.wait_server_bytes_drained(WAIT));
+        wait_for_peer_input(&peer, &mut rx);
 
         clock.advance(Duration::from_secs(10));
         thread::sleep(SHORT_WAIT);

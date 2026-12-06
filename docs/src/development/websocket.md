@@ -12,8 +12,8 @@ The research behind this contract is kept by the lead. Its sources:
 
 - **Same client, same routes.** Both protocols go through the extension's `ext.http_client(cx)`: the same settings, TLS verification, HTTP and HTTPS proxies (`CONNECT`), and SOCKS. A WebSocket is an HTTP/1.1 upgrade through the pinned `reqwest` fork, on a client profile built from the same settings with HTTP/1.1 only and no redirects; `tungstenite` does the framing after it. YARD checks the handshake itself (status 101, `Upgrade` and `Connection`, the exact `Sec-WebSocket-Accept`, no extension or subprotocol it did not ask for). SSE is a streaming GET on the normal client.
 - **New dependency:** `tokio-tungstenite` 0.29 (with `tungstenite` 0.29), with no TLS backend of its own. SSE uses a small parser in YARD, bounded, after the WHATWG grammar.
-- **URLs:** `wss:` and `https:` only; a host, no credentials, no fragment, no control characters, at most 8 KiB. Redirects are refused. A plain `ws:` or `http:` URL is allowed only by a test and tour capability tied to one exact loopback address and port.
-- **Headers:** the application may set `Authorization`, its own headers, and subprotocols, at most 16 KiB in all; `Host`, `Cookie`, `Proxy-Authorization`, hop-by-hop headers, and the WebSocket handshake headers are refused. SSE's `Last-Event-ID` is set only through its option.
+- **URLs:** `wss:` and `https:` only; a host, no credentials, no fragment, no control characters, at most 8 KiB. The scheme is followed directly by `//`, and a URL that the URL parser reads as carrying a user name or password is refused, whatever its raw text looks like; all of this is checked before any route is chosen. Redirects are refused. A plain `ws:` or `http:` URL is allowed only by a test and tour capability tied to one exact loopback address and port.
+- **Headers:** the application may set `Authorization`, its own headers, and subprotocols, at most 16 KiB in all; `Host`, `Cookie`, `Proxy-Authorization`, hop-by-hop headers, and the WebSocket handshake headers are refused. SSE's `Last-Event-ID` is set only through its option, and counts toward the 16 KiB, checked again before every reconnect.
 - **Proxy settings** apply to new connections and to SSE reconnects; an open connection keeps its route until it closes.
 - **Handshake, exactly:** one `Upgrade` field whose value is `websocket` (any case) and nothing else; `Connection` is a token list that contains `upgrade`. The upgrade profile offers only HTTP/1.1 in TLS (ALPN `http/1.1`), set on its own copy of the shared TLS configuration, so the shared client is never changed.
 - **The loopback capability** connects directly to its one address and port, never through a proxy, whatever the settings say. Its test trust root (a certificate the test or tour made) is honoured only for that address and only on the upgrade profile; every other connection, and every ordinary client, keeps the platform's verifier unchanged.
@@ -35,14 +35,16 @@ The research behind this contract is kept by the lead. Its sources:
 
 - `http.open_event_stream(options).await` returns a stream of events (`event`, `data`, `id`) and `close()`; an optional last event id resumes.
 - **Format:** status 200 and `text/event-stream`; 204 ends the stream. UTF-8 (one leading BOM dropped, invalid bytes replaced), CR, LF, and CRLF split anywhere, comments, multi-line data, `id` and `retry` as the WHATWG grammar says; an unfinished event at the end is dropped.
-- **Limits:** 64 KiB per line, 256 KiB per event, 4 KiB per id, at most 16 queued events or 1 MiB.
+- **Limits:** 64 KiB per line, 256 KiB per event, 4 KiB per id, at most 16 queued events or 1 MiB. The sizes count every byte an event keeps (data, its name when not the default, its id); the default name is not stored per event.
 - **Idle:** 90 seconds without a byte ends the attempt (comments count); the owner can change or turn this off for streams that are quiet on purpose.
-- **Reconnect** is off by default. When the owner turns it on, YARD reconnects after an end of stream, a network error, a timeout, a 429, or a 5xx, waiting the server's `retry` or 3 seconds (kept between 250 ms and 60 s) with jitter and backoff up to 60 seconds, and sends the last event id. It stops on 204, a TLS failure, a wrong content type, any other refusal, or `close()`. Events already received are delivered in order before a reconnect.
+- **Backpressure:** a reader that does not keep up pauses the stream (YARD stops reading the body); there is no stalled-reader timeout, the idle timeout aside.
+- **Reconnect** is off by default. When the owner turns it on, YARD reconnects after an end of stream, a network error, a timeout, a 429, or a 5xx, waiting the server's `retry` or 3 seconds (kept between 250 ms and 60 s) with jitter and backoff up to 60 seconds, and sends the last event id. It stops on 204, a TLS failure, a wrong content type, any other refusal, or `close()`. Events already received are delivered in order before a reconnect. With reconnect on, a first attempt that fails in a way that reconnects is retried inside the open; dropping the open cancels it.
 
 ## Lifetime
 
 - A connection belongs to its owner: dropping it, or `close()`, ends it; a window's connections end with the window; an application's live on as the application does. Committed quit ends all of them within GPUI's shutdown time.
 - A standing connection is not a background job and does not hold quit; a finite job may use one and cancel it with the job.
+- **Runtime:** every network step, a SOCKS hostname lookup included, runs on YARD's HTTP runtime, whatever executor polls the open.
 - Sleep and offline need no special handling: the timeouts above end a dead connection; SSE reconnects if asked to.
 
 ## Logging
@@ -50,7 +52,7 @@ The research behind this contract is kept by the lead. Its sources:
 | Group | When |
 |---|---|
 | `websocket-connection{caller, host}` | a WebSocket opens and lives, until it ends; it ends with a `debug` line carrying `result` (`closed`, `peer-closed`, `failed`, `refused`, `cancelled`) and the close code |
-| `sse-stream{caller, host}` | an SSE subscription lives, until it ends; each attempt is a child `sse-connect{attempt}`; it ends with a `debug` line carrying `result` |
+| `sse-stream{caller, host}` | an SSE subscription lives, until it ends; each attempt is a child `sse-connect{attempt}`; it ends with a `debug` line carrying `result` (`ended` by the server, `closed` by the owner, `failed`, `refused`, `cancelled`) |
 
 Messages, frames (each continuation frame too), pings, and events log at `trace` with only their direction and type. The public message types print without their content (`Debug` shows the kind and size only). Expected refusals are an `info` with a fixed reason; a transport failure is one sanitized `WARN`. No URL path or query, header, event id, event name, data, message content, close reason, or raw error appears in any line; `tungstenite`'s own logs, and the TLS verifier's (which carry the raw certificate error), are filtered as HTTP's are, so a refused certificate is exactly one sanitized `WARN` and no `ERROR`. The host is logged as `http-request` logs it today.
 

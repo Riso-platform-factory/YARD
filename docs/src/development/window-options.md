@@ -19,7 +19,7 @@ The research behind this contract is kept by the lead. Its sources:
 ## Sizes
 
 - **Application defaults:** `Application::window_defaults(WindowDefaults { initial_size, min_size })` at startup, in logical pixels, both optional. Without them, windows open as today.
-- **Per window:** `Extension::open_window(cx, WindowOptions { initial_size, min_size, title, always_on_top })`, all optional, through the shell's normal opening path (session, layout, title, close guards). Per-window values override the application's. Invalid options are refused at once; otherwise it returns a task that resolves when the window exists, with its handle or the platform's refusal (as a typed error without the system's text). While under review, only the review entry point installs it.
+- **Per window:** `Extension::open_window(cx, WindowOptions { initial_size, min_size, title, always_on_top })`, all optional, through the shell's normal opening path (session, layout, title, close guards). Per-window values override the application's. Invalid options are refused at once; otherwise it returns a task that resolves when the window exists, with its handle or the platform's refusal (as a typed error without the system's text). Production startup installs it.
 - **Application code:** `yard_app::try_open_window` is the fallible form of `yard_app::open_window` (which keeps its signature); startup reports an invalid configured size as a `WARN` and opens with the defaults instead of panicking.
 - **Which size a window gets:** explicit bounds from the application, then its saved placement, then the per-window initial size, then the application's, then GPUI's default. An invalid size (zero, negative, not finite) is refused with a typed error; an invalid saved placement is ignored.
 - **Nothing configured, nothing changed:** with no application default and no per-window value, every opening path (first window, new window, session restore of several windows, reopening a kept window, explicit bounds with a saved display) passes the same bounds and display to GPUI as before.
@@ -84,8 +84,7 @@ No title set by the application or an extension appears in any line: titles can 
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_shell/window_options` (the per-window API, full screen and always on top, the native seam, and the titles).
-- **Production parts changed,** stamped after review: `yard_app/startup` (`window_defaults` and the size resolution), `yard_shell/shell` (the actions, menus, and titles), `yard_shell/window_bounds` and `yard_shell/session` (saving full screen with `is_fullscreen()`), `yard_shell/menu_bar` (checkable and disabled rows), `yard_ui/menu` (a row's description for screen readers), `yard/menus` and `command_palette/palette` (the new item and command), and the `yard_shell` locales.
+Done. `yard_shell/window_options` (the per-window API, full screen and always on top, the native seam, and the titles) and `yard_app/window_creation` (the opener with options) were written in `src/dev/` and promoted (`47810e4`); production startup installs the opener and always on top. The fakes for tests (the creation observer and refusal, the visible area, the full-screen driver) do nothing outside tests. The production parts it changed were stamped after review: `yard_app/startup` (`window_defaults` and the size resolution), `yard_shell/shell` (the actions, menus, and titles), `yard_shell/window_bounds` and `yard_shell/session` (saving full screen with `is_fullscreen()`), `yard_shell/menu_bar` (checkable and disabled rows), `yard_ui/menu` (a row's description for screen readers), `yard/menus` and `command_palette/palette` (the new item and command), and the `yard_shell` locales.
 
 ## Parts
 

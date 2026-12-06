@@ -238,6 +238,61 @@ fn write_file(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+fn lock_database_exclusively(data_file: &Path) -> shell::rusqlite::Connection {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let locker = shell::rusqlite::Connection::open(data_file).unwrap();
+    locker
+        .busy_timeout(std::time::Duration::from_millis(100))
+        .unwrap();
+    loop {
+        // Leaving WAL mode does not honor SQLite's busy_timeout if the previous app's
+        // `yard-data` thread has not finished closing its WAL connection yet.
+        let problem = match locker.query_row("PRAGMA journal_mode = DELETE", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(mode) if mode.eq_ignore_ascii_case("delete") => {
+                match locker.execute_batch("BEGIN EXCLUSIVE;") {
+                    Ok(()) => return locker,
+                    Err(error)
+                        if matches!(
+                            error.sqlite_error_code(),
+                            Some(
+                                shell::rusqlite::ErrorCode::DatabaseBusy
+                                    | shell::rusqlite::ErrorCode::DatabaseLocked
+                            )
+                        ) =>
+                    {
+                        error.to_string()
+                    }
+                    Err(error) => {
+                        panic!("unexpected SQLite error acquiring exclusive lock: {error}")
+                    }
+                }
+            }
+            Ok(mode) => format!("journal_mode stayed {mode:?}"),
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(
+                        shell::rusqlite::ErrorCode::DatabaseBusy
+                            | shell::rusqlite::ErrorCode::DatabaseLocked
+                    )
+                ) =>
+            {
+                error.to_string()
+            }
+            Err(error) => panic!("unexpected SQLite error leaving WAL mode: {error}"),
+        };
+
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting to exclusively lock {}: {problem}",
+            data_file.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn init_shell_app(cx: &mut gpui::App, data_file: PathBuf) {
     yard_settings::init(cx);
     yard_i18n::init(cx);
@@ -608,13 +663,7 @@ async fn failed_database_lookup_logs_unavailable_not_missing_and_keeps_entry(
         id
     };
 
-    let locker = shell::rusqlite::Connection::open(&data_file).unwrap();
-    locker
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    locker
-        .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")
-        .unwrap();
+    let locker = lock_database_exclusively(&data_file);
 
     let mut app = cx.new_app();
     app.update(|cx| {

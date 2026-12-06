@@ -30,7 +30,8 @@ The research behind this contract is kept by the lead. Its sources:
 - `yard::ToggleFullScreen`, bound to `ctrl-cmd-f` on macOS and `f11` on Windows and Linux, acts on the window it is sent to, using the system's own full screen (on macOS, the native full screen in its own Space).
 - **Menus:** on Windows and Linux, View has **Enter Full Screen** or **Exit Full Screen**, from the window's real state. On macOS, AppKit adds its own **Enter Full Screen** item to View; YARD does not add a second one.
 - A full-screen window is saved as full screen with its last normal size, and reopens that way; leaving full screen returns to that size.
-- A request while a change is still in progress is ignored.
+- A request while a change is still in progress is ignored. A change the system never confirms ends after 2 seconds as `unconfirmed`, and closing the window during a change ends it as `closed`; either way the next request works.
+- While a change is in progress, the bounds the system reports in passing (X11 can resize before it says the window is full screen, and the reverse when leaving) are never saved as the window's normal size.
 
 ## Always on top
 

@@ -1084,8 +1084,16 @@ fn open_configured_window(
             "adjusted window bounds"
         );
     }
+    // Pinned GPUI sends the X11 fullscreen request before MapWindow. Open at
+    // the restore bounds and request fullscreen after GPUI has mapped it.
+    let (window_bounds, request_fullscreen) = match geometry.bounds {
+        Some(WindowBounds::Fullscreen(bounds)) if cx.compositor_name() == "X11" => {
+            (Some(WindowBounds::Windowed(bounds)), true)
+        }
+        bounds => (bounds, false),
+    };
     let mut options = WindowOptions {
-        window_bounds: geometry.bounds,
+        window_bounds,
         display_id: geometry.display,
         window_min_size: geometry.minimum,
         ..window_options(app, cx)
@@ -1119,6 +1127,9 @@ fn open_configured_window(
                 yard_shell::track_window_bounds(window, cx, file);
             }
             yard_shell::activate_window(window, cx);
+            if request_fullscreen {
+                window.dispatch_action(Box::new(yard_shell::ToggleFullScreen), cx);
+            }
         })
         .map_err(|_| platform_refused())?;
     cx.activate(true);

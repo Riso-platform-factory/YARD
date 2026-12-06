@@ -283,7 +283,10 @@ fn placement(window: &Window, cx: &App) -> (WindowBounds, Option<String>) {
         .display(cx)
         .and_then(|display| display.uuid().ok())
         .map(|uuid| uuid.to_string());
-    (window.inner_window_bounds(), display)
+    let bounds = super::shell::window_placement(window, cx)
+        .unwrap_or_default()
+        .capture(window);
+    (bounds, display)
 }
 
 /// A shell window opened: it joins the session.

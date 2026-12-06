@@ -5,6 +5,7 @@
   "title": "Bảng lệnh",
   "select_next": "Bảng lệnh: chọn mục tiếp theo",
   "select_previous": "Bảng lệnh: chọn mục trước",
+  "action.toggle_full_screen": "yard: bật/tắt chế độ toàn màn hình",
   "action.toggle_zoom": "yard: bật/tắt thu phóng",
   "action.hide": "yard: ẩn khung",
   "action.next_tab": "yard: chọn thẻ tiếp theo",

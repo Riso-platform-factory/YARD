@@ -1,8 +1,13 @@
 use futures::channel::oneshot;
-use gpui::{AnyWindowHandle, App, Global, Pixels, SharedString, Size, Task, Window};
-use std::rc::Rc;
+use gpui::{
+    AnyWindowHandle, App, Bounds, Global, Pixels, SharedString, Size, Task, Window, WindowId,
+};
+use std::{collections::BTreeMap, rc::Rc};
 
-use crate::{Extension, shell::set_own_window_title};
+use crate::{
+    Extension,
+    shell::{FullscreenDriver, set_own_window_title, start_fullscreen_transition},
+};
 
 /// Optional settings for a window opened by an extension.
 #[derive(Clone, Debug, Default)]
@@ -101,4 +106,76 @@ pub fn defer_window_open(
         let _ = sender.send(open(cx));
     });
     cx.spawn(async move |_| receiver.await.unwrap_or(Err(WindowOpenError::Platform)))
+}
+
+#[derive(Default)]
+struct FullscreenSimulation {
+    deferred: bool,
+    restore_sizes: BTreeMap<WindowId, Size<Pixels>>,
+}
+
+impl Global for FullscreenSimulation {}
+
+fn toggle_simulated_fullscreen(window: &mut Window, cx: &mut App) {
+    window.toggle_fullscreen();
+    if !window.is_fullscreen()
+        && let Some(size) = cx
+            .default_global::<FullscreenSimulation>()
+            .restore_sizes
+            .remove(&window.window_handle().window_id())
+    {
+        window.resize(size);
+    }
+}
+
+fn install_fullscreen_simulation(cx: &mut App) {
+    cx.default_global::<FullscreenSimulation>();
+    cx.set_global(FullscreenDriver(|window, cx| {
+        if !cx.global::<FullscreenSimulation>().deferred {
+            toggle_simulated_fullscreen(window, cx);
+        }
+    }));
+}
+
+/// Makes test fullscreen requests wait for explicit platform confirmation.
+#[doc(hidden)]
+pub fn defer_fullscreen_transitions(cx: &mut App, defer: bool) {
+    if !cx.is_test() {
+        return;
+    }
+    cx.default_global::<FullscreenSimulation>().deferred = defer;
+    install_fullscreen_simulation(cx);
+}
+
+/// Confirms a fullscreen transition held by the test platform.
+#[doc(hidden)]
+pub fn complete_fullscreen_transition(window: &mut Window, cx: &mut App) {
+    if !cx.is_test() || cx.try_global::<FullscreenSimulation>().is_none() {
+        return;
+    }
+    // GPUI defers dispatch_action, so settle after any request queued by the caller.
+    window.defer(cx, |window, cx| {
+        start_fullscreen_transition(window, cx, toggle_simulated_fullscreen);
+    });
+}
+
+/// Resizes the test platform's windowed bounds while its fullscreen flag is set.
+#[doc(hidden)]
+pub fn simulate_x11_fullscreen_bounds(window: &mut Window, bounds: Bounds<Pixels>, cx: &mut App) {
+    if !cx.is_test() {
+        return;
+    }
+    install_fullscreen_simulation(cx);
+    // GPUI's test backend already reports Windowed and retains the origin on resize.
+    // A queued entry must see the old size before the fullscreen configure arrives.
+    window.defer(cx, move |window, cx| {
+        if window.is_fullscreen() {
+            cx.default_global::<FullscreenSimulation>()
+                .restore_sizes
+                .entry(window.window_handle().window_id())
+                .or_insert_with(|| window.bounds().size);
+            window.resize(bounds.size);
+            window.bounds_changed(cx);
+        }
+    });
 }

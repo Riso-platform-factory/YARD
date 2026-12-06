@@ -134,7 +134,7 @@ fn bind_default_keys_logs_a_keys_bind_group_with_a_debug_line_per_binding(cx: &m
     });
     let captured = trace.0.lock().unwrap();
     assert!(captured.entered.is_empty());
-    let standard_menu_keys = if cfg!(target_os = "macos") { 4 } else { 1 };
+    let standard_menu_keys = if cfg!(target_os = "macos") { 5 } else { 2 };
     let count = BINDINGS.len() + 2 + standard_menu_keys;
     let group = format!("INFO keys-bind count={count}");
     let spans: Vec<String> = captured

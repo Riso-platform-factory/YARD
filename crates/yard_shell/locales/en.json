@@ -1,5 +1,7 @@
 {
   "menu_bar.application_menu": "Application menu",
+  "menu_bar.enter_full_screen": "Enter Full Screen",
+  "menu_bar.exit_full_screen": "Exit Full Screen",
   "focus_toast": "yard: focus toast",
   "new_item": "New Item",
   "saved_files_warning": "Some saved files are from a newer version or could not be read. They were left untouched.",

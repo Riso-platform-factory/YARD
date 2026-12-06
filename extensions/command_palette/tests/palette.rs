@@ -298,24 +298,30 @@ fn the_list_holds_the_cards_and_the_shells_actions_by_readable_name(cx: &mut Tes
     );
     click(&mut visual, "CARD-a");
     draw(window, cx);
-    // The palette's `Toggle` is not listed: `toggle` matches `yard: toggle
-    // zoom` alone.
+    // Search for the palette's own action by its full readable name.
     visual.simulate_keystrokes(TOGGLE_KEY);
     draw(window, cx);
-    visual.simulate_input("toggle");
+    visual.simulate_input("command palette: toggle");
     draw(window, cx);
+    assert!(has_modal(&mut visual));
     assert_eq!(
         rows(&mut visual),
-        1,
-        "`command_palette::Toggle` is not listed: `toggle` has one match"
+        0,
+        "`command_palette::Toggle` is excluded from the palette"
     );
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    draw(window, cx);
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    draw(window, cx);
+    visual.simulate_input("yard: toggle zoom");
+    draw(window, cx);
     visual.simulate_keystrokes("enter");
     draw(window, cx);
     assert!(!has_modal(&mut visual));
     assert_eq!(
         cx.update(|cx| yard_shell::zoomed(cx)).as_deref(),
         Some("a"),
-        "the one `toggle` match ran `yard::ToggleZoom` on `a`"
+        "the `yard: toggle zoom` match ran `yard::ToggleZoom` on `a`"
     );
 }
 

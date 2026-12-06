@@ -182,6 +182,6 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].keystrokes()[0].unparse(os), "escape");
         assert_eq!(bindings[0].predicate().as_deref(), Some(&modal_layer));
-        assert_eq!(keymap.bindings().len(), 18, "every bound key");
+        assert_eq!(keymap.bindings().len(), 19, "every bound key");
     });
 }

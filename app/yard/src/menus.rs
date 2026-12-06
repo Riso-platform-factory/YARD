@@ -58,6 +58,11 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
             ),
         ]),
         Menu::new(t(cx, "app.menu.view")).items(vec![
+            #[cfg(not(target_os = "macos"))]
+            MenuItem::action(
+                t(cx, "yard_shell.menu_bar.enter_full_screen"),
+                yard_shell::ToggleFullScreen,
+            ),
             MenuItem::action(t(cx, "app.menu.zoom"), yard_shell::ToggleZoom),
             MenuItem::action(t(cx, "app.menu.hide"), yard_shell::Hide),
             MenuItem::separator(),
@@ -147,6 +152,8 @@ mod tests {
                     ("Select All", "text_input::SelectAll"),
                 ],
                 vec![
+                    #[cfg(not(target_os = "macos"))]
+                    ("Enter Full Screen", "yard::ToggleFullScreen"),
                     ("Zoom", "yard::ToggleZoom"),
                     ("Hide Node", "yard::Hide"),
                     ("", ""),

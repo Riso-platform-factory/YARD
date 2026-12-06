@@ -5,6 +5,7 @@
   "title": "Command palette",
   "select_next": "command palette: select next",
   "select_previous": "command palette: select previous",
+  "action.toggle_full_screen": "yard: toggle full screen",
   "action.toggle_zoom": "yard: toggle zoom",
   "action.hide": "yard: hide",
   "action.next_tab": "yard: select next tab",

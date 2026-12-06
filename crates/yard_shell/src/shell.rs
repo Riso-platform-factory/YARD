@@ -1,6 +1,7 @@
 //! Component factories and the root view kept by the main window.
 
 use super::session::SessionWindow;
+use super::window_bounds::WindowPlacement;
 
 pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
@@ -28,7 +29,7 @@ gpui::actions!(
 
 gpui::actions!(yard, [Dismiss]);
 gpui::actions!(yard, [Quit]);
-gpui::actions!(yard, [Minimize, Zoom]);
+gpui::actions!(yard, [Minimize, Zoom, ToggleFullScreen]);
 #[cfg(target_os = "macos")]
 gpui::actions!(yard, [HideApp, HideOthers, ShowAll]);
 use gpui::{
@@ -1603,6 +1604,8 @@ struct Registry {
 
 struct WindowState {
     own_title: Option<SharedString>,
+    placement: Rc<WindowPlacement>,
+    fullscreen_transition: Option<FullscreenTransition>,
     pending_states: WindowStates,
     state_errors: RefCell<BTreeSet<NodeId>>,
     main: bool,
@@ -1952,6 +1955,8 @@ impl WindowState {
     fn new(tree: Tree) -> Self {
         Self {
             own_title: None,
+            placement: Rc::default(),
+            fullscreen_transition: None,
             pending_states: WindowStates::new(),
             state_errors: RefCell::new(BTreeSet::new()),
             main: false,
@@ -3772,15 +3777,18 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl-k ctrl-down", LayoutAction::FocusDown),
     ];
     #[cfg(target_os = "macos")]
-    let standard_menu_keys: [(&str, Box<dyn Action>, Option<&str>); 4] = [
+    let standard_menu_keys: [(&str, Box<dyn Action>, Option<&str>); 5] = [
         ("cmd-shift-w", Box::new(CloseWindow), Some("Shell")),
         ("cmd-m", Box::new(Minimize), Some("Shell")),
         ("cmd-h", Box::new(HideApp), None),
         ("alt-cmd-h", Box::new(HideOthers), None),
+        ("ctrl-cmd-f", Box::new(ToggleFullScreen), Some("Shell")),
     ];
     #[cfg(not(target_os = "macos"))]
-    let standard_menu_keys: [(&str, Box<dyn Action>, Option<&str>); 1] =
-        [("ctrl-shift-w", Box::new(CloseWindow), Some("Shell"))];
+    let standard_menu_keys: [(&str, Box<dyn Action>, Option<&str>); 2] = [
+        ("ctrl-shift-w", Box::new(CloseWindow), Some("Shell")),
+        ("f11", Box::new(ToggleFullScreen), Some("Shell")),
+    ];
     let count = DEFAULT_KEYS.len() + 5 + standard_menu_keys.len();
     let _group = tracing::info_span!("keys-bind", count).entered();
     let mut keys: Vec<(&str, Box<dyn Action>, Option<&str>)> = DEFAULT_KEYS
@@ -8433,6 +8441,16 @@ fn create_shell(
             }),
             _release: cx.on_release(move |shell: &mut Shell, cx| {
                 let _group = tracing::info_span!("window-close", window = id.as_u64()).entered();
+                let pending = {
+                    let mut state = shell.state.borrow_mut();
+                    state.placement.fullscreen_target.set(None);
+                    state.fullscreen_transition.take()
+                };
+                if let Some(pending) = pending {
+                    pending.group.in_scope(|| {
+                        tracing::debug!(result = "closed", "fullscreen request finished");
+                    });
+                }
                 close_session_window(cx, id);
                 cx.default_global::<Registry>().windows.remove(&id);
                 side_bars::forget(cx, id);
@@ -9425,6 +9443,132 @@ fn session_window_state(cx: &App, id: gpui::WindowId) -> Option<Rc<RefCell<Windo
     cx.try_global::<Registry>()?.windows.get(&id)?.upgrade()
 }
 
+pub(super) fn window_placement(window: &Window, cx: &App) -> Option<Rc<WindowPlacement>> {
+    session_window_state(cx, window.window_handle().window_id())
+        .map(|state| state.borrow().placement.clone())
+}
+
+struct FullscreenTransition {
+    entering: bool,
+    group: tracing::Span,
+    poll: Option<gpui::Task<()>>,
+}
+
+/// Optional driver used by the dev window-options part to model asynchronous platforms.
+pub(crate) struct FullscreenDriver(pub(crate) fn(&mut Window, &mut App));
+
+impl Global for FullscreenDriver {}
+
+fn request_fullscreen(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let Some(state) = session_window_state(cx, id) else {
+        return;
+    };
+    let entering = !window.is_fullscreen();
+    let group = tracing::info_span!("window-fullscreen", window = id.as_u64(), entering);
+    let mut state = state.borrow_mut();
+    if state.fullscreen_transition.is_some() {
+        group.in_scope(|| tracing::debug!(result = "ignored", "fullscreen request finished"));
+        return;
+    }
+    state.placement.capture(window);
+    state.placement.fullscreen_target.set(Some(entering));
+    state.fullscreen_transition = Some(FullscreenTransition {
+        entering,
+        group,
+        poll: None,
+    });
+    drop(state);
+    let drive = cx
+        .try_global::<FullscreenDriver>()
+        .filter(|_| cx.is_test())
+        .map(|driver| driver.0)
+        .unwrap_or(|window, _| window.toggle_fullscreen());
+    start_fullscreen_transition(window, cx, drive);
+}
+
+pub(crate) fn start_fullscreen_transition(
+    window: &mut Window,
+    cx: &mut App,
+    drive: impl FnOnce(&mut Window, &mut App),
+) {
+    let id = window.window_handle().window_id();
+    let Some(state) = session_window_state(cx, id) else {
+        return;
+    };
+    let Some(group) = state
+        .borrow()
+        .fullscreen_transition
+        .as_ref()
+        .map(|pending| pending.group.clone())
+    else {
+        return;
+    };
+    group.in_scope(|| drive(window, cx));
+    if finish_fullscreen_transition(window, cx, false) {
+        return;
+    }
+    let mut state = state.borrow_mut();
+    let pending = state.fullscreen_transition.as_mut().unwrap();
+    if pending.poll.is_some() {
+        return;
+    }
+
+    // Some backends confirm asynchronously and may never confirm a refused request.
+    const POLL_INTERVAL: Duration = Duration::from_millis(25);
+    const TIMEOUT: Duration = Duration::from_secs(2);
+    let deadline = cx.background_executor().now() + TIMEOUT;
+    pending.poll = Some(window.spawn(cx, async move |cx| {
+        async {
+            let executor = cx.background_executor().clone();
+            loop {
+                let remaining = deadline.saturating_duration_since(executor.now());
+                executor.timer(remaining.min(POLL_INTERVAL)).await;
+                let timed_out = executor.now() >= deadline;
+                let finished =
+                    cx.update(|window, cx| finish_fullscreen_transition(window, cx, timed_out));
+                if finished.unwrap_or(true) {
+                    break;
+                }
+            }
+        }
+        .instrument(group)
+        .await
+    }));
+}
+
+fn finish_fullscreen_transition(window: &mut Window, cx: &mut App, timed_out: bool) -> bool {
+    let Some(state) = session_window_state(cx, window.window_handle().window_id()) else {
+        return true;
+    };
+    let mut state = state.borrow_mut();
+    let Some(pending) = state.fullscreen_transition.as_ref() else {
+        return true;
+    };
+    let result = if window.is_fullscreen() == pending.entering {
+        if pending.entering {
+            "entered"
+        } else {
+            "exited"
+        }
+    } else if timed_out {
+        "unconfirmed"
+    } else {
+        return false;
+    };
+    let pending = state.fullscreen_transition.take().unwrap();
+    state.placement.fullscreen_target.set(None);
+    drop(state);
+    pending.group.in_scope(|| {
+        // A fullscreen state change can occur without a resize notification.
+        if result != "unconfirmed" {
+            window.bounds_changed(cx);
+        }
+        tracing::debug!(result, "fullscreen request finished");
+    });
+    true
+}
+
 /// The named layout a window shows and its user layer for each named
 /// layout it has shown, as the session saves them.
 pub(super) fn session_layers(
@@ -9684,6 +9828,7 @@ impl Render for Shell {
                 }),
             )
             .on_action(|_: &CloseWindow, window, cx| request_window_close(window, cx))
+            .on_action(|_: &ToggleFullScreen, window, cx| request_fullscreen(window, cx))
             .on_action(|_: &Minimize, window, cx| {
                 let _group = tracing::info_span!(
                     "window-minimize",

@@ -74,12 +74,14 @@ fn shell_keys() -> Vec<Key> {
         ("cmd-m", "Minimize", Some("Shell")),
         ("cmd-h", "HideApp", None),
         ("alt-cmd-h", "HideOthers", None),
+        ("ctrl-cmd-f", "ToggleFullScreen", Some("Shell")),
     ]);
     #[cfg(not(target_os = "macos"))]
     keys.extend([
         ("ctrl-q", "Quit", None),
         ("ctrl-shift-n", "NewWindow", Some("Shell")),
         ("ctrl-shift-w", "CloseWindow", Some("Shell")),
+        ("f11", "ToggleFullScreen", Some("Shell")),
     ]);
     keys.extend([
         ("f6", "FocusNextRegion", None),

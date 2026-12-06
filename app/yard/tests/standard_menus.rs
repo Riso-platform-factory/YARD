@@ -314,6 +314,12 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
             ];
             #[cfg(not(target_os = "macos"))]
             let view_expected = vec![
+                action(
+                    "Enter Full Screen",
+                    "yard::ToggleFullScreen",
+                    None,
+                    &["f11"],
+                ),
                 action("Zoom", "yard::ToggleZoom", None, &["shift-escape"]),
                 action("Hide Node", "yard::Hide", None, &[]),
                 MenuEntry::Separator,

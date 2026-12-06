@@ -1,5 +1,7 @@
 {
   "menu_bar.application_menu": "Trình đơn ứng dụng",
+  "menu_bar.enter_full_screen": "Vào chế độ toàn màn hình",
+  "menu_bar.exit_full_screen": "Thoát chế độ toàn màn hình",
   "focus_toast": "yard: chuyển tiêu điểm đến thông báo",
   "new_item": "Mục mới",
   "saved_files_warning": "Một số tệp đã lưu thuộc phiên bản mới hơn hoặc không đọc được. Chúng được giữ nguyên.",

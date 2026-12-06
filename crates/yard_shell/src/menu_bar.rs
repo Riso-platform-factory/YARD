@@ -906,12 +906,12 @@ fn open_button(
     let menu = if button.overflow {
         menus.iter().fold(menu, |menu, top| {
             menu.submenu(top.name.clone(), |menu| {
-                add_items(menu, &top.items, &origin, true, false)
+                add_items(menu, &top.items, &origin, true, false, window, cx)
             })
             .disabled(top.disabled)
         })
     } else {
-        add_items(menu, &menus[index].items, &origin, false, false)
+        add_items(menu, &menus[index].items, &origin, false, false, window, cx)
     };
     let menu = if let Some(submenu) = submenu {
         menu.expand_submenu(submenu)
@@ -947,6 +947,8 @@ fn add_items(
     focus: &Option<gpui::FocusHandle>,
     inline: bool,
     inherited_disabled: bool,
+    window: &Window,
+    cx: &App,
 ) -> Menu {
     items.iter().fold(menu, |menu, item| match item {
         OwnedMenuItem::Separator => menu.separator(),
@@ -956,10 +958,20 @@ fn add_items(
             focus,
             true,
             inherited_disabled || sub.disabled,
+            window,
+            cx,
         ),
         OwnedMenuItem::Submenu(sub) => menu
             .submenu(sub.name.clone(), |menu| {
-                add_items(menu, &sub.items, focus, true, inherited_disabled)
+                add_items(
+                    menu,
+                    &sub.items,
+                    focus,
+                    true,
+                    inherited_disabled,
+                    window,
+                    cx,
+                )
             })
             .disabled(inherited_disabled || sub.disabled),
         OwnedMenuItem::Action {
@@ -969,8 +981,20 @@ fn add_items(
             disabled,
             ..
         } => {
+            let name = if action.as_any().is::<crate::ToggleFullScreen>() {
+                yard_i18n::t(
+                    cx,
+                    if window.is_fullscreen() {
+                        "yard_shell.menu_bar.exit_full_screen"
+                    } else {
+                        "yard_shell.menu_bar.enter_full_screen"
+                    },
+                )
+            } else {
+                name.clone().into()
+            };
             let menu = menu.action_disabled(
-                name.clone(),
+                name,
                 action.boxed_clone(),
                 focus.clone(),
                 inherited_disabled || *disabled,

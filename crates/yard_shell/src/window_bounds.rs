@@ -6,7 +6,9 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -14,7 +16,9 @@ use tracing::Instrument as _;
 use yard_migrate::{Format, LoadStatus};
 use yard_paths::write_atomic;
 
-use super::shell::{SavedFiles, record_saved_file, saved_file_checked, skip_saved_file};
+use super::shell::{
+    SavedFiles, record_saved_file, saved_file_checked, skip_saved_file, window_placement,
+};
 
 /// The version of the file's format.
 pub const WINDOW_FORMAT: Format = Format {
@@ -26,6 +30,63 @@ pub const WINDOW_FORMAT: Format = Format {
 /// How long a save waits after a change, so that a drag or a resize writes
 /// once at its end.
 const SAVE_DELAY: Duration = Duration::from_millis(100);
+
+/// Tracks the restore rectangle even on X11, where GPUI reports fullscreen
+/// geometry as ordinary bounds.
+#[derive(Default)]
+pub(super) struct WindowPlacement {
+    normal: Cell<Option<Bounds<gpui::Pixels>>>,
+    normal_outer_size: Cell<Option<gpui::Size<gpui::Pixels>>>,
+    fullscreen_size: Cell<Option<gpui::Size<gpui::Pixels>>>,
+    pub(super) fullscreen_target: Cell<Option<bool>>,
+}
+
+impl WindowPlacement {
+    pub(super) fn capture(&self, window: &Window) -> WindowBounds {
+        let reported = window.inner_window_bounds();
+        let outer_size = window.bounds().size;
+        if window.is_fullscreen() {
+            let normal = match reported {
+                WindowBounds::Fullscreen(normal) => {
+                    self.fullscreen_size.set(None);
+                    normal
+                }
+                _ => {
+                    // On exit, a restore resize can also precede the fullscreen property.
+                    if self.fullscreen_target.get() != Some(false)
+                        && self
+                            .normal_outer_size
+                            .get()
+                            .is_some_and(|size| size != outer_size)
+                    {
+                        self.fullscreen_size.set(Some(outer_size));
+                    }
+                    self.normal.get().unwrap_or_else(|| {
+                        self.normal_outer_size.set(Some(outer_size));
+                        reported.get_bounds()
+                    })
+                }
+            };
+            self.normal.set(Some(normal));
+            return WindowBounds::Fullscreen(normal);
+        }
+        // X11 can resize before confirming entry and clear the flag before
+        // restoring the size. The outer size is independent of decoration insets.
+        let still_fullscreen_size = self.fullscreen_size.get() == Some(outer_size);
+        if self.fullscreen_target.get() == Some(true) || still_fullscreen_size {
+            return self.normal.get().map_or(reported, |normal| match reported {
+                WindowBounds::Maximized(_) => WindowBounds::Maximized(normal),
+                _ => WindowBounds::Windowed(normal),
+            });
+        }
+        self.fullscreen_size.set(None);
+        if matches!(reported, WindowBounds::Windowed(_)) || self.normal.get().is_none() {
+            self.normal.set(Some(reported.get_bounds()));
+            self.normal_outer_size.set(Some(outer_size));
+        }
+        reported
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct SavedWindow {
@@ -136,6 +197,8 @@ pub fn track_window_bounds(window: &mut Window, cx: &mut App, file: PathBuf) {
     {
         saved_window_bounds(cx, &file);
     }
+    let placement = window_placement(window, cx).unwrap_or_default();
+    placement.capture(window);
     let tracker = cx.new(|cx| {
         // The window is gone: write the save that waits, with the last
         // bounds it saw.
@@ -159,6 +222,7 @@ pub fn track_window_bounds(window: &mut Window, cx: &mut App, file: PathBuf) {
         .detach();
         BoundsTracker {
             file,
+            placement,
             pending: None,
             latest: None,
             sequence: 0,
@@ -179,6 +243,7 @@ pub fn track_window_bounds(window: &mut Window, cx: &mut App, file: PathBuf) {
 
 struct BoundsTracker {
     file: PathBuf,
+    placement: Rc<WindowPlacement>,
     /// The save that waits, as Zed's `bounds_save_task_queued`.
     pending: Option<Task<()>>,
     /// The window's bounds and screen UUID at its last change while active.
@@ -192,6 +257,7 @@ struct BoundsTracker {
 
 impl BoundsTracker {
     fn bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = self.placement.capture(window);
         let active = window.is_window_active();
         if !active {
             tracing::trace!(active, "window bounds changed");
@@ -201,7 +267,7 @@ impl BoundsTracker {
             .display(cx)
             .and_then(|display| display.uuid().ok())
             .map(|uuid| uuid.to_string());
-        self.latest = Some((window.inner_window_bounds().into(), display));
+        self.latest = Some((bounds.into(), display));
         if self.pending.is_some() {
             tracing::trace!(active, "window bounds changed");
             return;

@@ -2069,11 +2069,21 @@ fn wait_for_counter(counter: &AtomicUsize, target: usize, timeout: Duration) -> 
 }
 
 #[test]
-fn production_route_reconnect_uses_reconfigured_route_and_reuses_shared_client() {
+fn production_route_reconnect_uses_reconfigured_route_and_keeps_profiles_separate() {
     let socks_a = Socks5Proxy::start_localhost_tunnel();
     let proxy_b = ConnectProxy::start_refusing("407 Proxy Authentication Required");
-    let http_origin = SseServer::start(|_, _, stream| {
-        write_http_response(stream, "200 OK", &[], b"ok");
+    let origin_reqs = Arc::new(AtomicUsize::new(0));
+    let origin_reqs_srv = Arc::clone(&origin_reqs);
+    let http_origin = SseServer::start(move |_, _, stream| {
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+        origin_reqs_srv.fetch_add(1, Ordering::SeqCst);
+        let _ = stream.write_all(reply);
+        let _ = stream.flush();
+        while support::read_http_request(stream).is_some() {
+            origin_reqs_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.write_all(reply);
+            let _ = stream.flush();
+        }
     });
 
     // Silent TCP origin so production-route `https://` SSE attempt 1 triggers a retryable
@@ -2096,8 +2106,8 @@ fn production_route_reconnect_uses_reconfigured_route_and_reuses_shared_client()
         drop(held);
     });
 
-    // 1. SSE warms cold `socks5h://localhost:<port>` route -> ordinary HTTP request on the
-    //    same route reuses that shared client (no second probe connection to the SOCKS proxy) ->
+    // 1. SSE uses its own non-pooling transport on `socks5h://localhost:<port>` -> ordinary HTTP
+    //    requests do their own localhost SOCKS probe and keep their connection pool ->
     //    reconfiguring settings during reconnect backoff routes attempt 2 through `proxy_b`.
     {
         let clock = SseManualClock::new();
@@ -2140,21 +2150,32 @@ fn production_route_reconnect_uses_reconfigured_route_and_reuses_shared_client()
             "wait for 3 s reconnect sleep after attempt 1 timeout",
         );
 
-        // An ordinary request on the SAME client and route must reuse the shared client
-        // warmed by SSE: +1 TCP accept and +1 SOCKS connect (zero extra probe).
-        let ordinary_resp = futures::executor::block_on(client.get(
-            &http_origin.http_url("/reuse-after-sse"),
-            AsyncBody::empty(),
-            true,
-        ))
-        .expect("ordinary HTTP request on shared SOCKS route must succeed");
-        assert_eq!(ordinary_resp.status(), StatusCode::OK);
-        assert_eq!(http_origin.hits.load(Ordering::SeqCst), 1);
+        // An ordinary request on the same client does its own localhost SOCKS probe + connect
+        // (SSE did not warm the finite-request client), and a second ordinary request reuses the
+        // finite client's pooled connection.
+        for expected_reqs in [1, 2] {
+            let ordinary_resp = futures::executor::block_on(client.get(
+                &http_origin.http_url("/finite-after-sse"),
+                AsyncBody::empty(),
+                true,
+            ))
+            .expect("ordinary HTTP request on shared SOCKS route must succeed");
+            assert_eq!(ordinary_resp.status(), StatusCode::OK);
+            let body = futures::executor::block_on(yard_http::read_limited(ordinary_resp, 64))
+                .expect("read ordinary HTTP body");
+            assert_eq!(body, b"ok");
+            assert_eq!(origin_reqs.load(Ordering::SeqCst), expected_reqs);
+        }
+        assert_eq!(
+            http_origin.hits.load(Ordering::SeqCst),
+            1,
+            "finite-request client must keep and reuse its pooled socket"
+        );
         assert_eq!(socks_a.connect_hits.load(Ordering::SeqCst), 2);
         assert_eq!(
             socks_a.tcp_accepts.load(Ordering::SeqCst),
-            3,
-            "ordinary request must reuse the shared client built by SSE without re-probing SOCKS"
+            4,
+            "ordinary finite-request transport stays separate from SSE's non-pooling transport"
         );
 
         // Change proxy settings before attempt 2 fires.
@@ -2174,18 +2195,21 @@ fn production_route_reconnect_uses_reconfigured_route_and_reuses_shared_client()
         );
         assert_eq!(
             socks_a.tcp_accepts.load(Ordering::SeqCst),
-            3,
+            4,
             "attempt 2 must not use the old socks_a route after reconfigure"
         );
         assert_eq!(socks_a.connect_hits.load(Ordering::SeqCst), 2);
         assert_eq!(silent_accepts.load(Ordering::SeqCst), 1);
     }
 
-    // 2. Ordinary HTTP request warms cold `socks5h://localhost:<port>` route -> SSE attempt 1
-    //    reuses that shared client (zero extra probe) -> reconfigure switches attempt 2 to `proxy_b`.
+    // 2. Ordinary HTTP request warms cold `socks5h://localhost:<port>` pooled route -> SSE
+    //    attempt 1 does its own localhost SOCKS probe (does not reuse the finite-request client) ->
+    //    ordinary HTTP still keeps its pool -> reconfigure switches attempt 2 to `proxy_b`.
     {
         let accepts_before = socks_a.tcp_accepts.load(Ordering::SeqCst);
         let connects_before = socks_a.connect_hits.load(Ordering::SeqCst);
+        let origin_hits_before = http_origin.hits.load(Ordering::SeqCst);
+        let origin_reqs_before = origin_reqs.load(Ordering::SeqCst);
         let clock = SseManualClock::new();
         let jitter = DeterministicJitter::passthrough();
         let client = HttpClient::new(
@@ -2201,8 +2225,12 @@ fn production_route_reconnect_uses_reconfigured_route_and_reuses_shared_client()
             AsyncBody::empty(),
             true,
         ))
-        .expect("ordinary HTTP request must warm shared SOCKS route");
+        .expect("ordinary HTTP request must warm pooled SOCKS route");
         assert_eq!(warm_resp.status(), StatusCode::OK);
+        let body = futures::executor::block_on(yard_http::read_limited(warm_resp, 64))
+            .expect("read warmed HTTP body");
+        assert_eq!(body, b"ok");
+        assert_eq!(origin_reqs.load(Ordering::SeqCst), origin_reqs_before + 1);
         assert!(wait_for_counter(
             &socks_a.tcp_accepts,
             accepts_before + 2,
@@ -2231,7 +2259,7 @@ fn production_route_reconnect_uses_reconfigured_route_and_reuses_shared_client()
             open_fut.as_mut(),
             || silent_accepts.load(Ordering::SeqCst) >= 2,
             WAIT,
-            "attempt 1 via warmed socks_a",
+            "attempt 1 via socks_a",
         );
         assert_eq!(
             socks_a.connect_hits.load(Ordering::SeqCst),
@@ -2239,8 +2267,34 @@ fn production_route_reconnect_uses_reconfigured_route_and_reuses_shared_client()
         );
         assert_eq!(
             socks_a.tcp_accepts.load(Ordering::SeqCst),
-            accepts_before + 3,
-            "SSE attempt 1 must reuse the shared client warmed by the ordinary HTTP request"
+            accepts_before + 4,
+            "SSE uses its own non-pooling transport and does not reuse the finite-request client"
+        );
+
+        // A second ordinary HTTP request still reuses the finite client's pooled connection.
+        let pooled_resp = futures::executor::block_on(client.get(
+            &http_origin.http_url("/pooled-after-sse"),
+            AsyncBody::empty(),
+            true,
+        ))
+        .expect("second ordinary HTTP request must reuse finite client's pool");
+        assert_eq!(pooled_resp.status(), StatusCode::OK);
+        let body = futures::executor::block_on(yard_http::read_limited(pooled_resp, 64))
+            .expect("read pooled HTTP body");
+        assert_eq!(body, b"ok");
+        assert_eq!(origin_reqs.load(Ordering::SeqCst), origin_reqs_before + 2);
+        assert_eq!(
+            http_origin.hits.load(Ordering::SeqCst),
+            origin_hits_before + 1,
+            "finite-request client must keep its pool after SSE opens on the same route"
+        );
+        assert_eq!(
+            socks_a.connect_hits.load(Ordering::SeqCst),
+            connects_before + 2
+        );
+        assert_eq!(
+            socks_a.tcp_accepts.load(Ordering::SeqCst),
+            accepts_before + 4
         );
 
         clock.advance(Duration::from_secs(5));
@@ -2263,10 +2317,268 @@ fn production_route_reconnect_uses_reconfigured_route_and_reuses_shared_client()
         assert_eq!(proxy_b.connect_hits.load(Ordering::SeqCst), 2);
         assert_eq!(
             socks_a.tcp_accepts.load(Ordering::SeqCst),
-            accepts_before + 3
+            accepts_before + 4
+        );
+        assert_eq!(
+            socks_a.connect_hits.load(Ordering::SeqCst),
+            connects_before + 2
         );
     }
 
     let _ = release_tx.send(());
     silent_thread.join().unwrap();
+}
+
+#[test]
+fn sse_leaves_no_pooled_sockets_on_keep_alive_204_and_finite_200_while_finite_http_reuses_pool() {
+    use std::{io::Read, net::TcpStream, sync::atomic::AtomicBool, thread::JoinHandle};
+
+    struct KeepAliveServer {
+        addr: SocketAddr,
+        stop: Arc<AtomicBool>,
+        tcp_accepts: Arc<AtomicUsize>,
+        http_requests: Arc<AtomicUsize>,
+        eof_rx: mpsc::Receiver<(String, usize)>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl KeepAliveServer {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let tcp_accepts = Arc::new(AtomicUsize::new(0));
+            let http_requests = Arc::new(AtomicUsize::new(0));
+            let (eof_tx, eof_rx) = mpsc::channel();
+
+            let stop_t = Arc::clone(&stop);
+            let accepts_t = Arc::clone(&tcp_accepts);
+            let reqs_t = Arc::clone(&http_requests);
+            let handle = thread::spawn(move || {
+                for incoming in listener.incoming() {
+                    if stop_t.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(mut stream) = incoming else {
+                        break;
+                    };
+                    if stop_t.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    accepts_t.fetch_add(1, Ordering::SeqCst);
+                    let reqs_c = Arc::clone(&reqs_t);
+                    let eof_c = eof_tx.clone();
+                    thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        let mut first_target = String::new();
+                        let mut count = 0usize;
+                        while let Some(req) = support::read_http_request(&mut stream) {
+                            if first_target.is_empty() {
+                                first_target = req.target.clone();
+                            }
+                            count += 1;
+                            reqs_c.fetch_add(1, Ordering::SeqCst);
+                            match req.target.as_str() {
+                                "/204" => {
+                                    let _ = stream.write_all(
+                                        b"HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n",
+                                    );
+                                    let _ = stream.flush();
+                                }
+                                "/finite-200" => {
+                                    let body = b"id: ka-1\ndata: finite-keepalive\n\n";
+                                    let head = format!(
+                                        "HTTP/1.1 200 OK\r\n\
+                                         Content-Type: text/event-stream\r\n\
+                                         Content-Length: {}\r\n\
+                                         Connection: keep-alive\r\n\r\n",
+                                        body.len()
+                                    );
+                                    let _ = stream.write_all(head.as_bytes());
+                                    let _ = stream.write_all(body);
+                                    let _ = stream.flush();
+                                }
+                                "/reconnect" => {
+                                    if req.header("last-event-id") == Some("ka-resume") {
+                                        let _ = stream.write_all(
+                                            b"HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n",
+                                        );
+                                        let _ = stream.flush();
+                                    } else {
+                                        let body =
+                                            b"retry: 250\nid: ka-resume\ndata: first-keepalive\n\n";
+                                        let head = format!(
+                                            "HTTP/1.1 200 OK\r\n\
+                                             Content-Type: text/event-stream\r\n\
+                                             Content-Length: {}\r\n\
+                                             Connection: keep-alive\r\n\r\n",
+                                            body.len()
+                                        );
+                                        let _ = stream.write_all(head.as_bytes());
+                                        let _ = stream.write_all(body);
+                                        let _ = stream.flush();
+                                    }
+                                }
+                                "/finite-http" => {
+                                    let _ = stream.write_all(
+                                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok",
+                                    );
+                                    let _ = stream.flush();
+                                }
+                                _ => {
+                                    let _ = stream.write_all(
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                    );
+                                    let _ = stream.flush();
+                                    break;
+                                }
+                            }
+                        }
+                        // Confirm EOF rather than leaving unread bytes.
+                        let mut probe = [0u8; 1];
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+                        let _ = stream.read(&mut probe);
+                        if !first_target.is_empty() {
+                            let _ = eof_c.send((first_target, count));
+                        }
+                    });
+                }
+            });
+
+            Self {
+                addr,
+                stop,
+                tcp_accepts,
+                http_requests,
+                eof_rx,
+                handle: Some(handle),
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{path}", self.addr)
+        }
+
+        fn cap(&self) -> LoopbackCapability {
+            LoopbackCapability::new(self.addr).unwrap()
+        }
+    }
+
+    impl Drop for KeepAliveServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            let _ = TcpStream::connect(self.addr);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    let sse_server = KeepAliveServer::start();
+    let finite_server = KeepAliveServer::start();
+    let client = test_client();
+
+    // 1. SSE 204 with Connection: keep-alive -> socket closes (EOF) as soon as the stream ends,
+    //    even while `client` (and the ended `EventStream`) stay alive.
+    {
+        let mut stream = block_on_timeout(
+            client.open_event_stream(
+                EventStreamOptions::new(sse_server.url("/204")).loopback(sse_server.cap()),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect("204 SSE must succeed");
+        assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+        let (path, reqs) = sse_server
+            .eof_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("204 keep-alive SSE must close its socket (EOF) and leave no pooled leftover");
+        assert_eq!(path, "/204");
+        assert_eq!(reqs, 1);
+    }
+
+    // 2. SSE finite 200 with Content-Length and Connection: keep-alive -> socket closes (EOF)
+    //    as soon as the stream ends, before dropping `stream` or `client`.
+    {
+        let mut stream = block_on_timeout(
+            client.open_event_stream(
+                EventStreamOptions::new(sse_server.url("/finite-200")).loopback(sse_server.cap()),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect("finite 200 SSE must succeed");
+        let event = block_on_timeout(stream.next(), WAIT)
+            .unwrap()
+            .expect("finite 200 SSE must yield its event")
+            .unwrap();
+        assert_eq!(event.data, "finite-keepalive");
+        assert_eq!(event.id.as_deref(), Some("ka-1"));
+        assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+        let (path, reqs) = sse_server
+            .eof_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("finite 200 keep-alive SSE must close its socket (EOF) when ended");
+        assert_eq!(path, "/finite-200");
+        assert_eq!(reqs, 1);
+    }
+
+    // 3. Reconnecting SSE across keep-alive finite 200 -> keep-alive 204 closes both sockets
+    //    without pooling either one.
+    {
+        let mut stream = block_on_timeout(
+            client.open_event_stream(
+                EventStreamOptions::new(sse_server.url("/reconnect"))
+                    .loopback(sse_server.cap())
+                    .reconnect(true),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect("reconnecting keep-alive SSE must succeed");
+        let event = block_on_timeout(stream.next(), WAIT)
+            .unwrap()
+            .expect("first reconnect event")
+            .unwrap();
+        assert_eq!(event.data, "first-keepalive");
+        assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+        let mut closed = Vec::new();
+        for _ in 0..2 {
+            closed.push(
+                sse_server
+                    .eof_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("each reconnect keep-alive SSE attempt must close its socket (EOF)"),
+            );
+        }
+        assert_eq!(
+            closed,
+            vec![("/reconnect".to_owned(), 1), ("/reconnect".to_owned(), 1)]
+        );
+    }
+    assert_eq!(sse_server.tcp_accepts.load(Ordering::SeqCst), 4);
+    assert_eq!(sse_server.http_requests.load(Ordering::SeqCst), 4);
+
+    // 4. Ordinary finite HTTP requests on the same `HttpClient` still reuse their connection pool.
+    for _ in 0..2 {
+        let response = block_on_timeout(
+            client.get(&finite_server.url("/finite-http"), AsyncBody::empty(), true),
+            WAIT,
+        )
+        .unwrap()
+        .expect("ordinary finite HTTP GET must succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = block_on_timeout(yard_http::read_limited(response, 64), WAIT)
+            .unwrap()
+            .expect("read finite HTTP body");
+        assert_eq!(body, b"ok");
+    }
+    assert_eq!(finite_server.http_requests.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        finite_server.tcp_accepts.load(Ordering::SeqCst),
+        1,
+        "ordinary finite HTTP requests must keep reusing their connection pool"
+    );
 }

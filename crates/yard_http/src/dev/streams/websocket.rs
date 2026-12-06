@@ -1,8 +1,11 @@
-use super::{HttpClient, OpenDeadline, Url, WebSocketError, WebSocketOptions};
+use super::{
+    HttpClient, OpenDeadline, Url, WebSocketError, WebSocketOptions,
+    lifetime::{StreamLifetime, run_open},
+};
 use futures::{
     Sink, Stream,
     channel::oneshot,
-    future::{BoxFuture, FutureExt, Shared},
+    future::{BoxFuture, Either, FutureExt, Shared, select},
     task::AtomicWaker,
 };
 use std::{
@@ -25,7 +28,7 @@ use tokio_tungstenite::{
         protocol::{CloseFrame, Role, WebSocketConfig, frame::coding::CloseCode},
     },
 };
-use tracing::{Instrument as _, Span};
+use tracing::{Instrument as _, Span, instrument::WithSubscriber as _};
 
 mod wire;
 use wire::SocketActivity;
@@ -305,6 +308,9 @@ impl ConnectionSpan {
             let result = if error.is_transport_failure() {
                 log::warn!("{}", error.reason());
                 "failed"
+            } else if error == WebSocketError::Unavailable {
+                log::warn!("{}", error.reason());
+                "refused"
             } else {
                 tracing::info!(reason = error.reason(), "WebSocket open refused");
                 "refused"
@@ -334,16 +340,31 @@ impl HttpClient {
     ) -> Result<WebSocketConnection, WebSocketError> {
         let deadline = OpenDeadline::new(&options);
         let url = options.parse_url();
-        let mut span = ConnectionSpan::new(self, &url);
-        let upgrade = self
-            .open_websocket(options, url, &deadline, &mut span)
-            .await?;
-        Ok(start_driver(
-            upgrade.stream,
-            upgrade.subprotocol,
-            deadline.clock,
-            span.take(),
-        ))
+        let lifetime = self.stream_lifetime();
+        let span = ConnectionSpan::new(self, &url);
+        let lifetime = lifetime.map_err(|()| WebSocketError::Cancelled)?;
+        let scoped = lifetime.is_scoped();
+        let client = self.clone();
+        run_open(scoped, async move {
+            let mut span = span;
+            let upgrade = match select(
+                std::pin::pin!(lifetime.cancelled()),
+                std::pin::pin!(client.open_websocket(options, url, &deadline, &mut span)),
+            )
+            .await
+            {
+                Either::Left(_) => return Err(WebSocketError::Cancelled),
+                Either::Right((result, _)) => result?,
+            };
+            Ok(start_driver(
+                upgrade.stream,
+                upgrade.subprotocol,
+                deadline.clock,
+                span.take(),
+                lifetime,
+            ))
+        })
+        .await
     }
 
     /// Starts the production framing driver with a pre-upgraded transport.
@@ -356,7 +377,13 @@ impl HttpClient {
         clock: Arc<dyn WebSocketClock>,
     ) -> Result<WebSocketConnection, WebSocketError> {
         let url = options.parse_url();
+        let lifetime = self.stream_lifetime();
         let mut span = ConnectionSpan::new(self, &url);
+        let lifetime = lifetime.map_err(|()| WebSocketError::Cancelled)?;
+        if self.stream_context().is_none() {
+            span.finish_open_error(WebSocketError::Unavailable);
+            return Err(WebSocketError::Unavailable);
+        }
         if let Err(error) = url
             .and_then(|url| options.upgrade_url(url))
             .and_then(|_| options.request_headers())
@@ -364,7 +391,13 @@ impl HttpClient {
             span.finish_open_error(error);
             return Err(error);
         }
-        Ok(start_driver(stream, subprotocol, clock, span.take()))
+        Ok(start_driver(
+            stream,
+            subprotocol,
+            clock,
+            span.take(),
+            lifetime,
+        ))
     }
 }
 
@@ -373,6 +406,7 @@ fn start_driver(
     subprotocol: Option<String>,
     clock: Arc<dyn WebSocketClock>,
     span: Span,
+    lifetime: StreamLifetime,
 ) -> WebSocketConnection {
     let span = Arc::new(span);
     let shared = Arc::new(ConnectionState {
@@ -393,33 +427,46 @@ fn start_driver(
     let driver_span = span.as_ref().clone();
     reqwest_client::runtime().spawn(
         async move {
-            let config = WebSocketConfig::default()
-                .max_message_size(Some(MAX_MESSAGE_BYTES))
-                .max_frame_size(Some(MAX_MESSAGE_BYTES))
-                .write_buffer_size(0)
-                .max_write_buffer_size(MAX_QUEUE_BYTES);
-            let socket = WebSocketStream::from_raw_socket(
-                SocketActivity::new(transport),
-                Role::Client,
-                Some(config),
-            )
+            async {
+                let config = WebSocketConfig::default()
+                    .max_message_size(Some(MAX_MESSAGE_BYTES))
+                    .max_frame_size(Some(MAX_MESSAGE_BYTES))
+                    .write_buffer_size(0)
+                    .max_write_buffer_size(MAX_QUEUE_BYTES);
+                let socket = WebSocketStream::from_raw_socket(
+                    SocketActivity::new(transport),
+                    Role::Client,
+                    Some(config),
+                )
+                .await;
+                let mut driver = Driver {
+                    socket,
+                    shared,
+                    idle: clock.sleep(IDLE_TIMEOUT),
+                    clock,
+                    ping: None,
+                    write: None,
+                    reader_timeout: None,
+                    read_count: 0,
+                    close: None,
+                };
+                let end = match select(
+                    std::pin::pin!(lifetime.cancelled()),
+                    poll_fn(|cx| driver.poll(cx)),
+                )
+                .await
+                {
+                    Either::Left(_) => End::Cancelled,
+                    Either::Right((end, _)) => end,
+                };
+                driver.finish(end, done);
+                drop(span);
+            }
+            .instrument(driver_span)
             .await;
-            let mut driver = Driver {
-                socket,
-                shared,
-                idle: clock.sleep(IDLE_TIMEOUT),
-                clock,
-                ping: None,
-                write: None,
-                reader_timeout: None,
-                read_count: 0,
-                close: None,
-            };
-            let end = poll_fn(|cx| driver.poll(cx)).await;
-            driver.finish(end, done);
-            drop(span);
+            drop(lifetime);
         }
-        .instrument(driver_span),
+        .with_current_subscriber(),
     );
     connection
 }

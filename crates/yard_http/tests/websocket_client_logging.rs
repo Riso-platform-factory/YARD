@@ -63,6 +63,7 @@ const SECRET_FRAG_1: &[u8] = b"secret-frag-piece-15";
 const SECRET_FRAG_2: &[u8] = b"secret-frag-piece-16";
 const SECRET_FRAG_3: &[u8] = b"secret-frag-piece-17";
 const SECRET_FRAG_4: &[u8] = b"secret-frag-piece-18";
+const SECRET_FRAG_OVERSIZED: &[u8] = b"secret-frag-oversized-19";
 
 // Mirrors `yard_log::diagnostic_log` production filtering (HTTP stack + tungstenite + TLS verifier).
 fn is_tls_verifier(target: &str) -> bool {
@@ -114,6 +115,7 @@ struct EventRecord {
 #[derive(Clone, Debug)]
 struct DiagnosticRecord {
     level: log::Level,
+    message: String,
 }
 
 struct Captured {
@@ -182,6 +184,7 @@ impl log::Log for Diagnostics {
             let mut captured = CAPTURED.0.lock().unwrap_or_else(|e| e.into_inner());
             captured.diagnostics.push(DiagnosticRecord {
                 level: record.level(),
+                message: message.clone(),
             });
             captured.all_lines.push(line);
             CAPTURED.1.notify_all();
@@ -925,7 +928,65 @@ fn websocket_client_group_results_trace_and_privacy() {
         "abrupt transport failure must never log trace ERROR: {events:#?}"
     );
 
-    // 3b. `failed`: over-limit received frame (> 1 MiB) -> DEBUG result=failed, zero ERROR.
+    // 3b. `failed`: over-limit received frame (> 1 MiB) -> exactly one diagnostic WARN across all
+    //     retained targets with its fixed message, one bridged trace WARN, no other notice or ERROR.
+    let assert_single_ws_limit_warn =
+        |diags: &[DiagnosticRecord],
+         events: &[EventRecord],
+         spans: &[SpanRecord],
+         expected_message: &str| {
+            let ws_span = spans
+                .iter()
+                .find(|s| s.name == "websocket-connection")
+                .expect("websocket-connection span");
+            let warns: Vec<_> = diags
+                .iter()
+                .filter(|d| d.level == log::Level::Warn)
+                .collect();
+            assert_eq!(
+                warns.len(),
+                1,
+                "expected exactly one diagnostic WARN across all retained targets for {expected_message:?}: {diags:#?}"
+            );
+            assert_eq!(
+                warns[0].message, expected_message,
+                "diagnostic WARN message mismatch: {warns:#?}"
+            );
+            let bridged_warns: Vec<_> = events
+                .iter()
+                .filter(|e| e.target == BRIDGED_LOG_TARGET && e.level == tracing::Level::WARN)
+                .collect();
+            assert_eq!(
+                bridged_warns.len(),
+                1,
+                "expected exactly one bridged trace WARN for {expected_message:?}: {events:#?}"
+            );
+            assert_eq!(
+                bridged_warns[0].span_id,
+                Some(ws_span.id),
+                "bridged trace WARN must sit in websocket-connection span: {bridged_warns:#?}"
+            );
+            assert!(
+                bridged_warns[0]
+                    .fields
+                    .contains(&format!("message={expected_message}")),
+                "bridged trace WARN must carry fixed message {expected_message:?}: {bridged_warns:#?}"
+            );
+            let other_notices: Vec<_> = events
+                .iter()
+                .filter(|e| {
+                    matches!(e.level, tracing::Level::INFO | tracing::Level::WARN)
+                        && !(e.target == BRIDGED_LOG_TARGET && e.level == tracing::Level::WARN)
+                })
+                .collect();
+            assert!(
+                other_notices.is_empty(),
+                "limit break must emit no other INFO or WARN notice: {other_notices:#?}"
+            );
+            assert!(diags.iter().all(|d| d.level != log::Level::Error));
+            assert!(events.iter().all(|e| e.level != tracing::Level::ERROR));
+        };
+
     take_step();
     {
         let mut conn = block_on_timeout(
@@ -947,8 +1008,62 @@ fn websocket_client_group_results_trace_and_privacy() {
     wait_for_ws_spans_closed(1, WAIT);
     let (spans, events, diags) = take_step();
     assert_terminal_result(&spans, &events, "ws-log-ext", "127.0.0.1", "failed", None);
-    assert!(diags.iter().all(|d| d.level != log::Level::Error));
-    assert!(events.iter().all(|e| e.level != tracing::Level::ERROR));
+    assert_single_ws_limit_warn(
+        &diags,
+        &events,
+        &spans,
+        "WebSocket message or frame exceeds the size limit",
+    );
+
+    // 3c. `failed`: fragmented oversized WebSocket message (two 600 KiB frames > 1 MiB total)
+    //     -> exactly one diagnostic WARN across all retained targets, one bridged trace WARN,
+    //     no other notice or ERROR, and no leaked payload.
+    take_step();
+    {
+        let (duplex, peer) = test_duplex();
+        let clock = ManualClock::new();
+        let mut conn = block_on_timeout(
+            client.connect_websocket_with_stream_for_test(
+                WebSocketOptions::new(format!(
+                    "wss://frag-limit.test/{SECRET_PATH}?{SECRET_QUERY}"
+                )),
+                duplex,
+                None,
+                Arc::new(clock),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect("scripted frag-limit connect must succeed");
+        let mut rx = conn.take_receiver().unwrap();
+
+        let mut part1 = vec![b'a'; 600 * 1024];
+        part1[..SECRET_FRAG_OVERSIZED.len()].copy_from_slice(SECRET_FRAG_OVERSIZED);
+        let part2 = vec![b'b'; 600 * 1024];
+        peer.send_fragmented(OPCODE_BINARY, &[&part1, &part2]);
+        let err = block_on_timeout(rx.recv(), WAIT)
+            .unwrap()
+            .unwrap()
+            .expect_err("fragmented oversized message must surface as error");
+        assert_eq!(err, WebSocketError::MessageTooLarge);
+        error_strings.push(format!("{err} | {err:?}"));
+    }
+    wait_for_ws_spans_closed(1, WAIT);
+    let (spans, events, diags) = take_step();
+    assert_terminal_result(
+        &spans,
+        &events,
+        "ws-log-ext",
+        "frag-limit.test",
+        "failed",
+        None,
+    );
+    assert_single_ws_limit_warn(
+        &diags,
+        &events,
+        &spans,
+        "WebSocket message or frame exceeds the size limit",
+    );
 
     // 4. `refused`: disallowed `ws://` without capability -> INFO refusal + DEBUG result=refused.
     take_step();
@@ -1172,6 +1287,7 @@ fn websocket_client_group_results_trace_and_privacy() {
         std::str::from_utf8(SECRET_FRAG_2).unwrap(),
         std::str::from_utf8(SECRET_FRAG_3).unwrap(),
         std::str::from_utf8(SECRET_FRAG_4).unwrap(),
+        std::str::from_utf8(SECRET_FRAG_OVERSIZED).unwrap(),
     ] {
         let needle_lower = needle.to_ascii_lowercase();
         assert!(

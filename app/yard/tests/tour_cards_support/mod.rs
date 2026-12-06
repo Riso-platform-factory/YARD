@@ -55,6 +55,7 @@ pub const ALL_TOUR_ENV_VARS: &[&str] = &[
     "TRAY_TOUR",
     "TREE_VIEW_TOUR",
     "VIRTUAL_LIST_TOUR",
+    "WEBSOCKET_TOUR",
     "WINDOW_BARS_TOUR",
     "WINDOW_OPTIONS_TOUR",
     "WINDOW_TOUR",

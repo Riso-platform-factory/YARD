@@ -7568,6 +7568,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "websocket_tour"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui",
+ "log",
+ "reqwest_client",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8503,6 +8518,7 @@ dependencies = [
  "tray_tour",
  "tree_view_tour",
  "virtual_list_tour",
+ "websocket_tour",
  "window_bars_tour",
  "window_options_tour",
  "window_tour",

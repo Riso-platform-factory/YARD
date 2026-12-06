@@ -60,7 +60,7 @@
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "577753cf6c9f76b9"
+      "crates/yard_http/src/client.rs": "c9fddc283466ad20"
     },
     "promoted": "2026-12-06"
   },

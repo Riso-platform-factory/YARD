@@ -64,6 +64,9 @@ const SECRET_COMMENT: &str = "secret-sse-comment-text-12";
 const SECRET_REFUSED_PATH: &str = "secret-sse-refused-path-13";
 const SECRET_REFUSED_AUTH: &str = "secret-sse-refused-auth-14";
 const SECRET_REFUSED_ID: &str = "secret-sse-refused-id-15";
+const SECRET_OVERLONG_EVENT_DATA: &str = "secret-sse-overlong-event-16";
+const SECRET_SERVER_OVERLONG_ID: &str = "secret-sse-server-overlong-id-17";
+const SECRET_CALLER_OVERLONG_ID: &str = "secret-sse-caller-overlong-id-18";
 
 // Mirrors `yard_log::diagnostic_log` production filtering (HTTP stack + TLS verifier).
 fn is_tls_verifier(target: &str) -> bool {
@@ -116,6 +119,7 @@ struct EventRecord {
 #[derive(Clone, Debug)]
 struct DiagnosticRecord {
     level: log::Level,
+    message: String,
 }
 
 struct Captured {
@@ -184,6 +188,7 @@ impl log::Log for Diagnostics {
             let mut captured = CAPTURED.0.lock().unwrap_or_else(|e| e.into_inner());
             captured.diagnostics.push(DiagnosticRecord {
                 level: record.level(),
+                message: message.clone(),
             });
             captured.all_lines.push(line);
             CAPTURED.1.notify_all();
@@ -514,6 +519,31 @@ fn sse_stream_groups_attempts_traces_and_privacy() {
                 let _ = stream.write_all(huge.as_bytes());
                 let _ = stream.flush();
             }
+            "/over-limit-event" => {
+                write_sse_head(stream, "text/event-stream", &[]);
+                let mut payload = String::new();
+                let line = format!(
+                    "data:{SECRET_OVERLONG_EVENT_DATA}{}\n",
+                    "e".repeat(16 * 1024 - SECRET_OVERLONG_EVENT_DATA.len())
+                );
+                // 17 * 16 KiB > 256 KiB event limit while every line stays under 64 KiB.
+                for _ in 0..17 {
+                    payload.push_str(&line);
+                }
+                payload.push('\n');
+                let _ = stream.write_all(payload.as_bytes());
+                let _ = stream.flush();
+            }
+            "/over-limit-id" => {
+                write_sse_head(stream, "text/event-stream", &[]);
+                let id = format!(
+                    "{SECRET_SERVER_OVERLONG_ID}{}",
+                    "i".repeat(4 * 1024 + 1 - SECRET_SERVER_OVERLONG_ID.len())
+                );
+                let body = format!("id:{id}\ndata:after-id\n\n");
+                let _ = stream.write_all(body.as_bytes());
+                let _ = stream.flush();
+            }
             "/wrong-ct" => {
                 write_http_response(
                     stream,
@@ -686,7 +716,68 @@ fn sse_stream_groups_attempts_traces_and_privacy() {
     assert!(diags.iter().all(|d| d.level != log::Level::Error));
     assert!(events.iter().all(|e| e.level != tracing::Level::ERROR));
 
-    // 3b. `failed`: over-limit SSE line (> 64 KiB) -> zero ERROR.
+    // Helper: every server limit break must produce exactly one diagnostic WARN across all
+    // retained targets with its fixed message, one corresponding bridged trace WARN, no other
+    // trace INFO/WARN notice, and zero ERRORs.
+    let assert_single_limit_warn = |diags: &[DiagnosticRecord],
+                                    events: &[EventRecord],
+                                    stream_span_id: u64,
+                                    expected_message: &str| {
+        let warns: Vec<_> = diags
+            .iter()
+            .filter(|d| d.level == log::Level::Warn)
+            .collect();
+        assert_eq!(
+            warns.len(),
+            1,
+            "expected exactly one diagnostic WARN across all retained targets for {expected_message:?}: {diags:#?}"
+        );
+        assert_eq!(
+            warns[0].message, expected_message,
+            "diagnostic WARN message mismatch: {warns:#?}"
+        );
+        let bridged_warns: Vec<_> = events
+            .iter()
+            .filter(|e| e.target == BRIDGED_LOG_TARGET && e.level == tracing::Level::WARN)
+            .collect();
+        assert_eq!(
+            bridged_warns.len(),
+            1,
+            "expected exactly one bridged trace WARN for {expected_message:?}: {events:#?}"
+        );
+        assert_eq!(
+            bridged_warns[0].span_id,
+            Some(stream_span_id),
+            "bridged trace WARN must sit in the sse-stream span: {bridged_warns:#?}"
+        );
+        assert!(
+            bridged_warns[0]
+                .fields
+                .contains(&format!("message={expected_message}")),
+            "bridged trace WARN must carry the fixed message {expected_message:?}: {bridged_warns:#?}"
+        );
+        let other_notices: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                matches!(e.level, tracing::Level::INFO | tracing::Level::WARN)
+                    && !(e.target == BRIDGED_LOG_TARGET && e.level == tracing::Level::WARN)
+            })
+            .collect();
+        assert!(
+            other_notices.is_empty(),
+            "limit break must emit no other INFO or WARN notice: {other_notices:#?}"
+        );
+        assert!(
+            diags.iter().all(|d| d.level != log::Level::Error),
+            "limit break must never emit diagnostic ERROR: {diags:#?}"
+        );
+        assert!(
+            events.iter().all(|e| e.level != tracing::Level::ERROR),
+            "limit break must never emit trace ERROR: {events:#?}"
+        );
+    };
+
+    // 3b. `failed`: over-limit SSE line (> 64 KiB) -> exactly one WARN with fixed reason.
     take_step();
     {
         let mut stream = block_on_timeout(
@@ -706,9 +797,72 @@ fn sse_stream_groups_attempts_traces_and_privacy() {
     }
     wait_for_sse_spans_closed(1, 1, WAIT);
     let (spans, events, diags) = take_step();
-    assert_sse_group(&spans, &events, "sse-log-ext", "127.0.0.1", 1, "failed");
-    assert!(diags.iter().all(|d| d.level != log::Level::Error));
-    assert!(events.iter().all(|e| e.level != tracing::Level::ERROR));
+    let (stream_span_id, _) =
+        assert_sse_group(&spans, &events, "sse-log-ext", "127.0.0.1", 1, "failed");
+    assert_single_limit_warn(
+        &diags,
+        &events,
+        stream_span_id,
+        "SSE line exceeds the size limit",
+    );
+
+    // 3b2. `failed`: over-limit SSE event (> 256 KiB) -> exactly one WARN with fixed reason.
+    take_step();
+    {
+        let mut stream = block_on_timeout(
+            client.open_event_stream(
+                EventStreamOptions::new(server.http_url("/over-limit-event")).loopback(cap.clone()),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect("over-limit-event stream must open");
+        let err = block_on_timeout(stream.next(), WAIT)
+            .unwrap()
+            .expect("over-limit event must surface")
+            .expect_err("expected EventTooLarge");
+        assert_eq!(err, EventStreamError::EventTooLarge);
+        formatted_public_types.push(format!("{err} | {err:?}"));
+    }
+    wait_for_sse_spans_closed(1, 1, WAIT);
+    let (spans, events, diags) = take_step();
+    let (stream_span_id, _) =
+        assert_sse_group(&spans, &events, "sse-log-ext", "127.0.0.1", 1, "failed");
+    assert_single_limit_warn(
+        &diags,
+        &events,
+        stream_span_id,
+        "SSE event exceeds the size limit",
+    );
+
+    // 3b3. `failed`: over-limit SSE id (> 4 KiB) from server -> exactly one WARN with fixed reason.
+    take_step();
+    {
+        let mut stream = block_on_timeout(
+            client.open_event_stream(
+                EventStreamOptions::new(server.http_url("/over-limit-id")).loopback(cap.clone()),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect("over-limit-id stream must open");
+        let err = block_on_timeout(stream.next(), WAIT)
+            .unwrap()
+            .expect("over-limit id must surface")
+            .expect_err("expected IdTooLong");
+        assert_eq!(err, EventStreamError::IdTooLong);
+        formatted_public_types.push(format!("{err} | {err:?}"));
+    }
+    wait_for_sse_spans_closed(1, 1, WAIT);
+    let (spans, events, diags) = take_step();
+    let (stream_span_id, _) =
+        assert_sse_group(&spans, &events, "sse-log-ext", "127.0.0.1", 1, "failed");
+    assert_single_limit_warn(
+        &diags,
+        &events,
+        stream_span_id,
+        "SSE ID exceeds the size limit",
+    );
 
     // 3c. `failed`: untrusted TLS certificate -> exactly one sanitized WARN and zero ERROR.
     let tls_server = TlsWsServer::start_with_alpn(vec![b"http/1.1".to_vec()], |_req, stream| {
@@ -805,6 +959,59 @@ fn sse_stream_groups_attempts_traces_and_privacy() {
         events
             .iter()
             .all(|e| e.level != tracing::Level::WARN && e.level != tracing::Level::ERROR)
+    );
+
+    // 4c. `refused`: caller-supplied `last_event_id` over 4 KiB -> exactly one INFO refusal,
+    //     no WARN, no ERROR, 0 `sse-connect` spans, and no leaked secret.
+    take_step();
+    {
+        let caller_overlong_id = format!(
+            "{SECRET_CALLER_OVERLONG_ID}{}",
+            "c".repeat(4 * 1024 + 1 - SECRET_CALLER_OVERLONG_ID.len())
+        );
+        let err = block_on_timeout(
+            client.open_event_stream(
+                EventStreamOptions::new(server.http_url("/resume-and-end"))
+                    .loopback(cap.clone())
+                    .last_event_id(caller_overlong_id),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect_err("caller last_event_id over 4 KiB must be refused");
+        assert_eq!(err, EventStreamError::IdTooLong);
+        formatted_public_types.push(format!("{err} | {err:?}"));
+    }
+    wait_for_sse_spans_closed(1, 0, WAIT);
+    let (spans, events, diags) = take_step();
+    let (refused_id_span, _) =
+        assert_sse_group(&spans, &events, "sse-log-ext", "127.0.0.1", 0, "refused");
+    let info_refusals: Vec<_> = events
+        .iter()
+        .filter(|e| e.span_id == Some(refused_id_span) && e.level == tracing::Level::INFO)
+        .collect();
+    assert_eq!(
+        info_refusals.len(),
+        1,
+        "over-long caller last_event_id must log exactly one INFO refusal: {events:#?}"
+    );
+    assert!(
+        info_refusals[0]
+            .fields
+            .contains("reason=SSE ID exceeds the size limit"),
+        "over-long caller last_event_id INFO must carry fixed reason: {info_refusals:#?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .all(|d| d.level != log::Level::Warn && d.level != log::Level::Error),
+        "over-long caller last_event_id must emit no diagnostic WARN/ERROR: {diags:#?}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|e| e.level != tracing::Level::WARN && e.level != tracing::Level::ERROR),
+        "over-long caller last_event_id must emit no trace WARN/ERROR: {events:#?}"
     );
 
     // 5a. `cancelled`: owner drops an open stream without calling `close()`.
@@ -956,6 +1163,9 @@ fn sse_stream_groups_attempts_traces_and_privacy() {
         SECRET_REFUSED_PATH,
         SECRET_REFUSED_AUTH,
         SECRET_REFUSED_ID,
+        SECRET_OVERLONG_EVENT_DATA,
+        SECRET_SERVER_OVERLONG_ID,
+        SECRET_CALLER_OVERLONG_ID,
     ] {
         let needle_lower = needle.to_ascii_lowercase();
         assert!(

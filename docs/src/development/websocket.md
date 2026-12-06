@@ -42,7 +42,10 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## Lifetime
 
-- A connection belongs to its owner: dropping it, or `close()`, ends it; a window's connections end with the window; an application's live on as the application does. Committed quit ends all of them within GPUI's shutdown time.
+- A connection belongs to its owner: dropping it, or `close()`, ends it; a window's connections (opened through `ext.http_client_for_window(window, cx)`) end with the window, as `cancelled`; an application's live on as the application does. Committed quit ends all of them within GPUI's shutdown time.
+- **Installed explicitly:** the window ownership and the quit ending are installed by the review entry point (by startup once promoted); without them, `http_client_for_window` gives a client whose opens are refused as unavailable, with one `WARN`, and installs nothing itself.
+- **No pooled leftovers:** SSE runs on its own transport with the same route and TLS rules but no connection pool, so an ended stream leaves no socket behind; finite requests keep their pool.
+- **What may outlive a stream:** only a system name lookup already running, or the shared client being prepared for everyone; nothing that belongs to the stream.
 - A standing connection is not a background job and does not hold quit; a finite job may use one and cancel it with the job.
 - **Runtime:** every network step, a SOCKS hostname lookup included, runs on YARD's HTTP runtime, whatever executor polls the open.
 - Sleep and offline need no special handling: the timeouts above end a dead connection; SSE reconnects if asked to.
@@ -54,7 +57,7 @@ The research behind this contract is kept by the lead. Its sources:
 | `websocket-connection{caller, host}` | a WebSocket opens and lives, until it ends; it ends with a `debug` line carrying `result` (`closed`, `peer-closed`, `failed`, `refused`, `cancelled`) and the close code |
 | `sse-stream{caller, host}` | an SSE subscription lives, until it ends; each attempt is a child `sse-connect{attempt}`; it ends with a `debug` line carrying `result` (`ended` by the server, `closed` by the owner, `failed`, `refused`, `cancelled`) |
 
-Messages, frames (each continuation frame too), pings, and events log at `trace` with only their direction and type. The public message types print without their content (`Debug` shows the kind and size only). Expected refusals are an `info` with a fixed reason; a transport failure is one sanitized `WARN`. No URL path or query, header, event id, event name, data, message content, close reason, or raw error appears in any line; `tungstenite`'s own logs, and the TLS verifier's (which carry the raw certificate error), are filtered as HTTP's are, so a refused certificate is exactly one sanitized `WARN` and no `ERROR`. The host is logged as `http-request` logs it today.
+Messages, frames (each continuation frame too), pings, and events log at `trace` with only their direction and type. The public message types print without their content (`Debug` shows the kind and size only). Expected refusals are an `info` with a fixed reason; a transport failure is one sanitized `WARN`. A server that breaks a limit (an oversized frame, message, line, event, or id) is a handled problem: one sanitized `WARN` with a fixed reason. An option the application gives that breaks a rule (an over-long last event id, for example) is a refusal: an `info`. No URL path or query, header, event id, event name, data, message content, close reason, or raw error appears in any line; `tungstenite`'s own logs, and the TLS verifier's (which carry the raw certificate error), are filtered as HTTP's are, so a refused certificate is exactly one sanitized `WARN` and no `ERROR`. The host is logged as `http-request` logs it today.
 
 ## Tests
 
@@ -78,7 +81,8 @@ Messages, frames (each continuation frame too), pings, and events log at `trace`
 ## Stages
 
 - **New part,** written in `src/dev/` and promoted after review: `yard_http/streams` (the upgrade profile, the WebSocket and SSE clients, the parser, and the fake).
-- **Production parts changed,** stamped after review: `yard_http/client` (the shared settings and route for the upgrade profile, and the private upgrade path), `yard_log/diagnostic_log` (filtering `tungstenite`'s and the TLS verifier's targets), and `yard_shell/http` if the handle needs to re-export the types.
+- **New part,** written in `src/dev/` and promoted after review: `yard_shell/http_streams` (`ext.http_client_for_window(window, cx)`, which ties streams to a window, and ending every stream on committed quit).
+- **Production parts changed,** stamped after review: `yard_http/client` (the shared settings and route for the upgrade profile, the private upgrade and streaming paths, and the crate-private owner scope of streams), `yard_log/diagnostic_log` (filtering `tungstenite`'s and the TLS verifier's targets), and `yard_shell/http` if the handle needs to re-export the types.
 
 ## Parts
 

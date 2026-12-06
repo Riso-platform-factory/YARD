@@ -1,8 +1,8 @@
 use crate::{
     HttpClient,
-    client::{UpgradeRoute, UpgradeRouteError, is_socks},
+    client::{StreamRoute, StreamRouteError, is_socks},
 };
-use futures::future::{Either, select};
+use futures::future::{BoxFuture, Either, FutureExt as _, Shared, select};
 use http_client::{
     StatusCode, Url,
     http::{HeaderMap, HeaderName, HeaderValue, Version, header},
@@ -15,7 +15,7 @@ use std::{
     io,
     net::{IpAddr, SocketAddr, ToSocketAddrs},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -25,8 +25,10 @@ use tokio::{
 };
 use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
 
+mod lifetime;
 mod sse;
 mod websocket;
+pub use lifetime::StreamScope;
 pub use sse::*;
 pub use websocket::*;
 use websocket::{ConnectionSpan, RuntimeClock};
@@ -358,15 +360,13 @@ impl HttpClient {
         span: &mut ConnectionSpan,
     ) -> Result<WebSocketUpgrade, WebSocketError> {
         let mut open = std::pin::pin!(async {
+            if self.stream_context().is_none() {
+                return Err(WebSocketError::Unavailable);
+            }
             let url = options.upgrade_url(url?)?;
             let headers = options.request_headers()?;
             let loopback = options.loopback.filter(|cap| cap.matches(&url));
-            let route =
-                self.upgrade_route(&url, loopback.is_some())
-                    .map_err(|error| match error {
-                        UpgradeRouteError::Unavailable => WebSocketError::Unavailable,
-                        UpgradeRouteError::InvalidProxy => WebSocketError::Proxy,
-                    })?;
+            let route = self.stream_route(&url, loopback.is_some())?;
             let test_root = loopback.and_then(|cap| cap.test_root);
             let mut open = std::pin::pin!(open_websocket(
                 route,
@@ -399,7 +399,6 @@ impl HttpClient {
     }
 }
 
-#[derive(Clone)]
 struct OpenDeadline {
     at: Instant,
     clock: Arc<dyn WebSocketClock>,
@@ -461,29 +460,78 @@ async fn resolve_socks_proxy(
     Err(WebSocketError::Proxy)
 }
 
-async fn open_websocket(
-    mut route: UpgradeRoute,
-    url: Url,
-    mut headers: HeaderMap,
-    protocols: Vec<String>,
-    deadline: &OpenDeadline,
+impl From<StreamRouteError> for WebSocketError {
+    fn from(error: StreamRouteError) -> Self {
+        match error {
+            StreamRouteError::Unavailable => Self::Unavailable,
+            StreamRouteError::InvalidProxy => Self::Proxy,
+        }
+    }
+}
+
+type StreamSetup<T> = Shared<BoxFuture<'static, Result<T, &'static str>>>;
+
+#[derive(Default)]
+struct StreamProfiles {
+    sse: OnceLock<StreamSetup<zed_reqwest::Client>>,
+    websocket: OnceLock<StreamSetup<zed_reqwest::Client>>,
+}
+
+fn shared_stream_setup<T: Clone + Send + Sync + 'static>(
+    build: impl FnOnce() -> Result<T, &'static str> + Send + 'static,
+) -> StreamSetup<T> {
+    // This work serves all callers of the profile. Cancelling a stream drops
+    // its wait, and the build cannot resolve or dial the stream destination.
+    reqwest_client::runtime()
+        .spawn_blocking(build)
+        .map(|result| result.unwrap_or(Err("HTTP streaming profile could not be initialized")))
+        .boxed()
+        .shared()
+}
+
+async fn streaming_client(
+    mut route: StreamRoute,
+    http1_only: bool,
     test_root: Option<CertificateDer<'static>>,
-) -> Result<WebSocketUpgrade, WebSocketError> {
-    let explicit_proxy = route.proxy.is_some();
-    if route.proxy.as_ref().is_some_and(is_socks) {
+    deadline: &OpenDeadline,
+) -> Result<zed_reqwest::Client, WebSocketError> {
+    deadline.remaining()?;
+    let socks = route.proxy.as_ref().is_some_and(is_socks);
+    if !socks && test_root.is_none() {
+        let profiles = route
+            .profiles()
+            .get_or_init(|| Box::new(StreamProfiles::default()))
+            .downcast_ref::<StreamProfiles>()
+            .expect("the HTTP stream route stores streaming profiles");
+        let profile = if http1_only {
+            &profiles.websocket
+        } else {
+            &profiles.sse
+        };
+        let client = profile
+            .get_or_init(|| {
+                let route = route.clone();
+                shared_stream_setup(move || {
+                    build_streaming_client(route, http1_only, http_client_tls::tls_config())
+                })
+            })
+            .clone();
+        return client.await.map_err(|_| WebSocketError::Transport);
+    }
+
+    if socks {
         let proxy = route.proxy.take().expect("SOCKS route has a proxy");
         route.proxy = Some(resolve_socks_proxy(proxy, deadline).await?);
     }
-    deadline.remaining()?;
-    // Shared verifier initialization may block. The task does no per-open
-    // resolution or dialing.
-    let mut tls = reqwest_client::runtime()
-        .spawn_blocking(http_client_tls::tls_config)
+    // Initialize the process-wide verifier once. A SOCKS address or fixture
+    // trust root belongs to this open and is only used after shared setup.
+    static TLS: OnceLock<StreamSetup<rustls::ClientConfig>> = OnceLock::new();
+    let mut tls = TLS
+        .get_or_init(|| shared_stream_setup(|| Ok(http_client_tls::tls_config())))
+        .clone()
         .await
         .map_err(|_| WebSocketError::Tls)?;
-    if let Some(root) = test_root.filter(|_| url.scheme() == "https") {
-        // This alternate verifier is reachable only on a direct, single-endpoint
-        // upgrade. Use the same crypto provider and leave the shared verifier alone.
+    if let Some(root) = test_root {
         let mut roots = RootCertStore::empty();
         roots.add(root).map_err(|_| WebSocketError::Tls)?;
         tls = rustls::ClientConfig::builder_with_provider(Arc::clone(tls.crypto_provider()))
@@ -492,31 +540,41 @@ async fn open_websocket(
             .with_root_certificates(roots)
             .with_no_client_auth();
     }
-    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     deadline.remaining()?;
-    // Reqwest can consult the system proxy settings while building. Drop
-    // queued setup with the open and let a running system call return on its own.
-    let mut setup = JoinSet::new();
-    let setup_deadline = deadline.clone();
-    setup.spawn_blocking(move || {
-        setup_deadline.remaining()?;
-        route
-            .builder()
-            .map_err(|_| WebSocketError::Transport)?
-            .use_preconfigured_tls(tls)
-            .http1_only()
-            // With pooling disabled, the connector stays in the request future
-            // throughout DNS and dialing.
-            .pool_max_idle_per_host(0)
-            .redirect_policy(zed_reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| WebSocketError::Transport)
-    });
-    let client = setup
-        .join_next()
-        .await
-        .expect("profile setup task was spawned")
-        .map_err(|_| WebSocketError::Transport)??;
+    build_streaming_client(route, http1_only, tls).map_err(|_| WebSocketError::Transport)
+}
+
+fn build_streaming_client(
+    route: StreamRoute,
+    http1_only: bool,
+    mut tls: rustls::ClientConfig,
+) -> Result<zed_reqwest::Client, &'static str> {
+    let mut builder = route.builder()?;
+    if http1_only {
+        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        builder = builder.http1_only();
+    }
+    builder
+        .use_preconfigured_tls(tls)
+        // A stream owns its socket. With pooling disabled the connector also
+        // stays in the request future through DNS and dialing.
+        .pool_max_idle_per_host(0)
+        .redirect_policy(zed_reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "HTTP streaming profile could not be configured")
+}
+
+async fn open_websocket(
+    route: StreamRoute,
+    url: Url,
+    mut headers: HeaderMap,
+    protocols: Vec<String>,
+    deadline: &OpenDeadline,
+    test_root: Option<CertificateDer<'static>>,
+) -> Result<WebSocketUpgrade, WebSocketError> {
+    let explicit_proxy = route.proxy.is_some();
+    let test_root = test_root.filter(|_| url.scheme() == "https");
+    let client = streaming_client(route, true, test_root, deadline).await?;
     let key = generate_key();
     let accept = derive_accept_key(key.as_bytes());
     headers.insert(

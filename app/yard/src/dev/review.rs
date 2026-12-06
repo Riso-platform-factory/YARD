@@ -1,5 +1,5 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &[];
+pub(crate) const UNDER_REVIEW: &[&str] = &["yard_http/streams", "yard_shell/http_streams"];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
@@ -36,6 +36,7 @@ pub fn run() -> bool {
 pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
     let mut extensions: Vec<(&'static str, yard_app::Init)> = vec![
         ("review", announce),
+        ("http_streams", |cx, _| yard_shell::install_http_streams(cx)),
         ("toggle_host", toggle_tour::host),
         ("toggle_tour", toggle_tour::init),
         ("app_menu_bar_tour", app_menu_bar_tour::init),
@@ -76,6 +77,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("tree_view_tour", tree_view_tour::init),
         ("virtual_list_tour", virtual_list_tour::init),
         ("window_bars_tour", window_bars_tour::init),
+        ("websocket_tour", websocket_tour::init),
         ("window_options_tour", window_options_tour::init),
         ("window_tour", window_tour::init),
     ];

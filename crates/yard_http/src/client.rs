@@ -11,6 +11,7 @@ use http_client::{
 };
 use reqwest_client::ReqwestClient;
 use std::{
+    any::Any,
     future::Future,
     io,
     net::{IpAddr, TcpStream},
@@ -28,6 +29,9 @@ type ResponseFuture = Pin<Box<dyn Future<Output = Result<Response<AsyncBody>>> +
 struct SharedClient {
     user_agent: HeaderValue,
     transport: RwLock<Result<Arc<Routes>, &'static str>>,
+    stream_context: OnceLock<Arc<dyn Any + Send + Sync>>,
+    #[allow(dead_code)]
+    direct_streams: OnceLock<Arc<Transport>>,
 }
 
 enum Routes {
@@ -66,6 +70,8 @@ struct Transport {
     proxy: Option<Url>,
     automatic: bool,
     state: Mutex<BuildState>,
+    #[allow(dead_code)]
+    stream_profiles: OnceLock<Box<dyn Any + Send + Sync>>,
 }
 
 type BuildResult = Result<Arc<ReqwestClient>, &'static str>;
@@ -95,6 +101,7 @@ impl Transport {
             proxy,
             automatic,
             state: Mutex::new(BuildState::Idle),
+            stream_profiles: OnceLock::new(),
         })
     }
 
@@ -220,6 +227,8 @@ impl Transport {
 pub struct HttpClient {
     shared: Arc<OnceLock<Arc<SharedClient>>>,
     caller: Arc<str>,
+    #[allow(dead_code)]
+    pub(crate) stream_owner: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl HttpClient {
@@ -231,8 +240,11 @@ impl HttpClient {
             shared: Arc::new(OnceLock::from(Arc::new(SharedClient {
                 user_agent,
                 transport,
+                stream_context: OnceLock::new(),
+                direct_streams: OnceLock::new(),
             }))),
             caller: Arc::from("app"),
+            stream_owner: None,
         })
     }
 
@@ -242,6 +254,7 @@ impl HttpClient {
         Self {
             shared: Arc::new(OnceLock::new()),
             caller: Arc::from("app"),
+            stream_owner: None,
         }
     }
 
@@ -264,7 +277,14 @@ impl HttpClient {
         Self {
             shared: self.shared.clone(),
             caller: Arc::from(caller),
+            stream_owner: self.stream_owner.clone(),
         }
+    }
+
+    // Carries the stream context with the shared transport, including delayed activation.
+    #[allow(dead_code)]
+    pub(crate) fn stream_context(&self) -> Option<&OnceLock<Arc<dyn Any + Send + Sync>>> {
+        Some(&self.shared.get()?.stream_context)
     }
 
     // Used by the streams part while it is in dev.
@@ -273,126 +293,60 @@ impl HttpClient {
         &self.caller
     }
 
-    // The stream owns the open deadline, logging, and error redaction.
     #[allow(dead_code)]
-    pub(crate) async fn send_streaming_get(
+    pub(crate) fn stream_route(
         &self,
         url: &Url,
-        headers: http_client::http::HeaderMap,
         direct: bool,
-        prepare_socks: impl AsyncFnOnce(Url) -> Result<Url, StreamingError>,
-    ) -> Result<Response<AsyncBody>, StreamingError> {
-        let shared = self.shared.get().ok_or(StreamingError::Unavailable)?;
+    ) -> Result<StreamRoute, StreamRouteError> {
+        let shared = self.shared.get().ok_or(StreamRouteError::Unavailable)?;
         let transport = if direct {
-            Transport::new(None, false)
+            shared
+                .direct_streams
+                .get_or_init(|| Transport::new(None, false))
+                .clone()
         } else {
             let routes = shared.transport.read().unwrap();
             routes
                 .as_ref()
-                .map_err(|_| StreamingError::Proxy)?
+                .map_err(|_| StreamRouteError::InvalidProxy)?
                 .select(url)
                 .clone()
         };
-        let explicit_proxy = transport.proxy.is_some();
-        let mut request = Request::builder()
-            .method(Method::GET)
-            .uri(url.as_str())
-            .follow_redirects(RedirectPolicy::NoFollow)
-            .body(AsyncBody::empty())
-            .map_err(|_| StreamingError::InvalidUrl)?;
-        *request.headers_mut() = headers;
-        let cached = transport.state.lock().unwrap().pending();
-        let pending = if let Some(cached) = cached {
-            cached
-        } else {
-            // For a cold route, keep any SOCKS DNS and probes in the cancellable open.
-            // The shared build may outlive this waiter and only configures the client.
-            let proxy = match transport.proxy.clone() {
-                Some(proxy) if is_socks(&proxy) => Some(prepare_socks(proxy).await?),
-                proxy => proxy,
-            };
-            let user_agent = shared.user_agent.clone();
-            let automatic = transport.automatic;
-            transport.build(move || {
-                build_client(
-                    proxy,
-                    automatic,
-                    user_agent,
-                    Instant::now() + CONNECT_TIMEOUT,
-                )
-                .map(Arc::new)
-            })
-        };
-        let client = pending.await.map_err(|reason| match reason {
-            "HTTP proxy connection timed out" => StreamingError::Timeout,
-            _ if explicit_proxy => StreamingError::Proxy,
-            _ => StreamingError::Transport,
-        })?;
-        client.send(request).await.map_err(|error| {
-            let Ok(error) = error.downcast::<zed_reqwest::Error>() else {
-                return StreamingError::Transport;
-            };
-            transport.send_failure(&client, error.is_timeout(), error.is_connect());
-            StreamingError::Request(error, explicit_proxy)
-        })
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn upgrade_route(
-        &self,
-        url: &Url,
-        direct: bool,
-    ) -> Result<UpgradeRoute, UpgradeRouteError> {
-        let shared = self.shared.get().ok_or(UpgradeRouteError::Unavailable)?;
-        let (proxy, automatic) = if direct {
-            (None, false)
-        } else {
-            let routes = shared.transport.read().unwrap();
-            let transport = routes
-                .as_ref()
-                .map_err(|_| UpgradeRouteError::InvalidProxy)?
-                .select(url);
-            (transport.proxy.clone(), transport.automatic)
-        };
-        Ok(UpgradeRoute {
+        Ok(StreamRoute {
             user_agent: shared.user_agent.clone(),
-            proxy,
-            automatic,
+            proxy: transport.proxy.clone(),
+            transport,
         })
     }
 }
 
 #[allow(dead_code)]
-pub(crate) enum StreamingError {
-    Unavailable,
-    InvalidUrl,
-    Timeout,
-    Proxy,
-    Transport,
-    Request(zed_reqwest::Error, bool),
-}
-
-#[allow(dead_code)]
-pub(crate) enum UpgradeRouteError {
+pub(crate) enum StreamRouteError {
     Unavailable,
     InvalidProxy,
 }
 
 #[allow(dead_code)]
-pub(crate) struct UpgradeRoute {
+#[derive(Clone)]
+pub(crate) struct StreamRoute {
     user_agent: HeaderValue,
     pub(crate) proxy: Option<Url>,
-    automatic: bool,
+    transport: Arc<Transport>,
 }
 
-impl UpgradeRoute {
-    #[allow(dead_code)]
+#[allow(dead_code)]
+impl StreamRoute {
+    pub(crate) fn profiles(&self) -> &OnceLock<Box<dyn Any + Send + Sync>> {
+        &self.transport.stream_profiles
+    }
+
     pub(crate) fn builder(self) -> Result<zed_reqwest::ClientBuilder, &'static str> {
         let proxy = self.proxy.map(explicit_proxy).transpose()?;
         Ok(apply_proxy(
             client_builder_without_tls(self.user_agent),
             proxy,
-            self.automatic,
+            self.transport.automatic,
         ))
     }
 }

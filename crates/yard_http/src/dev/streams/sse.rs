@@ -1,10 +1,10 @@
 use super::{
     HttpClient, LoopbackCapability, MAX_HEADER_BYTES, OPEN_TIMEOUT, OpenDeadline, RuntimeClock,
-    WebSocketClock, WebSocketError, open_error, parse_stream_url, resolve_socks_proxy,
-    single_header, stream_request_headers,
+    WebSocketClock, WebSocketError, lifetime::run_open, open_error, parse_stream_url,
+    single_header, stream_request_headers, streaming_client,
 };
-use crate::client::StreamingError;
 use futures::{
+    TryStreamExt as _,
     channel::oneshot,
     future::{BoxFuture, Either, select},
     io::AsyncRead as _,
@@ -46,6 +46,7 @@ pub struct EventStreamOptions {
     loopback: Option<LoopbackCapability>,
     last_event_id: Option<String>,
     reconnect: bool,
+    tour_retries: Option<TourRetries>,
     idle_timeout: Option<Duration>,
     open_timeout: Duration,
     clock: Arc<dyn WebSocketClock>,
@@ -60,6 +61,7 @@ impl EventStreamOptions {
             loopback: None,
             last_event_id: None,
             reconnect: false,
+            tour_retries: None,
             idle_timeout: Some(Duration::from_secs(90)),
             open_timeout: OPEN_TIMEOUT,
             clock: Arc::new(RuntimeClock),
@@ -89,6 +91,21 @@ impl EventStreamOptions {
 
     pub fn reconnect(mut self, reconnect: bool) -> Self {
         self.reconnect = reconnect;
+        self
+    }
+
+    /// Bounds reconnects and reports each actual delay for the disconnect tour.
+    #[doc(hidden)]
+    pub fn with_retries_for_tour(
+        mut self,
+        limit: u32,
+        on_retry: impl Fn(Duration) + Send + Sync + 'static,
+    ) -> Self {
+        self.reconnect = true;
+        self.tour_retries = Some(TourRetries {
+            remaining: limit,
+            on_retry: Box::new(on_retry),
+        });
         self
     }
 
@@ -219,15 +236,27 @@ impl EventStreamError {
     fn report(self) {
         if matches!(
             self,
-            Self::Timeout | Self::Proxy | Self::Tls | Self::Transport
+            Self::Timeout
+                | Self::Proxy
+                | Self::Tls
+                | Self::Transport
+                | Self::LineTooLong
+                | Self::EventTooLarge
+                | Self::IdTooLong
+                | Self::Unavailable
         ) {
             log::warn!("{}", self.reason());
         } else if self.result() == "refused" {
-            tracing::info!(reason = self.reason(), "SSE request refused");
+            self.report_refusal();
         } else {
             tracing::debug!(reason = self.reason(), "SSE attempt stopped");
         }
     }
+
+    fn report_refusal(self) {
+        tracing::info!(reason = self.reason(), "SSE request refused");
+    }
+
     fn from_shared_error(error: WebSocketError) -> Self {
         match error {
             WebSocketError::InvalidUrl => Self::InvalidUrl,
@@ -235,6 +264,7 @@ impl EventStreamError {
             WebSocketError::DisallowedScheme => Self::DisallowedScheme,
             WebSocketError::DisallowedHeader => Self::DisallowedHeader,
             WebSocketError::HeadersTooLarge => Self::HeadersTooLarge,
+            WebSocketError::Unavailable => Self::Unavailable,
             WebSocketError::Timeout => Self::Timeout,
             WebSocketError::Proxy => Self::Proxy,
             WebSocketError::Tls => Self::Tls,
@@ -303,32 +333,34 @@ impl EventStreamConnector for SharedConnector {
         Box::pin(async move {
             let url = Url::parse(&request.url).map_err(|_| EventStreamError::InvalidUrl)?;
             let direct = loopback.is_some_and(|cap| cap.matches(&url));
-            let response = client
-                .send_streaming_get(&url, request.headers, direct, async |proxy| {
-                    resolve_socks_proxy(proxy, &deadline)
-                        .await
-                        .map_err(|error| match error {
-                            WebSocketError::Timeout => StreamingError::Timeout,
-                            WebSocketError::Proxy => StreamingError::Proxy,
-                            _ => StreamingError::Transport,
-                        })
-                })
+            let route = client
+                .stream_route(&url, direct)
+                .map_err(|error| EventStreamError::from_shared_error(error.into()))?;
+            let explicit_proxy = route.proxy.is_some();
+            let client = streaming_client(route, false, None, &deadline)
                 .await
-                .map_err(|error| match error {
-                    StreamingError::Unavailable => EventStreamError::Unavailable,
-                    StreamingError::InvalidUrl => EventStreamError::InvalidUrl,
-                    StreamingError::Timeout => EventStreamError::Timeout,
-                    StreamingError::Proxy => EventStreamError::Proxy,
-                    StreamingError::Transport => EventStreamError::Transport,
-                    StreamingError::Request(error, explicit_proxy) => {
-                        EventStreamError::from_shared_error(open_error(&error, explicit_proxy))
-                    }
+                .map_err(EventStreamError::from_shared_error)?;
+            deadline
+                .remaining()
+                .map_err(EventStreamError::from_shared_error)?;
+            let mut response = client
+                .get(url)
+                .headers(request.headers)
+                .send()
+                .await
+                .map_err(|error| {
+                    EventStreamError::from_shared_error(open_error(&error, explicit_proxy))
                 })?;
-            let (parts, body) = response.into_parts();
+            let status = response.status();
+            let headers = std::mem::take(response.headers_mut());
+            let body = response
+                .bytes_stream()
+                .map_err(io::Error::other)
+                .into_async_read();
             Ok(EventStreamResponse {
-                status: parts.status,
-                headers: parts.headers,
-                body: Box::pin(SharedBody(body)),
+                status,
+                headers,
+                body: Box::pin(SharedBody(AsyncBody::from_reader(body))),
             })
         })
     }
@@ -510,69 +542,109 @@ impl HttpClient {
         connector: Arc<C>,
     ) -> Result<EventStream, EventStreamError> {
         let url = parse_stream_url(&options.url, &["http", "https"]);
+        let lifetime = self.stream_lifetime();
         let span = tracing::info_span!(
             "sse-stream",
             caller = %self.caller(),
             host = url.as_ref().ok().and_then(Url::host_str).unwrap_or(""),
         );
-        let mut group = StreamSpan(Some(span));
-        let validated = group
-            .span()
-            .in_scope(|| Subscription::new(options, connector, url));
-        let mut subscription = match validated {
-            Ok(subscription) => subscription,
-            Err(error) => {
-                group.span().in_scope(|| error.report());
+        let group = StreamSpan(Some(span));
+        let lifetime = lifetime.map_err(|()| EventStreamError::Cancelled)?;
+        let scoped = lifetime.is_scoped();
+        let unavailable = self.stream_context().is_none();
+        run_open(scoped, async move {
+            let mut group = group;
+            if unavailable {
+                group
+                    .span()
+                    .in_scope(|| EventStreamError::Unavailable.report());
                 group.finish("refused");
-                return Err(error);
+                return Err(EventStreamError::Unavailable);
             }
-        };
-        let opened = async {
-            let mut open = std::pin::pin!(subscription.open());
-            poll_fn(|cx| {
-                let _runtime = reqwest_client::runtime().enter();
-                group.span().in_scope(|| open.as_mut().poll(cx))
-            })
-            .await
-        }
-        .with_current_subscriber()
-        .await;
-        let body = match opened {
-            Ok(body) => body,
-            Err(error) => {
-                group.finish(error.result());
-                return Err(error);
-            }
-        };
-
-        let queue = Arc::new(Queue::default());
-        let (cancel, cancelled) = oneshot::channel();
-        if let Some(body) = body {
-            let queue = queue.clone();
-            reqwest_client::runtime().spawn(
-                async move {
-                    let (result, terminal) =
-                        match select(cancelled, Box::pin(subscription.run(body, &queue))).await {
-                            Either::Left((Ok(()), _)) => ("closed", None),
-                            Either::Left((Err(_), _)) => ("cancelled", None),
-                            Either::Right((Ok(()), _)) => ("ended", None),
-                            Either::Right((Err(error), _)) => (error.result(), Some(error)),
-                        };
-                    tracing::debug!(result, "SSE stream ended");
-                    queue.finish(terminal);
+            let validated = group
+                .span()
+                .in_scope(|| Subscription::new(options, connector, url));
+            let mut subscription = match validated {
+                Ok(subscription) => subscription,
+                Err(error) => {
+                    group.span().in_scope(|| error.report_refusal());
+                    group.finish("refused");
+                    return Err(error);
                 }
-                .instrument(group.take())
-                .with_current_subscriber(),
-            );
-        } else {
-            group.finish("ended");
-            queue.finish(None);
-        }
-        Ok(EventStream {
-            queue,
-            cancel: Mutex::new(Some(cancel)),
+            };
+            let opened = {
+                let open = async {
+                    let mut open = std::pin::pin!(subscription.open());
+                    poll_fn(|cx| {
+                        let _runtime = reqwest_client::runtime().enter();
+                        group.span().in_scope(|| open.as_mut().poll(cx))
+                    })
+                    .await
+                }
+                .with_current_subscriber();
+                match select(std::pin::pin!(lifetime.cancelled()), std::pin::pin!(open)).await {
+                    Either::Left(_) => return Err(EventStreamError::Cancelled),
+                    Either::Right((result, _)) => result,
+                }
+            };
+            let body = match opened {
+                Ok(body) => body,
+                Err(error) => {
+                    group.finish(error.result());
+                    return Err(error);
+                }
+            };
+
+            let queue = Arc::new(Queue::default());
+            let (cancel, cancelled) = oneshot::channel();
+            if let Some(body) = body {
+                let queue = queue.clone();
+                let span = group.take();
+                reqwest_client::runtime().spawn(
+                    async move {
+                        async {
+                            let run = select(cancelled, Box::pin(subscription.run(body, &queue)));
+                            let (result, terminal) =
+                                match select(std::pin::pin!(lifetime.cancelled()), run).await {
+                                    Either::Left(_) => ("cancelled", None),
+                                    Either::Right((Either::Left((Ok(()), _)), _)) => {
+                                        ("closed", None)
+                                    }
+                                    Either::Right((Either::Left((Err(_), _)), _)) => {
+                                        ("cancelled", None)
+                                    }
+                                    Either::Right((Either::Right((Ok(()), _)), _)) => {
+                                        ("ended", None)
+                                    }
+                                    Either::Right((Either::Right((Err(error), _)), _)) => {
+                                        (error.result(), Some(error))
+                                    }
+                                };
+                            tracing::debug!(result, "SSE stream ended");
+                            queue.finish(terminal);
+                        }
+                        .instrument(span)
+                        .await;
+                        drop(lifetime);
+                    }
+                    .with_current_subscriber(),
+                );
+            } else {
+                group.finish("ended");
+                queue.finish(None);
+            }
+            Ok(EventStream {
+                queue,
+                cancel: Mutex::new(Some(cancel)),
+            })
         })
+        .await
     }
+}
+
+struct TourRetries {
+    remaining: u32,
+    on_retry: Box<dyn Fn(Duration) + Send + Sync>,
 }
 
 struct Subscription<C: ?Sized> {
@@ -582,6 +654,7 @@ struct Subscription<C: ?Sized> {
     caller_header_bytes: usize,
     checkpoint: Option<String>,
     reconnect: bool,
+    tour_retries: Option<TourRetries>,
     idle_timeout: Option<Duration>,
     open_timeout: Duration,
     clock: Arc<dyn WebSocketClock>,
@@ -620,6 +693,7 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             caller_header_bytes,
             checkpoint: options.last_event_id,
             reconnect: options.reconnect,
+            tour_retries: options.tour_retries,
             idle_timeout: options.idle_timeout,
             open_timeout: options.open_timeout,
             clock: options.clock,
@@ -644,7 +718,9 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             .instrument(span)
             .await;
             match result {
-                Err(error) if self.reconnect && error.retryable() => self.wait_to_retry().await,
+                Err(error) if self.can_retry() && error.retryable() => {
+                    self.wait_to_retry().await;
+                }
                 result => return result,
             }
         }
@@ -695,7 +771,7 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             if let Err(error) = result {
                 error.report();
             }
-            if !self.reconnect || result.is_err_and(|error| !error.retryable()) {
+            if !self.can_retry() || result.is_err_and(|error| !error.retryable()) {
                 return result;
             }
             // Deliver every event accepted with this checkpoint before the next GET.
@@ -741,6 +817,14 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
         }
     }
 
+    fn can_retry(&self) -> bool {
+        self.reconnect
+            && self
+                .tour_retries
+                .as_ref()
+                .is_none_or(|policy| policy.remaining > 0)
+    }
+
     async fn wait_to_retry(&mut self) {
         let base = self.retry.clamp(MIN_RETRY, MAX_RETRY);
         let delay = (base * (1 << self.consecutive_failures.min(8))).min(MAX_RETRY);
@@ -750,6 +834,10 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             delay_ms = delay.as_millis() as u64,
             "SSE reconnect scheduled"
         );
+        if let Some(policy) = &mut self.tour_retries {
+            policy.remaining -= 1;
+            (policy.on_retry)(delay);
+        }
         self.clock.sleep(delay).await;
     }
 

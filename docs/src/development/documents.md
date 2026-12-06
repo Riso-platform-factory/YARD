@@ -49,7 +49,7 @@ The research behind this contract is kept by the lead. Its sources:
 ## A data folder per extension
 
 - `ext.data_dir(cx)` returns, off the UI thread, `<data>/extensions/ext-<name>/` in the application's data folder, created when first asked for. The `ext-` prefix keeps names such as `con` valid on Windows.
-- A symlink or junction in its place is refused. A folder removed while the application is stopped is created again, empty.
+- A symlink or junction in its place is refused, at `extensions` and at `ext-<name>`, as found when YARD checks them. The application's data folder itself is trusted as configured: it may be a link the user chose (as macOS's `/var` is). Another process of the same user changing links between the check and the creation is out of scope: it already has the user's rights. A folder removed while the application is stopped is created again, empty.
 - Disabling an extension or removing the application does not delete it; there is no delete call in this slice.
 
 ## Logging
@@ -62,7 +62,7 @@ The research behind this contract is kept by the lead. Its sources:
 | `document-close-check{documents}` | the documents check runs for a window; it ends with a `debug` line carrying `answer` (`save-all`, `discard-all`, `cancel`) and `outcome` (`saved`, `discarded`, `cancelled`, `kept-open`) |
 | `document-save` | a save asked for by the check runs; it ends with a `debug` line carrying `result` (`saved`, `failed`, `cancelled`); a failed save is one `WARN` with a fixed reason, in the diagnostic log and the trace |
 | `file-watch{extension, polling}` | a subscription starts and lives; its registration, checks, batches (at `trace` with counts by kind), and callbacks run inside it; a refusal is an `info` with a fixed reason; a failure that touches several subscriptions is one diagnostic `WARN` and a trace `WARN` in each group concerned |
-| `extension-data-dir{extension}` | the folder is resolved or created |
+| `extension-data-dir{extension}` | the folder is resolved or created; a `debug` line says which (`created`, `existing`); a refusal or error is one diagnostic `WARN` with a fixed reason, forwarded into the group |
 
 No path, file name, title, folder name, or system error text appears in any line; `notify`'s own logs are dropped at every level; YARD reports a watcher failure itself, with a fixed reason. The public types print without their paths (`Debug` is redacted). No source in YARD calls a system recent list; a source check enforces it. Window and document ids may appear.
 

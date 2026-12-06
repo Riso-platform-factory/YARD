@@ -10,3 +10,8 @@ pub use window_creation::{
 
 #[cfg(feature = "dev")]
 pub mod dev;
+
+#[cfg(not(feature = "dev"))]
+use startup::ignore_data_dir as set_data_dir;
+#[cfg(feature = "dev")]
+use yard_shell::set_data_dir;

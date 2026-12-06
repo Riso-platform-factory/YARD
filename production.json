@@ -28,9 +28,9 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "243726baec1f8a77"
+      "crates/yard_app/src/startup.rs": "990993da22ed3910"
     },
-    "promoted": "2026-12-06"
+    "promoted": "2026-12-07"
   },
   "yard_app/window_creation": {
     "files": {

@@ -1,5 +1,9 @@
 /// Names the parts under review, as `<crate>/<part>`.
-pub(crate) const UNDER_REVIEW: &[&str] = &["yard_shell/documents"];
+pub(crate) const UNDER_REVIEW: &[&str] = &[
+    "yard_shell/documents",
+    "yard_shell/file_watch",
+    "yard_shell/extension_data",
+];
 
 pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
@@ -53,6 +57,8 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("data_table_tour", data_table_tour::init),
         ("data_peer", data_tour::peer),
         ("data_tour", data_tour::init),
+        ("documents_tour_peer", documents_tour::peer),
+        ("documents_tour", documents_tour::init),
         ("external_open_tour", init_external_open_tour),
         ("feedback_tour", feedback_tour::init),
         ("file_dialog_tour", file_dialog_tour::init),

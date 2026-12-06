@@ -87,8 +87,7 @@ No path, file name, title, folder name, or system error text appears in any line
 
 ## Stages
 
-- **New parts,** written in `src/dev/` and promoted after review: `yard_shell/documents` (recents, the picker, unsaved documents), `yard_shell/file_watch`, and `yard_shell/extension_data`.
-- **Production parts changed,** stamped after review: `yard_shell/close_guard` (the documents check), `yard_shell/shell` (the File and Dock menu items and the picker's command, and dropping them while the part is absent), `yard/menus` (the File item), `command_palette/palette` (the command's label), `yard_app/startup` (the data folder root and the Dock menu), `yard_log/diagnostic_log` and `yard_log/lifecycle_trace` (filtering `notify`), and the `yard_shell` locales.
+Done. `yard_shell/documents` (recents, the picker, unsaved documents), `yard_shell/file_watch`, and `yard_shell/extension_data` were written in `src/dev/` and promoted (`00a7623`); production startup installs them. The production parts it changed were stamped after review: `yard_shell/close_guard` (the documents check), `yard_shell/shell` (the File and Dock items and the picker's command, dropped while absent), `yard/menus` (the File item), `command_palette/palette` (the command's label), `yard_app/startup` (the Dock menu, the data folder root, and the installation), `yard_log/diagnostic_log` and `yard_log/lifecycle_trace` (dropping `notify`), and the `yard_shell` locales.
 
 ## Parts
 

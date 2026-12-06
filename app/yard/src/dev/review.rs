@@ -77,6 +77,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("tree_view_tour", tree_view_tour::init),
         ("virtual_list_tour", virtual_list_tour::init),
         ("window_bars_tour", window_bars_tour::init),
+        ("window_options_tour", window_options_tour::init),
         ("window_tour", window_tour::init),
     ];
     extensions.extend_from_slice(crate::startup::EXTENSIONS);

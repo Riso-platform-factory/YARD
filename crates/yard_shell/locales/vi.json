@@ -1,4 +1,7 @@
 {
+  "menu_bar.always_on_top": "Luôn ở trên cùng",
+  "menu_bar.always_on_top_unavailable": "Cửa sổ này không hỗ trợ chế độ luôn ở trên cùng.",
+  "action.toggle_always_on_top": "yard: bật/tắt chế độ luôn ở trên cùng",
   "menu_bar.application_menu": "Trình đơn ứng dụng",
   "menu_bar.enter_full_screen": "Vào chế độ toàn màn hình",
   "menu_bar.exit_full_screen": "Thoát chế độ toàn màn hình",

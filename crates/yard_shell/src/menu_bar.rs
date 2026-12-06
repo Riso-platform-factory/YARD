@@ -981,6 +981,27 @@ fn add_items(
             disabled,
             ..
         } => {
+            if action.as_any().is::<crate::ToggleAlwaysOnTop>() {
+                let state = cx
+                    .try_global::<crate::shell::AlwaysOnTopActions>()
+                    .and_then(|actions| (actions.state)(window, cx));
+                let menu = menu
+                    .action_disabled(
+                        name.clone(),
+                        action.boxed_clone(),
+                        focus.clone(),
+                        inherited_disabled || *disabled || state.is_none(),
+                    )
+                    .checked(state.unwrap_or(false));
+                return if state.is_none() {
+                    menu.description(yard_i18n::t(
+                        cx,
+                        "yard_shell.menu_bar.always_on_top_unavailable",
+                    ))
+                } else {
+                    menu
+                };
+            }
             let name = if action.as_any().is::<crate::ToggleFullScreen>() {
                 yard_i18n::t(
                     cx,

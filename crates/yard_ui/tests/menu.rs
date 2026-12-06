@@ -24,6 +24,26 @@ fn nodes(fixture: &mut Fixture) -> (NodeId, Node, Vec<(NodeId, Node)>) {
         .update(|window, cx| Menu::a11y_nodes(window, cx).expect("open menu"))
 }
 
+#[gpui::test]
+fn menu_row_exposes_its_accessible_description(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    fixture.visual.update(|window, cx| {
+        Menu::new("described-menu")
+            .entry("Always on Top", |_, _| {})
+            .description("Always on top is unavailable")
+            .disabled(true)
+            .open(window, cx, point(px(30.), px(40.)));
+    });
+    fixture.draw();
+
+    let (_, _, rows) = nodes(&mut fixture);
+    assert_eq!(rows[0].1.label(), Some("Always on Top"));
+    assert_eq!(
+        rows[0].1.description(),
+        Some("Always on top is unavailable")
+    );
+}
+
 fn selected(fixture: &mut Fixture) -> String {
     let (_, root, items) = nodes(fixture);
     let id = root.active_descendant().expect("selected item");

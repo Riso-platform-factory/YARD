@@ -39,6 +39,10 @@ The research behind this contract is kept by the lead. Its sources:
 - `ext.set_always_on_top(window, on, cx)` returns the result: on, off, or unavailable. Where it is unavailable, the menu item is disabled and says so to screen readers.
 - It is not saved; an application that wants it again sets it when it opens the window.
 - It keeps the window above normal windows; it does not promise to stay above system interface, other always-on-top windows, or other Spaces.
+- **macOS menu:** AppKit's native Window menu shows the same check and disabled state as the drawn one. GPUI applies a menu item's state only when the menus are set, so YARD sets the menus again when the active window changes and after each change of the state.
+- **Only where it can act:** without the always-on-top part installed, there is no **Always on Top** item in any menu and no `yard::ToggleAlwaysOnTop` command in the command palette.
+- **Read back:** after asking, YARD reads the window's state back on every system. If the state differs from what was asked, the result is `failed` with a `WARN`, never `on` or `off`. On macOS the native calls run only on the main thread; off it the result is `failed` (or `unavailable` for a query).
+- **X11 support:** it is available when the window manager lists `_NET_WM_STATE` and `_NET_WM_STATE_ABOVE` in `_NET_SUPPORTED`. A window's `_NET_WM_ALLOWED_ACTIONS` is consulted only when the window manager also lists `_NET_WM_ACTION_ABOVE`. A property that is not of type `ATOM` counts as absent. An X11 window under XWayland is treated like any X11 window: its window manager answers for it, and the read-back reports what really happened.
 
 ## Title per window
 
@@ -63,7 +67,7 @@ No title set by the application or an extension appears in any line: titles can 
 
 - **Sizes:** each source in order, per-window over application, invalid sizes refused, saved placement smaller than the minimum, a minimum larger than the screen, a missing display, cascades, and the no-configuration baseline unchanged.
 - **Full screen:** the action and its keys on one of two windows, the menu item and its text from the state, a change in progress, saving and restoring a full-screen window (including X11's ordinary bounds).
-- **Always on top:** on, off, unavailable, and failure through a fake native seam; the checked and disabled menu states and their accessibility; the check following the active window; nothing saved.
+- **Always on top:** on, off, unavailable, and failure through a fake native seam; a read-back that differs from the request; the checked and disabled menu states and their accessibility; the check following the active window, in the drawn menu and in the menus given to GPUI (`get_menus`); no item and no command without the part; the X11 support rule (with and without `_NET_WM_ACTION_ABOVE`); `Menu::description` in `yard_ui`; nothing saved; and, in the logging file, `failed` as a `WARN` with no `ERROR`, and the open-time request logged without its title.
 - **Title:** own title, reset, blank, the application title changing underneath, a page that takes the drawn centre, the accessible name, two windows apart, and no title in any log line.
 - **Logging,** in a file of its own, run 20 times.
 
@@ -81,7 +85,7 @@ No title set by the application or an extension appears in any line: titles can 
 ## Stages
 
 - **New part,** written in `src/dev/` and promoted after review: `yard_shell/window_options` (the per-window API, full screen and always on top, the native seam, and the titles).
-- **Production parts changed,** stamped after review: `yard_app/startup` (`window_defaults` and the size resolution), `yard_shell/shell` (the actions, menus, and titles), `yard_shell/window_bounds` and `yard_shell/session` (saving full screen with `is_fullscreen()`), `yard_shell/menu_bar` (checkable and disabled rows), and the `yard_shell` locales.
+- **Production parts changed,** stamped after review: `yard_app/startup` (`window_defaults` and the size resolution), `yard_shell/shell` (the actions, menus, and titles), `yard_shell/window_bounds` and `yard_shell/session` (saving full screen with `is_fullscreen()`), `yard_shell/menu_bar` (checkable and disabled rows), `yard_ui/menu` (a row's description for screen readers), `yard/menus` and `command_palette/palette` (the new item and command), and the `yard_shell` locales.
 
 ## Parts
 

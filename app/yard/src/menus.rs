@@ -80,6 +80,10 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
         window_menu.items(vec![
             MenuItem::action(t(cx, "app.menu.minimize"), yard_shell::Minimize),
             MenuItem::action(t(cx, "app.menu.zoom_window"), yard_shell::Zoom),
+            MenuItem::action(
+                t(cx, "yard_shell.menu_bar.always_on_top"),
+                yard_shell::ToggleAlwaysOnTop,
+            ),
         ]),
     ]
 }
@@ -165,7 +169,11 @@ mod tests {
                     ("Focus Up", "yard::FocusUp"),
                     ("Focus Down", "yard::FocusDown"),
                 ],
-                vec![("Minimize", "yard::Minimize"), ("Zoom", "yard::Zoom")],
+                vec![
+                    ("Minimize", "yard::Minimize"),
+                    ("Zoom", "yard::Zoom"),
+                    ("Always on Top", "yard::ToggleAlwaysOnTop"),
+                ],
             ]
         );
     }

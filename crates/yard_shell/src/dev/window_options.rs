@@ -4,6 +4,9 @@ use gpui::{
 };
 use std::{collections::BTreeMap, rc::Rc};
 
+mod always_on_top;
+pub use always_on_top::*;
+
 use crate::{
     Extension,
     shell::{FullscreenDriver, set_own_window_title, start_fullscreen_transition},

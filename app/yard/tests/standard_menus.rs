@@ -351,7 +351,7 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                 "View menu must remain as today"
             );
 
-            // 5. Window menu: Minimize, Zoom; literal "Window" on macOS.
+            // 5. Window menu: Minimize and Zoom when always-on-top is not installed.
             let window_entries = extract_entries(&menus[4], cx);
             #[cfg(target_os = "macos")]
             let minimize_keys: &[&str] = &["cmd-m"];

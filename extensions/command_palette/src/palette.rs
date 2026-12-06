@@ -108,6 +108,7 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         "yard::ToggleLeftSideBar" => t(cx, "yard_shell.window_bars.toggle_left"),
         "yard::ToggleRightSideBar" => t(cx, "yard_shell.window_bars.toggle_right"),
         "yard::ToggleFullScreen" => t(cx, "command_palette.action.toggle_full_screen"),
+        "yard::ToggleAlwaysOnTop" => t(cx, "yard_shell.action.toggle_always_on_top"),
         "yard::ToggleZoom" => t(cx, "command_palette.action.toggle_zoom"),
         "yard::Hide" => t(cx, "command_palette.action.hide"),
         "yard::SelectNextTab" => t(cx, "command_palette.action.next_tab"),

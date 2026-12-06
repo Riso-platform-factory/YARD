@@ -156,6 +156,7 @@ enum ItemKind {
 
 struct Item {
     label: SharedString,
+    description: Option<SharedString>,
     access_key: Option<MenuAccessKey>,
     kind: ItemKind,
     disabled: bool,
@@ -225,6 +226,7 @@ impl Menu {
             disabled,
             icon: None,
             checked: None,
+            description: None,
             shortcut_focus: None,
         });
         self
@@ -272,6 +274,14 @@ impl Menu {
             && matches!(item.kind, ItemKind::Action(..))
         {
             item.checked = Some(checked);
+        }
+        self
+    }
+
+    /// Sets the accessible description of the last item.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        if let Some(item) = self.items.last_mut() {
+            item.description = Some(description.into());
         }
         self
     }
@@ -801,6 +811,9 @@ fn item_node(item: &Item, expanded: bool, submenu: bool, window: &Window, cx: &A
     });
     if !item.label.is_empty() {
         node.set_label(item.label.to_string());
+    }
+    if let Some(description) = &item.description {
+        node.set_description(description.to_string());
     }
     if item.disabled {
         node.set_disabled();

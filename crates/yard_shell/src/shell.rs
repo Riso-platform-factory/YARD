@@ -29,16 +29,17 @@ gpui::actions!(
 
 gpui::actions!(yard, [Dismiss]);
 gpui::actions!(yard, [Quit]);
-gpui::actions!(yard, [Minimize, Zoom, ToggleFullScreen]);
+gpui::actions!(yard, [Minimize, Zoom, ToggleFullScreen, ToggleAlwaysOnTop]);
 #[cfg(target_os = "macos")]
 gpui::actions!(yard, [HideApp, HideOthers, ShowAll]);
 use gpui::{
     A11ySubtreeBuilder, AccessibleAction, Action, Along, AnyEntity, AnyView, App, AppContext, Axis,
     Bounds, Context, DefiniteLength, Div, Element, ElementId, Entity, FocusHandle, Global,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
-    KeyBindingContextPredicate, LayoutId, ParentElement, Pixels, Point, Rems, Render, Role,
-    ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, canvas, div, prelude::FluentBuilder,
+    KeyBindingContextPredicate, LayoutId, Menu, MenuItem, OwnedMenu, OwnedMenuItem, ParentElement,
+    Pixels, Point, Rems, Render, Role, ScrollEvent, ScrollHandle, SharedString, Size, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div,
+    prelude::FluentBuilder,
 };
 use std::{
     any::{Any, TypeId, type_name},
@@ -8290,6 +8291,7 @@ fn create_shell(
     opening_title: Option<SharedString>,
 ) -> Entity<Shell> {
     init(cx);
+    refresh_always_on_top_menus(cx, Some(window));
     if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
         (provider.window_activated)(window, cx);
     }
@@ -8467,9 +8469,11 @@ fn create_shell(
                     drop(view);
                     tracing::debug!(node = %node, "view dropped");
                 }
+                refresh_always_on_top_menus(cx, None);
             }),
             _activation: cx.observe_window_activation(window, |_, window, cx| {
                 items::window_activation_changed(window, cx);
+                refresh_always_on_top_menus(cx, Some(window));
                 if window.is_window_active() {
                     remember_active(cx.global::<Registry>(), window.window_handle().window_id());
                     if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
@@ -9459,6 +9463,13 @@ pub(crate) struct FullscreenDriver(pub(crate) fn(&mut Window, &mut App));
 
 impl Global for FullscreenDriver {}
 
+pub(crate) struct AlwaysOnTopActions {
+    pub state: fn(&Window, &App) -> Option<bool>,
+    pub toggle: fn(&mut Window, &mut App),
+}
+
+impl Global for AlwaysOnTopActions {}
+
 fn request_fullscreen(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     let Some(state) = session_window_state(cx, id) else {
@@ -9781,6 +9792,12 @@ impl Render for Shell {
         if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
             root = (provider.attach_input)(root);
         }
+        let can_toggle_always_on_top =
+            cx.try_global::<AlwaysOnTopActions>()
+                .is_some_and(|actions| {
+                    // AppKit revalidates menu commands against the window's action handlers.
+                    !cfg!(target_os = "macos") || (actions.state)(window, cx).is_some()
+                });
         let root = root
             .id("shell")
             .role(Role::Group)
@@ -9829,6 +9846,11 @@ impl Render for Shell {
             )
             .on_action(|_: &CloseWindow, window, cx| request_window_close(window, cx))
             .on_action(|_: &ToggleFullScreen, window, cx| request_fullscreen(window, cx))
+            .when(can_toggle_always_on_top, |root| {
+                root.on_action(|_: &ToggleAlwaysOnTop, window, cx| {
+                    (cx.global::<AlwaysOnTopActions>().toggle)(window, cx);
+                })
+            })
             .on_action(|_: &Minimize, window, cx| {
                 let _group = tracing::info_span!(
                     "window-minimize",
@@ -9975,24 +9997,128 @@ pub fn dispatch_action(cx: &mut App, action: &dyn Action) {
 
 /// Sets the application's menus.
 pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
+    let menus: Rc<[OwnedMenu]> = menus.into_iter().map(Menu::owned).collect();
+    let has_always_on_top = menus
+        .iter()
+        .any(|menu| any_always_on_top_item(menu, |_| true));
+    let state = if has_always_on_top {
+        always_on_top_menu_state(cx, None)
+    } else {
+        AlwaysOnTopMenuState::Hidden
+    };
+    cx.set_global(ApplicationMenus {
+        menus,
+        has_always_on_top,
+        state,
+    });
+    publish_menus(cx, true);
+}
+
+struct ApplicationMenus {
+    menus: Rc<[OwnedMenu]>,
+    has_always_on_top: bool,
+    state: AlwaysOnTopMenuState,
+}
+
+impl Global for ApplicationMenus {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AlwaysOnTopMenuState {
+    Hidden,
+    Unavailable,
+    Available(bool),
+}
+
+impl AlwaysOnTopMenuState {
+    fn flags(self, disabled: bool) -> Option<(bool, bool)> {
+        match self {
+            Self::Hidden => None,
+            Self::Unavailable => Some((false, true)),
+            Self::Available(on) => Some((on, disabled)),
+        }
+    }
+}
+
+fn always_on_top_menu_state(cx: &mut App, current: Option<&Window>) -> AlwaysOnTopMenuState {
+    use AlwaysOnTopMenuState::*;
+
+    let Some(read) = cx
+        .try_global::<AlwaysOnTopActions>()
+        .map(|actions| actions.state)
+    else {
+        return Hidden;
+    };
+    let Some(active) = cx.active_window() else {
+        return Unavailable;
+    };
+    if let Some(window) = current.filter(|window| window.window_handle() == active) {
+        return read(window, cx).map_or(Unavailable, Available);
+    }
+    match active.update(cx, |_, window, cx| read(window, cx)) {
+        Ok(state) => state.map_or(Unavailable, Available),
+        Err(_) if cx.windows().contains(&active) => {
+            // A menu change can come from inside an update of the active window.
+            cx.defer(|cx| refresh_always_on_top_menus(cx, None));
+            cx.try_global::<ApplicationMenus>()
+                .map(|menus| menus.state)
+                .filter(|state| *state != Hidden)
+                .unwrap_or(Unavailable)
+        }
+        Err(_) => Unavailable,
+    }
+}
+
+fn any_always_on_top_item(menu: &OwnedMenu, matches: impl Fn(bool) -> bool + Copy) -> bool {
+    menu.items.iter().any(|item| match item {
+        OwnedMenuItem::Submenu(menu) => any_always_on_top_item(menu, matches),
+        OwnedMenuItem::Action {
+            action, disabled, ..
+        } if action.as_any().is::<ToggleAlwaysOnTop>() => matches(*disabled),
+        _ => false,
+    })
+}
+
+pub(crate) fn refresh_always_on_top_menus(cx: &mut App, current: Option<&Window>) {
+    let Some(menus) = cx
+        .try_global::<ApplicationMenus>()
+        .filter(|menus| menus.has_always_on_top)
+    else {
+        return;
+    };
+    let previous = menus.state;
+    let menus = menus.menus.clone();
+    let state = always_on_top_menu_state(cx, current);
+    if previous != state {
+        cx.global_mut::<ApplicationMenus>().state = state;
+        if menus.iter().any(|menu| {
+            any_always_on_top_item(menu, |disabled| {
+                previous.flags(disabled) != state.flags(disabled)
+            })
+        }) {
+            publish_menus(cx, previous == AlwaysOnTopMenuState::Hidden);
+        }
+    }
+}
+
+fn publish_menus(cx: &mut App, drawn_changed: bool) {
+    let ApplicationMenus { menus, state, .. } = cx.global::<ApplicationMenus>();
     let _group = tracing::info_span!("menus-set", count = menus.len()).entered();
+    let state = *state;
+    let menus = menus
+        .iter()
+        .cloned()
+        .map(|menu| gpui_menu(menu, state))
+        .collect::<Vec<_>>();
     for (index, menu) in menus.iter().enumerate() {
         tracing::debug!(index, items = menu.items.len(), "menu");
     }
-    #[cfg(target_os = "macos")]
-    let menus = {
-        let marked: Rc<[_]> = menus.into_iter().map(gpui::Menu::owned).collect();
-        let native = marked.iter().cloned().map(native_menu).collect::<Vec<_>>();
-        cx.set_global(MarkedApplicationMenus(marked));
-        native
-    };
     #[cfg(target_os = "macos")]
     let window_title = menus
         .iter()
         .any(|menu| menu.name == "Window")
         .then(|| yard_i18n::t(cx, "yard_shell.window"));
     cx.set_menus(menus);
-    if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
+    if drawn_changed && let Some(provider) = cx.try_global::<TitleMenuProvider>() {
         (provider.menus_changed)(application_menus(cx), cx);
     }
     cx.refresh_windows();
@@ -10002,45 +10128,77 @@ pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
     }
 }
 
-#[cfg(target_os = "macos")]
-struct MarkedApplicationMenus(Rc<[gpui::OwnedMenu]>);
-
-#[cfg(target_os = "macos")]
-impl gpui::Global for MarkedApplicationMenus {}
-
-pub(crate) fn application_menus(cx: &App) -> Rc<[gpui::OwnedMenu]> {
-    #[cfg(target_os = "macos")]
-    if let Some(menus) = cx.try_global::<MarkedApplicationMenus>() {
-        return menus.0.clone();
+pub(crate) fn application_menus(cx: &App) -> Rc<[OwnedMenu]> {
+    if let Some(menus) = cx.try_global::<ApplicationMenus>() {
+        if menus.state == AlwaysOnTopMenuState::Hidden {
+            return menus
+                .menus
+                .iter()
+                .cloned()
+                .map(without_always_on_top)
+                .collect();
+        }
+        // The drawn menu reads the state in its own window when it opens.
+        return menus.menus.clone();
     }
     cx.get_menus().unwrap_or_default().into()
 }
 
-#[cfg(target_os = "macos")]
-fn native_menu(menu: gpui::OwnedMenu) -> gpui::Menu {
-    use gpui::{MenuItem, OwnedMenuItem};
-    use yard_ui::MenuAccessKey;
-    gpui::Menu::new(MenuAccessKey::display_label(&menu.name))
-        .disabled(menu.disabled)
-        .items(menu.items.into_iter().map(|item| match item {
-            OwnedMenuItem::Action {
-                name,
-                action,
-                os_action,
-                checked,
-                disabled,
-            } => MenuItem::Action {
-                name: MenuAccessKey::display_label(&name),
-                action,
-                os_action,
-                checked,
-                disabled,
-            },
-            OwnedMenuItem::Submenu(menu) => MenuItem::Submenu(native_menu(menu)),
-            OwnedMenuItem::SystemMenu(menu) => {
-                MenuItem::os_submenu(MenuAccessKey::display_label(&menu.name), menu.menu_type)
+fn without_always_on_top(mut menu: OwnedMenu) -> OwnedMenu {
+    menu.items = menu
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            OwnedMenuItem::Action { ref action, .. }
+                if action.as_any().is::<ToggleAlwaysOnTop>() =>
+            {
+                None
             }
-            OwnedMenuItem::Separator => MenuItem::Separator,
+            OwnedMenuItem::Submenu(menu) => {
+                Some(OwnedMenuItem::Submenu(without_always_on_top(menu)))
+            }
+            item => Some(item),
+        })
+        .collect();
+    menu
+}
+
+fn gpui_menu(menu: OwnedMenu, state: AlwaysOnTopMenuState) -> Menu {
+    fn label(name: SharedString) -> SharedString {
+        #[cfg(target_os = "macos")]
+        let name = yard_ui::MenuAccessKey::display_label(&name);
+        name
+    }
+    Menu::new(label(menu.name))
+        .disabled(menu.disabled)
+        .items(menu.items.into_iter().filter_map(|item| {
+            Some(match item {
+                OwnedMenuItem::Action {
+                    name,
+                    action,
+                    os_action,
+                    checked,
+                    disabled,
+                } => {
+                    let (checked, disabled) = if action.as_any().is::<ToggleAlwaysOnTop>() {
+                        state.flags(disabled)?
+                    } else {
+                        (checked, disabled)
+                    };
+                    MenuItem::Action {
+                        name: label(name.into()),
+                        action,
+                        os_action,
+                        checked,
+                        disabled,
+                    }
+                }
+                OwnedMenuItem::Submenu(menu) => MenuItem::Submenu(gpui_menu(menu, state)),
+                OwnedMenuItem::SystemMenu(menu) => {
+                    MenuItem::os_submenu(label(menu.name), menu.menu_type)
+                }
+                OwnedMenuItem::Separator => MenuItem::Separator,
+            })
         }))
 }
 

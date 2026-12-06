@@ -68,6 +68,7 @@ fn extension_error(error: WindowOpenError) -> yard_shell::WindowOpenError {
 
 /// Installs the staged window options opener for a review or test application.
 pub fn install_options_opener(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
+    yard_shell::install_always_on_top(cx);
     let paths = paths.clone();
     yard_shell::set_window_options_opener(cx, move |cx, options| {
         let overrides = WindowDefaults {
@@ -77,14 +78,20 @@ pub fn install_options_opener(cx: &mut App, app: Application, paths: &yard_paths
         validate_window_sizes(app.window, overrides, None).map_err(extension_error)?;
         let paths = paths.clone();
         Ok(yard_shell::defer_window_open(cx, move |cx| {
-            open_new_window(
+            let handle = open_new_window(
                 cx,
                 app,
                 &paths,
                 overrides,
                 options.title.map(SharedString::from),
             )
-            .map_err(extension_error)
+            .map_err(extension_error)?;
+            if let Some(on) = options.always_on_top {
+                let _ = handle.update(cx, |_, window, cx| {
+                    yard_shell::apply_always_on_top(window, on, cx);
+                });
+            }
+            Ok(handle)
         }))
     });
 }

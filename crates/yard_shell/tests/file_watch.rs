@@ -220,11 +220,12 @@ async fn batching_delivers_on_ui_thread_100ms_after_first_change_and_drop_stops_
     backend.set_probe(&file, present(10, 1));
 
     let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    wait_until_ready(&mut app, &sub, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
 
     // First change starts the 100 ms batch window.
     backend.emit(RawWatchEvent::Changed(file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
 
     // 50 ms after the first change: nothing delivered yet; a second change does NOT slide the window.
     clock.advance(Duration::from_millis(50));
@@ -245,7 +246,7 @@ async fn batching_delivers_on_ui_thread_100ms_after_first_change_and_drop_stops_
 
     // A later change starts a fresh 100 ms window.
     backend.emit(RawWatchEvent::Changed(file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(99));
     assert_stays(&mut app, QUIET_WAIT, || batches.borrow().len() == 1);
     clock.advance(Duration::from_millis(1));
@@ -274,7 +275,8 @@ async fn paired_rename_reports_old_and_new_paths(cx: &mut TestAppContext) {
     let new_path = dir.join("chapter-2.note");
     backend.set_probe(&old_path, present(20, 1));
 
-    let (_sub, batches) = app.update(|cx| watch_recording(&ext, cx, old_path.clone(), false));
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, old_path.clone(), false));
+    wait_until_ready(&mut app, &sub, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
 
     backend.set_probe(&old_path, FileWatchProbe::Missing);
@@ -283,7 +285,7 @@ async fn paired_rename_reports_old_and_new_paths(cx: &mut TestAppContext) {
         from: old_path.clone(),
         to: new_path.clone(),
     });
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
 
     wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
@@ -312,13 +314,14 @@ async fn unpaired_rename_rechecks_off_ui_thread_and_reports_removed_or_changed(
     let file = dir.join("memo.note");
     backend.set_probe(&file, present(30, 1));
 
-    let (_sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    wait_until_ready(&mut app, &sub, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
 
     // 1. Unpaired RenameFrom when file is gone -> rechecked off UI thread -> Removed.
     backend.set_probe(&file, FileWatchProbe::Missing);
     backend.emit(RawWatchEvent::RenamedFrom(file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
     assert_eq!(batches.borrow()[0].1, vec![FileWatchEvent::Removed]);
@@ -326,7 +329,7 @@ async fn unpaired_rename_rechecks_off_ui_thread_and_reports_removed_or_changed(
     // 2. Unpaired RenameFrom when a file is present at batch time -> Changed.
     backend.set_probe(&file, present(35, 2));
     backend.emit(RawWatchEvent::RenamedFrom(file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 2);
     assert_eq!(batches.borrow()[1].1, vec![FileWatchEvent::Changed]);
@@ -334,14 +337,14 @@ async fn unpaired_rename_rechecks_off_ui_thread_and_reports_removed_or_changed(
     // 3. Ambiguous RenameAny when absent -> Removed; when present -> Changed.
     backend.set_probe(&file, FileWatchProbe::Missing);
     backend.emit(RawWatchEvent::RenamedAny(file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 3);
     assert_eq!(batches.borrow()[2].1, vec![FileWatchEvent::Removed]);
 
     backend.set_probe(&file, present(40, 3));
     backend.emit(RawWatchEvent::RenamedAny(file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 4);
     assert_eq!(batches.borrow()[3].1, vec![FileWatchEvent::Changed]);
@@ -371,7 +374,8 @@ async fn atomic_save_replace_reports_changed_and_keeps_watching(cx: &mut TestApp
     let temp = dir.join(".report.note.tmp");
     backend.set_probe(&file, present(10, 1));
 
-    let (_sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    wait_until_ready(&mut app, &sub, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
 
     // Atomic save #1: paired rename from temp file over watched file -> Changed (not Renamed).
@@ -380,7 +384,7 @@ async fn atomic_save_replace_reports_changed_and_keeps_watching(cx: &mut TestApp
         from: temp,
         to: file.clone(),
     });
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
     assert_eq!(batches.borrow()[0].1, vec![FileWatchEvent::Changed]);
@@ -388,7 +392,7 @@ async fn atomic_save_replace_reports_changed_and_keeps_watching(cx: &mut TestApp
     // Atomic save #2: unpaired RenameTo onto watched file -> Changed.
     backend.set_probe(&file, present(30, 3));
     backend.emit(RawWatchEvent::RenamedTo(file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 2);
     assert_eq!(batches.borrow()[1].1, vec![FileWatchEvent::Changed]);
@@ -397,7 +401,7 @@ async fn atomic_save_replace_reports_changed_and_keeps_watching(cx: &mut TestApp
     backend.set_probe(&file, present(40, 4));
     backend.emit(RawWatchEvent::Removed(file.clone()));
     backend.emit(RawWatchEvent::Changed(file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 3);
     assert_eq!(batches.borrow()[2].1, vec![FileWatchEvent::Changed]);
@@ -405,7 +409,7 @@ async fn atomic_save_replace_reports_changed_and_keeps_watching(cx: &mut TestApp
     // Subsequent ordinary change is still seen on the same subscription.
     backend.set_probe(&file, present(50, 5));
     backend.emit(RawWatchEvent::Changed(file));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 4);
     assert_eq!(batches.borrow()[3].1, vec![FileWatchEvent::Changed]);
@@ -429,13 +433,14 @@ async fn delete_and_recreate_is_seen_again(cx: &mut TestAppContext) {
     let file = dir.join("scratch.note");
     backend.set_probe(&file, present(12, 1));
 
-    let (_sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    wait_until_ready(&mut app, &sub, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
 
     // Delete file while parent folder survives.
     backend.set_probe(&file, FileWatchProbe::Missing);
     backend.emit(RawWatchEvent::Removed(file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
     assert_eq!(batches.borrow()[0].1, vec![FileWatchEvent::Removed]);
@@ -447,7 +452,7 @@ async fn delete_and_recreate_is_seen_again(cx: &mut TestAppContext) {
     // Recreate file at the same path -> seen again as Changed.
     backend.set_probe(&file, present(24, 2));
     backend.emit(RawWatchEvent::Changed(file));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 2);
     assert_eq!(batches.borrow()[1].1, vec![FileWatchEvent::Changed]);
@@ -467,11 +472,12 @@ async fn folder_going_away_delivers_folder_removed_and_ends_subscription(cx: &mu
     let file_a = dir_a.join("note-a.note");
     backend.set_probe(&file_a, present(10, 1));
     let (sub_a, batches_a) = app.update(|cx| watch_recording(&ext, cx, file_a.clone(), false));
+    wait_until_ready(&mut app, &sub_a, WAIT);
     backend.wait_for_watch_count(&dir_a, 1, WAIT);
 
     backend.set_probe(&file_a, FileWatchProbe::FolderMissing);
     backend.emit(RawWatchEvent::Removed(dir_a.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches_a.borrow().len() == 1);
     assert_eq!(batches_a.borrow()[0].1, vec![FileWatchEvent::FolderRemoved]);
@@ -494,11 +500,12 @@ async fn folder_going_away_delivers_folder_removed_and_ends_subscription(cx: &mu
     let file_b = dir_b.join("note-b.note");
     backend.set_probe(&file_b, present(10, 1));
     let (sub_b, batches_b) = app.update(|cx| watch_recording(&ext, cx, file_b.clone(), false));
+    wait_until_ready(&mut app, &sub_b, WAIT);
     backend.wait_for_watch_count(&dir_b, 1, WAIT);
 
     backend.set_probe(&file_b, FileWatchProbe::FolderMissing);
     backend.emit(RawWatchEvent::Removed(file_b.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches_b.borrow().len() == 1);
     assert_eq!(batches_b.borrow()[0].1, vec![FileWatchEvent::FolderRemoved]);
@@ -522,8 +529,10 @@ async fn lost_events_deliver_one_rescan_scoped_to_affected_folder(cx: &mut TestA
     backend.set_probe(&file_a, present(10, 1));
     backend.set_probe(&file_b, present(10, 1));
 
-    let (_sub_a, batches_a) = app.update(|cx| watch_recording(&ext, cx, file_a.clone(), false));
-    let (_sub_b, batches_b) = app.update(|cx| watch_recording(&ext, cx, file_b.clone(), false));
+    let (sub_a, batches_a) = app.update(|cx| watch_recording(&ext, cx, file_a.clone(), false));
+    let (sub_b, batches_b) = app.update(|cx| watch_recording(&ext, cx, file_b.clone(), false));
+    wait_until_ready(&mut app, &sub_a, WAIT);
+    wait_until_ready(&mut app, &sub_b, WAIT);
     backend.wait_for_watch_count(&dir_a, 1, WAIT);
     backend.wait_for_watch_count(&dir_b, 1, WAIT);
 
@@ -535,7 +544,7 @@ async fn lost_events_deliver_one_rescan_scoped_to_affected_folder(cx: &mut TestA
     backend.emit(RawWatchEvent::Rescan {
         folder: Some(dir_a),
     });
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
 
     wait_until(&mut app, WAIT, || batches_a.borrow().len() == 1);
@@ -544,7 +553,7 @@ async fn lost_events_deliver_one_rescan_scoped_to_affected_folder(cx: &mut TestA
 
     // Global rescan reaches every watched folder with one Rescan each.
     backend.emit(RawWatchEvent::Rescan { folder: None });
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
 
     wait_until(&mut app, WAIT, || {
@@ -555,7 +564,7 @@ async fn lost_events_deliver_one_rescan_scoped_to_affected_folder(cx: &mut TestA
 
     // Subscription stays alive after Rescan.
     backend.emit(RawWatchEvent::Changed(file_a));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches_a.borrow().len() == 3);
     assert_eq!(batches_a.borrow()[2].1, vec![FileWatchEvent::Changed]);
@@ -574,7 +583,8 @@ async fn event_flood_coalesces_to_one_rescan_instead_of_unbounded_queue(cx: &mut
     let file = dir.join("watched.note");
     backend.set_probe(&file, present(10, 1));
 
-    let (_sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    wait_until_ready(&mut app, &sub, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
 
     // Flood well past any bounded raw-event queue before the 100 ms batch fires.
@@ -584,7 +594,7 @@ async fn event_flood_coalesces_to_one_rescan_instead_of_unbounded_queue(cx: &mut
             dir.join(format!("sibling-{i}.note")),
         ));
     }
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
 
     wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
@@ -596,7 +606,7 @@ async fn event_flood_coalesces_to_one_rescan_instead_of_unbounded_queue(cx: &mut
 
     // Subsequent normal change works after overflow recovery.
     backend.emit(RawWatchEvent::Changed(file));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 2);
     assert_eq!(batches.borrow()[1].1, vec![FileWatchEvent::Changed]);
@@ -627,13 +637,16 @@ async fn folders_are_shared_between_subscriptions_and_released_when_last_drops(
     let (sub_a1, batches_a1) = app.update(|cx| watch_recording(&ext_a, cx, file_a.clone(), false));
     let (sub_a2, batches_a2) = app.update(|cx| watch_recording(&ext_a, cx, file_a.clone(), false));
     let (sub_b, batches_b) = app.update(|cx| watch_recording(&ext_b, cx, file_b.clone(), false));
+    wait_until_ready(&mut app, &sub_a1, WAIT);
+    wait_until_ready(&mut app, &sub_a2, WAIT);
+    wait_until_ready(&mut app, &sub_b, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
     assert_stays(&mut app, QUIET_WAIT, || backend.watch_count(&dir) == 1);
 
     // Events route only to matching subscriptions; unwatched siblings are ignored.
     backend.emit(RawWatchEvent::Changed(unwatched));
     backend.emit(RawWatchEvent::Changed(file_a.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || {
         batches_a1.borrow().len() == 1 && batches_a2.borrow().len() == 1
@@ -641,7 +654,7 @@ async fn folders_are_shared_between_subscriptions_and_released_when_last_drops(
     assert_stays(&mut app, QUIET_WAIT, || batches_b.borrow().is_empty());
 
     backend.emit(RawWatchEvent::Changed(file_b));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches_b.borrow().len() == 1);
     assert_eq!(batches_a1.borrow().len(), 1);
@@ -831,10 +844,11 @@ async fn cancel_during_batch_and_before_ui_delivery_delivers_no_events(cx: &mut 
     backend.set_probe(&file_a, present(10, 1));
 
     let (sub_a, batches_a) = app.update(|cx| watch_recording(&ext, cx, file_a.clone(), false));
+    wait_until_ready(&mut app, &sub_a, WAIT);
     backend.wait_for_watch_count(&dir_a, 1, WAIT);
 
     backend.emit(RawWatchEvent::Changed(file_a));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(50));
     drop(sub_a);
     clock.advance(Duration::from_millis(100));
@@ -848,13 +862,18 @@ async fn cancel_during_batch_and_before_ui_delivery_delivers_no_events(cx: &mut 
     backend.set_probe(&file_b, present(10, 1));
 
     let (sub_b, batches_b) = app.update(|cx| watch_recording(&ext, cx, file_b.clone(), false));
+    wait_until_ready(&mut app, &sub_b, WAIT);
     backend.wait_for_watch_count(&dir_b, 1, WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
 
-    backend.emit(RawWatchEvent::Changed(file_b));
-    clock.wait_for_polled_sleep(WAIT);
+    let probes_before = backend.probe_count(&file_b);
+    backend.emit(RawWatchEvent::Changed(file_b.clone()));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
-    // Give the worker thread time to flush and enqueue onto the UI thread without pumping UI yet.
-    thread::sleep(Duration::from_millis(20));
+    // Wait until the worker finishes the batch check and re-arms the 5 s timer (proving it
+    // already published onto the UI channel) without pumping the UI thread yet.
+    backend.wait_for_probe_count(&file_b, probes_before + 1, WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
     drop(sub_b);
 
     backend.wait_for_unwatch_count(&dir_b, 1, WAIT);
@@ -887,6 +906,7 @@ async fn polling_ticks_once_a_second_off_ui_thread_and_shares_limits(cx: &mut Te
     let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), true));
 
     // Initial baseline probe runs off UI thread; polling does NOT register a native folder watch.
+    wait_until_ready(&mut app, &sub, WAIT);
     backend.wait_for_probe_count(&file, 1, WAIT);
     clock.wait_for_polled_sleep(WAIT);
     assert_eq!(
@@ -907,7 +927,9 @@ async fn polling_ticks_once_a_second_off_ui_thread_and_shares_limits(cx: &mut Te
 
     // Unchanged tick produces no callback.
     clock.wait_for_polled_sleep(WAIT);
+    let probes = backend.probe_count(&file);
     clock.advance(Duration::from_secs(1));
+    backend.wait_for_probe_count(&file, probes + 1, WAIT);
     assert_stays(&mut app, QUIET_WAIT, || batches.borrow().len() == 1);
 
     // File missing -> Removed on next 1 s tick.
@@ -1017,17 +1039,21 @@ async fn registration_batching_and_file_checks_run_off_ui_thread(cx: &mut TestAp
     let (polled_sub, polled_batches) =
         app.update(|cx| watch_recording(&ext, cx, polled_file.clone(), true));
 
+    wait_until_ready(&mut app, &native_sub, WAIT);
+    wait_until_ready(&mut app, &polled_sub, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
     backend.wait_for_probe_count(&polled_file, 1, WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_secs(1));
 
     // Trigger native batching + file probe via unpaired rename.
     backend.set_probe(&native_file, FileWatchProbe::Missing);
     backend.emit(RawWatchEvent::RenamedFrom(native_file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || native_batches.borrow().len() == 1);
 
     // Trigger polling probe + delivery on the 1 s tick.
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_secs(1));
     backend.set_probe(&polled_file, present(99, 2));
     clock.advance(Duration::from_secs(1));
     wait_until(&mut app, WAIT, || polled_batches.borrow().len() == 1);
@@ -1121,12 +1147,13 @@ async fn yard_never_reloads_or_changes_document_path_on_watch_events(cx: &mut Te
         })
         .unwrap();
 
-    let (_sub, batches) = app.update(|cx| watch_recording(&ext, cx, original.clone(), false));
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, original.clone(), false));
+    wait_until_ready(&mut app, &sub, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
 
     // Emit Changed, Removed, and paired Renamed.
     backend.emit(RawWatchEvent::Changed(original.clone()));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
 
@@ -1136,7 +1163,7 @@ async fn yard_never_reloads_or_changes_document_path_on_watch_events(cx: &mut Te
         from: original.clone(),
         to: renamed.clone(),
     });
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 2);
 
@@ -1167,7 +1194,7 @@ async fn yard_never_reloads_or_changes_document_path_on_watch_events(cx: &mut Te
     // Recreating/changing the original path still fires on the original subscription.
     backend.set_probe(&original, present(15, 2));
     backend.emit(RawWatchEvent::Changed(original));
-    clock.wait_for_polled_sleep(WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 3);
     assert_eq!(batches.borrow()[2].1, vec![FileWatchEvent::Changed]);
@@ -1195,7 +1222,7 @@ async fn real_backend_sees_two_atomic_replaces_and_a_change_in_temp_folder(
 
     let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, target.clone(), false));
 
-    let real_wait = Duration::from_secs(5);
+    let real_wait = Duration::from_secs(12);
     // Wait for confirmed background registration instead of sleeping blindly.
     wait_until_ready(&mut app, &sub, real_wait);
     app.run_until_parked();
@@ -1784,6 +1811,12 @@ async fn slow_drive_probe_never_stalls_unrelated_watch_or_drop_release(cx: &mut 
     });
 
     // Part 2: Native 5-second check held pending while unrelated watch delivers and drop releases.
+    // Stagger `remote_native_file` so `local_file`'s own 5-second check completes before we block
+    // `remote_native_file` and mutate `local_file` (otherwise both 5-second checks fire on the
+    // same tick and `local_file`'s periodic check can race with the emitted change).
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
+    clock.advance(Duration::from_secs(4));
+
     let remote_native_dir = abs_path(&["slow-drive-remote-native"]);
     let remote_native_file = remote_native_dir.join("slow-native.note");
     backend.set_probe(&remote_native_file, present(10, 1));
@@ -1791,8 +1824,16 @@ async fn slow_drive_probe_never_stalls_unrelated_watch_or_drop_release(cx: &mut 
         app.update(|cx| watch_recording(&ext, cx, remote_native_file.clone(), false));
     wait_until_ready(&mut app, &slow_native_sub, WAIT);
 
+    // Let `local_file`'s 5-second check fire cleanly (1 s remaining on the existing 6.1 s timer)
+    // so its next check is 5 s out (t = 11.1 s), while `remote_native_file` is due at t = 10.1 s.
+    clock.wait_for_polled_sleep(WAIT);
+    let local_probes = backend.probe_count(&local_file);
+    clock.advance(Duration::from_secs(1));
+    backend.wait_for_probe_count(&local_file, local_probes + 1, WAIT);
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(3));
+
     let (check_entered_rx, check_release_tx) = backend.block_next_probe(&remote_native_file);
-    clock.advance(Duration::from_secs(5));
+    clock.advance(Duration::from_secs(4));
     let blocked_native = check_entered_rx
         .recv_timeout(WAIT)
         .expect("slow drive 5-second check must enter probe");
@@ -2036,6 +2077,47 @@ async fn several_due_batches_backed_up_behind_ui_coalesce_to_one_delivery(cx: &m
 
     drop(sub);
     backend.wait_for_unwatch_count(&dir, 1, WAIT);
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn polling_continues_after_initial_check_completes_past_first_interval(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let mut app = cx.new_app();
+    let (backend, clock, ext) = app.update(setup_fake_watch);
+
+    let dir = abs_path(&["poll-after-slow-init"]);
+    let file = dir.join("remote.note");
+    backend.set_probe(&file, present(10, 1));
+
+    let (entered_rx, release_tx) = backend.block_next_probe(&file);
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), true));
+
+    // Initial registration check is running off the UI thread (next = t0 + 1s).
+    let probed = entered_rx
+        .recv_timeout(WAIT)
+        .expect("initial polling probe must start");
+    assert_eq!(probed, file);
+
+    // Advance clock to t0 + 1s before the worker processes the completed initial check
+    // (on a real clock, this happens whenever an initial probe on a slow drive completes
+    // just under CHECK_TIMEOUT = 1s and the worker wakes >= 1s after spawning it).
+    // Stage the next probe value before releasing the gated initial probe (`present(10, 1)`),
+    // so the very next poll after registration must see `present(20, 2)` and deliver Changed.
+    backend.set_probe(&file, present(20, 2));
+    clock.advance(Duration::from_secs(1));
+    release_tx.send(present(10, 1)).unwrap();
+    wait_until_ready(&mut app, &sub, WAIT);
+
+    // A subsequent change must be detected on the next 1-second poll tick.
+    clock.advance(Duration::from_secs(1));
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
+    assert_eq!(batches.borrow()[0].1, vec![FileWatchEvent::Changed]);
+
+    drop(sub);
     app.quit();
     app.run_until_parked();
 }

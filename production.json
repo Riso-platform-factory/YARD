@@ -329,7 +329,7 @@
     "files": {
       "crates/yard_shell/src/file_watch.rs": "9b1e85eb76cecccd",
       "crates/yard_shell/src/file_watch/backend.rs": "0a3d3bde68082658",
-      "crates/yard_shell/src/file_watch/worker.rs": "ac7cfa197cf482eb",
+      "crates/yard_shell/src/file_watch/worker.rs": "d45ce6ea3d58f835",
       "crates/yard_shell/src/file_watch/worker/batches.rs": "5387ed4bbdd8f242"
     },
     "promoted": "2026-12-07"

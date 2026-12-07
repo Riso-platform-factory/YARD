@@ -551,6 +551,7 @@ impl Worker {
         }
         entry.folder = Some(check.folder);
         entry.previous = Some(check.probe);
+        entry.next = self.inbox.now() + check_interval(key.1);
         service.mark_ready(&entry.watches);
     }
 
@@ -605,6 +606,7 @@ impl Worker {
                         // Registration will install the first baseline or end the entry.
                         continue;
                     }
+                    entry.next = self.inbox.now() + check_interval(key.1);
                 } else {
                     if let Some(deadline) = pending.deadline {
                         if deadline <= Instant::now() {
@@ -653,12 +655,6 @@ impl Worker {
                     worker.unpark();
                 });
             let change = entry.change.take();
-            entry.next = now
-                + if key.1 {
-                    POLL_INTERVAL
-                } else {
-                    NATIVE_CHECK_INTERVAL
-                };
             if started.is_ok() {
                 entry.check = Some(PendingCheck {
                     receiver,
@@ -668,6 +664,7 @@ impl Worker {
                 earliest(&mut real_deadline, deadline);
             } else {
                 entry.finish(service, Err(FileWatchProbe::Unavailable), change);
+                entry.next = self.inbox.now() + check_interval(key.1);
             }
         }
         for (key, check) in registrations {
@@ -691,6 +688,14 @@ impl Worker {
             )
             .min();
         (next, real_deadline)
+    }
+}
+
+fn check_interval(polling: bool) -> Duration {
+    if polling {
+        POLL_INTERVAL
+    } else {
+        NATIVE_CHECK_INTERVAL
     }
 }
 

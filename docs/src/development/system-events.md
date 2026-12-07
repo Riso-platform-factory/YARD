@@ -26,10 +26,10 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## Keep-awake
 
-- `ext.prevent_idle_sleep(reason, cx)` returns, asynchronously, a `KeepAwake` token or an error (`InvalidReason`, `Unavailable`). The reason is a short sentence in the user's language; the system may show it (Activity Monitor, `powercfg /requests`, the Linux portal).
+- `ext.prevent_idle_sleep(reason, cx)` returns, asynchronously, a `KeepAwake` token or an error (`InvalidReason`, `Unavailable`). A reason is not blank, has no control character, and is at most 256 bytes. Through GPUI on Linux a missing portal, a refusal, and a timeout all read as `Unavailable` (GPUI does not tell them apart); after committed quit every request is `Unavailable`. The reason is a short sentence in the user's language; the system may show it (Activity Monitor, `powercfg /requests`, the Linux portal).
 - The token keeps the computer from sleeping when idle until it is dropped; several tokens are independent. A token that arrives after its owner gave up is released at once.
 - It does not keep the display on, and it cannot stop a sleep the user asks for, a closed lid, or a low battery. On Linux it needs an Inhibit portal; without one it is unavailable.
-- Committed quit releases every token.
+- Committed quit releases every token, and a token not yet handed over when quit commits is never handed over. On Linux, GPUI asks the portal to release without waiting for its answer; the portal also releases what a client held when the client goes away, so nothing outlives the process (`TODO(system-events-portal-release)`: an awaited release, unblocked by GPUI returning the portal's close). When a native release fails, GPUI logs the native error itself, outside YARD's redaction (`TODO(system-events-gpui-release-log)`: unblocked by GPUI reporting it to the caller instead).
 
 ## Logging
 

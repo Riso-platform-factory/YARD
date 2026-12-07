@@ -1,6 +1,7 @@
 //! Desktop system readings and UI-thread event delivery.
 
 mod backend;
+mod keep_awake;
 mod native;
 #[doc(hidden)]
 #[path = "system_events/parsers.rs"]
@@ -9,7 +10,7 @@ pub mod system_events_parsers;
 use futures::{StreamExt as _, channel::mpsc, future};
 use gpui::{App, Global, Subscription, Task};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::BTreeMap,
     rc::Rc,
 };
@@ -17,6 +18,9 @@ use tracing::Span;
 
 use crate::Extension;
 pub use backend::{NativeDetails, SystemEventsBackend};
+#[doc(hidden)]
+pub use keep_awake::{FakeKeepAwakeAssertion, FakeKeepAwakeMode, PendingKeepAwake};
+pub use keep_awake::{KeepAwake, KeepAwakeError, KeepAwakeRequest};
 #[doc(hidden)]
 pub use native::scripted::{MacPathFactory, ScriptedDriver, ScriptedField, WindowsPowerInputs};
 
@@ -260,6 +264,8 @@ struct Service {
     handlers: RefCell<BTreeMap<u64, Handler>>,
     next_handler: Cell<u64>,
     status: Cell<Status>,
+    backend: OnceCell<SystemEventsBackend>,
+    keep_awake: keep_awake::Requests,
     receiver: RefCell<Option<Task<()>>>,
     native: RefCell<Option<native::Registration>>,
     start: RefCell<Option<Span>>,
@@ -383,6 +389,7 @@ pub fn set_system_events_backend(cx: &mut App, backend: SystemEventsBackend) {
         return;
     }
     service.status.set(Status::Running);
+    service.backend.get_or_init(|| backend.clone());
 
     let start = tracing::info_span!("system-events-start", backend = backend.name());
     let (sender, mut receiver) = mpsc::unbounded();
@@ -417,6 +424,7 @@ pub fn set_system_events_backend(cx: &mut App, backend: SystemEventsBackend) {
         let native = cx.try_global::<Installed>().and_then(|installed| {
             let service = &installed.0;
             service.status.set(Status::Stopped);
+            service.keep_awake.release_all();
             let native = service.native.borrow_mut().take();
             service.receiver.borrow_mut().take();
             service.start.borrow_mut().take();

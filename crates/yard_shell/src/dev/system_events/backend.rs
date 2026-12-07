@@ -1,5 +1,9 @@
+use super::keep_awake::{Completion, Failure, FakeKeepAwake};
 use super::*;
+use futures::FutureExt as _;
+use gpui::SharedString;
 use std::sync::{Arc, Mutex};
+use tracing::Instrument as _;
 
 /// Private native metadata for exercising the fake backend's logging boundary.
 #[doc(hidden)]
@@ -47,6 +51,7 @@ struct Memory {
     reads: usize,
     senders: Vec<Sender>,
     _native_details: NativeDetails,
+    keep_awake: FakeKeepAwake,
 }
 
 impl SystemEventsBackend {
@@ -126,6 +131,45 @@ impl SystemEventsBackend {
         match &self.0 {
             Backend::Memory(memory) => Some(f(&mut memory.lock().unwrap())),
             _ => None,
+        }
+    }
+
+    pub(super) fn keep_awake_fake(&self) -> Option<FakeKeepAwake> {
+        self.with_memory(|memory| memory.keep_awake.clone())
+    }
+
+    pub(super) fn request_keep_awake(
+        &self,
+        reason: SharedString,
+        completion: Completion,
+        span: &Span,
+        cx: &App,
+    ) {
+        match self.0 {
+            Backend::System if !cx.is_test() => {
+                // GPUI requires the app thread to start the request and runs the Linux portal
+                // acquisition on its background executor. Keep awaiting it after cancellation
+                // so a late guard goes through the same release path.
+                let mut task = cx.prevent_idle_sleep(&reason);
+                if let Some(result) = (&mut task).now_or_never() {
+                    completion.finish(result.map_err(|_| Failure::Unavailable));
+                    return;
+                }
+                cx.background_executor()
+                    .spawn(
+                        async move {
+                            completion.finish(task.await.map_err(|_| Failure::Unavailable));
+                        }
+                        .instrument(span.clone()),
+                    )
+                    .detach();
+            }
+            Backend::Memory(_) if cx.is_test() => {
+                if let Some(memory) = self.keep_awake_fake() {
+                    memory.request(reason, completion);
+                }
+            }
+            _ => completion.finish(Err(Failure::Unavailable)),
         }
     }
 

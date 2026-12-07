@@ -49,6 +49,7 @@ pub const ALL_TOUR_ENV_VARS: &[&str] = &[
     "RICH_TEXT_TOUR",
     "SECRETS_TOUR",
     "SETTINGS_TOUR",
+    "SYSTEM_EVENTS_TOUR",
     "TEXT_AREA_TOUR",
     "THEME_TOUR",
     "THEMES_TOUR",

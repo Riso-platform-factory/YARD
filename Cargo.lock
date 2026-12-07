@@ -6518,6 +6518,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "system_events_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "taffy"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8608,6 +8619,7 @@ dependencies = [
  "serde_json",
  "settings_editor",
  "settings_tour",
+ "system_events_tour",
  "text_area_tour",
  "theme_tour",
  "themes_tour",

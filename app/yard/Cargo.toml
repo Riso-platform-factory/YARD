@@ -44,6 +44,7 @@ dev = [
     "dep:rich_text_tour",
     "dep:secrets_tour",
     "dep:settings_tour",
+    "dep:system_events_tour",
     "dep:text_area_tour",
     "dep:theme_tour",
     "dep:themes_tour",
@@ -102,6 +103,7 @@ notification_tour = { path = "../../examples/notification_tour", optional = true
 rich_text_tour = { path = "../../examples/rich_text_tour", optional = true }
 secrets_tour = { path = "../../examples/secrets_tour", optional = true }
 settings_tour = { path = "../../examples/settings_tour", optional = true }
+system_events_tour = { path = "../../examples/system_events_tour", optional = true }
 text_area_tour = { path = "../../examples/text_area_tour", optional = true }
 theme_tour = { path = "../../examples/theme_tour", optional = true }
 themes_tour = { path = "../../examples/themes_tour", optional = true }

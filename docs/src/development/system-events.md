@@ -60,8 +60,7 @@ No reason text, display name, serial, UUID, network name, address, interface, UR
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_shell/system_events` (the handle, the state, the native adapters, and the keep-awake token).
-- **Production parts changed,** stamped after review: `yard_app/startup` (installing the service), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` features.
+Done. `yard_shell/system_events` (the handle, the state, the native adapters, and the keep-awake token) was written in `src/dev/` and promoted (`1ca6a1d`); production startup installs the system backend and `TestApp` the memory one. The production parts it changed were stamped after review: `yard_app/startup` (installing the service), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` (features of crates already locked).
 
 ## Parts
 

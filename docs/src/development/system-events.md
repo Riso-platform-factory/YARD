@@ -17,6 +17,11 @@ The research behind this contract is kept by the lead. Its sources:
   - **Network:** `Online`, `Limited`, or `Offline`, as the system reports it (macOS: a usable path; Windows and Linux: the system's internet check). It is a hint: YARD never probes a server, and an extension never refuses to try a request because of it.
   - **Sleep and display events:** whether they can be observed here.
 - **Events:** `WillSleep`, `DidWake`, a display added, removed, or changed (bounds or refresh rate), and a field that changed. YARD subscribes before the first reading, merges bursts, applies a change to the state before telling handlers, and never makes up a sleep and wake pair. After a wake it reads every field again. A sleep handler must be short (the system gives little time).
+- **Sleep is delivered in time:** `WillSleep` handlers run inside the system's sleep callback (GPUI's, on the UI thread), before it returns; on Linux as soon as logind's signal arrives. A sleep or wake from a source that went away and came back is judged afresh, so a missed `WillSleep` never hides the next real `DidWake`.
+- **A field is only as good as its subscription:** a field whose native registration failed is `Unavailable`, never its first snapshot frozen; YARD retries the registration off the UI thread every 60 seconds and reads the field when it succeeds. Each native call has a time limit (5 seconds), and one slow service never holds another field or the sleep signals back (on Linux: signals matched by provider, drained while calls are pending).
+- **Windows power source:** the detailed subtype (battery or UPS) from the power setting wins over the coarse status while it is fresh; a wake refreshes it; `BatteryOrUps` only when no subtype can be had. A missing battery alone is not proof of a UPS.
+- **NetworkManager:** `Online` only in its global-connectivity state, unless its check says otherwise; local, site, connecting, and disconnecting are `Limited`; disconnected and asleep are `Offline`.
+- **Quit** stops every native observer and releases its registrations within GPUI's shutdown time; no handler runs after.
 - **Where it comes from:** GPUI's sleep and wake on macOS and Windows, logind's `PrepareForSleep` on Linux; GPUI's display events on macOS, Windows, and Wayland (unavailable on X11, where GPUI does not follow monitors); native adapters for power source, saver, and network. No new package: `zbus` (already locked) on Linux, more features of `windows` on Windows, and `objc2`-family crates already locked on macOS.
 
 ## Keep-awake
@@ -35,11 +40,11 @@ The research behind this contract is kept by the lead. Its sources:
 | `system-keep-awake-request{extension}` | a keep-awake is asked for; it ends with a `debug` line carrying `result` |
 | `system-keep-awake-release{extension}` | a token is released |
 
-No reason text, display name, serial, UUID, network name, address, interface, URL, machine id, or native error appears in any line.
+No reason text, display name, serial, UUID, network name, address, interface, URL, machine id, or native error appears in any line. The public types print without native details (`Debug` is redacted).
 
 ## Tests
 
-- **State and events,** through a fake native seam and the real handle: first readings, each field unavailable on its own, loss and recovery of a service, reading again after wake, duplicate and spurious signals, displays added, removed, and changed, a handler that subscribes or drops inside a callback, nothing after the subscription is dropped. The native parsers (Windows flags and payloads, macOS path status, NetworkManager and UPower values) with known and invalid inputs; a private test D-Bus daemon for Linux ordering and a restarting service.
+- **State and events,** through a fake native seam and the real handle: first readings, each field unavailable on its own, loss and recovery of a service, reading again after wake, duplicate and spurious signals, displays added, removed, and changed, a handler that subscribes or drops inside a callback, nothing after the subscription is dropped. The native parsers (Windows flags and payloads, macOS path status, NetworkManager and UPower values) with known and invalid inputs; a private test D-Bus daemon for Linux ordering (a signal before the first reading completes) and a service replaced by a new owner; with `YARD_REQUIRE_DBUS=1` (the Linux runner) a missing daemon fails these tests instead of skipping them.
 - **Keep-awake:** two tokens, release on drop and on quit, drop while the request is pending, a late grant released once, a refused request, nothing after teardown.
 - **Startup:** the service installed before extensions, a fake in `TestApp`, no test touching the host, production-only startup unchanged.
 - **Logging,** in a file of its own, run 20 times, with planted reasons and network and display names that must not appear.

@@ -8797,6 +8797,8 @@ dependencies = [
 name = "yard_shell"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
  "futures",
  "gpui",
  "image",
@@ -8818,6 +8820,7 @@ dependencies = [
  "tracing",
  "url",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "x11rb",
  "yard_data",
  "yard_http",
@@ -8831,6 +8834,7 @@ dependencies = [
  "yard_state",
  "yard_test",
  "yard_ui",
+ "zbus 5.19.0",
  "zeroize",
 ]
 

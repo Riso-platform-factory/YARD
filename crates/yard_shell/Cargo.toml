@@ -23,6 +23,19 @@ dev = [
     "yard_state/dev",
     "yard_test/dev",
     "yard_ui/dev",
+    "dep:block2",
+    "dep:dispatch2",
+    "dep:windows-core",
+    "dep:zbus",
+    "objc2-core-foundation/CFDate",
+    "objc2-core-foundation/CFRunLoop",
+    "objc2-foundation/NSNotification",
+    "objc2-foundation/NSOperation",
+    "objc2-foundation/block2",
+    "windows/Win32_Networking_NetworkListManager",
+    "windows/Win32_System_Com",
+    "windows/Win32_System_Power",
+    "windows/Win32_System_SystemServices",
 ]
 
 [dependencies]
@@ -56,6 +69,8 @@ libc.workspace = true
 raw-window-handle = "0.6.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6.2", optional = true }
+dispatch2 = { version = "0.3.1", optional = true }
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = [
     "std",
@@ -88,12 +103,14 @@ objc2-foundation = { workspace = true, features = ["std", "NSData", "NSError", "
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni.workspace = true
+zbus = { version = "5.19.0", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 oo7 = { workspace = true, features = ["async-std", "native_crypto"] }
 x11rb = { version = "0.13.2", features = ["allow-unsafe-code"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-core = { version = "0.62.2", optional = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",

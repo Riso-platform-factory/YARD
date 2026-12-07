@@ -116,6 +116,7 @@ impl TestAppBuilder {
         tracing::debug!("settings written");
 
         let tray_backend = TrayBackend::memory();
+        let system_events_backend = crate::install_test_system_events(cx);
         let window = {
             let product = self.application.product;
             cx.set_app_identity(product.identifier, product.name);
@@ -158,6 +159,7 @@ impl TestAppBuilder {
             paths,
             window,
             tray_backend,
+            _system_events_backend: system_events_backend,
             _home: home,
         }
     }
@@ -174,6 +176,7 @@ pub struct TestApp {
     paths: Paths,
     window: WindowHandle<Shell>,
     tray_backend: TrayBackend,
+    pub(crate) _system_events_backend: crate::SystemEventsFixture,
     _home: TestHome,
 }
 

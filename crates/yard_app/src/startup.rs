@@ -475,6 +475,7 @@ fn init_app(
                 tracing::debug!("set the system autostart backend");
             }
         }
+        crate::install_system_events(cx);
         yard_settings::register::<NetworkSettings>(cx);
         let agent = yard_http::user_agent(product.name, product.version);
         let client = HttpClient::new(&agent, yard_settings::get::<NetworkSettings>(cx))

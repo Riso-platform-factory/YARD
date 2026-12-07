@@ -1,0 +1,255 @@
+use super::super::{
+    Diagnostics, DockTaskbarFailure, DockTaskbarResult, DockTaskbarUnavailable, Write,
+    dock_taskbar_adapters::linux::{
+        AsyncLinuxDockAdapter, LAUNCHER_ENTRY_BUS_NAME, LAUNCHER_ENTRY_INTERFACE,
+        LAUNCHER_ENTRY_SIGNAL, LauncherEntryMessage, LauncherEntryValue, LinuxLauncherTransport,
+        desktop_entry_filename,
+    },
+};
+use DockTaskbarFailure::{Clear, Connection};
+use DockTaskbarResult::{Failed, Submitted, Unavailable};
+use DockTaskbarUnavailable::{NoLauncher, ShuttingDown};
+use futures::{FutureExt as _, StreamExt as _, future::Either, lock::Mutex};
+use gpui::{App, AsyncApp, BackgroundExecutor, Task};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    env,
+    path::{Path, PathBuf},
+    rc::{Rc, Weak},
+    sync::Arc,
+    time::Duration,
+};
+use zbus::{
+    Connection as Bus,
+    fdo::{DBusProxy, NameOwnerChangedStream},
+    names::BusName,
+    zvariant::Value,
+};
+
+type Adapter = AsyncLinuxDockAdapter<Transport>;
+
+#[derive(Clone)]
+pub(in crate::dev::dock_taskbar) struct System(Rc<State>);
+
+struct State {
+    desktop_id: String,
+    adapter: Mutex<Option<Rc<Adapter>>>,
+    stopping: Cell<bool>,
+    watch: RefCell<Option<Task<()>>>,
+    executor: BackgroundExecutor,
+    diagnostics: Arc<Diagnostics>,
+}
+
+impl System {
+    pub(in crate::dev::dock_taskbar) const NAME: &str = "linux";
+
+    pub(in crate::dev::dock_taskbar) fn new(
+        identifier: &str,
+        cx: &mut App,
+        diagnostics: Arc<Diagnostics>,
+    ) -> Self {
+        Self(Rc::new(State {
+            desktop_id: identifier.to_owned(),
+            adapter: Mutex::new(None),
+            stopping: Cell::new(false),
+            watch: RefCell::new(None),
+            executor: cx.background_executor().clone(),
+            diagnostics,
+        }))
+    }
+
+    pub(in crate::dev::dock_taskbar) async fn write(
+        &self,
+        write: Write,
+        cx: &mut AsyncApp,
+    ) -> DockTaskbarResult {
+        if self.0.stopping.get() {
+            return Unavailable(ShuttingDown);
+        }
+        // Refuse unsupported progress without connecting to the desktop.
+        if let Write::Progress(progress) = write
+            && !matches!(
+                progress,
+                super::super::TaskbarProgress::None | super::super::TaskbarProgress::Normal(_)
+            )
+        {
+            return Unavailable(DockTaskbarUnavailable::UnsupportedMode);
+        }
+        let adapter = match self.adapter(cx).await {
+            Ok(adapter) => adapter,
+            Err(result) => return result,
+        };
+        adapter.write(write).await
+    }
+
+    async fn adapter(&self, cx: &mut AsyncApp) -> Result<Rc<Adapter>, DockTaskbarResult> {
+        let mut slot = self.0.adapter.lock().await;
+        if let Some(adapter) = slot.as_ref() {
+            return Ok(adapter.clone());
+        }
+        let builder = zbus::connection::Builder::session().map_err(|_| Unavailable(NoLauncher))?;
+        let bus = builder
+            .method_timeout(Duration::from_millis(100))
+            .build()
+            .await
+            .map_err(|_| Unavailable(NoLauncher))?;
+        let changes = DBusProxy::new(&bus)
+            .await
+            .map_err(|_| Failed(Connection))?
+            .receive_name_owner_changed_with_args(&[(0, LAUNCHER_ENTRY_BUS_NAME)])
+            .await
+            .map_err(|_| Failed(Connection))?;
+        let adapter = Rc::new(Adapter::new(
+            self.0.desktop_id.clone(),
+            Transport(Some(bus)),
+        ));
+        *slot = Some(adapter.clone());
+        if self.0.stopping.get() {
+            adapter.start_quit();
+            return Err(Unavailable(ShuttingDown));
+        }
+        let weak = Rc::downgrade(&adapter);
+        let diagnostics = self.0.diagnostics.clone();
+        self.0.watch.replace(Some(
+            cx.spawn(async move |_| watch_launcher(changes, weak, diagnostics).await),
+        ));
+        Ok(adapter)
+    }
+
+    pub(in crate::dev::dock_taskbar) fn start_quit(&self) {
+        self.0.stopping.set(true);
+        if let Some(slot) = self.0.adapter.try_lock()
+            && let Some(adapter) = slot.as_ref()
+        {
+            adapter.start_quit();
+        }
+    }
+
+    pub(in crate::dev::dock_taskbar) async fn quit(&self) -> DockTaskbarResult {
+        let quit = async {
+            let adapter = self.0.adapter.lock().await.take();
+            match adapter {
+                Some(adapter) => adapter.quit_clear_and_close().await,
+                None => Submitted,
+            }
+        };
+        let timer = self.0.executor.timer(Duration::from_millis(150));
+        let result = match futures::future::select(quit.boxed_local(), timer).await {
+            Either::Left((result, _)) => result,
+            // Dropping the watcher and the service worker discards this connection.
+            // No clear may follow a frame that did not finish before the deadline.
+            Either::Right(_) => {
+                if let Some(mut slot) = self.0.adapter.try_lock() {
+                    slot.take();
+                }
+                Failed(Clear)
+            }
+        };
+        self.0.watch.borrow_mut().take();
+        result
+    }
+}
+
+async fn watch_launcher(
+    mut changes: NameOwnerChangedStream,
+    adapter: Weak<Adapter>,
+    diagnostics: Arc<Diagnostics>,
+) {
+    while let Some(change) = changes.next().await {
+        let Some(adapter) = adapter.upgrade() else {
+            break;
+        };
+        let Ok(args) = change.args() else {
+            continue;
+        };
+        let result = if args.new_owner().is_some() {
+            adapter.on_launcher_owner_changed().await
+        } else if let Some(old_owner) = args.old_owner().as_ref() {
+            adapter.on_launcher_owner_lost(old_owner.as_str()).await
+        } else {
+            continue;
+        };
+        match result {
+            Unavailable(ShuttingDown) => break,
+            Failed(failure) => diagnostics.failure(failure),
+            _ => (),
+        }
+    }
+}
+
+struct Transport(Option<Bus>);
+
+impl LinuxLauncherTransport for Transport {
+    fn desktop_file_installed(&self, desktop_id: &str) -> bool {
+        desktop_file_installed(desktop_id)
+    }
+
+    async fn launcher_owner(&mut self) -> Result<Option<String>, DockTaskbarFailure> {
+        let bus = self.0.as_ref().ok_or(Connection)?;
+        let proxy = DBusProxy::new(bus).await.map_err(|_| Connection)?;
+        let name = BusName::try_from(LAUNCHER_ENTRY_BUS_NAME).expect("valid launcher bus name");
+        match proxy.get_name_owner(name).await {
+            Ok(owner) => Ok(Some(owner.to_string())),
+            Err(zbus::fdo::Error::NameHasNoOwner(_)) => Ok(None),
+            Err(_) => Err(Connection),
+        }
+    }
+
+    async fn emit_update(
+        &mut self,
+        owner: &str,
+        message: &LauncherEntryMessage,
+    ) -> Result<(), DockTaskbarFailure> {
+        let fields = message
+            .properties
+            .to_dbus_fields()
+            .into_iter()
+            .map(|(key, value)| {
+                let value = match value {
+                    LauncherEntryValue::Int64(value) => Value::from(value),
+                    LauncherEntryValue::Bool(value) => Value::from(value),
+                    LauncherEntryValue::Float64(value) => Value::from(value),
+                };
+                (key, value)
+            })
+            .collect::<HashMap<_, _>>();
+        self.0
+            .as_ref()
+            .ok_or(Connection)?
+            .emit_signal(
+                Some(owner),
+                "/com/canonical/unity/launcherentry",
+                LAUNCHER_ENTRY_INTERFACE,
+                LAUNCHER_ENTRY_SIGNAL,
+                &(message.app_uri.as_str(), fields),
+            )
+            .await
+            .map_err(|_| Connection)
+    }
+
+    async fn close(&mut self) -> Result<(), DockTaskbarFailure> {
+        if let Some(bus) = self.0.take() {
+            bus.close().await.map_err(|_| Connection)?;
+        }
+        Ok(())
+    }
+}
+
+fn desktop_file_installed(desktop_id: &str) -> bool {
+    if desktop_id.is_empty() || desktop_id.contains('/') {
+        return false;
+    }
+    let filename = desktop_entry_filename(desktop_id);
+    let home = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")));
+    let dirs = env::var_os("XDG_DATA_DIRS")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    home.into_iter()
+        .chain(env::split_paths(&dirs))
+        .filter(|path| path.is_absolute())
+        .any(|path| path.join("applications").join(&filename).is_file())
+}

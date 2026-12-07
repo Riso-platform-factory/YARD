@@ -28,7 +28,9 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "5e96401a7bf68393",
+      "crates/yard_app/src/startup.rs": "490dc92b0857725a",
+      "crates/yard_app/src/startup/dock_taskbar.rs": "a77e7f64ad1f45ba",
+      "crates/yard_app/src/startup/dock_taskbar_disabled.rs": "9594da02281b4677",
       "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
     },
     "promoted": "2026-12-07"
@@ -460,7 +462,9 @@
   },
   "yard_test/harness": {
     "files": {
-      "crates/yard_test/src/harness.rs": "86794f7e7750c81a",
+      "crates/yard_test/src/harness.rs": "35306ebdec3f0e2a",
+      "crates/yard_test/src/harness/dock_taskbar.rs": "5ea8531afd669637",
+      "crates/yard_test/src/harness/dock_taskbar_disabled.rs": "e9a578f19c9db63c",
       "crates/yard_test/src/harness/system_events.rs": "cf2375d56316696a"
     },
     "promoted": "2026-12-07"

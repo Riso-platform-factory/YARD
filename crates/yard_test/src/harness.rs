@@ -11,6 +11,7 @@ use yard_product::Product;
 use yard_shell::{AutostartBackend, SecretStore, Shell, TrayBackend};
 
 mod system_events;
+use crate::dock_taskbar::{DockTaskbarFixture, dock_taskbar_fixture};
 use system_events::{SystemEventsFixture, install_test_system_events};
 
 const DEFAULT_APPLICATION: Application = Application {
@@ -159,6 +160,7 @@ impl TestAppBuilder {
         };
 
         TestApp {
+            _dock_taskbar_backend: dock_taskbar_fixture(cx),
             paths,
             window,
             tray_backend,
@@ -176,6 +178,7 @@ impl TestAppBuilder {
 /// If a test panics with a data request still queued, the database worker may recreate the
 /// test home under the system's temporary directory after the test ends.
 pub struct TestApp {
+    pub(crate) _dock_taskbar_backend: DockTaskbarFixture,
     paths: Paths,
     window: WindowHandle<Shell>,
     tray_backend: TrayBackend,

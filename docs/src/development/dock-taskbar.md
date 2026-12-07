@@ -13,8 +13,11 @@ The research behind this contract is kept by the lead. Its sources:
 - **One badge and one progress for the application,** since macOS and Linux have one icon: the first extension that sets a slot owns it until it clears it; another extension's write is refused with `AlreadyOwned`.
 - **macOS:** the badge label (`99+` above 99); progress drawn on the Dock tile over the application's icon (a track, a fill or a moving segment, distinct paused and error looks); with reduced motion the segment stands still; redrawing stops when progress ends.
 - **Windows:** progress on the taskbar button; the badge as an overlay icon drawn by YARD (digits and `+`, `99+` above 99, readable at high DPI and in high contrast), on one stable taskbar window chosen by the shell; both are replayed when Explorer restarts or that window changes.
-- **Linux:** the `LauncherEntry` API, only when a launcher that understands it owns the bus name and the application's desktop file is installed: the real count (the launcher formats it) and known progress. Indeterminate, paused, and error progress, and everything without such a launcher, are unavailable.
-- **Results:** `Submitted` means the system received it (its own settings may hide it); `Unavailable(reason)` and `Failed(reason)` keep the last state that worked.
+- **Linux:** the `LauncherEntry` API, only when a launcher that understands it owns the bus name and the application's desktop file is installed: the real count (the launcher formats it; counts above `i32::MAX - 1` are sent as `i32::MAX - 1`, since KDE Plasma accepts only values below the signed maximum) and known progress. Indeterminate, paused, and error progress, and everything without such a launcher, are unavailable.
+- **On Linux,** `Submitted` means the session bus accepted the signal while a launcher owned the name (the signal has no receipt). If the launcher changes during the write, the new one gets the value replayed. Quit lets a write in progress finish before the clear, never cutting a message in half.
+- **Windows target:** the taskbar window is the first live window whose button is ready (`TaskbarButtonCreated`); it is kept while it stays ready and eligible, and replaced (with a replay) when it is not. A failed write that leaves the button in an unknown state is repaired at the next usable moment.
+- **Colors:** the drawn overlay and Dock tile take their colors from the theme's named roles (foreground, track, accent, error), and the system's own contrast colors under high contrast.
+- **Results:** `Submitted` means the system received it (its own settings may hide it); `Unavailable(reason)` and `Failed(reason)` keep the last state that worked; `AlreadyOwned` and `InvalidProgress` (a percent above 100) are refusals that change nothing.
 
 ## Attention
 
@@ -35,9 +38,9 @@ The research behind this contract is kept by the lead. Its sources:
 | `dock-badge-set{extension, backend, clear}` | a badge is set or cleared; it ends with a `debug` line carrying `result` |
 | `taskbar-progress-set{extension, backend, mode}` | progress is set; it ends with a `debug` line carrying `result` |
 | `dock-attention{extension, backend, operation}` | attention is requested or cancelled |
-| `dock-taskbar-clear{backend, reason}` | everything is cleared (quit, owner) |
+| `dock-taskbar-clear{backend, reason}` | everything is cleared on quit (`reason = quit`); it ends with a `debug` line carrying `result`. An owner clearing its slot is logged by that slot's group (`clear`) |
 
-Expected refusals are an `info` with a fixed reason; a recovered failure is one `WARN` per kind. No count, percentage, window title or handle, path, native error text, or D-Bus payload appears in any line; the Dock animation never logs above `trace`.
+Expected refusals are an `info` with a fixed reason; a recovered failure is one `WARN` per kind. No count, percentage, window title or handle, path, native error text, or D-Bus payload appears in any line; the public and adapter types print without them (`Debug` is redacted); the Dock animation never logs above `trace`.
 
 ## Tests
 
@@ -59,6 +62,7 @@ Expected refusals are an `info` with a fixed reason; a recovered failure is one 
 ## Stages
 
 - **New part,** written in `src/dev/` and promoted after review: `yard_shell/dock_taskbar` (the handle, the slots, and the native adapters).
+- **Installation:** while under review, only the review entry point (`cargo run -p yard dev`) installs the native backend; the ordinary start (`cargo run -p yard`, default features included) installs none, and tests install the memory one.
 - **Production parts changed,** stamped after review: `yard_app/startup` (installing the backend), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` features (no new package: more features of `objc2-app-kit` and `windows`, and the already locked `raw-window-handle`, `x11rb`, and `zbus` 5).
 
 ## Parts

@@ -20,7 +20,7 @@ pub fn run() -> bool {
         unsafe { std::env::set_var(variable, filter) };
     }
     let extensions = extensions();
-    yard_app::run_with_assets(
+    yard_app::run_with_assets_and_setup(
         app,
         &extensions,
         menus,
@@ -29,8 +29,28 @@ pub fn run() -> bool {
             images_tour::ASSET_NAMESPACE,
             std::sync::Arc::new(images_tour::Assets),
         ),
+        install_backends,
     );
     true
+}
+
+fn install_backends(cx: &mut gpui::App, product: &yard_product::Product) {
+    if let Some(backend) = review_dock_taskbar_backend(cx.is_test(), product.identifier) {
+        yard_shell::set_dock_taskbar_backend(cx, backend);
+    }
+}
+
+#[doc(hidden)]
+pub fn review_dock_taskbar_backend(
+    is_test: bool,
+    identifier: &str,
+) -> Option<yard_shell::DockTaskbarBackend> {
+    use yard_shell::DockTaskbarBackend;
+    Some(if is_test {
+        DockTaskbarBackend::memory()
+    } else {
+        DockTaskbarBackend::system(identifier)
+    })
 }
 
 pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {

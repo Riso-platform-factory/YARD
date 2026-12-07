@@ -10,6 +10,9 @@ use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{AutostartBackend, SecretStore, Shell, TrayBackend};
 
+mod system_events;
+use system_events::{SystemEventsFixture, install_test_system_events};
+
 const DEFAULT_APPLICATION: Application = Application {
     product: Product {
         name: "Test App",
@@ -116,7 +119,7 @@ impl TestAppBuilder {
         tracing::debug!("settings written");
 
         let tray_backend = TrayBackend::memory();
-        let system_events_backend = crate::install_test_system_events(cx);
+        let system_events_backend = install_test_system_events(cx);
         let window = {
             let product = self.application.product;
             cx.set_app_identity(product.identifier, product.name);
@@ -176,7 +179,7 @@ pub struct TestApp {
     paths: Paths,
     window: WindowHandle<Shell>,
     tray_backend: TrayBackend,
-    pub(crate) _system_events_backend: crate::SystemEventsFixture,
+    _system_events_backend: SystemEventsFixture,
     _home: TestHome,
 }
 

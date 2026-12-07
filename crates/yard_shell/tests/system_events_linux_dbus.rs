@@ -1,4 +1,4 @@
-#![cfg(all(feature = "dev", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 
 //! Linux private D-Bus daemon tests for `yard_shell/system_events` (#71 part A).
 //!

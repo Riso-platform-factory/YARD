@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Pure parser tests for the native `system_events` adapters across Windows,
 //! macOS, and Linux, running on every host platform with known and invalid inputs.
 

@@ -28,8 +28,8 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "741b1a096bdde78e",
-      "crates/yard_app/src/startup/system_events_disabled.rs": "b6cb9a3c72798c4b"
+      "crates/yard_app/src/startup.rs": "5e96401a7bf68393",
+      "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
     },
     "promoted": "2026-12-07"
   },
@@ -404,6 +404,23 @@
     },
     "promoted": "2026-12-06"
   },
+  "yard_shell/system_events": {
+    "files": {
+      "crates/yard_shell/src/system_events.rs": "c370f11728da830b",
+      "crates/yard_shell/src/system_events/backend.rs": "521ce61f597693d6",
+      "crates/yard_shell/src/system_events/keep_awake.rs": "fd3d930066bfad2f",
+      "crates/yard_shell/src/system_events/keep_awake/fake.rs": "44d02fa70692a73e",
+      "crates/yard_shell/src/system_events/native.rs": "63bed640f0eb6137",
+      "crates/yard_shell/src/system_events/native/linux.rs": "7960ad820e4e6fd7",
+      "crates/yard_shell/src/system_events/native/macos.rs": "849f8fca5c65713c",
+      "crates/yard_shell/src/system_events/native/path_monitor.rs": "472008969cbe5008",
+      "crates/yard_shell/src/system_events/native/scripted.rs": "b30ec75307a45e4f",
+      "crates/yard_shell/src/system_events/native/windows.rs": "b7420f5694f724f5",
+      "crates/yard_shell/src/system_events/native/windows_power.rs": "e1ec3d7316bfc561",
+      "crates/yard_shell/src/system_events/parsers.rs": "af986ce7baff6455"
+    },
+    "promoted": "2026-12-07"
+  },
   "yard_shell/tray": {
     "files": {
       "crates/yard_shell/src/tray.rs": "1e1f5173f6269450",
@@ -443,8 +460,8 @@
   },
   "yard_test/harness": {
     "files": {
-      "crates/yard_test/src/harness.rs": "31ec124e89c5806d",
-      "crates/yard_test/src/harness/system_events_disabled.rs": "8a73ddcf0534f72b"
+      "crates/yard_test/src/harness.rs": "86794f7e7750c81a",
+      "crates/yard_test/src/harness/system_events.rs": "cf2375d56316696a"
     },
     "promoted": "2026-12-07"
   },

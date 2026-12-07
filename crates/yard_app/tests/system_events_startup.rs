@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Startup tests for `system_events` (#71 part A) through `yard_app::init_with_backends`.
 //!
 //! Verifies that the system-events service is installed before extensions run,

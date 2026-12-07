@@ -10,6 +10,9 @@ pub use yard_shell::{
     SideBarState, Tab, Tabs, View, ViewIcons, Zone, open_pages, side_bar_state,
 };
 
+mod system_events;
+use system_events::install_system_events;
+
 /// What an extension registers when the application starts.
 pub type Init = fn(&mut App, &yard_shell::Extension);
 
@@ -475,7 +478,7 @@ fn init_app(
                 tracing::debug!("set the system autostart backend");
             }
         }
-        crate::install_system_events(cx);
+        install_system_events(cx);
         yard_settings::register::<NetworkSettings>(cx);
         let agent = yard_http::user_agent(product.name, product.version);
         let client = HttpClient::new(&agent, yard_settings::get::<NetworkSettings>(cx))

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! State and event tests for `yard_shell/system_events` (#71 part A)
 //! through the fake native seam (`SystemEventsBackend::memory`) and the real
 //! `Extension` handle (`system_state`, `observe_system_events`).

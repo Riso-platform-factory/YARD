@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace and diagnostic log tests for `yard_shell/system_events` (#71 part A).
 //!
 //! Alone in this binary: uses `yard_test::capture_logs_on_all_threads` so no

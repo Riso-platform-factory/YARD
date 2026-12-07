@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Keep-awake behavior tests for `yard_shell/system_events` (#71 part B)
 //! through the fake keep-awake seam on `SystemEventsBackend::memory` and the
 //! real `Extension::prevent_idle_sleep` handle (never touching the host OS

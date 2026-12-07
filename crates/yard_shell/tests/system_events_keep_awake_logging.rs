@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace and diagnostic log tests for `yard_shell/system_events`
 //! keep-awake (#71 part B).
 //!

@@ -17,8 +17,8 @@ On macOS the native Edit menu enables Undo and Redo from whether the focused ele
 - `UndoStack<M>` lives in the extension's model (a document's, or a window's when there is no document). Entries keep the state before and after, a revision, and a label key.
 - `stack.edit(label, |draft| …)` changes a draft: on success with a change, it is one entry; on an error, nothing changes; with no change, the history and redo stay as they were. Everything inside one call is one entry.
 - `undo()`, `redo()`, `can_undo()`, `can_redo()`, `undo_label()`, `redo_label()`, `state()`, `revision()`, and `reset()` (when the model is replaced or reloaded). A new edit after an undo drops the redo branch.
-- **Grouping:** an edit may give a key; edits with the same label and key, within 300 ms of each other, in one gesture, with nothing between them, become one entry. Saving, undo, redo, focus leaving, and the end of a gesture break a group. Each edit still gets its own revision.
-- **Limits:** 100 entries and 4 MiB per stack (undo and redo together), with sizes the model reports; the oldest entries go first. An edit too big to fit is applied and clears the history before it.
+- **Grouping:** an edit may give a key; edits with the same label and key, within 300 ms of each other, in one gesture, with nothing between them, become one entry. Saving, undo, redo (also with nothing to redo), focus leaving, and the end of a gesture break a group; a refused or unchanged edit does not, since nothing happened. A clock reading earlier than the last one breaks it too. Each edit still gets its own revision, and a revision is never issued twice, also after an undo, a reset, or a cleared history.
+- **Limits:** 100 entries and 4 MiB per stack (undo and redo together), with sizes the model reports (`UndoSize`); an entry costs the size of its state before plus after, and a stack exactly at a limit still fits. For a grouped edit what counts is the grouped entry (the group's first state before, plus the latest after); the states in between are not kept and do not count. The oldest entries go first. An edit too big to fit alone is applied, clears the history before it, and is not kept either: afterwards there is nothing to undo. The count of dropped entries covers only what the limits removed, not a redo branch dropped by a new edit.
 
 ## Saved state
 
@@ -37,11 +37,11 @@ On macOS the native Edit menu enables Undo and Redo from whether the focused ele
 
 | Group | When |
 |---|---|
-| `undo-stack-edit{scope}` | an edit is recorded, grouped, or refused; counts of entries and of dropped ones |
+| `undo-stack-edit{scope}` | an edit is recorded, grouped, unchanged, or refused; every result carries the count of entries and of dropped ones (0 when none) |
 | `undo-stack-undo{scope}` and `undo-stack-redo{scope}` | an undo or redo runs |
 | `undo-stack-reset{scope}` | the history is cleared |
 
-Nothing with nothing to undo is an `info`-free no-op at `debug`; menu checks log at `trace`. No label, title, file name, the user's text, or a model's contents appears in any line.
+Nothing with nothing to undo, and an edit with no change, is an `info`-free no-op at `debug` (`result=nothing` and `result=unchanged`); menu checks log at `trace`. No label, title, file name, the user's text, or a model's contents appears in any line.
 
 ## Tests
 

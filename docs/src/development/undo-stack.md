@@ -23,8 +23,12 @@ On macOS the native Edit menu enables Undo and Redo from whether the focused ele
 ## Saved state
 
 - The history stays after a save. A save records the revision it saved, only once the save succeeded; the document is unsaved when its current revision is not the saved one. Undoing away from the saved state makes it unsaved; redoing back makes it saved again.
-- When the saved state's entry is dropped (a new branch or the limit), the document stays unsaved until it is saved again.
-- With `documents`, the stack's revision is the document's revision, so the close check and the edited marker follow undo and redo.
+- When the saved state's entry is dropped (a new branch, the limit, or an edit too big to keep), the document stays unsaved until it is saved again. A save result for a revision the history can no longer reach is recorded and simply leaves it unsaved.
+- **Steps:** `begin_save()` returns an opaque save token (the stack it came from, the binding at that moment, and the revision being saved) and breaks an open group; `saved(token)` records it after the save succeeded; a failed save calls nothing. A token from another stack, or from before a `replace` or a new `track`, is ignored: nothing changes, an open group stays open, and the trace says `result=ignored`. A new stack is saved at its first revision. `reset()` keeps the saved point only when the state is the saved one. `replace(state)` (a reload) clears the history, gives the new state a revision never issued before, and counts it as saved.
+- **One owner of a linked document's revision:** with `documents`, `stack.track(document)` links them; from then on only the stack sets that document's revision and unsaved state (through `stack.sync(cx)`), so the close check and the edited marker follow undo and redo. The document's own `set_dirty` and `set_clean` are ignored for it (with an `info` refusal), and tokens it gave out before the link no longer clean it. `documents` gains what this needs: reading a tracked document's revision (public), and, inside `yard_shell` only, claiming a document for a stack and setting its revision and unsaved state together; only the live claim may write. The claim lives in the window's document registry, not in the handle, so `TrackedDocument` keeps its `Send` and `Sync`.
+- **The claim ends with its binding:** when the stack is linked to another document, replaced by a new `track`, or dropped, its claim on the document is released, the document keeps its last unsaved state, and it is standalone again with a fresh epoch, so no token from before or during the claim cleans it. Tracking a document that another stack has claimed takes the claim over, which ends the other stack's binding. A former owner never releases or writes a successor's claim.
+- **When to sync:** after an extension's successful edit, after any undo or redo (the Edit menu and keys in part C do it themselves), after a successful save is recorded, after `replace`, and when linking. `begin_save` and `reset` change nothing the document shows. A missed sync leaves the marker and the close check behind the stack until the next sync; the tour and the guide say so.
+- **Save All on close** calls a linked document's save callback, which saves through the stack (`begin_save`, write, `saved`, `sync`); the close check does not clean a stack-owned document itself, and closes only when every document reads saved afterwards.
 
 ## The Edit menu and keys
 
@@ -40,6 +44,7 @@ On macOS the native Edit menu enables Undo and Redo from whether the focused ele
 | `undo-stack-edit{scope}` | an edit is recorded, grouped, unchanged, or refused; every result carries the count of entries and of dropped ones (0 when none) |
 | `undo-stack-undo{scope}` and `undo-stack-redo{scope}` | an undo or redo runs |
 | `undo-stack-reset{scope}` | the history is cleared |
+| `undo-stack-save{scope}` | a save begins (`result=begun`), is recorded (`result=saved`), or its token is foreign or stale (`result=ignored`) |
 
 Nothing with nothing to undo, and an edit with no change, is an `info`-free no-op at `debug` (`result=nothing` and `result=unchanged`); menu checks log at `trace`. No label, title, file name, the user's text, or a model's contents appears in any line.
 
@@ -63,7 +68,7 @@ Nothing with nothing to undo, and an edit with no change, is an `info`-free no-o
 ## Stages
 
 - **New part,** written in `src/dev/` and promoted after review: `yard_shell/undo_stack` (the history, the binding, and the Edit commands).
-- **Production parts changed,** stamped after review: `yard_shell/shell` (the commands, default keys, and their routing), `yard_ui/text_input` and `yard_ui/text_area` if their actions must answer the shared commands, `app/yard` menus, and the `yard_shell` locales.
+- **Production parts changed,** stamped after review: `yard_shell/documents` (setting a tracked document's revision from the stack), `yard_shell/shell` (the commands, default keys, and their routing), `yard_ui/text_input` and `yard_ui/text_area` if their actions must answer the shared commands, `app/yard` menus, and the `yard_shell` locales.
 
 ## Parts
 

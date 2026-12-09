@@ -8,7 +8,12 @@ use gpui::{
     AnyWindowHandle, App, AsyncApp, Global, PromptButton, PromptLevel, SharedString, Task, Window,
     WindowId,
 };
-use std::{collections::BTreeMap, fmt, rc::Rc};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    rc::Rc,
+    sync::{Arc, Mutex, Weak},
+};
 use tracing::Instrument as _;
 use yard_i18n::t;
 
@@ -24,6 +29,7 @@ pub enum SaveResult {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct DocumentRevision {
     document: u64,
+    epoch: u64,
     revision: u64,
 }
 
@@ -32,7 +38,13 @@ pub struct DocumentRevision {
 pub struct TrackedDocument {
     window: AnyWindowHandle,
     id: u64,
+    ownership: Weak<Mutex<DocumentOwnership>>,
 }
+
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<TrackedDocument>();
+};
 
 impl fmt::Debug for TrackedDocument {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -47,10 +59,78 @@ impl fmt::Debug for TrackedDocument {
 type Save = Rc<dyn Fn(&mut Window, &mut App) -> Task<SaveResult>>;
 
 struct Document {
+    handle: TrackedDocument,
+    ownership: Arc<Mutex<DocumentOwnership>>,
     title: SharedString,
     save: Save,
     revision: u64,
     dirty: bool,
+}
+
+#[derive(Default)]
+struct DocumentOwnership {
+    epoch: u64,
+    stack_owned: bool,
+}
+
+impl DocumentOwnership {
+    fn advance(&mut self, stack_owned: bool) {
+        self.epoch = self
+            .epoch
+            .checked_add(1)
+            .expect("document ownership epoch exhausted");
+        self.stack_owned = stack_owned;
+    }
+}
+
+impl Document {
+    fn revision_at(&self, epoch: u64) -> DocumentRevision {
+        DocumentRevision {
+            document: self.handle.id,
+            epoch,
+            revision: self.revision,
+        }
+    }
+
+    fn revision_for_close(&self) -> DocumentRevision {
+        self.revision_at(self.ownership.lock().unwrap().epoch)
+    }
+}
+
+/// Releases the document's claim when its stack binding ends.
+pub(crate) struct DocumentClaim {
+    handle: TrackedDocument,
+    epoch: u64,
+}
+
+impl Drop for DocumentClaim {
+    fn drop(&mut self) {
+        let Some(ownership) = self.handle.ownership.upgrade() else {
+            return;
+        };
+        let mut ownership = ownership.lock().unwrap();
+        if ownership.stack_owned && ownership.epoch == self.epoch {
+            ownership.advance(false);
+        }
+    }
+}
+
+impl DocumentClaim {
+    /// Updates the document only while this claim still owns it.
+    #[allow(dead_code, reason = "used by the undo stack under review")]
+    pub(crate) fn set_revision(&self, cx: &mut App, revision: u64, dirty: bool) {
+        self.handle.change(cx, |documents| {
+            if let Some(document) = documents.get_mut(&self.handle.id)
+                && self.handle.ownership.as_ptr() == Arc::as_ptr(&document.ownership)
+            {
+                let ownership = document.ownership.lock().unwrap();
+                if ownership.stack_owned && ownership.epoch == self.epoch {
+                    document.revision = revision;
+                    document.dirty = dirty;
+                }
+            }
+        });
+    }
 }
 
 #[derive(Default)]
@@ -87,6 +167,12 @@ impl Extension {
         let documents = cx.default_global::<UnsavedDocuments>();
         let id = documents.next_id;
         documents.next_id += 1;
+        let ownership = Arc::new(Mutex::new(DocumentOwnership::default()));
+        let handle = TrackedDocument {
+            window,
+            id,
+            ownership: Arc::downgrade(&ownership),
+        };
         documents
             .windows
             .entry(window.window_id())
@@ -94,43 +180,64 @@ impl Extension {
             .insert(
                 id,
                 Document {
+                    handle: handle.clone(),
+                    ownership,
                     title: title.into(),
                     save: Rc::new(save),
                     revision: 0,
                     dirty: false,
                 },
             );
-        TrackedDocument { window, id }
+        handle
     }
 }
 
 impl TrackedDocument {
     /// Marks a new edit and returns its revision.
     pub fn set_dirty(&self, cx: &mut App) -> DocumentRevision {
-        let mut revision = 0;
+        let mut revision = DocumentRevision {
+            document: self.id,
+            epoch: 0,
+            revision: 0,
+        };
+        let mut refused = false;
         self.change(cx, |documents| {
             if let Some(document) = documents.get_mut(&self.id) {
-                document.revision += 1;
-                document.dirty = true;
-                revision = document.revision;
+                let ownership = document.ownership.lock().unwrap();
+                refused = ownership.stack_owned;
+                if !refused {
+                    document.revision += 1;
+                    document.dirty = true;
+                }
+                revision = document.revision_at(ownership.epoch);
             }
         });
-        DocumentRevision {
-            document: self.id,
-            revision,
+        if refused {
+            tracing::info!(reason = "stack-owned", "document edit refused");
+        }
+        revision
+    }
+
+    /// Marks the document clean if it is still at the saved revision.
+    pub fn set_clean(&self, cx: &mut App, revision: DocumentRevision) {
+        if self.clean_saved_revision(cx, revision) {
+            tracing::info!(reason = "stack-owned", "document clean refused");
         }
     }
 
-    /// Marks the saved revision clean if no newer edit replaced it.
-    pub fn set_clean(&self, cx: &mut App, revision: DocumentRevision) {
+    /// Returns whether the document declined the operation because a stack owns it.
+    fn clean_saved_revision(&self, cx: &mut App, revision: DocumentRevision) -> bool {
+        let mut refused = false;
         self.change(cx, |documents| {
-            if revision.document == self.id
-                && let Some(document) = documents.get_mut(&self.id)
-                && document.revision <= revision.revision
-            {
-                document.dirty = false;
+            if let Some(document) = documents.get_mut(&self.id) {
+                let ownership = document.ownership.lock().unwrap();
+                refused = ownership.stack_owned;
+                if !refused && document.revision_at(ownership.epoch) == revision {
+                    document.dirty = false;
+                }
             }
         });
+        refused
     }
 
     /// Updates the title shown in the close prompt.
@@ -157,6 +264,26 @@ impl TrackedDocument {
         documents_in(self.window.window_id(), cx)
             .and_then(|documents| documents.get(&self.id))
             .is_some_and(|document| document.dirty)
+    }
+
+    /// Returns the document's current revision, or zero if it has been removed.
+    pub fn revision(&self, cx: &App) -> u64 {
+        documents_in(self.window.window_id(), cx)
+            .and_then(|documents| documents.get(&self.id))
+            .map_or(0, |document| document.revision)
+    }
+
+    /// Claims revision updates until the returned writer is dropped.
+    #[allow(dead_code, reason = "used by the undo stack under review")]
+    pub(crate) fn mark_stack_owned(self) -> Option<impl Fn(&mut App, u64, bool)> {
+        let ownership = self.ownership.upgrade()?;
+        let mut ownership = ownership.lock().unwrap();
+        ownership.advance(true);
+        let claim = DocumentClaim {
+            handle: self,
+            epoch: ownership.epoch,
+        };
+        Some(move |cx: &mut App, revision, dirty| claim.set_revision(cx, revision, dirty))
     }
 
     fn change(&self, cx: &mut App, change: impl FnOnce(&mut BTreeMap<u64, Document>)) {
@@ -214,7 +341,7 @@ fn begin_check(window: AnyWindowHandle, cx: &mut App) -> Task<Option<WindowClose
     let group = tracing::info_span!("document-close-check", documents = dirty.len());
     let shown: BTreeMap<_, _> = dirty
         .into_iter()
-        .map(|(&id, document)| (id, document.revision))
+        .map(|(&id, document)| (id, document.revision_for_close()))
         .collect();
     cx.spawn(async move |cx| {
         check(window, prompt, shown, group.clone(), cx)
@@ -226,7 +353,7 @@ fn begin_check(window: AnyWindowHandle, cx: &mut App) -> Task<Option<WindowClose
 async fn check(
     window: AnyWindowHandle,
     prompt: Prompt,
-    shown: BTreeMap<u64, u64>,
+    shown: BTreeMap<u64, DocumentRevision>,
     group: tracing::Span,
     cx: &mut AsyncApp,
 ) -> Option<WindowCloseReady> {
@@ -235,7 +362,7 @@ async fn check(
         Some((0, _)) => {
             let mut saved = true;
             for &id in shown.keys() {
-                saved &= save_document(TrackedDocument { window, id }, cx).await;
+                saved &= save_document(window, id, cx).await;
             }
             let allowed = saved && cx.update(|cx| !has_dirty_documents(id, cx));
             let outcome = if allowed { "saved" } else { "kept-open" };
@@ -250,7 +377,7 @@ async fn check(
                 ready: Box::new(move |cx| {
                     documents_in(id, cx).is_none_or(|documents| {
                         documents.iter().all(|(id, document)| {
-                            !document.dirty || shown.get(id) == Some(&document.revision)
+                            !document.dirty || shown.get(id) == Some(&document.revision_for_close())
                         })
                     })
                 }),
@@ -268,17 +395,22 @@ async fn check(
     }
 }
 
-async fn save_document(handle: TrackedDocument, cx: &mut AsyncApp) -> bool {
+async fn save_document(window: AnyWindowHandle, id: u64, cx: &mut AsyncApp) -> bool {
     let save = cx.update(|cx| {
-        let document = documents_in(handle.window.window_id(), cx)?.get(&handle.id)?;
-        document
-            .dirty
-            .then(|| (document.revision, document.save.clone()))
+        let document = documents_in(window.window_id(), cx)?.get(&id)?;
+        document.dirty.then(|| {
+            let ownership = document.ownership.lock().unwrap();
+            (
+                document.handle.clone(),
+                (!ownership.stack_owned).then(|| document.revision_at(ownership.epoch)),
+                document.save.clone(),
+            )
+        })
     });
-    let Some((revision, save)) = save else {
+    let Some((handle, revision, save)) = save else {
         return true;
     };
-    let Ok((task, group)) = handle.window.update(cx, |_, window, cx| {
+    let Ok((task, group)) = window.update(cx, |_, window, cx| {
         let group = tracing::info_span!("document-save");
         let task = group.in_scope(|| save(window, cx));
         (task, group)
@@ -289,11 +421,9 @@ async fn save_document(handle: TrackedDocument, cx: &mut AsyncApp) -> bool {
         let result = task.await;
         let status = match result {
             SaveResult::Saved => {
-                let revision = DocumentRevision {
-                    document: handle.id,
-                    revision,
-                };
-                cx.update(|cx| handle.set_clean(cx, revision));
+                if let Some(revision) = revision {
+                    cx.update(|cx| handle.clean_saved_revision(cx, revision));
+                }
                 "saved"
             }
             SaveResult::Cancelled => "cancelled",

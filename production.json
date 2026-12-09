@@ -315,9 +315,9 @@
       "crates/yard_shell/src/documents.rs": "ebef02d898d80116",
       "crates/yard_shell/src/documents/picker.rs": "9f8f894a54f249b0",
       "crates/yard_shell/src/documents/store.rs": "09f2d2bd6bbb36b7",
-      "crates/yard_shell/src/documents/unsaved.rs": "426b51bad4b5d227"
+      "crates/yard_shell/src/documents/unsaved.rs": "ea8a502996b90709"
     },
-    "promoted": "2026-12-09"
+    "promoted": "2026-12-10"
   },
   "yard_shell/editable_settings": {
     "files": {
@@ -446,6 +446,13 @@
       "crates/yard_shell/src/tray/windows.rs": "e93b64098b722341"
     },
     "promoted": "2026-11-29"
+  },
+  "yard_shell/undo_stack": {
+    "files": {
+      "crates/yard_shell/src/undo_stack.rs": "8c87e7954f82a424",
+      "crates/yard_shell/src/undo_stack/routing.rs": "8b91e864ab61a665"
+    },
+    "promoted": "2026-12-10"
   },
   "yard_shell/window_bounds": {
     "files": {

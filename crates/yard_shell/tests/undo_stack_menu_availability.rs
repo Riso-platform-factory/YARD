@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! undo-stack (#73): action availability immediately after a stack entity change.
 //!
 //! Covers the native Edit menu validation and dispatch path (`window.is_action_available`,

@@ -117,7 +117,6 @@ impl Drop for DocumentClaim {
 
 impl DocumentClaim {
     /// Updates the document only while this claim still owns it.
-    #[allow(dead_code, reason = "used by the undo stack under review")]
     pub(crate) fn set_revision(&self, cx: &mut App, revision: u64, dirty: bool) {
         self.handle.change(cx, |documents| {
             if let Some(document) = documents.get_mut(&self.handle.id)
@@ -274,7 +273,6 @@ impl TrackedDocument {
     }
 
     /// Claims revision updates until the returned writer is dropped.
-    #[allow(dead_code, reason = "used by the undo stack under review")]
     pub(crate) fn mark_stack_owned(self) -> Option<impl Fn(&mut App, u64, bool)> {
         let ownership = self.ownership.upgrade()?;
         let mut ownership = ownership.lock().unwrap();

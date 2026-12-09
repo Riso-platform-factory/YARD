@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! undo-stack (#73) part C logging: menu checks, command execution, and privacy.
 //!
 //! Assumed logging behavior:

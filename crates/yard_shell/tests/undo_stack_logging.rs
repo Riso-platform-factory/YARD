@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 mod undo_stack_support;
 
 use std::convert::Infallible;

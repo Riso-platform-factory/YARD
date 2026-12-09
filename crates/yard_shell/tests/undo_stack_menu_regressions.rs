@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! undo-stack (#73) part C: regression tests from the two part C reviews.
 //!
 //! - Availability follows the focus tree as last drawn, even when a focused element moves

@@ -1,8 +1,5 @@
-//! undo-stack (#73) part C, production mode: no stage gate, so `--no-default-features` runs it.
-//!
-//! `bind_undo_target` is a dev part, so nothing here installs an undo binding. A focused
-//! `TextInput` and `TextArea` still undo and redo their own text through the sample app's drawn
-//! Edit menu and the platform keys.
+//! Without an undo binding, a focused `TextInput` or `TextArea` undoes and redoes its own text
+//! through the sample app's drawn Edit menu and the platform keys.
 
 use gpui::{
     AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable,

@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! undo-stack (#73) part B: an `UndoStack` linked to a `documents` `TrackedDocument`.
 //!
 //! Assumed seams in `yard_shell`, kept small:

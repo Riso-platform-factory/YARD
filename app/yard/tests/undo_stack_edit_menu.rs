@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! undo-stack (#73) part C: sample app Edit menu (`app/yard/src/menus.rs`) and `TextInput` /
 //! `TextArea` regression tests.
 //!

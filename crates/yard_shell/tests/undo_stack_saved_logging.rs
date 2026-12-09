@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! undo-stack (#73) part B logging: the save step.
 //!
 //! Assumed lines, in the style of part A's `undo_stack_logging.rs`:

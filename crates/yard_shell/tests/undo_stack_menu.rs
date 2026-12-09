@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! undo-stack (#73) part C: the Edit menu and keys.
 //!
 //! Assumed APIs and seams in `yard_shell`, kept small:

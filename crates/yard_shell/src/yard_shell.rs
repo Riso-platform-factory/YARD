@@ -80,13 +80,11 @@ pub use system_events::*;
 mod tray;
 pub use tray::*;
 
+mod undo_stack;
+pub use undo_stack::*;
+
 mod window_bounds;
 pub use window_bounds::*;
 
 mod window_options;
 pub use window_options::*;
-
-#[cfg(feature = "dev")]
-mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;

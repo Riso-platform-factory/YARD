@@ -1,7 +1,6 @@
-#![cfg(feature = "dev")]
 //! undo-stack (#73) part B: the saved point of an `UndoStack`.
 //!
-//! Assumed API (dev part `yard_shell/undo_stack`), kept small:
+//! Assumed API (`yard_shell/undo_stack`), kept small:
 //! - `saved_revision(&self) -> Option<u64>`: the revision the last successful save recorded, or
 //!   `None` once the history can no longer reach it. A new stack counts as saved at its first
 //!   revision, 0, as a freshly tracked document is clean.

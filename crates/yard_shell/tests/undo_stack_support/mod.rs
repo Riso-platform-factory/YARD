@@ -1,6 +1,6 @@
 //! Shared seams for the undo-stack part A tests.
 //!
-//! Assumed API of `yard_shell` (dev part `undo_stack`):
+//! Assumed API of `yard_shell/undo_stack`:
 //! - `UndoStack::<M>::new(scope: &'static str, state: M)` with the real clock, and
 //!   `UndoStack::with_clock(scope, state, clock: impl Fn() -> Duration + 'static)`,
 //!   where the clock reads the time since any fixed origin. `M: Clone + PartialEq + UndoSize`.

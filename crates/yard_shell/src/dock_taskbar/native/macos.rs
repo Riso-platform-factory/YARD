@@ -29,7 +29,7 @@ use std::{
 };
 
 #[derive(Clone)]
-pub(in crate::dev::dock_taskbar) struct System(Rc<RefCell<State>>);
+pub(in crate::dock_taskbar) struct System(Rc<RefCell<State>>);
 
 struct State {
     adapter: MacDockAdapter<AppKitTile>,
@@ -39,9 +39,9 @@ struct State {
 }
 
 impl System {
-    pub(in crate::dev::dock_taskbar) const NAME: &str = "macos";
+    pub(in crate::dock_taskbar) const NAME: &str = "macos";
 
-    pub(in crate::dev::dock_taskbar) fn new(
+    pub(in crate::dock_taskbar) fn new(
         _: &str,
         _: &mut App,
         _: std::sync::Arc<Diagnostics>,
@@ -54,7 +54,7 @@ impl System {
         })))
     }
 
-    pub(in crate::dev::dock_taskbar) async fn write(
+    pub(in crate::dock_taskbar) async fn write(
         &self,
         write: Write,
         cx: &mut AsyncApp,
@@ -82,11 +82,11 @@ impl System {
         }
     }
 
-    pub(in crate::dev::dock_taskbar) fn stop_animation(&self) {
+    pub(in crate::dock_taskbar) fn stop_animation(&self) {
         self.0.borrow_mut().animation.take();
     }
 
-    pub(in crate::dev::dock_taskbar) async fn quit(&self) -> DockTaskbarResult {
+    pub(in crate::dock_taskbar) async fn quit(&self) -> DockTaskbarResult {
         let mut state = self.0.borrow_mut();
         state.activation.take();
         let attention = state.attention.clear();
@@ -98,15 +98,12 @@ impl System {
         }
     }
 
-    pub(in crate::dev::dock_taskbar) fn application_is_active(&self) -> bool {
+    pub(in crate::dock_taskbar) fn application_is_active(&self) -> bool {
         MainThreadMarker::new()
             .is_some_and(|marker| NSApplication::sharedApplication(marker).isActive())
     }
 
-    pub(in crate::dev::dock_taskbar) fn on_application_activated(
-        &self,
-        callback: impl Fn() + 'static,
-    ) {
+    pub(in crate::dock_taskbar) fn on_application_activated(&self, callback: impl Fn() + 'static) {
         let Some(marker) = MainThreadMarker::new() else {
             return;
         };
@@ -126,14 +123,14 @@ impl System {
         self.0.borrow_mut().activation = Some(ActivationObserver { center, token });
     }
 
-    pub(in crate::dev::dock_taskbar) fn attention_scope(
+    pub(in crate::dock_taskbar) fn attention_scope(
         &self,
         _: &Window,
     ) -> Result<Scope, DockTaskbarUnavailable> {
         Ok(Scope::Application)
     }
 
-    pub(in crate::dev::dock_taskbar) async fn attention(
+    pub(in crate::dock_taskbar) async fn attention(
         &self,
         _: AnyWindowHandle,
         _: Scope,

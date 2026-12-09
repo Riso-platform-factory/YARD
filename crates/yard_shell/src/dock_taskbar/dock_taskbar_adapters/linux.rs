@@ -85,7 +85,7 @@ pub fn build_launcher_entry_message(
     })
 }
 
-pub(in crate::dev::dock_taskbar) fn desktop_entry_filename(desktop_id: &str) -> String {
+pub(in crate::dock_taskbar) fn desktop_entry_filename(desktop_id: &str) -> String {
     format!("{desktop_id}.desktop")
 }
 
@@ -97,7 +97,7 @@ pub trait LinuxLauncherBus {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::dev::dock_taskbar) struct LauncherState {
+pub(in crate::dock_taskbar) struct LauncherState {
     pub count: u32,
     pub progress: TaskbarProgress,
     pub urgent: bool,
@@ -248,7 +248,7 @@ impl<B: LinuxLauncherTransport> AsyncLinuxDockAdapter<B> {
         Self::with_urgency(desktop_id, bus, Rc::default())
     }
 
-    pub(in crate::dev::dock_taskbar) fn with_urgency(
+    pub(in crate::dock_taskbar) fn with_urgency(
         desktop_id: impl Into<String>,
         bus: B,
         urgent_allowed: Rc<Cell<bool>>,
@@ -297,7 +297,7 @@ impl<B: LinuxLauncherTransport> AsyncLinuxDockAdapter<B> {
         self.urgent_allowed.set(false);
     }
 
-    pub(in crate::dev::dock_taskbar) async fn request_urgency(&self) -> DockTaskbarResult {
+    pub(in crate::dock_taskbar) async fn request_urgency(&self) -> DockTaskbarResult {
         let mut state = self.state.lock().await;
         let next = LauncherState {
             urgent: true,
@@ -308,7 +308,7 @@ impl<B: LinuxLauncherTransport> AsyncLinuxDockAdapter<B> {
             .await
     }
 
-    pub(in crate::dev::dock_taskbar) async fn clear_urgency(&self) -> DockTaskbarResult {
+    pub(in crate::dock_taskbar) async fn clear_urgency(&self) -> DockTaskbarResult {
         self.end_urgency();
         let mut state = self.state.lock().await;
         if self.stopping.get() {
@@ -334,7 +334,7 @@ impl<B: LinuxLauncherTransport> AsyncLinuxDockAdapter<B> {
         state.clear_recipients(owner.as_deref(), last).await
     }
 
-    pub(in crate::dev::dock_taskbar) async fn write(
+    pub(in crate::dock_taskbar) async fn write(
         &self,
         write: super::super::Write,
     ) -> DockTaskbarResult {
@@ -692,7 +692,7 @@ impl<T: X11AttentionApi> X11AttentionAdapter<T> {
     }
 }
 
-pub(in crate::dev::dock_taskbar) fn x11_attention(
+pub(in crate::dock_taskbar) fn x11_attention(
     api: &mut impl X11AttentionApi,
     window: X11Window,
     on: bool,
@@ -750,7 +750,7 @@ impl LauncherUrgentMessage {
     }
 }
 
-pub(in crate::dev::dock_taskbar) fn launcher_urgent_field(
+pub(in crate::dock_taskbar) fn launcher_urgent_field(
     urgent: bool,
 ) -> (&'static str, LauncherEntryValue) {
     ("urgent", LauncherEntryValue::Bool(urgent))

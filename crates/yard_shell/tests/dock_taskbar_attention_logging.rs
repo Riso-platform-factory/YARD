@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace and diagnostic log tests for `yard_shell/dock_taskbar`
 //! (#72 part B: attention).
 //!

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     Shell,
-    dev::dock_taskbar::{
+    dock_taskbar::{
         Diagnostics, DockTaskbarFailure, DockTaskbarResult, DockTaskbarUnavailable, Write,
         attention::Scope,
     },
@@ -87,7 +87,7 @@ type WorkerCommand = (Command, Option<OverlayColors>);
 type Queue = mpsc::UnboundedSender<Command>;
 
 #[derive(Clone)]
-pub(in crate::dev::dock_taskbar) struct System(Rc<State>);
+pub(in crate::dock_taskbar) struct System(Rc<State>);
 
 struct State {
     queue: Option<Queue>,
@@ -98,9 +98,9 @@ struct State {
 }
 
 impl System {
-    pub(in crate::dev::dock_taskbar) const NAME: &str = "windows";
+    pub(in crate::dock_taskbar) const NAME: &str = "windows";
 
-    pub(in crate::dev::dock_taskbar) fn new(
+    pub(in crate::dock_taskbar) fn new(
         _: &str,
         cx: &mut App,
         diagnostics: Arc<Diagnostics>,
@@ -174,7 +174,7 @@ impl System {
         }))
     }
 
-    pub(in crate::dev::dock_taskbar) async fn write(
+    pub(in crate::dock_taskbar) async fn write(
         &self,
         write: Write,
         _: &mut AsyncApp,
@@ -189,7 +189,7 @@ impl System {
         result.await.unwrap_or(Failed(Connection))
     }
 
-    pub(in crate::dev::dock_taskbar) fn start_quit(&self, span: tracing::Span) {
+    pub(in crate::dock_taskbar) fn start_quit(&self, span: tracing::Span) {
         self.0.stopping.store(true, Ordering::Release);
         if let Some(dispatch) = &self.0.dispatch {
             let (reply, result) = oneshot::channel();
@@ -198,14 +198,14 @@ impl System {
         }
     }
 
-    pub(in crate::dev::dock_taskbar) fn attention_scope(
+    pub(in crate::dock_taskbar) fn attention_scope(
         &self,
         _: &Window,
     ) -> Result<Scope, DockTaskbarUnavailable> {
         Ok(Scope::Window)
     }
 
-    pub(in crate::dev::dock_taskbar) async fn attention(
+    pub(in crate::dock_taskbar) async fn attention(
         &self,
         window: AnyWindowHandle,
         _: Scope,
@@ -235,7 +235,7 @@ impl System {
             .unwrap_or(Failed(DockTaskbarFailure::Attention))
     }
 
-    pub(in crate::dev::dock_taskbar) async fn quit(&self) -> DockTaskbarResult {
+    pub(in crate::dock_taskbar) async fn quit(&self) -> DockTaskbarResult {
         self.0.hook.borrow_mut().take();
         let result = self.0.quit.borrow_mut().take();
         match result {

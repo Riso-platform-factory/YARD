@@ -469,7 +469,7 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
 }
 
 #[cfg(windows)]
-pub(in crate::dev::dock_taskbar) mod native;
+pub(in crate::dock_taskbar) mod native;
 
 #[cfg(windows)]
 #[doc(hidden)]

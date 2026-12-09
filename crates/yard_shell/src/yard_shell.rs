@@ -1,10 +1,5 @@
 //! The window shell and extension component registry.
 
-#[cfg(feature = "dev")]
-mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;
-
 mod autostart;
 pub use autostart::*;
 
@@ -24,6 +19,9 @@ mod context_menu;
 
 mod data;
 pub use data::*;
+
+mod dock_taskbar;
+pub use dock_taskbar::*;
 
 mod documents;
 pub use documents::*;

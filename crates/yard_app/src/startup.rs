@@ -10,6 +10,7 @@ pub use yard_shell::{
     SideBarState, Tab, Tabs, View, ViewIcons, Zone, open_pages, side_bar_state,
 };
 
+mod dock_taskbar;
 mod system_events;
 use system_events::install_system_events;
 
@@ -185,19 +186,7 @@ pub fn run_with_assets(
     catalogs: &[(&'static str, &'static str)],
     assets: ApplicationAssets,
 ) {
-    run_with_assets_and_setup(app, extensions, menus, catalogs, assets, |_, _| {});
-}
-
-#[doc(hidden)]
-pub fn run_with_assets_and_setup(
-    app: Application,
-    extensions: &[(&'static str, Init)],
-    menus: fn(&Product, &App) -> Vec<gpui::Menu>,
-    catalogs: &[(&'static str, &'static str)],
-    assets: ApplicationAssets,
-    setup: fn(&mut App, &Product),
-) {
-    run_application(app, extensions, menus, catalogs, |_| {}, assets, setup);
+    run_application(app, extensions, menus, catalogs, |_| {}, assets);
 }
 
 pub(crate) fn run_with_preparation(
@@ -214,7 +203,6 @@ pub(crate) fn run_with_preparation(
         catalogs,
         prepare,
         ApplicationAssets::default(),
-        |_, _| {},
     );
 }
 
@@ -225,7 +213,6 @@ fn run_application(
     catalogs: &[(&'static str, &'static str)],
     prepare: fn(Product),
     assets: ApplicationAssets,
-    setup: fn(&mut App, &Product),
 ) {
     let catalogs = catalogs.to_vec();
     let (product, paths) = start_trace(app.product);
@@ -276,7 +263,6 @@ fn run_application(
             let _ = yard_i18n::register(cx, "app", locale, catalog);
         }
         let app = startup_window_defaults(app);
-        setup(cx, &app.product);
         let updater = init_app(
             cx,
             app,
@@ -494,7 +480,7 @@ fn init_app(
             }
         }
         install_system_events(cx);
-        crate::dock_taskbar_startup::install(cx);
+        dock_taskbar::install(cx, product.identifier);
         yard_settings::register::<NetworkSettings>(cx);
         let agent = yard_http::user_agent(product.name, product.version);
         let client = HttpClient::new(&agent, yard_settings::get::<NetworkSettings>(cx))

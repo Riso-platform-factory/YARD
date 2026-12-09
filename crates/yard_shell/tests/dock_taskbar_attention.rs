@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Handle, lifetime, fake-clock, window-race, stale-request, and shutdown tests
 //! for `yard_shell/dock_taskbar` (#72 part B: attention) through the recording
 //! memory backend (`DockTaskbarBackend::memory`) and the real `Extension` handle

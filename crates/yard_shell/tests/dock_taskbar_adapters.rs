@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Cross-platform adapter tests for `yard_shell/dock_taskbar` (#72 part A) with
 //! injected fakes below each native adapter (macOS, Windows, and Linux).
 //!

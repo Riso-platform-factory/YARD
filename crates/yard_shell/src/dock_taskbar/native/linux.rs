@@ -35,7 +35,7 @@ type Adapter = AsyncLinuxDockAdapter<Transport>;
 mod x11;
 
 #[derive(Clone)]
-pub(in crate::dev::dock_taskbar) struct System(Rc<State>);
+pub(in crate::dock_taskbar) struct System(Rc<State>);
 
 struct State {
     desktop_id: String,
@@ -48,9 +48,9 @@ struct State {
 }
 
 impl System {
-    pub(in crate::dev::dock_taskbar) const NAME: &str = "linux";
+    pub(in crate::dock_taskbar) const NAME: &str = "linux";
 
-    pub(in crate::dev::dock_taskbar) fn new(
+    pub(in crate::dock_taskbar) fn new(
         identifier: &str,
         cx: &mut App,
         diagnostics: Arc<Diagnostics>,
@@ -66,7 +66,7 @@ impl System {
         }))
     }
 
-    pub(in crate::dev::dock_taskbar) async fn write(
+    pub(in crate::dock_taskbar) async fn write(
         &self,
         write: Write,
         cx: &mut AsyncApp,
@@ -90,7 +90,7 @@ impl System {
         adapter.write(write).await
     }
 
-    pub(in crate::dev::dock_taskbar) fn attention_scope(
+    pub(in crate::dock_taskbar) fn attention_scope(
         &self,
         window: &Window,
     ) -> Result<Scope, DockTaskbarUnavailable> {
@@ -101,7 +101,7 @@ impl System {
         }
     }
 
-    pub(in crate::dev::dock_taskbar) async fn attention(
+    pub(in crate::dock_taskbar) async fn attention(
         &self,
         window: AnyWindowHandle,
         scope: Scope,
@@ -135,11 +135,11 @@ impl System {
         }
     }
 
-    pub(in crate::dev::dock_taskbar) fn end_urgency(&self) {
+    pub(in crate::dock_taskbar) fn end_urgency(&self) {
         self.0.urgent_allowed.set(false);
     }
 
-    pub(in crate::dev::dock_taskbar) fn clear_x11_attention(
+    pub(in crate::dock_taskbar) fn clear_x11_attention(
         &self,
         window: AnyWindowHandle,
         cx: &mut App,
@@ -185,7 +185,7 @@ impl System {
         Ok(adapter)
     }
 
-    pub(in crate::dev::dock_taskbar) fn start_quit(&self) {
+    pub(in crate::dock_taskbar) fn start_quit(&self) {
         self.0.stopping.set(true);
         self.end_urgency();
         if let Some(slot) = self.0.adapter.try_lock()
@@ -195,7 +195,7 @@ impl System {
         }
     }
 
-    pub(in crate::dev::dock_taskbar) async fn quit(&self) -> DockTaskbarResult {
+    pub(in crate::dock_taskbar) async fn quit(&self) -> DockTaskbarResult {
         let quit = async {
             let adapter = self.0.adapter.lock().await.take();
             match adapter {

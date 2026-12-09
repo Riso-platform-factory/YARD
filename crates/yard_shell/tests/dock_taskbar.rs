@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Handle, slot-ownership, fake-clock, window-lifetime, and shutdown tests for
 //! `yard_shell/dock_taskbar` (#72 part A) through the recording memory backend
 //! (`DockTaskbarBackend::memory`) and the real `Extension` handle

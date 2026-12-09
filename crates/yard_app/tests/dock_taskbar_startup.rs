@@ -1,14 +1,11 @@
-#![cfg(feature = "dev")]
-
 //! Startup tests for `dock_taskbar` (#72 part A) through `yard_app::init_with_backends`.
 //!
 //! Verifies that:
-//! - an ordinary default-feature launch (`cx.is_test() == false`) with no
-//!   review entry point installs no native dock-taskbar backend;
+//! - an ordinary launch (`cx.is_test() == false`) installs the native backend
+//!   before extensions run;
 //! - test-context startup (`cx.is_test() == true`) installs the memory fake
 //!   before extensions run without touching host OS services;
-//! - a pre-installed backend (such as one installed by a review setup hook or
-//!   a test fixture) is respected before extensions run.
+//! - startup preserves a pre-installed backend before extensions run.
 
 #[allow(dead_code)]
 #[path = "../../yard_shell/tests/support/extension_data_platform.rs"]
@@ -30,8 +27,8 @@ use yard_app::{Application, Backends, Init, OpenUrls};
 use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{
-    self as shell, AutostartBackend, DockTaskbarBackend, DockTaskbarResult, DockTaskbarUnavailable,
-    Extension, SecretStore, TaskbarProgress, TrayBackend,
+    self as shell, AutostartBackend, DockTaskbarBackend, DockTaskbarResult, Extension, SecretStore,
+    TaskbarProgress, TrayBackend,
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -264,18 +261,24 @@ fn init_in_test_context_installs_memory_backend_before_extensions_without_touchi
 }
 
 #[test]
-fn ordinary_default_feature_launch_without_review_installs_no_native_backend() {
+fn ordinary_launch_installs_native_backend_before_extensions_run() {
+    #[derive(Default)]
+    struct InstalledBackend(Option<String>);
+
+    impl Global for InstalledBackend {}
+
+    fn observe_backend(cx: &mut App, _: &Extension) {
+        let backend = shell::dock_taskbar_backend(cx).map(|backend| format!("{backend:?}"));
+        cx.set_global(InstalledBackend(backend));
+    }
+
     let _lock = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = TempDir::new();
     let paths = Paths::under(temp.path());
-    let observed_backend = Arc::new(Mutex::new(None::<Option<String>>));
-    let observed_results = Arc::new(Mutex::new(
-        None::<(Option<DockTaskbarResult>, Option<DockTaskbarResult>)>,
-    ));
+    let observed_backend = Arc::new(Mutex::new(None));
     let observed_backend_in_app = observed_backend.clone();
-    let observed_results_in_app = observed_results.clone();
 
     platform::run_with_real_worker(None, false, move |cx, control| {
         assert!(
@@ -283,7 +286,7 @@ fn ordinary_default_feature_launch_without_review_installs_no_native_backend() {
             "ordinary launch regression must run with cx.is_test() == false"
         );
         let app = test_app_config();
-        let extensions: &[(&'static str, Init)] = &[("probe", probe_extension)];
+        let extensions: &[(&'static str, Init)] = &[("probe", observe_backend)];
         let open_urls = RefCell::new(OpenUrls::default());
         yard_app::init_with_backends(
             cx,
@@ -298,52 +301,22 @@ fn ordinary_default_feature_launch_without_review_installs_no_native_backend() {
                 autostart_backend: Some(AutostartBackend::memory()),
             },
         );
-        let backend_debug = shell::dock_taskbar_backend(cx).map(|backend| format!("{backend:?}"));
         *observed_backend_in_app
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(backend_debug);
-
-        cx.spawn(async move |cx| {
-            // Yield once so probe_extension's spawned task records its immediate NoBackend results.
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(20))
-                .await;
-            let results = cx.update(|cx| {
-                let probe = cx.try_global::<Probe>();
-                (
-                    probe.and_then(|p| p.badge_result),
-                    probe.and_then(|p| p.progress_result),
-                )
-            });
-            *observed_results_in_app
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(results);
-            control.finish();
-        })
-        .detach();
+            .unwrap_or_else(|e| e.into_inner()) = cx.global::<InstalledBackend>().0.clone();
+        control.finish();
     });
 
+    let expected = DockTaskbarBackend::system(test_app_config().product.identifier);
     assert_eq!(
         *observed_backend.lock().unwrap_or_else(|e| e.into_inner()),
-        Some(None),
-        "ordinary default-feature launch with no review must install no native dock-taskbar backend"
-    );
-    assert_eq!(
-        *observed_results.lock().unwrap_or_else(|e| e.into_inner()),
-        Some((
-            Some(DockTaskbarResult::Unavailable(
-                DockTaskbarUnavailable::NoBackend
-            )),
-            Some(DockTaskbarResult::Unavailable(
-                DockTaskbarUnavailable::NoBackend
-            )),
-        )),
-        "without a review backend installed, extension writes on an ordinary launch must report NoBackend"
+        Some(format!("{expected:?}")),
+        "ordinary startup must install the native dock-taskbar backend before extensions run"
     );
 }
 
 #[test]
-fn review_setup_backend_is_preserved_on_non_test_launch() {
+fn preinstalled_backend_is_preserved_on_non_test_launch() {
     let _lock = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -361,10 +334,8 @@ fn review_setup_backend_is_preserved_on_non_test_launch() {
     platform::run_with_real_worker(None, false, move |cx, control| {
         assert!(
             !cx.is_test(),
-            "review setup regression must run with cx.is_test() == false"
+            "preinstalled backend regression must run with cx.is_test() == false"
         );
-        // Mirror `yard::dev::install_backends` running before `init_app`, using a memory fake
-        // so the test never touches host OS services.
         let backend = DockTaskbarBackend::memory();
         shell::set_dock_taskbar_backend(cx, backend.clone());
 
@@ -415,7 +386,7 @@ fn review_setup_backend_is_preserved_on_non_test_launch() {
     assert_eq!(
         *observed_backend.lock().unwrap_or_else(|e| e.into_inner()),
         Some(Some(format!("{:?}", DockTaskbarBackend::memory()))),
-        "a backend installed by the review setup hook before init_app must be preserved"
+        "startup must preserve a pre-installed backend"
     );
     assert_eq!(
         *observed_results.lock().unwrap_or_else(|e| e.into_inner()),
@@ -423,7 +394,7 @@ fn review_setup_backend_is_preserved_on_non_test_launch() {
             Some(DockTaskbarResult::Submitted),
             Some(DockTaskbarResult::Submitted),
         )),
-        "extension writes on a review launch with an installed backend must succeed"
+        "extension writes to the pre-installed backend must succeed"
     );
     assert_eq!(
         *observed_state.lock().unwrap_or_else(|e| e.into_inner()),

@@ -70,8 +70,7 @@ Nothing with nothing to undo, and an edit with no change, is an `info`-free no-o
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_shell/undo_stack` (the history, the binding, and the Edit commands).
-- **Production parts changed,** stamped after review: `yard_shell/documents` (setting a tracked document's revision from the stack), `yard_shell/shell` (the commands, default keys, and their routing), `yard_ui/menu` (an action row with a guarded callback that keeps its shortcut), `yard_shell/menu_bar` (a seam through which the drawn menu asks for a row's title and enabled state from the focus before it opened), `yard_ui/text_input` and `yard_ui/text_area` if their actions must answer the shared commands, `app/yard` menus, the `yard_shell` locales, and `yard_i18n` (the quiet lookup), and `command_palette/palette` (the localized names of the shared commands).
+Done. `yard_shell/undo_stack` (the history, the saved state, the binding, and the routing) was written in `src/dev/` and promoted (`6330d20`). The production parts it changed were stamped after review: `yard_shell/documents` (a document owned by a stack, exact `set_clean`), `yard_shell/shell` (`yard::Undo` and `yard::Redo`, default keys, and a routing hook), `yard_shell/menu_bar` (a seam through which the drawn menu asks for a row's title and enabled state from the focus before it opened), `yard_ui/menu` (an action row with a guarded callback that keeps its shortcut), `yard_ui/text_input` and `yard_ui/text_area` (answering the shared commands; the old names are aliases), `yard/menus`, `yard_i18n/catalog` (the quiet `try_t`), and `command_palette/palette` (the localized names of the shared commands).
 
 ## Parts
 

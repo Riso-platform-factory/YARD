@@ -462,7 +462,8 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
         .collect();
     // `keys-bind` counts one more key: `escape` for `yard::Dismiss` in `ModalLayer`.
     let standard_menu_keys = if cfg!(target_os = "macos") { 5 } else { 2 };
-    let bound_keys = SHELL_KEYS + 5 + standard_menu_keys;
+    let undo_keys = if cfg!(target_os = "macos") { 2 } else { 3 };
+    let bound_keys = SHELL_KEYS + 5 + standard_menu_keys + undo_keys;
     let keys_bind = format!("keys-bind count={bound_keys}");
     assert_eq!(
         spans.iter().filter(|span| **span == keys_bind).count(),

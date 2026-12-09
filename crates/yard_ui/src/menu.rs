@@ -147,7 +147,7 @@ impl MenuRows {
 
 enum ItemKind {
     Entry(Activate),
-    Action(Box<dyn Action>, Option<FocusHandle>),
+    Action(Box<dyn Action>, Option<FocusHandle>, Option<Activate>),
     Check(bool, Activate),
     Header,
     Separator,
@@ -256,7 +256,25 @@ impl Menu {
         focus: Option<FocusHandle>,
         disabled: bool,
     ) -> Self {
-        self.push(label, ItemKind::Action(action, focus), disabled)
+        self.push(label, ItemKind::Action(action, focus, None), disabled)
+    }
+
+    /// Adds an action row whose caller supplies availability and rechecks it on
+    /// activation. Its shortcut is still resolved from the live keymap.
+    #[doc(hidden)]
+    pub fn guarded_action(
+        self,
+        label: impl Into<SharedString>,
+        action: Box<dyn Action>,
+        focus: FocusHandle,
+        disabled: bool,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.push(
+            label,
+            ItemKind::Action(action, Some(focus), Some(Rc::new(run))),
+            disabled,
+        )
     }
 
     pub fn check(
@@ -461,8 +479,11 @@ impl Menu {
     fn resolve_actions(&mut self, origin: Option<&FocusHandle>, window: &Window, cx: &mut App) {
         for item in &mut self.items {
             match &mut item.kind {
-                ItemKind::Action(action, focus) => {
+                ItemKind::Action(action, focus, run) => {
                     item.shortcut_focus = focus.as_ref().or(origin).cloned();
+                    if run.is_some() {
+                        continue;
+                    }
                     let available_here = item.shortcut_focus.as_ref().map_or_else(
                         || window.is_action_available(action.as_ref(), cx),
                         |focus| window.is_action_available_in(action.as_ref(), focus),
@@ -784,7 +805,7 @@ fn dropdown_state(
 }
 
 fn shortcut(item: &Item, window: &Window, cx: &App) -> Option<String> {
-    let ItemKind::Action(action, _) = &item.kind else {
+    let ItemKind::Action(action, ..) = &item.kind else {
         return None;
     };
     let binding = match &item.shortcut_focus {
@@ -954,11 +975,11 @@ fn activate(
             return;
         };
         let run: RunItem = match &item.kind {
-            ItemKind::Entry(run) | ItemKind::Check(_, run) => {
+            ItemKind::Entry(run) | ItemKind::Check(_, run) | ItemKind::Action(_, _, Some(run)) => {
                 let run = run.clone();
                 Box::new(move |window, cx, _| run(window, cx))
             }
-            ItemKind::Action(action, focus) => {
+            ItemKind::Action(action, focus, None) => {
                 let action = action.boxed_clone();
                 let focus = focus.clone();
                 Box::new(move |window, cx, span| match focus {

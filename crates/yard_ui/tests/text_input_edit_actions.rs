@@ -93,9 +93,9 @@ fn selection_of(input: &Entity<TextInput>, visual: &mut VisualTestContext) -> Ra
 }
 
 #[test]
-fn edit_actions_are_public_and_keep_text_input_action_names() {
-    assert_eq!(Undo.name(), "text_input::Undo");
-    assert_eq!(Redo.name(), "text_input::Redo");
+fn edit_actions_are_public_and_use_shared_history_action_names() {
+    assert_eq!(Undo.name(), "yard::Undo");
+    assert_eq!(Redo.name(), "yard::Redo");
     assert_eq!(Cut.name(), "text_input::Cut");
     assert_eq!(Copy.name(), "text_input::Copy");
     assert_eq!(Paste.name(), "text_input::Paste");
@@ -119,15 +119,15 @@ fn edit_actions_reach_focused_text_input_through_clipboard_and_undo_history(
         assert!(!cx.is_action_available(&SelectAll));
     });
 
-    // 2. Focusing TextInput enables all six edit actions.
+    // 2. Focusing an empty TextInput enables the clipboard and selection actions.
     visual.update(|window, cx| {
         let focus = input.focus_handle(cx);
         window.focus(&focus, cx);
     });
     draw(&mut visual);
     cx.update(|cx| {
-        assert!(cx.is_action_available(&Undo));
-        assert!(cx.is_action_available(&Redo));
+        assert!(!cx.is_action_available(&Undo));
+        assert!(!cx.is_action_available(&Redo));
         assert!(cx.is_action_available(&Cut));
         assert!(cx.is_action_available(&Copy));
         assert!(cx.is_action_available(&Paste));
@@ -168,6 +168,7 @@ fn edit_actions_reach_focused_text_input_through_clipboard_and_undo_history(
     );
 
     // 6. Undo restores the cut text; Redo reapplies the cut.
+    cx.update(|cx| assert!(cx.is_action_available(&Undo)));
     cx.update(|cx| cx.dispatch_action(&Undo));
     draw(&mut visual);
     assert_eq!(
@@ -176,7 +177,10 @@ fn edit_actions_reach_focused_text_input_through_clipboard_and_undo_history(
         "Undo must restore text removed by Cut"
     );
 
-    cx.update(|cx| cx.dispatch_action(&Redo));
+    cx.update(|cx| {
+        assert!(cx.is_action_available(&Redo));
+        cx.dispatch_action(&Redo);
+    });
     draw(&mut visual);
     assert_eq!(text_of(&input, &mut visual), "", "Redo must reapply Cut");
 

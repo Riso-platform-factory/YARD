@@ -496,6 +496,12 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
         .debug_bounds("HOST-INPUT")
         .expect("host text input bounds");
     visual.simulate_click(input_bounds.center(), Modifiers::default());
+    visual.simulate_input("first second");
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
     app.draw(&mut cx);
 
     let platform_actions: BTreeSet<String> = visual.update(|window, cx| {
@@ -530,8 +536,8 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
         "text_input::Cut",
         "text_input::Copy",
         "text_input::Paste",
-        "text_input::Undo",
-        "text_input::Redo",
+        "yard::Undo",
+        "yard::Redo",
     ];
     #[cfg(target_os = "macos")]
     required.extend(["yard::HideApp", "yard::HideOthers", "yard::ShowAll"]);
@@ -593,16 +599,8 @@ fn command_palette_shows_standard_menu_actions_in_en_and_vi() {
             load_catalog_pair(&["yard: close window"]).0,
             load_catalog_pair(&["yard: close window"]).1,
         ),
-        (
-            "text_input::Undo",
-            load_catalog_pair(&["text input: undo"]).0,
-            load_catalog_pair(&["text input: undo"]).1,
-        ),
-        (
-            "text_input::Redo",
-            load_catalog_pair(&["text input: redo"]).0,
-            load_catalog_pair(&["text input: redo"]).1,
-        ),
+        ("yard::Undo", vec!["Undo".into()], vec!["Hoàn tác".into()]),
+        ("yard::Redo", vec!["Redo".into()], vec!["Làm lại".into()]),
         (
             "text_input::Cut",
             load_catalog_pair(&["text input: cut"]).0,
@@ -660,6 +658,12 @@ fn command_palette_shows_standard_menu_actions_in_en_and_vi() {
         .debug_bounds("HOST-INPUT")
         .expect("host text input bounds");
     visual.simulate_click(input_bounds.center(), Modifiers::default());
+    visual.simulate_input("first second");
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
     app.draw(&mut cx);
 
     let action_count = visual.update(|window, cx| window.available_actions(cx).len());
@@ -719,4 +723,151 @@ fn command_palette_shows_standard_menu_actions_in_en_and_vi() {
             "after switching back to en, Vietnamese {action_name} ({vi_labels:?}) must not remain"
         );
     }
+}
+
+#[test]
+fn command_palette_with_focused_text_input_hides_internal_markers_and_localizes_undo_redo() {
+    let recorder = RecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        Arc::new(recorder.clone()),
+    );
+
+    let app = TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .extension("input_host", init_input_host)
+        .boot(&mut cx);
+    let mut visual = app.visual(&cx);
+    let input_bounds = visual
+        .debug_bounds("HOST-INPUT")
+        .expect("host text input bounds");
+
+    let assert_no_internal_marker = |visual: &mut VisualTestContext, lines: &BTreeSet<String>| {
+        let leaked_actions: Vec<String> = visual.update(|window, cx| {
+            window
+                .available_actions(cx)
+                .into_iter()
+                .map(|action| action.name().to_owned())
+                .filter(|name| {
+                    name.starts_with("yard_ui::")
+                        || name.to_lowercase().contains("texthistorytarget")
+                })
+                .collect()
+        });
+        assert!(
+            leaked_actions.is_empty(),
+            "internal marker actions must not appear in available_actions: {leaked_actions:?}"
+        );
+        let leaked_labels: Vec<&String> = lines
+            .iter()
+            .filter(|line| {
+                let lower = line.to_lowercase();
+                lower.contains("text history target") || lower.contains("yard ui:")
+            })
+            .collect();
+        assert!(
+            leaked_labels.is_empty(),
+            "internal marker actions must not appear in Command Palette: {leaked_labels:?}"
+        );
+    };
+
+    // 1. Empty TextInput: neither Undo/Redo nor any internal marker action is listed.
+    visual.simulate_click(input_bounds.center(), Modifiers::default());
+    app.draw(&mut cx);
+    let empty_actions: BTreeSet<String> = visual.update(|window, cx| {
+        window
+            .available_actions(cx)
+            .into_iter()
+            .map(|action| action.name().to_owned())
+            .collect()
+    });
+    assert!(
+        !empty_actions.contains("yard::Undo") && !empty_actions.contains("yard::Redo"),
+        "empty TextInput must not expose Undo/Redo: {empty_actions:?}"
+    );
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(&mut cx);
+    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    let empty_lines = collect_palette_lines(
+        &app,
+        &mut visual,
+        &mut cx,
+        &recorder,
+        empty_actions.len() + 4,
+    );
+    assert_no_internal_marker(&mut visual, &empty_lines);
+    assert!(
+        !empty_lines.contains("Undo") && !empty_lines.contains("Redo"),
+        "empty TextInput must not list Undo or Redo in Command Palette: {empty_lines:?}"
+    );
+
+    // Close palette and create both undo and redo history in TextInput.
+    visual.simulate_keystrokes("escape");
+    app.draw(&mut cx);
+    assert!(!visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+
+    visual.simulate_click(input_bounds.center(), Modifiers::default());
+    visual.simulate_input("first second");
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    app.draw(&mut cx);
+
+    let active_actions: BTreeSet<String> = visual.update(|window, cx| {
+        window
+            .available_actions(cx)
+            .into_iter()
+            .map(|action| action.name().to_owned())
+            .collect()
+    });
+    assert!(
+        active_actions.contains("yard::Undo") && active_actions.contains("yard::Redo"),
+        "TextInput with undo and redo history must expose yard::Undo and yard::Redo"
+    );
+
+    // 2. Open in English: Undo/Redo appear localized, no raw names or internal markers.
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(&mut cx);
+    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    let en_lines = collect_palette_lines(
+        &app,
+        &mut visual,
+        &mut cx,
+        &recorder,
+        active_actions.len() + 4,
+    );
+    assert_no_internal_marker(&mut visual, &en_lines);
+    assert!(
+        en_lines.contains("Undo") && en_lines.contains("Redo"),
+        "English palette must show Undo and Redo, got {en_lines:?}"
+    );
+    assert!(
+        !en_lines.contains("yard: undo") && !en_lines.contains("yard: redo"),
+        "English palette must not show raw humanized yard: undo/redo, got {en_lines:?}"
+    );
+
+    // 3. Switch live to Vietnamese: Hoàn tác / Làm lại appear, no English or internal markers.
+    write_locale_setting(&app, &mut cx, "vi");
+    let vi_lines = collect_palette_lines(
+        &app,
+        &mut visual,
+        &mut cx,
+        &recorder,
+        active_actions.len() + 4,
+    );
+    assert_no_internal_marker(&mut visual, &vi_lines);
+    assert!(
+        vi_lines.contains("Hoàn tác") && vi_lines.contains("Làm lại"),
+        "Vietnamese palette must show Hoàn tác and Làm lại, got {vi_lines:?}"
+    );
+    assert!(
+        !vi_lines.contains("Undo")
+            && !vi_lines.contains("Redo")
+            && !vi_lines.contains("yard: undo")
+            && !vi_lines.contains("yard: redo"),
+        "Vietnamese palette must not show English Undo/Redo or raw names, got {vi_lines:?}"
+    );
 }

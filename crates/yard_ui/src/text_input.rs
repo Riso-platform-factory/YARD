@@ -21,14 +21,14 @@ use gpui::{
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, SharedString,
-    Style, Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine,
+    Style, Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakFocusHandle,
+    Window, WrappedLine,
     accesskit::{ActionData, Invalid, Node},
     div, fill, point,
     prelude::*,
     px, relative, size,
 };
-use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, time::Duration};
 use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -61,14 +61,52 @@ mod actions {
             Copy,
             Cut,
             Paste,
-            Undo,
-            Redo,
             Enter,
         ]
     );
 }
 use actions::*;
-pub use actions::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+pub use actions::{Copy, Cut, Paste, SelectAll};
+pub use history_actions::{Redo, Undo};
+
+// The shell re-exports these commands. They live here so the text controls
+// can handle them without depending on the shell.
+#[doc(hidden)]
+pub mod history_actions {
+    #[derive(Clone, PartialEq, Default, gpui::Action)]
+    #[action(namespace = yard, deprecated_aliases = ["text_input::Undo", "text_area::Undo"])]
+    pub struct Undo;
+
+    #[derive(Clone, PartialEq, Default, gpui::Action)]
+    #[action(namespace = yard, deprecated_aliases = ["text_input::Redo", "text_area::Redo"])]
+    pub struct Redo;
+}
+
+#[derive(Default)]
+struct TextHistoryTargets(Rc<RefCell<Vec<WeakFocusHandle>>>);
+
+impl gpui::Global for TextHistoryTargets {}
+
+pub(crate) fn track_text_history_target(focus: &FocusHandle, cx: &mut App) -> Subscription {
+    let targets = cx.default_global::<TextHistoryTargets>().0.clone();
+    let focus = focus.downgrade();
+    targets.borrow_mut().push(focus.clone());
+    Subscription::new(move || targets.borrow_mut().retain(|target| target != &focus))
+}
+
+/// Reports whether the focus belongs to a text history, even with no available edit.
+#[doc(hidden)]
+pub fn is_text_history_target(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
+    cx.try_global::<TextHistoryTargets>()
+        .is_some_and(|targets| {
+            targets.0.borrow().iter().any(|target| {
+                target == focus
+                    || target
+                        .upgrade()
+                        .is_some_and(|target| target.contains(focus, window))
+            })
+        })
+}
 
 /// Binds the platform's single-line editing keys.
 pub fn bind_text_input_keys(cx: &mut App) {
@@ -127,10 +165,15 @@ pub fn bind_text_input_keys(cx: &mut App) {
     let mut specs = Vec::with_capacity(bindings.len());
     for (keys, action) in bindings {
         tracing::debug!(keys, action = action.name(), "binding text input key");
+        let context = if action.as_any().is::<Undo>() || action.as_any().is::<Redo>() {
+            "TextInput && !Shell"
+        } else {
+            KEY_CONTEXT
+        };
         specs.push(yard_keymap::BindingSpec::new(
             keys,
             action,
-            Some(KEY_CONTEXT),
+            Some(context),
             yard_keymap::BindingSource::Ui,
         ));
     }
@@ -267,6 +310,7 @@ impl TextInput {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = vec![
+            track_text_history_target(&focus, cx),
             cx.on_focus(&focus, window, |this, _, cx| {
                 this.focused = true;
                 this.show_cursor(cx);
@@ -819,6 +863,21 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) -> Option<crate::text_input::context_menu::PreparedMenu> {
         self.prepare_menu_at(position, true, window, cx)
+    }
+
+    fn history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
+        let changed = if undo {
+            self.editing.undo()
+        } else {
+            self.editing.redo()
+        };
+        if changed {
+            window.notify_text_input_changed(&self.focus);
+            self.changed(cx);
+        }
     }
 
     pub(crate) fn prepare_menu(
@@ -1438,6 +1497,18 @@ impl Render for TextInput {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up));
+        let [undo, redo, ..] = self.editing.menu_items(self.editable(), self.masked);
+        let input = input
+            .when(undo, |input| {
+                input.on_action(cx.listener(|input, _: &history_actions::Undo, window, cx| {
+                    input.history(true, window, cx);
+                }))
+            })
+            .when(redo, |input| {
+                input.on_action(cx.listener(|input, _: &history_actions::Redo, window, cx| {
+                    input.history(false, window, cx);
+                }))
+            });
         let editor = on!(input,
             Left => go(Motion::Left, false),
             Right => go(Motion::Right, false),
@@ -1488,18 +1559,6 @@ impl Render for TextInput {
                     tracing::debug!(length = limited.len(), "pasted");
                     this.edit(Some(range), limited, Edit::Other, cx);
                     window.notify_text_input_changed(&this.focus);
-                }
-            },
-            Undo => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if this.editable() && this.editing.undo() {
-                    window.notify_text_input_changed(&this.focus);
-                    this.changed(cx);
-                }
-            },
-            Redo => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if this.editable() && this.editing.redo() {
-                    window.notify_text_input_changed(&this.focus);
-                    this.changed(cx);
                 }
             },
         )

@@ -44,9 +44,11 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
             yard_shell::open_recent_menu_item(cx),
             MenuItem::action(t(cx, "app.menu.close_window"), yard_shell::CloseWindow),
         ]),
+        // TODO(undo-menu-titles): Name native undo and redo items once GPUI
+        // exposes a menu presentation hook.
         Menu::new(t(cx, "app.menu.edit")).items(vec![
-            MenuItem::os_action(t(cx, "app.menu.undo"), text_input::Undo, OsAction::Undo),
-            MenuItem::os_action(t(cx, "app.menu.redo"), text_input::Redo, OsAction::Redo),
+            MenuItem::os_action(t(cx, "app.menu.undo"), yard_shell::Undo, OsAction::Undo),
+            MenuItem::os_action(t(cx, "app.menu.redo"), yard_shell::Redo, OsAction::Redo),
             MenuItem::separator(),
             MenuItem::os_action(t(cx, "app.menu.cut"), text_input::Cut, OsAction::Cut),
             MenuItem::os_action(t(cx, "app.menu.copy"), text_input::Copy, OsAction::Copy),
@@ -148,8 +150,8 @@ mod tests {
                     ("Close Window", "yard::CloseWindow"),
                 ],
                 vec![
-                    ("Undo", "text_input::Undo"),
-                    ("Redo", "text_input::Redo"),
+                    ("Undo", "yard::Undo"),
+                    ("Redo", "yard::Redo"),
                     ("", ""),
                     ("Cut", "text_input::Cut"),
                     ("Copy", "text_input::Copy"),

@@ -83,6 +83,17 @@ fn shell_keys() -> Vec<Key> {
         ("ctrl-shift-w", "CloseWindow", Some("Shell")),
         ("f11", "ToggleFullScreen", Some("Shell")),
     ]);
+    #[cfg(target_os = "macos")]
+    keys.extend([
+        ("cmd-z", "Undo", Some("Shell")),
+        ("cmd-shift-z", "Redo", Some("Shell")),
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    keys.extend([
+        ("ctrl-z", "Undo", Some("Shell")),
+        ("ctrl-y", "Redo", Some("Shell")),
+        ("ctrl-shift-z", "Redo", Some("Shell")),
+    ]);
     keys.extend([
         ("f6", "FocusNextRegion", None),
         ("shift-f6", "FocusPreviousRegion", None),
@@ -333,6 +344,11 @@ fn expected_specs() -> Vec<Spec> {
     let mut specs = Vec::new();
     let mut extend = |keys: &[Key], namespace, source| {
         specs.extend(keys.iter().map(|&(key, action, context)| {
+            let namespace = if matches!(action, "Undo" | "Redo") {
+                "yard"
+            } else {
+                namespace
+            };
             (key, format!("{namespace}::{action}"), context, source, true)
         }));
     };
@@ -468,7 +484,14 @@ fn expected_specs() -> Vec<Spec> {
     extend(
         &text_input_keys()
             .into_iter()
-            .map(|(keys, action)| (keys, action, Some("TextInput")))
+            .map(|(keys, action)| {
+                let context = if matches!(action, "Undo" | "Redo") {
+                    "TextInput && !Shell"
+                } else {
+                    "TextInput"
+                };
+                (keys, action, Some(context))
+            })
             .collect::<Vec<_>>(),
         "text_input",
         Ui,
@@ -476,7 +499,14 @@ fn expected_specs() -> Vec<Spec> {
     extend(
         &text_area_keys()
             .into_iter()
-            .map(|(keys, action)| (keys, action, Some("TextArea")))
+            .map(|(keys, action)| {
+                let context = if matches!(action, "Undo" | "Redo") {
+                    "TextArea && !Shell"
+                } else {
+                    "TextArea"
+                };
+                (keys, action, Some(context))
+            })
             .collect::<Vec<_>>(),
         "text_area",
         Ui,

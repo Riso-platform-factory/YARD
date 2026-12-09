@@ -142,9 +142,9 @@ fn menus() -> Vec<gpui::Menu> {
 }
 
 #[cfg(target_os = "macos")]
-const BOUND_KEYS: usize = 19;
+const BOUND_KEYS: usize = 21;
 #[cfg(not(target_os = "macos"))]
-const BOUND_KEYS: usize = 14;
+const BOUND_KEYS: usize = 17;
 
 // `yard::Quit`'s key: `cmd-q` on macOS, `ctrl-q` elsewhere.
 #[cfg(target_os = "macos")]

@@ -6,7 +6,11 @@ mod element;
 pub(crate) mod layout;
 pub(crate) mod runs;
 
-use crate::text_input::editing::{Edit, Editing, HistoryLimit};
+use crate::text_input::{
+    editing::{Edit, Editing, HistoryLimit},
+    history_actions::{Redo, Undo},
+    track_text_history_target,
+};
 use element::{Frame, TextAreaElement};
 use gpui::{
     AccessibleAction, App, Bounds, ClipboardItem, Context, Div, ElementId, EntityInputHandler,
@@ -81,8 +85,6 @@ pub(crate) mod actions {
             Copy,
             Cut,
             Paste,
-            Undo,
-            Redo,
         ]
     );
 }
@@ -167,10 +169,15 @@ pub fn bind_text_area_keys(cx: &mut App) {
     let specs = bindings
         .into_iter()
         .map(|(keys, action)| {
+            let context = if action.as_any().is::<Undo>() || action.as_any().is::<Redo>() {
+                "TextArea && !Shell"
+            } else {
+                KEY_CONTEXT
+            };
             yard_keymap::BindingSpec::new(
                 keys,
                 action,
-                Some(KEY_CONTEXT),
+                Some(context),
                 yard_keymap::BindingSource::Ui,
             )
         })
@@ -325,6 +332,7 @@ impl TextArea {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = vec![
+            track_text_history_target(&focus, cx),
             cx.on_focus(&focus, window, |this, _, cx| {
                 this.focused = true;
                 this.show_cursor(cx);
@@ -1784,6 +1792,18 @@ impl Render for TextArea {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll_wheel));
+        let [undo, redo, ..] = self.editing.menu_items(self.editable(), false);
+        let area = area
+            .when(undo, |area| {
+                area.on_action(cx.listener(|area, _: &Undo, window, cx| {
+                    area.history(true, window, cx);
+                }))
+            })
+            .when(redo, |area| {
+                area.on_action(cx.listener(|area, _: &Redo, window, cx| {
+                    area.history(false, window, cx);
+                }))
+            });
         let editor = on!(area,
             Left => go(Motion::Left, false),
             Right => go(Motion::Right, false),
@@ -1826,12 +1846,6 @@ impl Render for TextArea {
             },
             Copy => |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 this.copy(cx);
-            },
-            Undo => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.history(true, window, cx)
-            },
-            Redo => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.history(false, window, cx)
             },
         )
         .when(

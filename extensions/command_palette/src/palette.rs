@@ -154,8 +154,8 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         "text_input::Copy" => t(cx, "command_palette.text_input.copy"),
         "text_input::Cut" => t(cx, "command_palette.text_input.cut"),
         "text_input::Paste" => t(cx, "command_palette.text_input.paste"),
-        "text_input::Undo" => t(cx, "command_palette.text_input.undo"),
-        "text_input::Redo" => t(cx, "command_palette.text_input.redo"),
+        "yard::Undo" => t(cx, "yard_ui.undo"),
+        "yard::Redo" => t(cx, "yard_ui.redo"),
         "text_input::Enter" => t(cx, "command_palette.text_input.enter"),
         _ => humanize_action_name(name).into(),
     }

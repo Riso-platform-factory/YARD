@@ -1,5 +1,7 @@
 //! Bounded snapshot history for an extension-owned model.
 
+mod routing;
+
 use crate::TrackedDocument;
 use gpui::App;
 use std::{

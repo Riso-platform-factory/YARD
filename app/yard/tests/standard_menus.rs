@@ -48,6 +48,12 @@ fn bound_keys(cx: &App, action: &dyn gpui::Action) -> Vec<String> {
     let keymap = keymap.borrow();
     keymap
         .bindings_for_action(action)
+        .filter(|binding| {
+            !matches!(action.name(), "yard::Undo" | "yard::Redo")
+                || binding
+                    .predicate()
+                    .is_some_and(|predicate| predicate.to_string() == "Shell")
+        })
         .map(|binding| {
             binding
                 .keystrokes()
@@ -203,13 +209,13 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
             let edit_expected = vec![
                 action(
                     "Undo",
-                    "text_input::Undo",
+                    "yard::Undo",
                     Some(ExpectedOsAction::Undo),
                     &["cmd-z"],
                 ),
                 action(
                     "Redo",
-                    "text_input::Redo",
+                    "yard::Redo",
                     Some(ExpectedOsAction::Redo),
                     &["cmd-shift-z"],
                 ),
@@ -242,15 +248,15 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
             let edit_expected = vec![
                 action(
                     "Undo",
-                    "text_input::Undo",
+                    "yard::Undo",
                     Some(ExpectedOsAction::Undo),
                     &["ctrl-z"],
                 ),
                 action(
                     "Redo",
-                    "text_input::Redo",
+                    "yard::Redo",
                     Some(ExpectedOsAction::Redo),
-                    &["ctrl-shift-z", "ctrl-y"],
+                    &["ctrl-y", "ctrl-shift-z"],
                 ),
                 action(
                     "Cut",

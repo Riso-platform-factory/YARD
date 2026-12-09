@@ -107,6 +107,8 @@ const BINDINGS: &[(&str, &str)] = &[
     ("escape", "Dismiss"),
     ("cmd-q", "Quit"),
     ("cmd-shift-n", "NewWindow"),
+    ("cmd-z", "Undo"),
+    ("cmd-shift-z", "Redo"),
 ];
 
 #[cfg(not(target_os = "macos"))]
@@ -121,6 +123,9 @@ const BINDINGS: &[(&str, &str)] = &[
     ("escape", "Dismiss"),
     ("ctrl-q", "Quit"),
     ("ctrl-shift-n", "NewWindow"),
+    ("ctrl-z", "Undo"),
+    ("ctrl-y", "Redo"),
+    ("ctrl-shift-z", "Redo"),
 ];
 
 // Alone in this binary: all calls reaching the captured lines use one subscriber.

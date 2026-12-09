@@ -47,7 +47,8 @@ macro_rules! text_actions {
             }
 
             fn actions() -> [Box<dyn Action>; 6] {
-                use crate::$($module)::+::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+                use crate::$($module)::+::{Copy, Cut, Paste, SelectAll};
+                use super::history_actions::{Redo, Undo};
                 [
                     Box::new(Undo),
                     Box::new(Redo),

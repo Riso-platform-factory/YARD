@@ -2,7 +2,8 @@
 
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
 use yard_shell::{
-    FocusDown, FocusLeft, FocusRight, FocusUp, Hide, SelectNextTab, SelectPreviousTab, ToggleZoom,
+    FocusDown, FocusLeft, FocusRight, FocusUp, Hide, Redo, SelectNextTab, SelectPreviousTab,
+    ToggleZoom, Undo,
 };
 
 struct Card {
@@ -141,7 +142,7 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         let shell = gpui::KeyBindingContextPredicate::parse("Shell").unwrap();
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
-        let table: [(&dyn gpui::Action, &[&str]); 8] = [
+        let table: [(&dyn gpui::Action, &[&str]); 10] = [
             (&ToggleZoom, &["shift-escape"]),
             (&SelectNextTab, &["cmd-}", "alt-cmd-right"]),
             (&SelectPreviousTab, &["cmd-{", "alt-cmd-left"]),
@@ -150,6 +151,8 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
             (&FocusRight, &["cmd-k cmd-right"]),
             (&FocusUp, &["cmd-k cmd-up"]),
             (&FocusDown, &["cmd-k cmd-down"]),
+            (&Undo, &["cmd-z"]),
+            (&Redo, &["cmd-shift-z"]),
         ];
         for (action, expected) in table {
             let bindings: Vec<_> = keymap.bindings_for_action(action).collect();
@@ -182,6 +185,6 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].keystrokes()[0].unparse(os), "escape");
         assert_eq!(bindings[0].predicate().as_deref(), Some(&modal_layer));
-        assert_eq!(keymap.bindings().len(), 19, "every bound key");
+        assert_eq!(keymap.bindings().len(), 21, "every bound key");
     });
 }

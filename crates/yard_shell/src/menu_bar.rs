@@ -18,6 +18,13 @@ use yard_ui::{
     TextColor, TitleBar, close_window_overlay, window_overlay_origin,
 };
 
+pub(crate) type DrawnActionRow =
+    fn(Menu, &OwnedMenuItem, Option<&FocusHandle>, bool, &Window, &App) -> Menu;
+
+pub(crate) struct DrawnActionRows(pub DrawnActionRow);
+
+impl Global for DrawnActionRows {}
+
 const BAR_ID: &str = "yard-menu-bar";
 const OVERFLOW_ID: &str = "yard-menu-bar-overflow";
 const ACTIVATION_ALT_GUARD: Duration = Duration::from_millis(250);
@@ -981,6 +988,11 @@ fn add_items(
             disabled,
             ..
         } => {
+            if (action.as_any().is::<crate::Undo>() || action.as_any().is::<crate::Redo>())
+                && let Some(rows) = cx.try_global::<DrawnActionRows>()
+            {
+                return (rows.0)(menu, item, focus.as_ref(), inherited_disabled, window, cx);
+            }
             if action.as_any().is::<crate::ToggleAlwaysOnTop>() {
                 let state = cx
                     .try_global::<crate::shell::AlwaysOnTopActions>()

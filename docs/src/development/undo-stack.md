@@ -33,9 +33,12 @@ On macOS the native Edit menu enables Undo and Redo from whether the focused ele
 ## The Edit menu and keys
 
 - One pair of commands, `yard::Undo` and `yard::Redo`, for the Edit menu and the keys: `cmd-z` and `cmd-shift-z` on macOS; `ctrl-z`, `ctrl-y`, and `ctrl-shift-z` on Windows and Linux. Users' keymaps still win.
-- **Who gets them:** a focused text input or text area first, with its own undo, even when its history is empty; otherwise the nearest stack bound to the focused part of the window with `ext.bind_undo_target(…)` (a binding ends with its view or window); otherwise nothing, and both are disabled.
-- **Names:** "Undo Add Item", "Redo Move Item" from the entry's label key, localized as whole phrases; plain "Undo" and "Redo" for text and when there is nothing. Labels never contain a document title or the user's content.
+- **Who gets them:** a focused text input or text area first, with its own undo, even when its history is empty (then the item is disabled, as in a native text field, and the command does not fall through); otherwise the nearest stack bound to the focused part of the window with `ext.bind_undo_target(…)` (a binding ends with its view or window); otherwise nothing, and both are disabled.
+- **Names:** "Undo Add Item", "Redo Move Item" from the entry's label key, localized as whole phrases: the menu reads `<label>.undo` and `<label>.redo` from the binding extension's catalog, with the catalog's usual language fallback; a phrase missing in every language gives plain "Undo" or "Redo", silently. Plain "Undo" and "Redo" for text and when there is nothing. Labels never contain a document title or the user's content. The lookup logs nothing (a missing phrase is expected), so `yard_i18n` gains a quiet lookup that returns nothing instead of warning.
 - The drawn menu reads the target that had focus before the menu opened and checks it again when chosen.
+- **One pair everywhere:** the Edit menu, the keys, and the text controls' context menu all use `yard::Undo` and `yard::Redo`. The text controls' old names (`text_input::Undo`, `text_area::Undo`, and their Redo) stay accepted in a user's keymap, as aliases of the shared commands where the pinned GPUI allows it, so an old binding still works and every Undo and Redo row shows the live shortcut for the focused control. The Command Palette lists them as "Undo" and "Redo", localized, and lists no internal marker.
+- **Availability is current:** whether Undo and Redo are available always follows the focus tree as last drawn; when a focused element moves between bound parts without a focus change, YARD draws again so the keys and the native menu agree with what a command would do.
+- **A redo with nothing to redo still breaks the group:** pressing the Redo key with an empty redo branch ends an open group of the target it would reach, with nothing logged as done; the native item stays disabled.
 
 ## Logging
 
@@ -68,7 +71,7 @@ Nothing with nothing to undo, and an edit with no change, is an `info`-free no-o
 ## Stages
 
 - **New part,** written in `src/dev/` and promoted after review: `yard_shell/undo_stack` (the history, the binding, and the Edit commands).
-- **Production parts changed,** stamped after review: `yard_shell/documents` (setting a tracked document's revision from the stack), `yard_shell/shell` (the commands, default keys, and their routing), `yard_ui/text_input` and `yard_ui/text_area` if their actions must answer the shared commands, `app/yard` menus, and the `yard_shell` locales.
+- **Production parts changed,** stamped after review: `yard_shell/documents` (setting a tracked document's revision from the stack), `yard_shell/shell` (the commands, default keys, and their routing), `yard_ui/menu` (an action row with a guarded callback that keeps its shortcut), `yard_shell/menu_bar` (a seam through which the drawn menu asks for a row's title and enabled state from the focus before it opened), `yard_ui/text_input` and `yard_ui/text_area` if their actions must answer the shared commands, `app/yard` menus, the `yard_shell` locales, and `yard_i18n` (the quiet lookup), and `command_palette/palette` (the localized names of the shared commands).
 
 ## Parts
 

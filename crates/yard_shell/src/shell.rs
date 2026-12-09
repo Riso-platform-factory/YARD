@@ -9,6 +9,8 @@ pub(super) mod pages;
 pub use pages::{Page, PageBars, Tab, Tabs, Zone, open_pages};
 pub(super) mod side_bars;
 pub use side_bars::*;
+pub use yard_ui::text_input::history_actions::{Redo, Undo};
+
 gpui::actions!(
     yard,
     [
@@ -743,6 +745,12 @@ impl Render for WindowFrame {
             .children(items::popup(window, cx))
     }
 }
+
+pub(crate) struct ShellUndoRouting {
+    pub attach: fn(gpui::Div, &FocusHandle, &Window, &mut App) -> gpui::Div,
+}
+
+impl gpui::Global for ShellUndoRouting {}
 
 pub(crate) struct TitleMenuProvider {
     pub attach: fn(yard_ui::TitleBar, &Window, &mut App) -> yard_ui::TitleBar,
@@ -3791,7 +3799,18 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl-shift-w", Box::new(CloseWindow), Some("Shell")),
         ("f11", Box::new(ToggleFullScreen), Some("Shell")),
     ];
-    let count = DEFAULT_KEYS.len() + 5 + standard_menu_keys.len();
+    #[cfg(target_os = "macos")]
+    let undo_keys: [(&str, Box<dyn Action>, Option<&str>); 2] = [
+        ("cmd-z", Box::new(Undo), Some("Shell")),
+        ("cmd-shift-z", Box::new(Redo), Some("Shell")),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let undo_keys: [(&str, Box<dyn Action>, Option<&str>); 3] = [
+        ("ctrl-z", Box::new(Undo), Some("Shell")),
+        ("ctrl-y", Box::new(Redo), Some("Shell")),
+        ("ctrl-shift-z", Box::new(Redo), Some("Shell")),
+    ];
+    let count = DEFAULT_KEYS.len() + 5 + standard_menu_keys.len() + undo_keys.len();
     let _group = tracing::info_span!("keys-bind", count).entered();
     let mut keys: Vec<(&str, Box<dyn Action>, Option<&str>)> = DEFAULT_KEYS
         .iter()
@@ -3823,6 +3842,7 @@ pub fn bind_default_keys(cx: &mut App) {
     let new_window_key = "ctrl-shift-n";
     keys.push((new_window_key, Box::new(NewWindow), Some("Shell")));
     keys.extend(standard_menu_keys);
+    keys.extend(undo_keys);
     register_shell_keys(cx, keys);
 }
 
@@ -9804,6 +9824,9 @@ impl Render for Shell {
         }
         if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
             root = (provider.attach_input)(root);
+        }
+        if let Some(routing) = cx.try_global::<ShellUndoRouting>() {
+            root = (routing.attach)(root, &self.handle, window, cx);
         }
         let can_toggle_always_on_top =
             cx.try_global::<AlwaysOnTopActions>()

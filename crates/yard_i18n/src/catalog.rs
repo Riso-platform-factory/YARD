@@ -422,6 +422,19 @@ pub fn t(cx: &App, key: &str) -> SharedString {
     lookup(cx, key, None).cloned().unwrap_or_else(|| key.into())
 }
 
+/// Looks up an optional string using the usual language fallback, without logging.
+pub fn try_t(cx: &App, key: &str) -> Option<SharedString> {
+    let catalog = cx.try_global::<Catalog>()?;
+    let (namespace, key) = key.split_once('.')?;
+    let locales = std::iter::once(catalog.active.as_str())
+        .chain(catalog.parents.iter().map(SharedString::as_str))
+        .chain(std::iter::once(ENGLISH));
+    locales
+        .filter_map(|locale| catalog.catalogs.get(locale))
+        .find_map(|locale| locale.lookup(namespace, key, None))
+        .cloned()
+}
+
 /// Looks up a key and substitutes the supplied named arguments.
 pub fn t_with(cx: &App, key: &str, args: &[(&str, &str)]) -> SharedString {
     lookup(cx, key, None)

@@ -1,11 +1,13 @@
 use super::{
-    OverlayBitmap, WinEarlyMessageDelivery, WinHwnd, WinIconHandle, WinTaskbarAdapter,
-    WinTaskbarApi, WinTaskbarProgressState, resolve_overlay_colors,
+    OverlayBitmap, WinAttentionAdapter, WinAttentionApi, WinEarlyMessageDelivery, WinFlashInfo,
+    WinHwnd, WinIconHandle, WinTaskbarAdapter, WinTaskbarApi, WinTaskbarProgressState,
+    resolve_overlay_colors,
 };
 use crate::{
     Shell,
     dev::dock_taskbar::{
         Diagnostics, DockTaskbarFailure, DockTaskbarResult, DockTaskbarUnavailable, Write,
+        attention::Scope,
     },
 };
 use DockTaskbarFailure::{Badge, Connection, Progress};
@@ -14,7 +16,7 @@ use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
 };
-use gpui::{App, AsyncApp, Window};
+use gpui::{AnyWindowHandle, App, AsyncApp, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::RefCell,
@@ -48,13 +50,14 @@ use windows::{
                 TaskbarList,
             },
             WindowsAndMessaging::{
-                CWPSTRUCT, CallNextHookEx, CreateIconIndirect, DestroyIcon, FindWindowW,
-                GWL_EXSTYLE, GetWindowLongPtrW, GetWindowThreadProcessId, HHOOK, HICON, ICONINFO,
-                IsWindow, IsWindowVisible, MSG, PM_REMOVE, RegisterWindowMessageW,
-                SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowsHookExW,
-                SystemParametersInfoW, UnhookWindowsHookEx, WH_CALLWNDPROC, WH_GETMESSAGE,
-                WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_STYLECHANGED,
-                WM_SYSCOLORCHANGE, WM_WINDOWPOSCHANGED, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+                CWPSTRUCT, CallNextHookEx, CreateIconIndirect, DestroyIcon, FLASHWINFO,
+                FLASHWINFO_FLAGS, FindWindowW, FlashWindowEx, GWL_EXSTYLE, GetWindowLongPtrW,
+                GetWindowThreadProcessId, HHOOK, HICON, ICONINFO, IsWindow, IsWindowVisible, MSG,
+                PM_REMOVE, RegisterWindowMessageW, SPI_GETHIGHCONTRAST,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowsHookExW, SystemParametersInfoW,
+                UnhookWindowsHookEx, WH_CALLWNDPROC, WH_GETMESSAGE, WM_DPICHANGED, WM_NCDESTROY,
+                WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_STYLECHANGED, WM_SYSCOLORCHANGE,
+                WM_WINDOWPOSCHANGED, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
             },
         },
     },
@@ -73,6 +76,7 @@ enum Command {
     EligibilityChanged(WinHwnd),
     ButtonLost(WinHwnd),
     Write(Write, oneshot::Sender<DockTaskbarResult>),
+    Attention(Option<WinHwnd>, oneshot::Sender<DockTaskbarResult>),
     Quit(tracing::Span, oneshot::Sender<DockTaskbarResult>),
 }
 
@@ -194,6 +198,43 @@ impl System {
         }
     }
 
+    pub(in crate::dev::dock_taskbar) fn attention_scope(
+        &self,
+        _: &Window,
+    ) -> Result<Scope, DockTaskbarUnavailable> {
+        Ok(Scope::Window)
+    }
+
+    pub(in crate::dev::dock_taskbar) async fn attention(
+        &self,
+        window: AnyWindowHandle,
+        _: Scope,
+        on: bool,
+        cx: &mut AsyncApp,
+    ) -> DockTaskbarResult {
+        let Some(queue) = self.0.queue.as_ref() else {
+            return Unavailable(DockTaskbarUnavailable::NoSurface);
+        };
+        let window = if on {
+            let Ok(Some(window)) = window.update(cx, |_, window, _| native_hwnd(window)) else {
+                return Unavailable(DockTaskbarUnavailable::NoSurface);
+            };
+            Some(window)
+        } else {
+            None
+        };
+        let (reply, result) = oneshot::channel();
+        if queue
+            .unbounded_send(Command::Attention(window, reply))
+            .is_err()
+        {
+            return Failed(DockTaskbarFailure::Attention);
+        }
+        result
+            .await
+            .unwrap_or(Failed(DockTaskbarFailure::Attention))
+    }
+
     pub(in crate::dev::dock_taskbar) async fn quit(&self) -> DockTaskbarResult {
         self.0.hook.borrow_mut().take();
         let result = self.0.quit.borrow_mut().take();
@@ -219,6 +260,7 @@ fn run(
         diagnostics.clone(),
     );
     let mut registered = HashSet::new();
+    let mut attention = WinAttentionAdapter::new(Flash);
     let mut shell = taskbar_identity();
     while let Some((command, colors)) = futures::executor::block_on(incoming.next()) {
         adapter.api_mut().colors = colors;
@@ -231,13 +273,20 @@ fn run(
         let result = match command {
             Command::Quit(span, reply) => {
                 let _group = span.enter();
+                let attention_result = attention.clear();
                 let result = adapter.clear();
                 drop(adapter);
                 drop(com);
-                let _ = reply.send(result);
+                let _ = reply.send(if attention_result == Submitted {
+                    result
+                } else {
+                    attention_result
+                });
                 return;
             }
-            Command::Write(_, reply) if stopping.load(Ordering::Acquire) => {
+            Command::Write(_, reply) | Command::Attention(_, reply)
+                if stopping.load(Ordering::Acquire) =>
+            {
                 let _ = reply.send(Unavailable(DockTaskbarUnavailable::ShuttingDown));
                 Ok(())
             }
@@ -261,6 +310,7 @@ fn run(
             }
             Command::Destroyed(window) => {
                 registered.remove(&window);
+                attention.on_window_destroyed(window);
                 adapter.window_destroyed(window)
             }
             Command::AppearanceChanged(window) => {
@@ -290,6 +340,17 @@ fn run(
                 let result = match write {
                     Write::Badge(count) => adapter.set_badge(count),
                     Write::Progress(progress) => adapter.set_progress(progress),
+                };
+                let _ = reply.send(result);
+                Ok(())
+            }
+            Command::Attention(window, reply) => {
+                let result = match window {
+                    Some(window) if registered.contains(&window) && window_is_eligible(window) => {
+                        attention.request(window)
+                    }
+                    Some(_) => Unavailable(DockTaskbarUnavailable::NoSurface),
+                    None => attention.clear(),
                 };
                 let _ = reply.send(result);
                 Ok(())
@@ -425,14 +486,18 @@ impl Drop for MessageHook {
     }
 }
 
-fn register_shell(window: &Window) {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
+fn native_hwnd(window: &Window) -> Option<WinHwnd> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    Some(handle.hwnd.get() as WinHwnd)
+}
+
+fn register_shell(window: &Window) {
+    let Some(window) = native_hwnd(window) else {
         return;
     };
-    let window = handle.hwnd.get() as WinHwnd;
     NOTIFICATIONS.with(|state| {
         let mut state = state.borrow_mut();
         let Some(state) = state.as_mut() else { return };
@@ -613,6 +678,27 @@ unsafe extern "system" fn window_subclass(
 
 fn hwnd(window: WinHwnd) -> HWND {
     HWND(window as usize as *mut _)
+}
+
+struct Flash;
+
+impl WinAttentionApi for Flash {
+    fn is_window_alive(&self, window: WinHwnd) -> bool {
+        // SAFETY: IsWindow accepts an HWND that may already be destroyed.
+        unsafe { IsWindow(Some(hwnd(window))).as_bool() }
+    }
+
+    fn flash_window_ex(&mut self, info: WinFlashInfo) -> Result<bool, DockTaskbarFailure> {
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: hwnd(info.hwnd),
+            dwFlags: FLASHWINFO_FLAGS(info.flags.0),
+            uCount: info.count,
+            dwTimeout: info.timeout_ms,
+        };
+        // SAFETY: The structure is fully initialized and valid for the call.
+        Ok(unsafe { FlashWindowEx(&info).as_bool() })
+    }
 }
 
 struct Apartment;

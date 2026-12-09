@@ -1,20 +1,29 @@
 use super::super::{
-    Diagnostics, DockTaskbarFailure, DockTaskbarResult, TaskbarProgress, Write,
+    Diagnostics, DockTaskbarFailure, DockTaskbarResult, DockTaskbarUnavailable, TaskbarProgress,
+    Write,
+    attention::Scope,
     dock_taskbar_adapters::macos::{
+        MacAttentionAdapter, MacAttentionApi, MacAttentionRequestId, MacAttentionType,
         MacDockAdapter, MacDockTileApi, MacTileColors, resolve_tile_colors,
     },
 };
-use gpui::{App, AsyncApp, Task};
+use block2::RcBlock;
+use gpui::{AnyWindowHandle, App, AsyncApp, Task, Window};
 use objc2::{
     DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
+    runtime::ProtocolObject,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBezierPath, NSColor, NSColorSpace, NSDockTile,
-    NSView, NSWorkspace,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDidBecomeActiveNotification,
+    NSBezierPath, NSColor, NSColorSpace, NSDockTile, NSRequestUserAttentionType, NSView,
+    NSWorkspace,
 };
-use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+};
 use std::{
     cell::{Cell, RefCell},
+    ptr::NonNull,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -24,6 +33,8 @@ pub(in crate::dev::dock_taskbar) struct System(Rc<RefCell<State>>);
 
 struct State {
     adapter: MacDockAdapter<AppKitTile>,
+    attention: MacAttentionAdapter<AppKitAttention>,
+    activation: Option<ActivationObserver>,
     animation: Option<Task<()>>,
 }
 
@@ -37,6 +48,8 @@ impl System {
     ) -> Self {
         Self(Rc::new(RefCell::new(State {
             adapter: MacDockAdapter::new(AppKitTile::default()),
+            attention: MacAttentionAdapter::new(AppKitAttention),
+            activation: None,
             animation: None,
         })))
     }
@@ -74,7 +87,68 @@ impl System {
     }
 
     pub(in crate::dev::dock_taskbar) async fn quit(&self) -> DockTaskbarResult {
-        self.0.borrow_mut().adapter.clear()
+        let mut state = self.0.borrow_mut();
+        state.activation.take();
+        let attention = state.attention.clear();
+        let tile = state.adapter.clear();
+        if attention == DockTaskbarResult::Submitted {
+            tile
+        } else {
+            attention
+        }
+    }
+
+    pub(in crate::dev::dock_taskbar) fn application_is_active(&self) -> bool {
+        MainThreadMarker::new()
+            .is_some_and(|marker| NSApplication::sharedApplication(marker).isActive())
+    }
+
+    pub(in crate::dev::dock_taskbar) fn on_application_activated(
+        &self,
+        callback: impl Fn() + 'static,
+    ) {
+        let Some(marker) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(marker);
+        let center = NSNotificationCenter::defaultCenter();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| callback());
+        // SAFETY: AppKit posts this notification on its main thread. Filtering
+        // by this app keeps the main-thread-only callback with its sender.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidBecomeActiveNotification),
+                Some(app.as_ref()),
+                None,
+                &block,
+            )
+        };
+        self.0.borrow_mut().activation = Some(ActivationObserver { center, token });
+    }
+
+    pub(in crate::dev::dock_taskbar) fn attention_scope(
+        &self,
+        _: &Window,
+    ) -> Result<Scope, DockTaskbarUnavailable> {
+        Ok(Scope::Application)
+    }
+
+    pub(in crate::dev::dock_taskbar) async fn attention(
+        &self,
+        _: AnyWindowHandle,
+        _: Scope,
+        on: bool,
+        _: &mut AsyncApp,
+    ) -> DockTaskbarResult {
+        let mut state = self.0.borrow_mut();
+        if on {
+            state
+                .attention
+                .request()
+                .map_or_else(|result| result, |_| DockTaskbarResult::Submitted)
+        } else {
+            state.attention.clear()
+        }
     }
 
     fn animate(&self, cx: &AsyncApp) -> Task<()> {
@@ -95,6 +169,46 @@ impl System {
                 last = now;
             }
         })
+    }
+}
+
+struct ActivationObserver {
+    center: Retained<NSNotificationCenter>,
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl Drop for ActivationObserver {
+    fn drop(&mut self) {
+        // SAFETY: The retained token came from this notification center.
+        unsafe { self.center.removeObserver(self.token.as_ref()) };
+    }
+}
+
+struct AppKitAttention;
+
+impl MacAttentionApi for AppKitAttention {
+    fn has_dock_tile(&self) -> bool {
+        AppKitTile::tile().is_some()
+    }
+
+    fn request_user_attention(
+        &mut self,
+        kind: MacAttentionType,
+    ) -> Result<MacAttentionRequestId, DockTaskbarFailure> {
+        let marker = MainThreadMarker::new().ok_or(DockTaskbarFailure::Attention)?;
+        let kind = match kind {
+            MacAttentionType::Informational => NSRequestUserAttentionType::InformationalRequest,
+        };
+        Ok(NSApplication::sharedApplication(marker).requestUserAttention(kind))
+    }
+
+    fn cancel_user_attention_request(
+        &mut self,
+        id: MacAttentionRequestId,
+    ) -> Result<(), DockTaskbarFailure> {
+        let marker = MainThreadMarker::new().ok_or(DockTaskbarFailure::Attention)?;
+        NSApplication::sharedApplication(marker).cancelUserAttentionRequest(id);
+        Ok(())
     }
 }
 

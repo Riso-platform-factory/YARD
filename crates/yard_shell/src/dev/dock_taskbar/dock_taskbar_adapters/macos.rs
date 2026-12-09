@@ -1,5 +1,6 @@
 use super::super::{
-    DockTaskbarFailure, DockTaskbarResult as ResultCode, DockTaskbarUnavailable, TaskbarProgress,
+    DockTaskbarFailure, DockTaskbarResult, DockTaskbarResult as ResultCode, DockTaskbarUnavailable,
+    TaskbarProgress,
 };
 use std::time::Duration;
 
@@ -161,5 +162,80 @@ impl<T: MacDockTileApi> MacDockAdapter<T> {
         } else {
             progress
         }
+    }
+}
+
+pub type MacAttentionRequestId = isize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacAttentionType {
+    Informational,
+}
+
+pub trait MacAttentionApi {
+    fn has_dock_tile(&self) -> bool;
+    fn request_user_attention(
+        &mut self,
+        kind: MacAttentionType,
+    ) -> Result<MacAttentionRequestId, DockTaskbarFailure>;
+    fn cancel_user_attention_request(
+        &mut self,
+        request_id: MacAttentionRequestId,
+    ) -> Result<(), DockTaskbarFailure>;
+}
+
+pub struct MacAttentionAdapter<T> {
+    api: T,
+    active: Option<MacAttentionRequestId>,
+}
+
+impl<T: MacAttentionApi> MacAttentionAdapter<T> {
+    pub fn new(api: T) -> Self {
+        Self { api, active: None }
+    }
+
+    pub fn api(&self) -> &T {
+        &self.api
+    }
+
+    pub fn api_mut(&mut self) -> &mut T {
+        &mut self.api
+    }
+
+    pub fn active_request_id(&self) -> Option<MacAttentionRequestId> {
+        self.active
+    }
+
+    pub fn request(&mut self) -> Result<MacAttentionRequestId, DockTaskbarResult> {
+        if let Some(id) = self.active {
+            return Ok(id);
+        }
+        if !self.api.has_dock_tile() {
+            return Err(DockTaskbarResult::Unavailable(
+                DockTaskbarUnavailable::NoSurface,
+            ));
+        }
+        let id = self
+            .api
+            .request_user_attention(MacAttentionType::Informational)
+            .map_err(DockTaskbarResult::Failed)?;
+        self.active = Some(id);
+        Ok(id)
+    }
+
+    pub fn cancel(&mut self, id: MacAttentionRequestId) -> DockTaskbarResult {
+        if self.active != Some(id) {
+            return DockTaskbarResult::Submitted;
+        }
+        let result = self.api.cancel_user_attention_request(id).into();
+        if result == DockTaskbarResult::Submitted {
+            self.active = None;
+        }
+        result
+    }
+
+    pub fn clear(&mut self) -> DockTaskbarResult {
+        self.active
+            .map_or(DockTaskbarResult::Submitted, |id| self.cancel(id))
     }
 }

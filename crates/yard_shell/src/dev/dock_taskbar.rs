@@ -15,6 +15,8 @@ use tracing::{Instrument as _, Span};
 
 mod backend;
 pub use backend::{DockTaskbarBackend, DockTaskbarNativeDetails, DockTaskbarOp};
+mod attention;
+pub use attention::{DOCK_ATTENTION_TIMEOUT, DockAttentionRequest, DockAttentionResult};
 
 #[doc(hidden)]
 pub mod dock_taskbar_adapters;
@@ -108,6 +110,7 @@ pub enum DockTaskbarFailure {
     Progress,
     Connection,
     Clear,
+    Attention,
 }
 
 impl DockTaskbarFailure {
@@ -117,6 +120,7 @@ impl DockTaskbarFailure {
             Self::Progress => "progress",
             Self::Connection => "connection",
             Self::Clear => "clear",
+            Self::Attention => "attention",
         }
     }
 }
@@ -161,10 +165,27 @@ impl Global for Service {}
 
 struct Installed {
     backend: DockTaskbarBackend,
-    writes: mpsc::UnboundedSender<Request>,
-    incoming: Rc<RefCell<mpsc::UnboundedReceiver<Request>>>,
+    attention: Rc<attention::Attention>,
+    writes: mpsc::UnboundedSender<Work>,
+    incoming: Rc<RefCell<mpsc::UnboundedReceiver<Work>>>,
+    clears: mpsc::UnboundedSender<attention::Request>,
+    clearing: Rc<RefCell<mpsc::UnboundedReceiver<attention::Request>>>,
     // The quit observer owns the worker until cleanup reaches its boundary.
     worker: Option<Task<()>>,
+}
+
+enum Work {
+    Write(Request),
+    Attention(attention::Request),
+}
+
+struct Worker {
+    native: Native,
+    attention: Rc<attention::Attention>,
+    quitting: Rc<Cell<bool>>,
+    diagnostics: std::sync::Arc<Diagnostics>,
+    code: &'static str,
+    clears: mpsc::UnboundedSender<attention::Request>,
 }
 
 struct Request {
@@ -255,29 +276,55 @@ pub fn set_dock_taskbar_backend(cx: &mut App, backend: DockTaskbarBackend) {
         return;
     }
 
-    let (writes, incoming) = mpsc::unbounded::<Request>();
+    let (writes, incoming) = mpsc::unbounded::<Work>();
     let incoming = Rc::new(RefCell::new(incoming));
     let worker_incoming = incoming.clone();
+    let (clears, clearing) = mpsc::unbounded::<attention::Request>();
+    let clearing = Rc::new(RefCell::new(clearing));
+    let worker_clearing = clearing.clone();
     let quitting = Rc::new(Cell::new(false));
     let diagnostics = std::sync::Arc::new(Diagnostics::default());
     let native = backend.connect(cx, diagnostics.clone());
-    let worker_backend = native.clone();
-    let worker_diagnostics = diagnostics.clone();
-    let worker_quitting = quitting.clone();
+    let attention = attention::Attention::new(cx, native.clone());
+    let code = backend.code();
+    #[cfg(target_os = "macos")]
+    attention.observe_application_activation(&native, code, clears.clone());
+    let state = Worker {
+        native: native.clone(),
+        attention: attention.clone(),
+        quitting: quitting.clone(),
+        diagnostics: diagnostics.clone(),
+        code,
+        clears: clears.clone(),
+    };
     let worker = cx.spawn(async move |cx| {
         let mut owners = Owners::default();
-        while let Some(mut request) =
-            poll_fn(|cx| worker_incoming.borrow_mut().poll_next_unpin(cx)).await
+        while let Some(work) = poll_fn(|cx| {
+            if let std::task::Poll::Ready(Some(clear)) =
+                worker_clearing.borrow_mut().poll_next_unpin(cx)
+            {
+                return std::task::Poll::Ready(Some(Work::Attention(clear)));
+            }
+            worker_incoming.borrow_mut().poll_next_unpin(cx)
+        })
+        .await
         {
+            let mut request = match work {
+                Work::Write(request) => request,
+                Work::Attention(request) => {
+                    request.run(&state, cx).await;
+                    continue;
+                }
+            };
             let extension = std::mem::take(&mut request.extension);
             let write = request.write;
             let result = async {
-                let result = if worker_quitting.get() {
+                let result = if state.quitting.get() {
                     Unavailable(ShuttingDown)
                 } else {
-                    submit(&worker_backend, &mut owners, extension, write, cx).await
+                    submit(&state, &worker_clearing, &mut owners, extension, write, cx).await
                 };
-                worker_diagnostics.report(result, "submitted");
+                state.diagnostics.report(result, "submitted");
                 result
             }
             .instrument(request.span.clone())
@@ -286,19 +333,26 @@ pub fn set_dock_taskbar_backend(cx: &mut App, backend: DockTaskbarBackend) {
         }
     });
 
-    let code = backend.code();
     cx.global_mut::<Service>().installed = Some(Installed {
         backend,
+        attention: attention.clone(),
         writes,
         incoming,
+        clears,
+        clearing,
         worker: Some(worker),
     });
+    attention::Attention::install(cx);
     cx.on_app_quit(move |cx| {
         quitting.set(true);
         let service = cx.global_mut::<Service>();
         service.quitting = true;
         let worker = service.installed.as_mut().and_then(|installed| {
             installed.writes.close_channel();
+            installed.clears.close_channel();
+            while let Ok(request) = installed.clearing.borrow_mut().try_recv() {
+                drop(request);
+            }
             let mut incoming = installed.incoming.borrow_mut();
             while let Ok(request) = incoming.try_recv() {
                 drop(request);
@@ -311,11 +365,19 @@ pub fn set_dock_taskbar_backend(cx: &mut App, backend: DockTaskbarBackend) {
         let native = native.clone();
         let diagnostics = diagnostics.clone();
         let span = tracing::info_span!("dock-taskbar-clear", backend = code, reason = "quit");
+        let attention_result = span.in_scope(|| attention.stop_for_quit(&native, cx));
         native.start_quit(&span);
         async move {
             let result = native.quit().await;
             drop(worker);
-            diagnostics.report(result, "cleared");
+            diagnostics.report(
+                if attention_result == Submitted {
+                    result
+                } else {
+                    attention_result
+                },
+                "cleared",
+            );
         }
         .instrument(span)
     })
@@ -323,7 +385,8 @@ pub fn set_dock_taskbar_backend(cx: &mut App, backend: DockTaskbarBackend) {
 }
 
 async fn submit(
-    native: &Native,
+    worker: &Worker,
+    clearing: &RefCell<mpsc::UnboundedReceiver<attention::Request>>,
     owners: &mut Owners,
     extension: String,
     write: Write,
@@ -341,7 +404,29 @@ async fn submit(
     if owner.as_ref().is_some_and(|name| *name != extension) {
         return AlreadyOwned;
     }
-    let result = native.write(write, cx).await;
+    // A delayed memory write has not entered its transport yet.
+    // Keep its deadline while allowing priority clears to run.
+    let mut ready = std::pin::pin!(
+        worker
+            .native
+            .wait_for_memory_delay(cx.background_executor().clone())
+    );
+    loop {
+        let clear = poll_fn(|cx| {
+            if let std::task::Poll::Ready(Some(clear)) = clearing.borrow_mut().poll_next_unpin(cx) {
+                return std::task::Poll::Ready(Some(clear));
+            }
+            std::future::Future::poll(ready.as_mut(), cx).map(|()| None)
+        })
+        .await;
+        let Some(clear) = clear else { break };
+        clear.run(worker, cx).await;
+    }
+    let result = if worker.quitting.get() {
+        Unavailable(ShuttingDown)
+    } else {
+        worker.native.write(write, cx).await
+    };
     if result == Submitted {
         *owner = (!write.clears()).then_some(extension);
     }
@@ -375,12 +460,12 @@ impl crate::Extension {
                 let (reply, response) = oneshot::channel();
                 return if installed
                     .writes
-                    .unbounded_send(Request {
+                    .unbounded_send(Work::Write(Request {
                         extension: self.name.clone(),
                         write,
                         span,
                         reply: Some(reply),
-                    })
+                    }))
                     .is_ok()
                 {
                     cx.spawn(async move |_| response.await.unwrap_or(Unavailable(ShuttingDown)))

@@ -474,3 +474,107 @@ pub(in crate::dev::dock_taskbar) mod native;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::probe_early_taskbar_button_message;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WinFlashFlags(pub u32);
+
+pub const WIN_FLASHW_STOP: WinFlashFlags = WinFlashFlags(0);
+pub const WIN_FLASHW_CAPTION: WinFlashFlags = WinFlashFlags(1);
+pub const WIN_FLASHW_TRAY: WinFlashFlags = WinFlashFlags(2);
+pub const WIN_FLASHW_ALL: WinFlashFlags = WinFlashFlags(3);
+pub const WIN_FLASHW_TIMER: WinFlashFlags = WinFlashFlags(4);
+pub const WIN_FLASHW_TIMERNOFG: WinFlashFlags = WinFlashFlags(12);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WinFlashInfo {
+    pub hwnd: WinHwnd,
+    pub flags: WinFlashFlags,
+    pub count: u32,
+    pub timeout_ms: u32,
+}
+
+impl std::fmt::Debug for WinFlashInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WinFlashInfo { .. }")
+    }
+}
+
+pub trait WinAttentionApi {
+    fn is_window_alive(&self, hwnd: WinHwnd) -> bool;
+    fn flash_window_ex(&mut self, info: WinFlashInfo) -> Result<bool, DockTaskbarFailure>;
+}
+
+pub struct WinAttentionAdapter<T> {
+    api: T,
+    active: Option<WinHwnd>,
+}
+
+impl<T: WinAttentionApi> WinAttentionAdapter<T> {
+    pub fn new(api: T) -> Self {
+        Self { api, active: None }
+    }
+
+    pub fn api(&self) -> &T {
+        &self.api
+    }
+
+    pub fn api_mut(&mut self) -> &mut T {
+        &mut self.api
+    }
+
+    pub fn active_window(&self) -> Option<WinHwnd> {
+        self.active
+    }
+
+    pub fn request(&mut self, hwnd: WinHwnd) -> DockTaskbarResult {
+        if !self.api.is_window_alive(hwnd) {
+            return DockTaskbarResult::Unavailable(DockTaskbarUnavailable::NoSurface);
+        }
+        if self.active.is_some() {
+            return DockTaskbarResult::Submitted;
+        }
+        let result = self.flash(hwnd, WIN_FLASHW_TRAY, 3);
+        if result == DockTaskbarResult::Submitted {
+            self.active = Some(hwnd);
+        }
+        result
+    }
+
+    pub fn cancel(&mut self, hwnd: WinHwnd) -> DockTaskbarResult {
+        if self.active != Some(hwnd) {
+            return DockTaskbarResult::Submitted;
+        }
+        let result = if self.api.is_window_alive(hwnd) {
+            self.flash(hwnd, WIN_FLASHW_STOP, 0)
+        } else {
+            DockTaskbarResult::Submitted
+        };
+        if result == DockTaskbarResult::Submitted {
+            self.active = None;
+        }
+        result
+    }
+
+    pub fn on_window_destroyed(&mut self, hwnd: WinHwnd) {
+        if self.active == Some(hwnd) {
+            self.active = None;
+        }
+    }
+
+    pub fn clear(&mut self) -> DockTaskbarResult {
+        self.active
+            .map_or(DockTaskbarResult::Submitted, |hwnd| self.cancel(hwnd))
+    }
+
+    fn flash(&mut self, hwnd: WinHwnd, flags: WinFlashFlags, count: u32) -> DockTaskbarResult {
+        self.api
+            .flash_window_ex(WinFlashInfo {
+                hwnd,
+                flags,
+                count,
+                timeout_ms: 0,
+            })
+            .map(|_| ())
+            .into()
+    }
+}

@@ -1,16 +1,18 @@
 use super::super::{
     Diagnostics, DockTaskbarFailure, DockTaskbarResult, DockTaskbarUnavailable, Write,
+    attention::Scope,
     dock_taskbar_adapters::linux::{
         AsyncLinuxDockAdapter, LAUNCHER_ENTRY_BUS_NAME, LAUNCHER_ENTRY_INTERFACE,
         LAUNCHER_ENTRY_SIGNAL, LauncherEntryMessage, LauncherEntryValue, LinuxLauncherTransport,
-        desktop_entry_filename,
+        desktop_entry_filename, launcher_urgent_field,
     },
 };
 use DockTaskbarFailure::{Clear, Connection};
 use DockTaskbarResult::{Failed, Submitted, Unavailable};
 use DockTaskbarUnavailable::{NoLauncher, ShuttingDown};
 use futures::{FutureExt as _, StreamExt as _, future::Either, lock::Mutex};
-use gpui::{App, AsyncApp, BackgroundExecutor, Task};
+use gpui::{AnyWindowHandle, App, AsyncApp, BackgroundExecutor, Task, Window};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -29,6 +31,9 @@ use zbus::{
 
 type Adapter = AsyncLinuxDockAdapter<Transport>;
 
+#[path = "linux_x11.rs"]
+mod x11;
+
 #[derive(Clone)]
 pub(in crate::dev::dock_taskbar) struct System(Rc<State>);
 
@@ -36,6 +41,7 @@ struct State {
     desktop_id: String,
     adapter: Mutex<Option<Rc<Adapter>>>,
     stopping: Cell<bool>,
+    urgent_allowed: Rc<Cell<bool>>,
     watch: RefCell<Option<Task<()>>>,
     executor: BackgroundExecutor,
     diagnostics: Arc<Diagnostics>,
@@ -53,6 +59,7 @@ impl System {
             desktop_id: identifier.to_owned(),
             adapter: Mutex::new(None),
             stopping: Cell::new(false),
+            urgent_allowed: Rc::default(),
             watch: RefCell::new(None),
             executor: cx.background_executor().clone(),
             diagnostics,
@@ -83,6 +90,65 @@ impl System {
         adapter.write(write).await
     }
 
+    pub(in crate::dev::dock_taskbar) fn attention_scope(
+        &self,
+        window: &Window,
+    ) -> Result<Scope, DockTaskbarUnavailable> {
+        match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::Xcb(_)) => Ok(Scope::Window),
+            Ok(RawWindowHandle::Wayland(_)) => Ok(Scope::Application),
+            _ => Err(DockTaskbarUnavailable::NoSurface),
+        }
+    }
+
+    pub(in crate::dev::dock_taskbar) async fn attention(
+        &self,
+        window: AnyWindowHandle,
+        scope: Scope,
+        on: bool,
+        cx: &mut AsyncApp,
+    ) -> DockTaskbarResult {
+        if self.0.stopping.get() {
+            return Unavailable(ShuttingDown);
+        }
+        if scope == Scope::Window {
+            return window
+                .update(cx, |_, window, _| x11::attention(window, on))
+                .unwrap_or(if on {
+                    Unavailable(DockTaskbarUnavailable::NoSurface)
+                } else {
+                    Submitted
+                });
+        }
+        if on {
+            self.0.urgent_allowed.set(true);
+            match self.adapter(cx).await {
+                Ok(adapter) => adapter.request_urgency().await,
+                Err(result) => result,
+            }
+        } else {
+            let adapter = self.0.adapter.lock().await.clone();
+            match adapter {
+                Some(adapter) => adapter.clear_urgency().await,
+                None => Submitted,
+            }
+        }
+    }
+
+    pub(in crate::dev::dock_taskbar) fn end_urgency(&self) {
+        self.0.urgent_allowed.set(false);
+    }
+
+    pub(in crate::dev::dock_taskbar) fn clear_x11_attention(
+        &self,
+        window: AnyWindowHandle,
+        cx: &mut App,
+    ) -> DockTaskbarResult {
+        window
+            .update(cx, |_, window, _| x11::attention(window, false))
+            .unwrap_or(Submitted)
+    }
+
     async fn adapter(&self, cx: &mut AsyncApp) -> Result<Rc<Adapter>, DockTaskbarResult> {
         let mut slot = self.0.adapter.lock().await;
         if let Some(adapter) = slot.as_ref() {
@@ -100,9 +166,10 @@ impl System {
             .receive_name_owner_changed_with_args(&[(0, LAUNCHER_ENTRY_BUS_NAME)])
             .await
             .map_err(|_| Failed(Connection))?;
-        let adapter = Rc::new(Adapter::new(
+        let adapter = Rc::new(Adapter::with_urgency(
             self.0.desktop_id.clone(),
             Transport(Some(bus)),
+            self.0.urgent_allowed.clone(),
         ));
         *slot = Some(adapter.clone());
         if self.0.stopping.get() {
@@ -111,14 +178,16 @@ impl System {
         }
         let weak = Rc::downgrade(&adapter);
         let diagnostics = self.0.diagnostics.clone();
-        self.0.watch.replace(Some(
-            cx.spawn(async move |_| watch_launcher(changes, weak, diagnostics).await),
-        ));
+        let executor = self.0.executor.clone();
+        self.0.watch.replace(Some(cx.spawn(async move |_| {
+            watch_launcher(changes, weak, diagnostics, executor).await
+        })));
         Ok(adapter)
     }
 
     pub(in crate::dev::dock_taskbar) fn start_quit(&self) {
         self.0.stopping.set(true);
+        self.end_urgency();
         if let Some(slot) = self.0.adapter.try_lock()
             && let Some(adapter) = slot.as_ref()
         {
@@ -155,20 +224,30 @@ async fn watch_launcher(
     mut changes: NameOwnerChangedStream,
     adapter: Weak<Adapter>,
     diagnostics: Arc<Diagnostics>,
+    executor: BackgroundExecutor,
 ) {
-    while let Some(change) = changes.next().await {
+    loop {
+        let event =
+            futures::future::select(changes.next(), executor.timer(Duration::from_secs(1))).await;
+        let cleanup = match event {
+            Either::Left((Some(change), _)) => Some(change),
+            Either::Left((None, _)) => break,
+            Either::Right(_) => None,
+        };
         let Some(adapter) = adapter.upgrade() else {
             break;
         };
-        let Ok(args) = change.args() else {
-            continue;
-        };
-        let result = if args.new_owner().is_some() {
-            adapter.on_launcher_owner_changed().await
-        } else if let Some(old_owner) = args.old_owner().as_ref() {
-            adapter.on_launcher_owner_lost(old_owner.as_str()).await
+        let result = if let Some(change) = cleanup {
+            let Ok(args) = change.args() else { continue };
+            if args.new_owner().is_some() {
+                adapter.on_launcher_owner_changed().await
+            } else if let Some(old_owner) = args.old_owner().as_ref() {
+                adapter.on_launcher_owner_lost(old_owner.as_str()).await
+            } else {
+                continue;
+            }
         } else {
-            continue;
+            adapter.retry_urgency_cleanup().await
         };
         match result {
             Unavailable(ShuttingDown) => break,
@@ -196,15 +275,32 @@ impl LinuxLauncherTransport for Transport {
         }
     }
 
+    async fn recipient_alive(&mut self, recipient: &str) -> Result<bool, DockTaskbarFailure> {
+        let bus = self.0.as_ref().ok_or(Connection)?;
+        let proxy = DBusProxy::new(bus).await.map_err(|_| Connection)?;
+        let name = BusName::try_from(recipient).map_err(|_| Connection)?;
+        proxy.name_has_owner(name).await.map_err(|_| Connection)
+    }
+
     async fn emit_update(
         &mut self,
         owner: &str,
         message: &LauncherEntryMessage,
     ) -> Result<(), DockTaskbarFailure> {
+        self.emit_update_with_urgent(owner, message, false).await
+    }
+
+    async fn emit_update_with_urgent(
+        &mut self,
+        owner: &str,
+        message: &LauncherEntryMessage,
+        urgent: bool,
+    ) -> Result<(), DockTaskbarFailure> {
         let fields = message
             .properties
             .to_dbus_fields()
             .into_iter()
+            .chain([launcher_urgent_field(urgent)])
             .map(|(key, value)| {
                 let value = match value {
                     LauncherEntryValue::Int64(value) => Value::from(value),

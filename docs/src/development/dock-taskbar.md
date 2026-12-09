@@ -21,7 +21,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## Attention
 
-- `ext.request_dock_attention(window, cx)` asks once, gently (an informational bounce on macOS, a bounded taskbar flash on Windows, the EWMH hint on X11, the launcher's urgent mark on Wayland where a launcher supports it); it returns a request or `AlreadyActive`. It never raises or focuses the window.
+- `ext.request_dock_attention(window, cx)` asks once, gently (an informational bounce on macOS, a bounded taskbar flash on Windows, the EWMH hint on X11, the launcher's urgent mark on Wayland where a launcher supports it); it returns a request or `AlreadyActive`, which is also the answer when what it would ask about is already active (the application on macOS and Wayland, the window on Windows and X11): the user is already there. It never raises or focuses the window.
 - `ext.cancel_dock_attention(request, cx)`; the request also ends when the window is activated or closed, after a time limit, and on quit. A stale request never clears a newer one. A second request while one is active (from any extension, for any window) is `AlreadyActive`. On macOS and Wayland, where attention belongs to the application, activating any of its windows ends it; on Windows and X11 only the window asked about does. On Linux the urgent mark goes in the same `LauncherEntry` update as the badge and progress, in order.
 - **Ending is immediate:** activation, close, the time limit, and cancel end the request at once; its clear goes ahead of writes that have not started (after one already being sent), and no later update repeats the urgent mark.
 - **Every window counts:** application-wide activation covers every window of the application, including ones opened after the request. GPUI at the pin has no hook for every new window, so while an application-wide request is active (at most its time limit) YARD looks for new windows every 16 ms; a window that gains and loses focus within one such interval can be missed (`TODO(dock-attention-window-hook)`: an all-window activation hook in GPUI).
@@ -64,9 +64,7 @@ Expected refusals are an `info` with a fixed reason; a recovered failure is one 
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_shell/dock_taskbar` (the handle, the slots, and the native adapters).
-- **Installation:** while under review, only the review entry point (`cargo run -p yard dev`) installs the native backend; the ordinary start (`cargo run -p yard`, default features included) installs none, and tests install the memory one.
-- **Production parts changed,** stamped after review: `yard_app/startup` (installing the backend), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` features (no new package: more features of `objc2-app-kit` and `windows`, and the already locked `raw-window-handle`, `x11rb`, and `zbus` 5).
+Done. `yard_shell/dock_taskbar` (the handle, the slots, attention, and the native adapters) was written in `src/dev/` and promoted (`8d6f590`). Production startup installs the native backend (the memory one under tests) and `TestApp` the memory one; while under review only the review entry point installed it. The production parts it changed were stamped after review: `yard_app/startup` (installing the backend), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` features (no new package: more features of `objc2-app-kit` and `windows`, and the already locked `raw-window-handle`, `x11rb`, and `zbus` 5).
 
 ## Parts
 

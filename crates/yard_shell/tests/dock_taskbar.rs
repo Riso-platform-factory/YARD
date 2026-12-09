@@ -720,13 +720,40 @@ fn writes_nothing_to_settings_or_session_and_fresh_start_begins_clear(cx: &mut T
     );
 
     if paths.session_file().exists() {
-        let session_text = fs::read_to_string(paths.session_file()).unwrap();
-        for forbidden in ["badge", "progress", "dock", "taskbar", "120", "85"] {
-            assert!(
-                !session_text.to_ascii_lowercase().contains(forbidden),
-                "session file must not persist dock-taskbar field {forbidden:?}: {session_text}"
-            );
+        use serde_json::Value;
+
+        fn assert_no_dock_taskbar_state(value: &Value) {
+            match value {
+                Value::Object(fields) => {
+                    for (key, value) in fields {
+                        let lowercase_key = key.to_ascii_lowercase();
+                        assert!(
+                            !["badge", "progress", "dock", "taskbar"]
+                                .iter()
+                                .any(|&forbidden| lowercase_key.contains(forbidden)),
+                            "session file must not persist dock-taskbar field {key:?}"
+                        );
+                        assert_no_dock_taskbar_state(value);
+                    }
+                }
+                Value::Array(values) => values.iter().for_each(assert_no_dock_taskbar_state),
+                Value::Number(number) => assert!(
+                    !number
+                        .as_f64()
+                        .is_some_and(|value| value == 120. || value == 85.),
+                    "session file must not persist dock-taskbar value {number}"
+                ),
+                Value::String(text) => assert!(
+                    !matches!(text.as_str(), "120" | "85" | "99+"),
+                    "session file must not persist dock-taskbar value {text:?}"
+                ),
+                Value::Bool(_) | Value::Null => {}
+            }
         }
+
+        let session = serde_json::from_slice(&fs::read(paths.session_file()).unwrap())
+            .expect("session file must contain valid JSON");
+        assert_no_dock_taskbar_state(&session);
     }
 
     cx.quit();

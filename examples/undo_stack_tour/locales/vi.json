@@ -1,0 +1,12 @@
+{
+  "add_item.undo": "Hoàn tác thêm mục",
+  "add_item.redo": "Làm lại thao tác thêm mục",
+  "add_two_items.undo": "Hoàn tác thêm hai mục",
+  "add_two_items.redo": "Làm lại thao tác thêm hai mục",
+  "rename_item.undo": "Hoàn tác đổi tên mục",
+  "rename_item.redo": "Làm lại thao tác đổi tên mục",
+  "move_item.undo": "Hoàn tác di chuyển mục",
+  "move_item.redo": "Làm lại thao tác di chuyển mục",
+  "delete_item.undo": "Hoàn tác xóa mục",
+  "delete_item.redo": "Làm lại thao tác xóa mục"
+}

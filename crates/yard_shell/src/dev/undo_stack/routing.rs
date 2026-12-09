@@ -267,7 +267,7 @@ fn drawn_row(
             label.is_some()
         };
     tracing::trace!(
-        text,
+        text_target = text,
         bound = target.is_some(),
         enabled,
         "checked drawn undo row"

@@ -1,0 +1,12 @@
+{
+  "add_item.undo": "Undo Add Item",
+  "add_item.redo": "Redo Add Item",
+  "add_two_items.undo": "Undo Add Two Items",
+  "add_two_items.redo": "Redo Add Two Items",
+  "rename_item.undo": "Undo Rename Item",
+  "rename_item.redo": "Redo Rename Item",
+  "move_item.undo": "Undo Move Item",
+  "move_item.redo": "Redo Move Item",
+  "delete_item.undo": "Undo Delete Item",
+  "delete_item.redo": "Redo Delete Item"
+}

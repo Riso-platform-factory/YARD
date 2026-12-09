@@ -1547,6 +1547,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dock_taskbar_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8598,6 +8609,7 @@ dependencies = [
  "context_menu_tour",
  "data_table_tour",
  "data_tour",
+ "dock_taskbar_tour",
  "documents_tour",
  "external_open_tour",
  "feedback_tour",

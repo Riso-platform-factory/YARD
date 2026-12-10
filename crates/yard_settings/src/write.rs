@@ -109,7 +109,7 @@ pub(crate) fn publish_if_changed(cx: &mut App, path: &Path, content: Content) {
 }
 
 pub(crate) fn update_field<T: Settings + serde::Serialize>(
-    cx: &App,
+    cx: &mut App,
     field: &str,
     mut change: impl FnMut(Content) -> Result<Option<Content>, WriteRefusal>,
 ) -> Result<FieldUpdate, WriteRefusal> {
@@ -153,6 +153,7 @@ pub(crate) fn update_field<T: Settings + serde::Serialize>(
                 }
             })?;
             if written {
+                sections::record_written_bytes(cx, bytes);
                 return Ok(FieldUpdate {
                     path,
                     content,

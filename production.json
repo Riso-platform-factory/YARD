@@ -151,9 +151,9 @@
   },
   "yard_paths/file_check": {
     "files": {
-      "crates/yard_paths/src/file_check.rs": "c90740584b27f254"
+      "crates/yard_paths/src/file_check.rs": "7a12d7e234fedef7"
     },
-    "promoted": "2026-11-12"
+    "promoted": "2026-12-11"
   },
   "yard_paths/instance_files": {
     "files": {
@@ -235,15 +235,15 @@
   },
   "yard_settings/sections": {
     "files": {
-      "crates/yard_settings/src/sections.rs": "1a222205b6f5fb8e"
+      "crates/yard_settings/src/sections.rs": "84705871a4fbac8f"
     },
-    "promoted": "2026-11-30"
+    "promoted": "2026-12-11"
   },
   "yard_settings/write": {
     "files": {
-      "crates/yard_settings/src/write.rs": "2ab279361367e86e"
+      "crates/yard_settings/src/write.rs": "69ff738afbd6d7db"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-12-11"
   },
   "yard_shell/autostart": {
     "files": {

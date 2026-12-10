@@ -55,6 +55,7 @@ Changes made from inside the application (such as choosing a theme through a pic
 - Leaves malformed JSON files, non-object files, and non-object sections untouched (logging a `WARN`).
 - Skips writing when the field already holds the requested value.
 - Preserves existing key order, other sections, and unknown keys, writing two-space pretty-printed JSON with a trailing newline atomically, then applies the change immediately.
+- Makes the written bytes the watcher's new baseline, so a later change on disk is always seen, even one that puts back the bytes the file had before the write.
 - Validates the write against the registered section: a writable field must exist in serialized `T::default()`, and the updated section must deserialize cleanly into `T`. Calling `write` for an unregistered section, unknown field, or value that fails decoding logs an `ERROR` and writes nothing.
 
 For declaring and writing settings sections from Rust, see [Extensions](./building/extensions.md#settings-sections).

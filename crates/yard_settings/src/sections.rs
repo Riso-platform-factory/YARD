@@ -24,7 +24,7 @@ struct Entry {
 
 struct Store {
     entries: Vec<Entry>,
-    check: Option<(PathBuf, FileCheck)>,
+    check: Option<FileCheck>,
     path: Option<PathBuf>,
     watcher: Option<Task<()>>,
     content: Map<String, Value>,
@@ -77,8 +77,8 @@ pub fn load(cx: &mut App, path: PathBuf) {
             Map::new()
         }
     };
-    store.path = Some(path.clone());
-    store.check = Some((path, check));
+    store.path = Some(path);
+    store.check = Some(check);
 }
 
 #[cfg(test)]
@@ -253,6 +253,14 @@ pub(crate) fn file_path(cx: &App) -> Option<PathBuf> {
         .and_then(|store| store.path.clone())
 }
 
+pub(crate) fn record_written_bytes(cx: &mut App, bytes: Vec<u8>) {
+    cx.global_mut::<Store>()
+        .check
+        .as_mut()
+        .expect("the settings file is loaded before a write")
+        .set_baseline(FileState::Bytes(bytes));
+}
+
 #[allow(dead_code, reason = "used by the write part while it is in dev")]
 pub(crate) fn is_registered(cx: &App, key: &str) -> bool {
     cx.try_global::<Store>()
@@ -272,7 +280,7 @@ pub fn watch(cx: &mut App) {
         tracing::debug!("already watching");
         return;
     }
-    let Some((path, mut check)) = store.check.take() else {
+    let Some(path) = store.path.clone() else {
         tracing::debug!("no settings file to watch");
         return;
     };
@@ -282,9 +290,16 @@ pub fn watch(cx: &mut App) {
         async move {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                if let Some(state) = check.check() {
-                    cx.update(|cx| reload(cx, &path, state));
-                }
+                cx.update(|cx| {
+                    let state = cx
+                        .global_mut::<Store>()
+                        .check
+                        .as_mut()
+                        .and_then(FileCheck::check);
+                    if let Some(state) = state {
+                        reload(cx, &path, state);
+                    }
+                });
             }
         }
         .instrument(task_span)

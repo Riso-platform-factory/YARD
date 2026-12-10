@@ -20,6 +20,11 @@ impl FileCheck {
         Self { path, last: None }
     }
 
+    /// Uses a known file state as the baseline for subsequent checks.
+    pub fn set_baseline(&mut self, state: FileState) {
+        self.last = Some(state);
+    }
+
     /// Returns the state only on the first check or when it changes.
     pub fn check(&mut self) -> Option<FileState> {
         let state = match fs::read(&self.path) {

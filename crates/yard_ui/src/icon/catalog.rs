@@ -402,7 +402,7 @@ icon_catalog! {
         ChevronDown, "chevron_down", "icons";
         ChevronFirst, "chevron_first", "lucide";
         ChevronLast, "chevron_last", "lucide";
-        ChevronLeft, "chevron_left", "lucide";
+        ChevronLeft, "chevron_left", "icons";
         ChevronRight, "chevron_right", "icons";
         ChevronUp, "chevron_up", "lucide";
         ChevronsDown, "chevrons_down", "lucide";

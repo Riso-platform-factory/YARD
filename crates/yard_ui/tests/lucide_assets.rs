@@ -2,8 +2,8 @@
 //! `crates/yard_ui/assets/lucide/` (#64 part A, "Files" in
 //! `docs/src/development/icon-set.md`): every file is converted to Zed's
 //! `16x16` grid, none shares a name with Zed's files in `assets/icons/` or the
-//! Zed keycaps bundled for key hints, none of the ten left-out meanings (or a
-//! known alias or deprecated name) is present, and there are exactly 2,135.
+//! Zed keycaps bundled for key hints, none of the eleven left-out meanings (or a
+//! known alias or deprecated name) is present, and there are exactly 2,134.
 //!
 //! Zed's own files are still checked byte for byte against Zed at the pin by
 //! `icon_assets.rs`, which is kept unchanged.
@@ -21,16 +21,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Lucide 1.89.0's 2,181 icons, less 19 deprecated, 10 meanings Zed has, and
+/// Lucide 1.89.0's 2,181 icons, less 19 deprecated, 11 meanings Zed has, and
 /// the names Zed's files keep.
-const EXPECTED_LUCIDE_ICONS: usize = 2_135;
+const EXPECTED_LUCIDE_ICONS: usize = 2_134;
 
-/// The ten Lucide icons whose meaning Zed's set already has.
-const LEFT_OUT_MEANINGS: [&str; 10] = [
+/// The eleven Lucide icons whose meaning Zed's set already has.
+const LEFT_OUT_MEANINGS: [&str; 11] = [
     "x",
     "minus",
     "triangle_exclamation_point",
     "circle_x",
+    "chevron_left",
     "loader_circle",
     "user",
     "panel_left_open",
@@ -268,7 +269,7 @@ fn left_out_meanings_aliases_and_deprecated_icons_are_absent() {
 }
 
 #[test]
-fn lucide_set_has_2135_icons() {
+fn lucide_set_has_2134_icons() {
     assert_eq!(lucide_stems().len(), EXPECTED_LUCIDE_ICONS);
 }
 

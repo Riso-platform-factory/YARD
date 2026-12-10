@@ -185,8 +185,8 @@ fn expected_stems_from_assets() -> (BTreeSet<String>, BTreeSet<String>) {
     );
     assert_eq!(
         zed_icons.len(),
-        EXISTING_ZED.len() + 1,
-        "expected existing 23 Zed icons plus ellipsis in assets/icons"
+        EXISTING_ZED.len() + 2,
+        "expected existing 23 Zed icons plus ellipsis and chevron_left in assets/icons"
     );
     assert!(
         !lucide_icons.is_empty(),

@@ -1,5 +1,8 @@
 use super::{
     DateLength, FormatterKind, RelativeUnit, TimeLength,
+    calendar::{
+        DateFieldPart, FullFormatter, MonthYearFormatter, WeekInfo, WeekdayFormatter, WeekdayLength,
+    },
     civil::{DateFormatter, DateTimeFormatter, TimeFormatter},
     relative::RelativeFormatter,
 };
@@ -26,6 +29,12 @@ static EXPLICIT_LOCALE_WARNINGS: UncachedWarnings = LazyLock::new(Mutex::default
 #[derive(Default)]
 pub(super) struct Formatters {
     pub number: Entries<(), DecimalFormatter>,
+    pub week: Entries<(), WeekInfo>,
+    pub weekdays: Entries<WeekdayLength, WeekdayFormatter>,
+    pub date_parts: Entries<(), Vec<DateFieldPart>>,
+    pub digits: Entries<(), [char; 10]>,
+    pub month_years: Entries<(), MonthYearFormatter>,
+    pub full_dates: Entries<(), FullFormatter>,
     pub dates: Entries<DateLength, DateFormatter>,
     pub times: Entries<TimeLength, TimeFormatter>,
     pub date_times: Entries<DateLength, DateTimeFormatter>,
@@ -89,14 +98,14 @@ pub(super) enum Language<'a> {
 }
 
 impl Language<'_> {
-    pub fn render<K: Eq + Hash, F>(
+    pub fn render<K: Eq + Hash, F, T>(
         self,
         kind: FormatterKind,
         (style, key): (&'static str, K),
         entries: impl FnOnce(&mut Formatters) -> &mut Entries<K, F>,
         build: impl Fn(&Locale) -> Option<F>,
-        format: impl FnOnce(Option<&F>) -> SharedString,
-    ) -> SharedString {
+        format: impl FnOnce(Option<&F>) -> T,
+    ) -> T {
         let active;
         let (tag, cache, uncached_warnings) = match self {
             Self::App(cx) => {

@@ -1,6 +1,7 @@
 //! Render-time formatting in the resolved catalog language.
 
 mod cache;
+mod calendar;
 mod civil;
 mod relative;
 
@@ -15,6 +16,7 @@ use icu_decimal::DecimalFormatter;
 use icu_list::ListFormatter;
 use std::time::SystemTime;
 
+pub use calendar::*;
 pub use civil::{DateLength, TimeLength, to_date_time_with_offset, to_local_date_time};
 pub use fixed_decimal::Decimal;
 pub use relative::RelativeUnit;
@@ -28,6 +30,7 @@ pub enum FormatterKind {
     DateTime,
     Relative,
     List,
+    Week,
 }
 
 impl FormatterKind {
@@ -38,6 +41,7 @@ impl FormatterKind {
             Self::Time => "time",
             Self::DateTime => "date-time",
             Self::Relative => "relative",
+            Self::Week => "week",
             Self::List => "list",
         }
     }

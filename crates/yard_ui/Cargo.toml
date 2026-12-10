@@ -12,9 +12,10 @@ path = "src/yard_ui.rs"
 default = ["dev"]
 test-support = []
 # Compiles the parts that are not in production.
-dev = ["yard_http/dev", "yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev"]
+dev = ["dep:chrono", "yard_http/dev", "yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev"]
 
 [dependencies]
+chrono = { version = "0.4.45", optional = true }
 yard_http = { workspace = true, default-features = false }
 sha2.workspace = true
 yard_i18n = { workspace = true, default-features = false }

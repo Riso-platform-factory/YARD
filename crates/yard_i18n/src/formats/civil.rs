@@ -152,7 +152,7 @@ pub(super) fn date_time(
     )
 }
 
-fn icu_date(value: NaiveDate) -> Date<Gregorian> {
+pub(super) fn icu_date(value: NaiveDate) -> Date<Gregorian> {
     Date::from_rata_die(RataDie::new(i64::from(value.num_days_from_ce())), Gregorian)
 }
 

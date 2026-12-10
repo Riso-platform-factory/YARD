@@ -10,6 +10,7 @@ use gpui::{
     Window, WindowId,
     accesskit::{HasPopup, Node, Role},
     deferred, div, point,
+    prelude::FluentBuilder,
 };
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
@@ -153,6 +154,7 @@ pub struct Popover<T: PopoverTrigger = Button> {
     trigger: T,
     build: BuildView,
     initially_open: bool,
+    scroll_body_min_height: Option<Pixels>,
 }
 
 #[derive(Default)]
@@ -178,6 +180,7 @@ impl<T: PopoverTrigger> Popover<T> {
             id: id.into(),
             trigger,
             initially_open: false,
+            scroll_body_min_height: None,
             build: Rc::new(move |window, cx| {
                 let entity = build(window, cx);
                 let focus = entity.read(cx).focus_handle(cx);
@@ -192,6 +195,13 @@ impl<T: PopoverTrigger> Popover<T> {
                 }
             }),
         }
+    }
+
+    /// Lets a managed view scroll its own body while keeping its surrounding chrome in place.
+    #[doc(hidden)]
+    pub fn with_scroll_body(mut self, min_height: Pixels) -> Self {
+        self.scroll_body_min_height = Some(min_height);
+        self
     }
 
     /// Opens the popover after its enabled trigger is first laid out.
@@ -225,6 +235,7 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let probe = bounds.clone();
         let id = self.id.clone();
+        let scroll_body_min_height = self.scroll_body_min_height;
         let open = move |window: &mut Window, cx: &mut App| {
             if cx.default_global::<Triggers>().open.get(&window_id) == Some(&id) {
                 close_window_overlay(window, cx, "toggle");
@@ -278,7 +289,7 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                                 entity.clone(),
                                 &content_focus,
                                 anchor,
-                                &surface,
+                                (&surface, scroll_body_min_height),
                                 window,
                                 cx,
                             );
@@ -321,7 +332,7 @@ fn draw(
     entity: gpui::AnyView,
     focus: &FocusHandle,
     anchor: Bounds<Pixels>,
-    surface: &ScrollHandle,
+    (surface, scroll_body_min_height): (&ScrollHandle, Option<Pixels>),
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -332,8 +343,9 @@ fn draw(
     let min_width = surface_min_width(window, cx);
     let height = (viewport.height - anchor.bottom() - margin - gap)
         .max(anchor.top() - margin - gap)
-        .max(Pixels::ZERO)
+        .max(scroll_body_min_height.unwrap_or(Pixels::ZERO))
         .min(viewport.height - margin * 2.);
+    let scroll_body = scroll_body_min_height.is_some();
     deferred(WindowPlacement::new(
         div()
             .relative()
@@ -346,7 +358,8 @@ fn draw(
                     .min_w(min_width)
                     .max_w(max_width)
                     .max_h(height)
-                    .overflow_y_scroll()
+                    .when(scroll_body, |surface| surface.flex().flex_col())
+                    .when(!scroll_body, |surface| surface.overflow_y_scroll())
                     .track_scroll(surface)
                     .occlude()
                     .on_action(|_: &MenuEscape, window, cx| {

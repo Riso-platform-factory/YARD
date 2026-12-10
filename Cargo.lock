@@ -9196,6 +9196,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit_consumer",
  "ashpd",
+ "chrono",
  "futures",
  "gpui",
  "gpui_apple",

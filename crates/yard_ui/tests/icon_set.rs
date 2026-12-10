@@ -32,6 +32,12 @@ fn pascal_case_variants_ellipsis_and_lucide_resolve_by_id_and_path(cx: &mut Test
             "assets/icons/ellipsis.svg",
         ),
         (
+            IconName::ChevronLeft,
+            "yard.chevron_left",
+            "icons/chevron_left.svg",
+            "assets/icons/chevron_left.svg",
+        ),
+        (
             IconName::ArrowDown01,
             "yard.arrow_down_0_1",
             "icons/arrow_down_0_1.svg",

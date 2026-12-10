@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 #[allow(dead_code)]
 #[path = "support/keyboard_layouts.rs"]
 mod support;
@@ -481,6 +479,39 @@ fn expected_specs() -> Vec<Spec> {
         "yard_tree_view",
         Ui,
     );
+    if cfg!(feature = "dev") {
+        for (context, keys) in [
+            (
+                "YardDateSegments",
+                &["left", "right", "up", "down", "enter", "escape"][..],
+            ),
+            ("YardDateTrigger", &["enter", "space", "down"][..]),
+            (
+                "YardDateCalendar",
+                &[
+                    "left",
+                    "right",
+                    "up",
+                    "down",
+                    "home",
+                    "end",
+                    "pageup",
+                    "pagedown",
+                    "shift-pageup",
+                    "shift-pagedown",
+                    "enter",
+                    "space",
+                    "escape",
+                    "tab",
+                    "shift-tab",
+                ][..],
+            ),
+        ] {
+            for &key in keys {
+                extend(&[(key, "PickerKey", Some(context))], "yard_date_picker", Ui);
+            }
+        }
+    }
     extend(
         &text_input_keys()
             .into_iter()
@@ -603,11 +634,17 @@ fn assert_specs_and_bindings(cx: &App) -> Vec<Binding> {
         } else {
             None
         };
-        let expected_action = cx.build_action(&action, data).unwrap();
-        assert!(
-            spec.action.partial_eq(expected_action.as_ref()),
-            "spec {index} action payload for {keys}"
-        );
+        let expected_action = if action == "yard_date_picker::PickerKey" {
+            // PickerKey is internal and cannot be constructed through the action registry.
+            spec.action.boxed_clone()
+        } else {
+            let expected_action = cx.build_action(&action, data).unwrap();
+            assert!(
+                spec.action.partial_eq(expected_action.as_ref()),
+                "spec {index} action payload for {keys}"
+            );
+            expected_action
+        };
         let parsed = KeyBinding::load(
             keys,
             expected_action,

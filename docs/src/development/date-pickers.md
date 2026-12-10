@@ -20,9 +20,11 @@ The research behind this contract is kept by the lead. Its sources:
 - **Time:** hour, minute, and AM/PM where the language uses a 12-hour clock; `up`/`down` step, `left`/`right` move between segments, digits type, `enter` commits, `escape` cancels. Impossible or out-of-bounds times are refused with a message, never wrapped or rounded.
 - **Range:** the first choice is the start, the second (on or after it) the end, with the span highlighted while moving; an earlier choice starts over. **Apply** is enabled only for a valid range: a range containing a disabled day (or a weekend, when excluded) is refused with its reason. Apply makes one change; `escape`, clicking away, and leaving with `tab` discard the draft.
 - **Typing in segments:** digits only (ASCII and the language's own digits), each segment on its own; there is no parsing of a whole typed date.
-- **Focus:** one tab stop in the calendar; committing or `escape` returns focus to the field; the calendar is not modal, so `tab` leaves it. A language change closes an open calendar.
+- **Focus:** one tab stop in the calendar; committing or `escape` returns focus to the field; the calendar is not modal, so `tab` leaves it for the next control after the picker (`shift-tab` the one before it), never a day of the closed calendar. A language change closes an open calendar.
+- **Short windows:** the month header and the status stay in view; only the grid scrolls, and the active day is always revealed on opening and after each move.
+- **Feedback stays true:** a refusal's message is recomputed against the current constraints (relaxing them clears it, without calling `on_change`); a refused segment keeps focus and carries the reason as its accessible description, announced politely once.
 - **Localization:** month and weekday names, field order, hour cycle, the first day of the week, and the weekend come from ICU4X through `yard_i18n`, for the application's language (English starts on Sunday, Vietnamese on Monday).
-- **Look:** YARD components and the raised frame, spacing and type from the scale, colours from the theme; today, selected, range ends and interior, disabled, hover, and focus all look different; weekday names never cut to bytes. A left chevron is added to the icon set from Zed's.
+- **Look:** YARD components and the raised frame, spacing and type from the scale, colours from the theme; today, selected, range ends and interior, disabled, hover, and focus all look different, and the selected mark stays under hover, press, and disabled; weekday names never cut to bytes. A left chevron is added to the icon set from Zed's.
 
 ## Accessibility
 
@@ -32,7 +34,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## Logging
 
-The components log as other `yard_ui` controls do: opening, committing, and refusing at `debug` with fixed kinds; navigation at `trace`. No date, time, or label appears in any line.
+The components log as other `yard_ui` controls do: opening, committing, and refusing at `debug` with fixed kinds; navigation at `trace`. No date, time, or label appears in any line. Their tooltips use the private-label form, so no tooltip line names a day or button.
 
 ## Tests
 
@@ -56,7 +58,7 @@ The components log as other `yard_ui` controls do: opening, committing, and refu
 ## Stages
 
 - **New part,** written in `src/dev/` and promoted after review: `yard_ui/date_pickers`.
-- **Production parts changed,** stamped after review: `yard_i18n/formats` (week information and field parts, after `locale-formats` is promoted), `yard_ui/icon` (Zed's left chevron), and the `yard_ui` locales.
+- **Production parts changed,** stamped after review: `yard_i18n/formats` (week information and field parts, after `locale-formats` is promoted), `yard_ui/icon` (Zed's left chevron), `yard_ui/popover` (an opt-in layout in which the content scrolls its own body and keeps its header in view), and the `yard_ui` locales.
 
 ## Parts
 

@@ -16,8 +16,8 @@ The research behind this contract is kept by the lead. Its sources:
 ## The handle
 
 - `ext.register_global_shortcut(cx, id, chord, callback)` returns, asynchronously, a registration or an error; dropping the registration releases the shortcut, and `close()` reports a release failure. Success means the system confirmed it.
-- **Chords:** YARD's spelling (`ctrl-alt-shift-f9`): one chord, at least one modifier other than Shift, a letter, a digit, or F1–F11. Sequences, punctuation, media keys, and modifier-only chords are refused. The key is matched by its position on a US layout; following keyboard layout changes waits.
-- **Errors:** `InvalidChord`, `DuplicateId`, `AlreadyRegistered` (this application), `Conflict` (another application holds it), `Unavailable(reason)`, and `Failed`.
+- **Chords:** YARD's spelling (`ctrl-alt-shift-f9`): one chord, at least one modifier other than Shift, a letter, a digit, or F1–F11. Sequences, punctuation, media keys, and modifier-only chords are refused. Tokens are case-insensitive (`CTRL-ALT-K` is `ctrl-alt-k`); Shift is only ever an explicit `shift`. The key is matched by its position on a US layout; following keyboard layout changes waits.
+- **Errors:** `InvalidChord`, `DuplicateId`, `AlreadyRegistered` (this application), `Conflict` (another application holds it), `Unavailable(reason)`, and `Failed`. There is no per-extension count limit; running out of native ids is `Failed`.
 - **No defaults:** YARD registers nothing by itself. An extension keeps the user's choice in its own settings section (for example `"global_shortcut": "ctrl-alt-shift-f9"`, `null` to turn it off) and re-registers when it changes: the old one is released first, and a refused change leaves none active.
 - **Delivery:** the native event only queues the registration's id; the callback runs on the UI thread, once per press (holding the key does not repeat), only while the registration is current. A press after release or quit is dropped.
 - **No window:** it works without a window only while the application keeps running (its keep-alive); opening a window is the extension's choice (`yard_shell::reopen` or an action).
@@ -27,7 +27,7 @@ The research behind this contract is kept by the lead. Its sources:
 | Group | When |
 |---|---|
 | `global-shortcut-register{extension, backend}` | a shortcut is registered; it ends with a `debug` line carrying `result`; refusals are an `info` |
-| `global-shortcut-unregister{extension, backend, cause}` | it is released (drop, change, quit) |
+| `global-shortcut-unregister{extension, backend, cause}` | it is released: `drop` (also when an extension drops the old one to change it), `close`, or `quit` |
 
 A press logs at `trace` with fixed fields. No chord, id chosen by the extension, label, native error text, window, or other application appears in any line.
 

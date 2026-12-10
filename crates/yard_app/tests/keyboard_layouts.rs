@@ -485,6 +485,10 @@ fn expected_specs() -> Vec<Spec> {
                 "YardDateSegments",
                 &["left", "right", "up", "down", "enter", "escape"][..],
             ),
+            (
+                "YardTimeSegments",
+                &["left", "right", "up", "down", "enter", "escape"][..],
+            ),
             ("YardDateTrigger", &["enter", "space", "down"][..]),
             (
                 "YardDateCalendar",

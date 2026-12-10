@@ -3,6 +3,7 @@
 mod cache;
 mod calendar;
 mod civil;
+mod clock;
 mod relative;
 
 use self::{
@@ -18,6 +19,7 @@ use std::time::SystemTime;
 
 pub use calendar::*;
 pub use civil::{DateLength, TimeLength, to_date_time_with_offset, to_local_date_time};
+pub use clock::*;
 pub use fixed_decimal::Decimal;
 pub use relative::RelativeUnit;
 

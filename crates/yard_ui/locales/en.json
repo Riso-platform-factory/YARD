@@ -1,4 +1,13 @@
 {
+  "time_picker_hour": "Hour",
+  "time_picker_minute": "Minute",
+  "time_picker_period": "AM or PM",
+  "time_picker_reversed": "The earliest time is after the latest time.",
+  "time_picker_missing_week": "Weekend information is unavailable.",
+  "time_picker_bounds": "This time is outside the allowed range.",
+  "time_picker_weekend": "Times on weekend dates are unavailable.",
+  "time_picker_empty": "There are no available times.",
+  "time_picker_impossible": "Enter a valid time.",
   "date_picker_calendar": "Calendar",
   "date_picker_clear": "Clear",
   "date_picker_year": "Year",

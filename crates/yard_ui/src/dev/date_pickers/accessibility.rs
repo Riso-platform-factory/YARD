@@ -1,12 +1,12 @@
-use super::{DatePicker, Pickers};
+use super::{DatePicker, State};
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-    App, Div, ElementId, FocusHandle, ParentElement, Stateful, StatefulInteractiveElement, Styled,
-    Window,
+    App, Context, Div, ElementId, Entity, FocusHandle, Global, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId,
     accesskit::{Action, ActionData, Node, NodeId, Rect, Tree, TreeId, TreeUpdate},
     canvas,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub(super) const PICKER: NodeId = NodeId(1);
 pub(super) const TRIGGER: NodeId = NodeId(2);
@@ -154,38 +154,8 @@ impl DatePicker {
         cx: &App,
     ) -> Option<TreeUpdate> {
         let rendered = rendered(id.into(), window, cx)?;
-        let rendered = rendered.borrow();
-        let mut nodes: Vec<_> = rendered
-            .nodes
-            .iter()
-            .map(|entry| (entry.id, entry.node.clone()))
-            .collect();
-        let focus = rendered
-            .nodes
-            .iter()
-            .find(|entry| {
-                entry
-                    .focus
-                    .as_ref()
-                    .is_some_and(|focus| focus.is_focused(window))
-            })
-            .map_or(PICKER, |entry| entry.id);
-        for (id, node) in &mut nodes {
-            node.set_children(
-                rendered
-                    .nodes
-                    .iter()
-                    .filter(|entry| entry.id != *id && entry.parent == *id)
-                    .map(|entry| entry.id)
-                    .collect::<Vec<_>>(),
-            );
-        }
-        Some(TreeUpdate {
-            nodes,
-            tree: Some(Tree::new(PICKER)),
-            tree_id: TreeId::ROOT,
-            focus,
-        })
+        let snapshot = rendered.borrow().snapshot(window);
+        Some(snapshot)
     }
 
     /// Uses the same callback registered on the element for accessibility.
@@ -201,6 +171,52 @@ impl DatePicker {
         let Some(rendered) = rendered(id.into(), window, cx) else {
             return false;
         };
+        Rendered::dispatch(&rendered, node, action, data, window, cx)
+    }
+}
+
+impl Rendered {
+    pub(super) fn snapshot(&self, window: &Window) -> TreeUpdate {
+        let mut nodes: Vec<_> = self
+            .nodes
+            .iter()
+            .map(|entry| (entry.id, entry.node.clone()))
+            .collect();
+        let focus = self
+            .nodes
+            .iter()
+            .find(|entry| {
+                entry
+                    .focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_focused(window))
+            })
+            .map_or(PICKER, |entry| entry.id);
+        for (id, node) in &mut nodes {
+            node.set_children(
+                self.nodes
+                    .iter()
+                    .filter(|entry| entry.id != *id && entry.parent == *id)
+                    .map(|entry| entry.id)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        TreeUpdate {
+            nodes,
+            tree: Some(Tree::new(PICKER)),
+            tree_id: TreeId::ROOT,
+            focus,
+        }
+    }
+
+    pub(super) fn dispatch(
+        rendered: &Rc<RefCell<Self>>,
+        node: NodeId,
+        action: Action,
+        data: Option<ActionData>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         let handler = rendered
             .borrow()
             .nodes
@@ -218,11 +234,41 @@ impl DatePicker {
 }
 
 fn rendered(id: ElementId, window: &Window, cx: &App) -> Option<Rc<RefCell<Rendered>>> {
-    let state = cx
-        .try_global::<Pickers>()?
-        .0
-        .borrow()
-        .get(&(window.window_handle().window_id(), id))?
-        .upgrade()?;
+    let state = PickerRegistry::<State>::get(id, window, cx)?;
     Some(state.read(cx).rendered.clone())
+}
+
+type Registry<S> = HashMap<(WindowId, ElementId), WeakEntity<S>>;
+
+pub(super) struct PickerRegistry<S>(Rc<RefCell<Registry<S>>>);
+
+impl<S: 'static> Global for PickerRegistry<S> {}
+
+impl<S> Default for PickerRegistry<S> {
+    fn default() -> Self {
+        Self(Rc::default())
+    }
+}
+
+impl<S: 'static> PickerRegistry<S> {
+    pub(super) fn register(id: ElementId, window: &Window, cx: &mut Context<S>) -> Subscription {
+        let key = (window.window_handle().window_id(), id);
+        let registry = cx.default_global::<Self>().0.clone();
+        let weak = cx.weak_entity();
+        registry.borrow_mut().insert(key.clone(), weak.clone());
+        Subscription::new(move || {
+            let mut registry = registry.borrow_mut();
+            if registry.get(&key) == Some(&weak) {
+                registry.remove(&key);
+            }
+        })
+    }
+
+    pub(super) fn get(id: ElementId, window: &Window, cx: &App) -> Option<Entity<S>> {
+        cx.try_global::<Self>()?
+            .0
+            .borrow()
+            .get(&(window.window_handle().window_id(), id))?
+            .upgrade()
+    }
 }

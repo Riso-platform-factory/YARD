@@ -96,7 +96,7 @@ pub(super) enum Refusal {
 }
 
 impl Refusal {
-    fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         match self {
             Self::Reversed => "reversed",
             Self::MissingWeek => "missing_week",
@@ -110,11 +110,5 @@ impl Refusal {
 
     pub(super) fn message(self, cx: &App) -> SharedString {
         yard_i18n::t(cx, &format!("yard_ui.date_picker_{}", self.key()))
-    }
-
-    pub(super) fn record(self) {
-        let _span =
-            tracing::info_span!("picker-refuse", kind = "date", reason = self.key()).entered();
-        tracing::debug!("date choice refused");
     }
 }

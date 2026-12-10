@@ -1,83 +1,75 @@
 use super::{
-    PickerKey, Refusal, RefusedEdit, State,
-    accessibility::{PICKER, Semantic, segment_id},
-    named, tr,
+    PickerKey, Refusal,
+    accessibility::{PICKER, Rendered, Semantic, segment_id},
+    feedback::{self, Kind, decorate},
+    named,
 };
 use crate::{Label, Space, TextColor, h_flex};
-use chrono::{Datelike, NaiveDate};
 use gpui::{
-    App, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, Window,
+    App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, ActionData, Node, Role},
     prelude::FluentBuilder,
 };
+use std::{cell::RefCell, rc::Rc};
 use theme::ActiveTheme;
-use yard_i18n::{DateField, DateFieldPart};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Segment(DateField);
+pub(super) struct Segment {
+    index: usize,
+    pub(super) key: &'static str,
+    min: i32,
+    max: i32,
+    width: usize,
+}
 
 impl Segment {
+    pub(super) const fn new(
+        index: usize,
+        key: &'static str,
+        min: i32,
+        max: i32,
+        width: usize,
+    ) -> Self {
+        Self {
+            index,
+            key,
+            min,
+            max,
+            width,
+        }
+    }
+
     pub(super) fn index(self) -> usize {
-        match self.0 {
-            DateField::Year => 0,
-            DateField::Month => 1,
-            DateField::Day => 2,
-        }
+        self.index
     }
 
-    pub(super) fn key(self) -> &'static str {
-        match self.0 {
-            DateField::Year => "year",
-            DateField::Month => "month",
-            DateField::Day => "day",
-        }
-    }
-
-    fn max(self) -> u32 {
-        match self.0 {
-            DateField::Year => 9999,
-            DateField::Month => 12,
-            DateField::Day => 31,
-        }
-    }
-
-    fn width(self) -> usize {
-        if self.0 == DateField::Year { 4 } else { 2 }
-    }
-
-    fn label(self, cx: &App) -> SharedString {
-        tr(cx, self.key())
+    pub(super) fn contains(self, value: i32) -> bool {
+        (self.min..=self.max).contains(&value)
     }
 }
 
 pub(super) struct Draft {
-    values: [Option<i32>; 3],
+    pub(super) values: [Option<i32>; 3],
     typing: Option<(Segment, usize)>,
 }
 
 impl Draft {
-    fn new(date: Option<NaiveDate>) -> Self {
+    fn new(values: [Option<i32>; 3]) -> Self {
         Self {
-            values: date.map_or([None; 3], |date| {
-                [
-                    Some(date.year()),
-                    Some(date.month() as i32),
-                    Some(date.day() as i32),
-                ]
-            }),
+            values,
             typing: None,
         }
     }
 
-    fn set(&mut self, segment: Segment, value: i32) {
+    pub(super) fn set(&mut self, segment: Segment, value: i32) {
         self.values[segment.index()] = Some(value);
         self.typing = None;
     }
 
     fn push(&mut self, segment: Segment, digit: i32) {
         let (value, count) = match self.typing {
-            Some((active, count)) if active == segment && count < segment.width() => (
+            Some((active, count)) if active == segment && count < segment.width => (
                 self.values[segment.index()].unwrap_or_default() * 10 + digit,
                 count + 1,
             ),
@@ -86,14 +78,44 @@ impl Draft {
         self.set(segment, value);
         self.typing = Some((segment, count));
     }
+}
 
-    fn date(&self) -> Result<Option<NaiveDate>, Refusal> {
-        let [Some(year), Some(month), Some(day)] = self.values else {
-            return Err(Refusal::Impossible);
-        };
-        NaiveDate::from_ymd_opt(year, month as u32, day as u32)
-            .map(Some)
-            .ok_or(Refusal::Impossible)
+struct RefusedEdit<V> {
+    refusal: EditRefusal<V>,
+    segment: Segment,
+}
+
+pub(super) enum EditRefusal<V> {
+    Candidate(V),
+    Invalid(Refusal),
+    Step(Refusal),
+}
+
+pub(super) struct EditState<V> {
+    draft: Option<Draft>,
+    refused: Option<RefusedEdit<V>>,
+}
+
+impl<V> Default for EditState<V> {
+    fn default() -> Self {
+        Self {
+            draft: None,
+            refused: None,
+        }
+    }
+}
+
+impl<V> EditState<V> {
+    pub(super) fn cancel(&mut self, window: &mut Window) {
+        let edited = self.draft.take().is_some();
+        let refused = self.refused.take().is_some();
+        if edited || refused {
+            window.refresh();
+        }
+    }
+
+    pub(super) fn clear_refusal(&mut self) {
+        self.refused = None;
     }
 }
 
@@ -104,62 +126,171 @@ pub(super) fn localize_digits(text: &str, digits: [char; 10]) -> SharedString {
         .into()
 }
 
-impl State {
-    pub(super) fn segments(&self) -> impl Iterator<Item = Segment> + '_ {
-        self.parts.iter().filter_map(|part| match part {
-            DateFieldPart::Field(field) => Some(Segment(*field)),
-            DateFieldPart::Literal(_) => None,
+fn digit(ch: char, digits: [char; 10]) -> Option<u32> {
+    ch.to_digit(10).or_else(|| {
+        digits
+            .iter()
+            .position(|&digit| digit == ch)
+            .map(|index| index as u32)
+    })
+}
+
+fn typed_char(keystroke: &Keystroke) -> Option<char> {
+    let modifiers = keystroke.modifiers;
+    if modifiers.control || modifiers.alt || modifiers.platform {
+        return None;
+    }
+    let mut chars = keystroke
+        .key_char
+        .as_deref()
+        .unwrap_or(&keystroke.key)
+        .chars();
+    let first = chars.next()?;
+    chars.next().is_none().then_some(first)
+}
+
+pub(super) type OnChange<V> = Rc<dyn Fn(Option<V>, &mut Window, &mut App)>;
+
+pub(super) trait Segmented: Sized + 'static {
+    type Value: Copy;
+    const KIND: Kind;
+
+    fn editor(&self) -> &EditState<Self::Value>;
+    fn editor_mut(&mut self) -> &mut EditState<Self::Value>;
+    fn owned_parts(&self) -> [Option<i32>; 3];
+    fn assemble(&self, draft: &Draft) -> Result<Self::Value, Refusal>;
+    fn check(&self, candidate: Self::Value) -> Result<(), Refusal>;
+    fn problem(&self) -> Option<Refusal>;
+    fn disabled(&self) -> bool;
+    fn help(&self) -> Option<&SharedString>;
+    fn digits(&self) -> [char; 10];
+    fn ordered_segments(&self) -> impl Iterator<Item = Segment> + '_;
+    fn segment_focus(&self, segment: Segment) -> &FocusHandle;
+    fn rendered(&self) -> &Rc<RefCell<Rendered>>;
+    fn selector(&self, suffix: &str) -> String;
+    fn owned_value(&self) -> Option<Self::Value>;
+    fn on_change(&self) -> Option<OnChange<Self::Value>>;
+
+    fn step_increment(&self, _: Segment, key: &str) -> bool {
+        key == "up"
+    }
+
+    fn display_width(&self, segment: Segment) -> usize {
+        segment.width
+    }
+
+    fn submit(
+        &mut self,
+        value: Result<Option<Self::Value>, Refusal>,
+        via: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.disabled() {
+            return false;
+        }
+        let value = value.and_then(|value| {
+            if let Some(candidate) = value {
+                self.check(candidate)?;
+            }
+            Ok(value)
+        });
+        feedback::submit(Self::KIND, value, via, |value| {
+            self.editor_mut().cancel(window);
+            if let Some(change) = self.on_change() {
+                change(value, window, cx);
+            }
+            window.refresh();
         })
     }
 
     fn value_in(&self, segment: Segment) -> Option<i32> {
-        self.draft.as_ref().map_or_else(
-            || Draft::new(self.props.value).values[segment.index()],
+        self.editor().draft.as_ref().map_or_else(
+            || self.owned_parts()[segment.index()],
             |draft| draft.values[segment.index()],
         )
     }
 
-    fn digit(&self, ch: char) -> Option<u32> {
-        ch.to_digit(10).or_else(|| {
-            self.digits
-                .iter()
-                .position(|&digit| digit == ch)
-                .map(|index| index as u32)
-        })
-    }
-
     fn segment_display(&self, segment: Segment) -> SharedString {
-        let width = segment.width();
         self.value_in(segment).map_or_else(
-            || "-".repeat(width).into(),
+            || "-".repeat(segment.width).into(),
             |value| {
-                let is_typing = self
+                let width = self
+                    .editor()
                     .draft
                     .as_ref()
                     .and_then(|draft| draft.typing)
-                    .filter(|(active, _)| *active == segment);
-                let width = is_typing.map_or(width, |(_, count)| count);
-                localize_digits(&format!("{value:0width$}"), self.digits)
+                    .filter(|(active, _)| *active == segment)
+                    .map_or_else(|| self.display_width(segment), |(_, count)| count);
+                localize_digits(&format!("{value:0width$}"), self.digits())
             },
         )
     }
 
     fn edit(&mut self) -> &mut Draft {
-        self.refused_edit = None;
-        self.draft
-            .get_or_insert_with(|| Draft::new(self.props.value))
+        let parts = self.owned_parts();
+        let editor = self.editor_mut();
+        editor.clear_refusal();
+        editor.draft.get_or_insert_with(|| Draft::new(parts))
     }
 
-    fn step(&mut self, segment: Segment, increment: bool) {
-        let value = self.value_in(segment).map_or(1, |value| {
-            (if increment {
-                value.saturating_add(1)
-            } else {
-                value.saturating_sub(1)
-            })
-            .clamp(1, segment.max() as i32)
-        });
+    fn end_typing(&mut self) {
+        if let Some(draft) = &mut self.editor_mut().draft {
+            draft.typing = None;
+        }
+    }
+
+    fn edit_refusal(&self) -> Option<Refusal> {
+        match self.editor().refused.as_ref()?.refusal {
+            EditRefusal::Candidate(value) => self.check(value).err(),
+            EditRefusal::Invalid(reason) | EditRefusal::Step(reason) => Some(reason),
+        }
+    }
+
+    fn message(&self) -> Option<Refusal> {
+        self.edit_refusal().or_else(|| self.problem())
+    }
+
+    fn segment_feedback(&self, node: &mut Node, segment: Segment, cx: &App) {
+        let reason = match &self.editor().refused {
+            Some(edit) if edit.segment != segment => None,
+            _ => self.message(),
+        };
+        decorate(node, Self::KIND, reason, self.help(), cx);
+        if self.disabled() {
+            node.set_disabled();
+        }
+    }
+
+    fn step(
+        &mut self,
+        segment: Segment,
+        increment: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let value = if let Some(current) = self.value_in(segment) {
+            let delta = if increment { 1 } else { -1 };
+            let next = current + delta;
+            match Self::KIND {
+                Kind::Date => next.clamp(segment.min, segment.max),
+                Kind::Time if segment.contains(current) && segment.contains(next) => next,
+                Kind::Time => {
+                    let reason = if segment.contains(current) {
+                        Refusal::Bounds
+                    } else {
+                        Refusal::Impossible
+                    };
+                    feedback::record_refusal(Self::KIND, reason);
+                    self.refuse_edit(segment, EditRefusal::Step(reason), window, cx);
+                    return false;
+                }
+            }
+        } else {
+            segment.min
+        };
         self.edit().set(segment, value);
+        true
     }
 
     fn segment_key(
@@ -169,35 +300,38 @@ impl State {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.props.disabled {
+        if self.disabled() {
             return;
         }
         match key {
             "up" | "down" => {
-                tracing::trace!("stepped date segment");
-                self.step(segment, key == "up");
+                tracing::trace!(kind = Self::KIND.as_str(), "stepped picker segment");
+                self.step(segment, self.step_increment(segment, key), window, cx);
             }
-            "enter" => {
-                if let Some(draft) = &self.draft {
-                    self.submit_edit(segment, draft.date(), "segment", window, cx);
-                }
-            }
-            "escape" => self.cancel_edit(window, cx),
+            "enter" => self.commit_draft(segment, "segment", window, cx),
+            "escape" => self.editor_mut().cancel(window),
             "left" | "right" => {
-                tracing::trace!("moved between date segments");
-                let segments: Vec<_> = self.segments().collect();
-                if let Some(current) = segments.iter().position(|&field| field == segment) {
-                    let next = if key == "left" {
-                        current.checked_sub(1)
-                    } else {
-                        Some(current + 1)
-                    };
-                    if let Some(next) = next.and_then(|index| segments.get(index)) {
-                        self.segment_focus[next.index()].focus(window, cx);
-                        if let Some(draft) = &mut self.draft {
-                            draft.typing = None;
+                tracing::trace!(kind = Self::KIND.as_str(), "moved between picker segments");
+                let next = {
+                    let mut segments = self.ordered_segments();
+                    let mut previous = None;
+                    loop {
+                        match segments.next() {
+                            Some(current) if current == segment => {
+                                break if key == "left" {
+                                    previous
+                                } else {
+                                    segments.next()
+                                };
+                            }
+                            Some(current) => previous = Some(current),
+                            None => break None,
                         }
                     }
+                };
+                if let Some(next) = next {
+                    self.segment_focus(next).focus(window, cx);
+                    self.end_typing();
                 }
             }
             _ => {}
@@ -205,84 +339,103 @@ impl State {
         window.refresh();
     }
 
-    fn submit_edit(
+    fn commit_draft(
         &mut self,
         segment: Segment,
-        value: Result<Option<NaiveDate>, Refusal>,
         via: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.submit(value, via, window, cx) {
-            self.refused_edit = Some(RefusedEdit {
-                candidate: value.ok().flatten(),
-                segment,
-            });
-            self.segment_focus[segment.index()].focus(window, cx);
-            window.refresh();
+        let editor = self.editor();
+        if editor
+            .refused
+            .as_ref()
+            .is_some_and(|edit| matches!(edit.refusal, EditRefusal::Step(_)))
+        {
+            return;
+        }
+        if let Some(draft) = &editor.draft {
+            self.submit_edit(segment, self.assemble(draft), via, window, cx);
         }
     }
 
-    pub(super) fn segment_node(&self, segment: Segment, cx: &App) -> Node {
+    fn submit_edit(
+        &mut self,
+        segment: Segment,
+        value: Result<Self::Value, Refusal>,
+        via: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.submit(value.map(Some), via, window, cx) {
+            let refusal = match value {
+                Ok(candidate) => EditRefusal::Candidate(candidate),
+                Err(reason) => EditRefusal::Invalid(reason),
+            };
+            self.refuse_edit(segment, refusal, window, cx);
+        }
+    }
+
+    fn refuse_edit(
+        &mut self,
+        segment: Segment,
+        refusal: EditRefusal<Self::Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().refused = Some(RefusedEdit { refusal, segment });
+        self.segment_focus(segment).focus(window, cx);
+        window.refresh();
+    }
+
+    fn segment_node(&self, segment: Segment, cx: &App) -> Node {
         let mut node = Node::new(Role::SpinButton);
-        node.set_label(segment.label(cx).to_string());
+        node.set_label(Self::KIND.translate(cx, segment.key).to_string());
         node.set_value(self.segment_display(segment).to_string());
         if let Some(value) = self.value_in(segment) {
             node.set_numeric_value(f64::from(value));
         }
-        node.set_min_numeric_value(1.);
-        node.set_max_numeric_value(f64::from(segment.max()));
+        node.set_min_numeric_value(f64::from(segment.min));
+        node.set_max_numeric_value(f64::from(segment.max));
         node.set_numeric_value_step(1.);
-        let refused = self
-            .refused_edit
-            .as_ref()
-            .is_some_and(|edit| edit.segment == segment);
-        let reason = if refused {
-            self.message()
-        } else {
-            self.message().filter(|_| self.refused_edit.is_none())
-        };
-        if reason.is_some() {
-            node.set_invalid(gpui::accesskit::Invalid::True);
-        }
-        if let Some(description) = self.description(reason, cx) {
-            node.set_description(description);
-        }
-        if self.props.disabled {
-            node.set_disabled();
-        }
+        self.segment_feedback(&mut node, segment, cx);
         node
     }
 
-    pub(super) fn segment_action(
+    fn segment_action(
         &mut self,
         segment: Segment,
         action: Action,
         data: Option<&ActionData>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if self.props.disabled {
-            return false;
+    ) {
+        if self.disabled() {
+            return;
         }
         match action {
             Action::Increment | Action::Decrement => {
-                self.step(segment, action == Action::Increment)
+                if !self.step(segment, action == Action::Increment, window, cx) {
+                    return;
+                }
             }
             Action::SetValue => {
                 let value = match data {
                     Some(ActionData::NumericValue(value))
                         if value.fract() == 0.
-                            && (1. ..=f64::from(segment.max())).contains(value) =>
+                            && (f64::from(segment.min)..=f64::from(segment.max))
+                                .contains(value) =>
                     {
-                        Some(*value as u32)
+                        Some(*value as i32)
                     }
-                    Some(ActionData::Value(text)) => text
+                    Some(ActionData::Value(text)) if !text.is_empty() => text
                         .chars()
-                        .try_fold(0u32, |value, ch| {
-                            value.checked_mul(10)?.checked_add(self.digit(ch)?)
+                        .try_fold(0i32, |value, ch| {
+                            value
+                                .checked_mul(10)?
+                                .checked_add(digit(ch, self.digits())? as i32)
                         })
-                        .filter(|value| (1..=segment.max()).contains(value)),
+                        .filter(|value| (segment.min..=segment.max).contains(value)),
                     _ => None,
                 };
                 let Some(value) = value else {
@@ -293,60 +446,30 @@ impl State {
                         window,
                         cx,
                     );
-                    return true;
+                    return;
                 };
-                self.edit().set(segment, value as i32);
+                self.edit().set(segment, value);
             }
-            _ => return false,
+            _ => return,
         }
-        let value = self.draft.as_ref().expect("editing creates a draft").date();
-        self.submit_edit(segment, value, "segment-accessibility", window, cx);
-        true
-    }
-
-    pub(super) fn render_segments(
-        &self,
-        state: &Entity<State>,
-        window: &Window,
-        cx: &App,
-    ) -> impl IntoElement {
-        let first = self.segments().next();
-        h_flex()
-            .id("date-segments")
-            .track_focus(&self.field_focus)
-            .tab_stop(false)
-            .key_context("YardDateSegments")
-            .children(self.parts.iter().enumerate().map(|(index, part)| {
-                match part {
-                    DateFieldPart::Literal(literal) => {
-                        named(gpui::div(), self.selector(&format!("literal/{index}")))
-                            .child(Label::new(literal.clone()))
-                            .into_any_element()
-                    }
-                    DateFieldPart::Field(field) => {
-                        let segment = Segment(*field);
-                        self.render_segment(state, segment, Some(segment) == first, window, cx)
-                            .into_any_element()
-                    }
-                }
-            }))
+        self.commit_draft(segment, "segment-accessibility", window, cx);
     }
 
     fn render_segment(
         &self,
-        state: &Entity<State>,
+        state: &Entity<Self>,
         segment: Segment,
         first: bool,
         window: &Window,
         cx: &App,
     ) -> impl IntoElement {
-        let focus = &self.segment_focus[segment.index()];
+        let focus = self.segment_focus(segment);
         let colors = cx.theme().colors();
         let node = self.segment_node(segment, cx);
-        let disabled = self.props.disabled;
+        let disabled = self.disabled();
         let weak = state.downgrade();
         let mut semantic =
-            Semantic::new(&self.rendered, segment_id(segment.index()), PICKER, node).focus(focus);
+            Semantic::new(self.rendered(), segment_id(segment.index()), PICKER, node).focus(focus);
         if !disabled {
             for action in [Action::Increment, Action::Decrement, Action::SetValue] {
                 let weak = weak.clone();
@@ -360,11 +483,11 @@ impl State {
         let control = semantic
             .render(named(
                 h_flex(),
-                self.selector(&format!("segment/{}", segment.key())),
+                self.selector(&format!("segment/{}", segment.key)),
             ))
             .track_focus(&focus.clone().tab_stop(first && !disabled))
             .justify_center()
-            .min_w(if segment.width() == 4 {
+            .min_w(if segment.width == 4 {
                 Space::S32.rems(cx)
             } else {
                 Space::S20.rems(cx)
@@ -383,16 +506,15 @@ impl State {
             .when(!disabled, |control| {
                 control
                     .hover(|style| style.bg(colors.ghost_element_hover))
+                    .when(matches!(Self::KIND, Kind::Time), |control| {
+                        control.active(|style| style.bg(colors.ghost_element_active))
+                    })
                     .on_mouse_down(MouseButton::Left, {
                         let focus = focus.clone();
                         let weak = weak.clone();
                         move |_, window, cx| {
                             focus.focus(window, cx);
-                            let _ = weak.update(cx, |state, _| {
-                                if let Some(draft) = &mut state.draft {
-                                    draft.typing = None;
-                                }
-                            });
+                            let _ = weak.update(cx, |state, _| state.end_typing());
                         }
                     })
                     .on_action({
@@ -406,29 +528,19 @@ impl State {
                     .on_key_down({
                         let weak = weak.clone();
                         move |event, window, cx| {
-                            if event.keystroke.modifiers.control
-                                || event.keystroke.modifiers.alt
-                                || event.keystroke.modifiers.platform
-                            {
-                                return;
-                            }
-                            let mut chars = event
-                                .keystroke
-                                .key_char
-                                .as_deref()
-                                .unwrap_or(&event.keystroke.key)
-                                .chars();
-                            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                            if let Some(ch) = typed_char(&event.keystroke) {
                                 let handled = weak
                                     .update(cx, |state, _| {
-                                        if let Some(digit) = state.digit(ch) {
-                                            tracing::trace!("edited date segment");
-                                            state.edit().push(segment, digit as i32);
-                                            window.refresh();
-                                            true
-                                        } else {
-                                            false
-                                        }
+                                        let Some(digit) = digit(ch, state.digits()) else {
+                                            return false;
+                                        };
+                                        tracing::trace!(
+                                            kind = Self::KIND.as_str(),
+                                            "edited picker segment"
+                                        );
+                                        state.edit().push(segment, digit as i32);
+                                        window.refresh();
+                                        true
                                     })
                                     .unwrap_or(false);
                                 if handled {

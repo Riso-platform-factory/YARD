@@ -1,3 +1,5 @@
+use super::segments::Segmented;
+
 use super::{
     PickerKey, State,
     accessibility::{

@@ -85,10 +85,11 @@
   },
   "yard_i18n/formats": {
     "files": {
-      "crates/yard_i18n/src/formats.rs": "afcbbbc40e8fae5f",
-      "crates/yard_i18n/src/formats/cache.rs": "88dc8f7acc91efc9",
+      "crates/yard_i18n/src/formats.rs": "d29a41ffd55f4355",
+      "crates/yard_i18n/src/formats/cache.rs": "6deafb21a16a688a",
       "crates/yard_i18n/src/formats/calendar.rs": "7b8f2839f4c502a4",
       "crates/yard_i18n/src/formats/civil.rs": "d60af4af08cc0d3f",
+      "crates/yard_i18n/src/formats/clock.rs": "6582fd983a3dcf63",
       "crates/yard_i18n/src/formats/relative.rs": "098fb423c1767ec4"
     },
     "promoted": "2026-12-11"

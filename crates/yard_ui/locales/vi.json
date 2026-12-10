@@ -1,4 +1,13 @@
 {
+  "time_picker_hour": "Giờ",
+  "time_picker_minute": "Phút",
+  "time_picker_period": "Buổi sáng hoặc buổi chiều",
+  "time_picker_reversed": "Giờ sớm nhất nằm sau giờ muộn nhất.",
+  "time_picker_missing_week": "Không có thông tin về ngày cuối tuần.",
+  "time_picker_bounds": "Giờ này nằm ngoài phạm vi cho phép.",
+  "time_picker_weekend": "Không thể chọn giờ vào ngày cuối tuần.",
+  "time_picker_empty": "Không có giờ nào để chọn.",
+  "time_picker_impossible": "Hãy nhập giờ hợp lệ.",
   "date_picker_calendar": "Lịch",
   "date_picker_clear": "Xóa",
   "date_picker_year": "Năm",

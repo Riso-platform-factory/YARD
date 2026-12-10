@@ -4,6 +4,7 @@ use super::{
         DateFieldPart, FullFormatter, MonthYearFormatter, WeekInfo, WeekdayFormatter, WeekdayLength,
     },
     civil::{DateFormatter, DateTimeFormatter, TimeFormatter},
+    clock::ClockPattern,
     relative::RelativeFormatter,
 };
 use gpui::{App, Global, SharedString};
@@ -36,6 +37,8 @@ pub(super) struct Formatters {
     pub month_years: Entries<(), MonthYearFormatter>,
     pub full_dates: Entries<(), FullFormatter>,
     pub dates: Entries<DateLength, DateFormatter>,
+    pub clock_pattern: Entries<(), ClockPattern>,
+    pub day_periods: Entries<(), [SharedString; 2]>,
     pub times: Entries<TimeLength, TimeFormatter>,
     pub date_times: Entries<DateLength, DateTimeFormatter>,
     pub relatives: Entries<(RelativeUnit, bool), RelativeFormatter>,

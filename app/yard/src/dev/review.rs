@@ -61,6 +61,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("file_dialog_tour", file_dialog_tour::init),
         ("http_tour", http_tour::init),
         ("i18n_tour", i18n_tour::init),
+        ("icon_set_tour", icon_set_tour::init),
         ("icons_tour", icons_tour::init),
         ("images_tour", images_tour::init),
         ("keyboard_layout_tour", keyboard_layout_tour::init),

@@ -2998,6 +2998,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "icon_set_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "icons"
 version = "0.1.0"
 source = "git+https://github.com/zed-industries/zed?rev=ddb90e5e89d346f21847281727e1644b8bb2cc37#ddb90e5e89d346f21847281727e1644b8bb2cc37"
@@ -8880,6 +8891,7 @@ dependencies = [
  "gpui",
  "http_tour",
  "i18n_tour",
+ "icon_set_tour",
  "icons_tour",
  "images_tour",
  "keyboard_layout_tour",

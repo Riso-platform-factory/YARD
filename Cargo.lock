@@ -3918,6 +3918,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
+name = "locale_formats_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "settings_editor",
+ "tracing",
+ "yard_i18n",
+ "yard_settings",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8898,6 +8912,7 @@ dependencies = [
  "keyboard_nav_tour",
  "keys_tour",
  "layout_tour",
+ "locale_formats_tour",
  "log",
  "notification_tour",
  "rich_text_tour",

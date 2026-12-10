@@ -42,6 +42,7 @@ dev = [
     "dep:keyboard_nav_tour",
     "dep:keys_tour",
     "dep:layout_tour",
+    "dep:locale_formats_tour",
     "dep:notification_tour",
     "dep:rich_text_tour",
     "dep:secrets_tour",
@@ -105,6 +106,7 @@ keyboard_layout_tour = { path = "../../examples/keyboard_layout_tour", optional 
 keyboard_nav_tour = { path = "../../examples/keyboard_nav_tour", optional = true }
 keys_tour = { path = "../../examples/keys_tour", optional = true }
 layout_tour = { path = "../../examples/layout_tour", optional = true }
+locale_formats_tour = { path = "../../examples/locale_formats_tour", optional = true }
 notification_tour = { path = "../../examples/notification_tour", optional = true }
 rich_text_tour = { path = "../../examples/rich_text_tour", optional = true }
 secrets_tour = { path = "../../examples/secrets_tour", optional = true }

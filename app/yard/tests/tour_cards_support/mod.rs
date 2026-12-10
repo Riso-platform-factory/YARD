@@ -47,6 +47,7 @@ pub const ALL_TOUR_ENV_VARS: &[&str] = &[
     "KEYBOARD_NAV_TOUR",
     "KEYS_TOUR",
     "LAYOUT_TOUR",
+    "LOCALE_FORMATS_TOUR",
     "NOTIFICATION_TOUR",
     "RICH_TEXT_TOUR",
     "SECRETS_TOUR",

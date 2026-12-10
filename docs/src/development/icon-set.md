@@ -12,7 +12,7 @@ The research behind this contract is kept by the lead. Its sources:
 ## Which icons
 
 - **All of Lucide 1.89.0** that is current: 2,135 icons. Left out: the 19 icons Lucide marks deprecated, its 325 old alias names, and the 10 whose meaning Zed's set already has (`x`, `minus`, `triangle-exclamation-point`, `circle-x`, `loader-circle`, `user`, and the four `panel-left/right-open/close`), since the design rules give one icon per meaning and Zed's wins.
-- **Zed's icons stay** byte for byte, with their names. Where a Lucide file has the same name as a Zed one, Zed's is the icon; the names of Zed's keycaps already bundled for key hints are reserved even though they are not `IconName`s.
+- **Zed's icons stay** byte for byte, with their names. Where a Lucide file has the same name as a Zed one, Zed's is the icon; the names of Zed's keycaps already bundled for key hints are reserved even though they are not `IconName`s. Zed's `ellipsis` (the design rules' "More") is copied into the set with the importer, so Lucide's is left out too.
 - **No subset:** an application cannot edit `yard_ui`, so a missing icon would send it back to drawing its own. The whole set costs about 1 MiB in the binary and about 90 KiB in a compressed download.
 
 ## Names
@@ -23,7 +23,8 @@ The research behind this contract is kept by the lead. Its sources:
 ## The grid
 
 - Lucide's files are converted once, when imported, to Zed's grid: a `16×16` canvas, the drawing scaled by 0.6 inside `translate(.8 .8)`, so its 20×20 area becomes 12×12 and its 2 px stroke becomes 1.2 px. The paths themselves are copied unchanged.
-- The conversion is a maintainer command (`cargo xtask import-lucide <archive>`) that reads the release archive, checks its version and the files it expects, and writes the same output every time. It never runs at build time.
+- The conversion is a maintainer command (`cargo xtask import-lucide <archive>`) that reads the release archive, checks its version and the files it expects, and writes the same output every time. A source file that is not exactly Lucide's root (24×24 grid, `fill="none"`, `stroke="currentColor"`, 2 px round strokes, no other root attribute), draws nothing, would exceed the registry's 16 KiB once converted, or has a name that does not convert to clean snake case is refused. The archive is read with limits on the number of entries and the total bytes inflated, and nothing outside `icons/` is accepted. It never runs at build time.
+- **Identical icons share bytes:** Lucide ships a few icons whose drawings are identical (`clock` and `clock-4`); both keep their names and the same bytes, so they share one rasterized tile. Distinct drawings never share a hash.
 
 ## Files and size
 

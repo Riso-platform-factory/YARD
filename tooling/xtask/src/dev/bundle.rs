@@ -49,6 +49,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::gallery_baseline::{GalleryBaselineArgs, gallery_baseline};
+use super::import_lucide::import_lucide;
 use super::new_app::{NewAppArgs, new_app};
 use super::update::{UpdateArgs, run_update};
 
@@ -83,6 +84,11 @@ enum Task {
     Update(UpdateArgs),
     /// Captures the UI gallery in One Light and One Dark.
     GalleryBaseline(GalleryBaselineArgs),
+    /// Normalizes icons from the pinned Lucide release archive.
+    ImportLucide {
+        archive: PathBuf,
+        out_dir: Option<PathBuf>,
+    },
     /// What Inno Setup runs to sign the installer and the uninstaller of
     /// `bundle windows`, from what that run gave it.
     #[command(hide = true)]
@@ -400,6 +406,23 @@ pub fn main() -> ExitCode {
                 yard_log::exit(1)
             }
         },
+        Task::ImportLucide { archive, out_dir } => {
+            let out_dir = out_dir.unwrap_or_else(|| root.join("crates/yard_ui/assets/lucide"));
+            match import_lucide(&archive, &out_dir) {
+                Ok(imported) => {
+                    println!(
+                        "Imported {} Lucide icons into {}",
+                        imported.converted,
+                        out_dir.display()
+                    );
+                    yard_log::exit(0)
+                }
+                Err(error) => {
+                    eprintln!("import-lucide: {error}");
+                    yard_log::exit(1)
+                }
+            }
+        }
         Task::Update(options) => yard_log::exit(run_update(&root, &options, interrupt).into()),
         Task::NewApp(options) => match new_app(&root, &options) {
             Ok(made) => {
@@ -1360,8 +1383,8 @@ fn reported_executable(report: &[u8], binary: &str) -> Result<PathBuf, String> {
 /// is made there moves into place by a rename. It is closed on every path, a
 /// panic too: dropped without [`Staging::close`], it closes as after a
 /// failure.
-struct Staging {
-    path: PathBuf,
+pub(super) struct Staging {
+    pub(super) path: PathBuf,
     /// What [`Staging::publish`] replaced in `out`, in order.
     replaced: Vec<Replaced>,
     closed: bool,
@@ -1377,7 +1400,7 @@ struct Replaced {
 }
 
 impl Staging {
-    fn new(out: &Path, system: &str) -> io::Result<Self> {
+    pub(super) fn new(out: &Path, system: &str) -> io::Result<Self> {
         for attempt in 0.. {
             let path = out.join(format!(".bundle-{system}.{}-{attempt}", std::process::id()));
             match fs::create_dir(&path) {
@@ -1399,10 +1422,25 @@ impl Staging {
     /// A file is never published over a directory, nor over a link to one:
     /// what `to` held would be moved into the staging folder, and removed
     /// with it.
-    fn publish(&mut self, from: &Path, to: &Path) -> Result<(), String> {
+    pub(super) fn publish(&mut self, from: &Path, to: &Path) -> Result<(), String> {
         if from.symlink_metadata().is_ok_and(|from| from.is_file()) {
             replaceable_file(to)?;
         }
+        self.take_previous(to)?;
+        rename(from, to)?;
+        if let Some(replaced) = self.replaced.last_mut() {
+            replaced.moved = true;
+        }
+        Ok(())
+    }
+
+    /// Stages the removal of a file so it can be restored if publishing fails.
+    pub(super) fn remove_file(&mut self, path: &Path) -> Result<(), String> {
+        replaceable_file(path)?;
+        self.take_previous(path)
+    }
+
+    fn take_previous(&mut self, to: &Path) -> Result<(), String> {
         let previous = if exists(to) {
             let previous = self.path.join(format!("previous-{}", self.replaced.len()));
             rename(to, &previous)?;
@@ -1415,10 +1453,6 @@ impl Staging {
             previous,
             moved: false,
         });
-        rename(from, to)?;
-        if let Some(replaced) = self.replaced.last_mut() {
-            replaced.moved = true;
-        }
         Ok(())
     }
 
@@ -1426,7 +1460,7 @@ impl Staging {
     /// back what was published, last first, and puts each previous file
     /// back; a previous file that cannot be put back keeps the folder, and
     /// is returned.
-    fn close(&mut self, published: bool) -> Vec<PathBuf> {
+    pub(super) fn close(&mut self, published: bool) -> Vec<PathBuf> {
         self.closed = true;
         let mut retained = Vec::new();
         if !published {

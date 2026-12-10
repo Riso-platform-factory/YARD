@@ -1,1 +1,2 @@
 crates/yard_ui/assets/icons/*.svg -text
+crates/yard_ui/assets/lucide/* text eol=lf

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Locale-aware formatters, time conversion, caching, and fallback tests for `yard_i18n/formats`.
 
 use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};

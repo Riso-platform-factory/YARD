@@ -105,9 +105,8 @@ impl Render for ProbeCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = v_flex()
             .size_full()
-            .child(Label::new(yard_i18n::t(cx, "probe.greeting")));
-        #[cfg(feature = "dev")]
-        let content = content.child(Label::new(yard_i18n::format_number(cx, 1_234_567)));
+            .child(Label::new(yard_i18n::t(cx, "probe.greeting")))
+            .child(Label::new(yard_i18n::format_number(cx, 1_234_567)));
         div().size_full().child(content)
     }
 }
@@ -524,7 +523,6 @@ fn choosing_each_language_and_follow_system_from_keyboard_writes_settings_and_re
                 "after choosing en, settings editor labels must redraw in English, got {lines:?}"
             );
         }
-        #[cfg(feature = "dev")]
         {
             let expected_number = yard_i18n::format_number_for(tag, 1_234_567);
             if tag == "en" {
@@ -578,7 +576,6 @@ fn choosing_each_language_and_follow_system_from_keyboard_writes_settings_and_re
             && lines.iter().any(|line| line == "Cài đặt"),
         "Follow system with system locale vi must redraw in Vietnamese, got {lines:?}"
     );
-    #[cfg(feature = "dev")]
     assert!(
         lines.iter().any(|line| line == "1.234.567"),
         "Follow system with system locale vi must redraw formatted number as 1.234.567, got {lines:?}"

@@ -83,6 +83,15 @@
     },
     "promoted": "2026-12-11"
   },
+  "yard_i18n/formats": {
+    "files": {
+      "crates/yard_i18n/src/formats.rs": "33ff3cd282d42fea",
+      "crates/yard_i18n/src/formats/cache.rs": "ebd82849eff42224",
+      "crates/yard_i18n/src/formats/civil.rs": "4e9902409b304008",
+      "crates/yard_i18n/src/formats/relative.rs": "098fb423c1767ec4"
+    },
+    "promoted": "2026-12-11"
+  },
   "yard_keymap/keymap_reload": {
     "files": {
       "crates/yard_keymap/src/keymap_reload.rs": "be3ab61647e55091",

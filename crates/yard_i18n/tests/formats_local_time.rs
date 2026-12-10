@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Isolated-process local time zone (DST winter vs. summer) and leap-second tests for
 //! `yard_i18n/formats`.
 //!

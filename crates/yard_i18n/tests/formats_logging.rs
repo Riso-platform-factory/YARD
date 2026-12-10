@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace, diagnostic warning, and privacy logging tests for `yard_i18n/formats`
 //! and `locale-apply`.
 //!

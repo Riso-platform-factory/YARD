@@ -66,8 +66,7 @@ Formatting itself logs at `trace` with the kind and whether the cache was hit. N
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_i18n/formats`.
-- **Production parts changed,** stamped after review: `yard_i18n/catalog` (endonyms and the `locale-apply` fields), `settings_editor/editor` (the Language list), and the `yard_i18n` and `settings_editor` locales.
+Done. `yard_i18n/formats` (the formatters, their cache, and the fallback) was written in `src/dev/` and promoted (`ac923d8`); its ICU crates are normal dependencies of `yard_i18n`. The production parts it changed were stamped after review: `yard_i18n/catalog` (endonyms under `"@language"`, the `locale-apply` status, lookups that never name the active language), `settings_editor/editor` (the Language dropdown), and the `yard_i18n` and `settings_editor` locales. The tour found a `yard_settings` watcher bug, fixed in `7943a8d`.
 
 ## Parts
 

@@ -28,7 +28,8 @@ Each takes `cx` (to read the resolved language) and returns a `SharedString`; a 
 
 - **Time:** dates and times are civil values (`chrono`'s `NaiveDate`, `NaiveTime`, `NaiveDateTime`); converting an instant to local time uses `chrono::Local` at that instant, at the application's edge, so summer and winter offsets are right. Relative times compare instants.
 - **Data:** ICU4X's compiled data, linked into the binary; the size it adds is measured in review on a stripped release build. Relative times use `icu_experimental` behind a private wrapper, so the public API does not change if it does.
-- **Caching:** formatters are built on first use for the resolved language and kept per kind and length; a change of language replaces them. Values and results are never cached.
+- **Caching:** formatters are built on first use for the resolved language and kept per kind and length, in a cache that `yard_i18n::init` installs in the `App` (the formatters take `&App`, like `t`; before `init` they still format, building each time, with the warning still once per language and kind); a change of language replaces them. Values and results are never cached. The pure forms with an explicit locale build each time and keep their own once-per-language-and-kind warning.
+- **Range:** every date `chrono` can hold is formatted by ICU (converted through its day number), including years beyond ±9999; the plain form is only for a formatter that cannot be built.
 - **Fallback:** ICU's own locale fallback first; if a formatter cannot be built, the language's parents and English; if even that fails, a plain form (digits, ISO date and time, a number with a unit, items joined by commas) and one `WARN`.
 
 ## The language list in settings

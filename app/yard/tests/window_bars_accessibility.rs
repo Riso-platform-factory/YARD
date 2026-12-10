@@ -171,6 +171,7 @@ fn drawing_looks_up_shell_region_names_in_english_and_vietnamese(cx: &mut TestAp
         let app = builder(both_open(), with_badge)
             .settings(json!({"language":{"locale":"en"}}))
             .boot(cx);
+        let before_english_draw = trace.lines().len();
         app.draw(cx);
         let mut visual = app.visual(cx);
         let control = bounds(&mut visual, "yard-view-icon-explorer");
@@ -182,19 +183,18 @@ fn drawing_looks_up_shell_region_names_in_english_and_vietnamese(cx: &mut TestAp
             !badge.contains(&glyph.center()),
             "the badge leaves the icon visible"
         );
-        let keys_for = |locale: &str| -> Vec<String> {
+        let keys_since = |start: usize| -> Vec<String> {
             trace
                 .lines()
                 .into_iter()
-                .filter(|line| {
-                    line.message == "translated"
-                        && line.fields.get("locale").map(String::as_str) == Some(locale)
-                })
+                .skip(start)
+                .filter(|line| line.target.starts_with("yard_i18n") && line.message == "translated")
                 .filter_map(|line| line.fields.get("key").cloned())
                 .collect()
         };
-        let english_keys = keys_for("en");
+        let english_keys = keys_since(before_english_draw);
         let keys = cx.read(|cx| {
+            assert_eq!(yard_i18n::locale(cx).as_ref(), "en");
             SHELL_NAMES.map(|name| {
                 english_keys
                     .iter()
@@ -204,8 +204,9 @@ fn drawing_looks_up_shell_region_names_in_english_and_vietnamese(cx: &mut TestAp
             })
         });
         app.write_settings(cx, json!({"language":{"locale":"vi"}}));
+        let before_vietnamese_draw = trace.lines().len();
         app.draw(cx);
-        let vietnamese_keys = keys_for("vi");
+        let vietnamese_keys = keys_since(before_vietnamese_draw);
         cx.read(|cx| {
             assert_eq!(yard_i18n::locale(cx).as_ref(), "vi");
             for (key, original) in keys.iter().zip(SHELL_NAMES) {

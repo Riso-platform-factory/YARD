@@ -173,7 +173,7 @@ impl PlatformTextSystem for RecordingTextSystem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TraceEvent {
-    Translated { locale: String, key: String },
+    Translated { key: String },
     IconButtonRendered { id: String },
 }
 
@@ -234,15 +234,12 @@ impl tracing::Subscriber for RenderTrace {
         event.record(&mut fields);
         if target.starts_with("yard_i18n")
             && fields.0.get("message").map(String::as_str) == Some("translated")
-            && let (Some(locale), Some(key)) = (fields.0.get("locale"), fields.0.get("key"))
+            && let Some(key) = fields.0.get("key")
         {
             self.0
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push(TraceEvent::Translated {
-                    locale: locale.clone(),
-                    key: key.clone(),
-                });
+                .push(TraceEvent::Translated { key: key.clone() });
         } else if target.starts_with("yard_ui")
             && fields.0.get("message").map(String::as_str) == Some("rendering icon button")
             && let Some(id) = fields.0.get("id")
@@ -420,10 +417,7 @@ fn item_tabs_new_button_aria_label_and_tooltip_follow_language() {
                 .position(|event| {
                     matches!(
                         event,
-                        TraceEvent::Translated {
-                            locale: seen_locale,
-                            key,
-                        } if seen_locale == locale && key == "yard_shell.new_item"
+                        TraceEvent::Translated { key } if key == "yard_shell.new_item"
                     )
                 })
                 .unwrap_or_else(|| {
@@ -519,7 +513,7 @@ fn non_item_tabs_do_not_render_new_item_button_or_lookup() {
             !events.iter().any(|event| {
                 matches!(
                     event,
-                    TraceEvent::Translated { key, .. } if key == "yard_shell.new_item"
+                    TraceEvent::Translated { key } if key == "yard_shell.new_item"
                 )
             }),
             "non-item tabs must not look up yard_shell.new_item, got {events:#?}"

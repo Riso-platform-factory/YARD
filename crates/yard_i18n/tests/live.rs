@@ -376,17 +376,9 @@ fn locale_apply_runs_on_settings_file_reload(cx: &mut TestAppContext) {
             .unwrap_or_else(|| panic!("expected locale-apply span on file reload, got {spans:#?}"));
         assert_eq!(apply_span.level, tracing::Level::INFO);
         assert!(trace.was_entered(apply_span.id));
-        let requested = apply_span
-            .fields
-            .get("requested")
-            .unwrap_or_else(|| panic!("locale-apply missing requested: {:#?}", apply_span.fields));
-        assert!(
-            requested.contains("vi"),
-            "expected requested to contain \"vi\", got {requested:?}"
-        );
         assert_eq!(
-            apply_span.fields.get("resolved").map(String::as_str),
-            Some("vi")
+            apply_span.fields.get("status").map(String::as_str),
+            Some("matched")
         );
         assert!(
             events.iter().any(|event| {
@@ -411,8 +403,8 @@ fn locale_apply_runs_on_settings_file_reload(cx: &mut TestAppContext) {
             });
         assert!(trace.was_entered(apply_span.id));
         assert_eq!(
-            apply_span.fields.get("resolved").map(String::as_str),
-            Some("en")
+            apply_span.fields.get("status").map(String::as_str),
+            Some("default")
         );
         assert!(
             events.iter().any(|event| {

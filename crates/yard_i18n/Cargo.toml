@@ -10,10 +10,26 @@ path = "src/yard_i18n.rs"
 
 [features]
 default = ["dev"]
-dev = ["yard_settings/dev"]
+dev = [
+    "dep:chrono",
+    "dep:fixed_decimal",
+    "dep:icu_calendar",
+    "dep:icu_datetime",
+    "dep:icu_decimal",
+    "dep:icu_experimental",
+    "dep:icu_list",
+    "yard_settings/dev",
+]
 
 [dependencies]
+chrono = { version = "0.4.45", optional = true }
+fixed_decimal = { version = "0.7.3", optional = true }
 gpui.workspace = true
+icu_calendar = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
+icu_datetime = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
+icu_decimal = { version = "2.4.0", features = ["alloc"], optional = true }
+icu_experimental = { version = "0.7.0", optional = true }
+icu_list = { version = "2.4.0", features = ["alloc"], optional = true }
 icu_locale_core.workspace = true
 icu_plurals.workspace = true
 log.workspace = true

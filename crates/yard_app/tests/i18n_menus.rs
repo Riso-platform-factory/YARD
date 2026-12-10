@@ -301,14 +301,14 @@ mod macos_window_menu_trace {
     };
 
     #[derive(Clone, Default)]
-    pub struct LookupTrace(Arc<Mutex<Vec<(String, String)>>>);
+    pub struct LookupTrace(Arc<Mutex<Vec<String>>>);
 
     impl LookupTrace {
         pub fn clear(&self) {
             self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
 
-        pub fn snapshot(&self) -> Vec<(String, String)> {
+        pub fn snapshot(&self) -> Vec<String> {
             self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
     }
@@ -355,12 +355,12 @@ mod macos_window_menu_trace {
             let mut fields = FieldMap::default();
             event.record(&mut fields);
             if fields.0.get("message").map(String::as_str) == Some("translated")
-                && let (Some(locale), Some(key)) = (fields.0.get("locale"), fields.0.get("key"))
+                && let Some(key) = fields.0.get("key")
             {
                 self.0
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push((locale.clone(), key.clone()));
+                    .push(key.clone());
             }
         }
 
@@ -466,6 +466,7 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
             // GPUI's macOS platform identifies the OS Windows menu by literal `name == "Window"`,
             // so `OwnedMenu.name` must stay `"Window"` while sibling menus and items translate.
             cx.read(|cx| {
+                assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
                 let shown = cx.get_menus().expect("GPUI test platform exposes menus");
                 assert_eq!(
                     summarize(&shown),
@@ -485,11 +486,9 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
 
             // Verify `yard_shell::set_menus` looked up the translated shown title for `"Window"`.
             let lookups = trace.snapshot();
-            let matched = window_keys.iter().find(|(full_key, _)| {
-                lookups
-                    .iter()
-                    .any(|(locale, key)| locale == "vi" && key == full_key)
-            });
+            let matched = window_keys
+                .iter()
+                .find(|(full_key, _)| lookups.contains(full_key));
             let (full_key, expected_vi) = matched.unwrap_or_else(|| {
                 panic!(
                     "expected yard_shell::set_menus to translate the macOS Window menu title in \"vi\" via one of {:?}, got {lookups:#?}",

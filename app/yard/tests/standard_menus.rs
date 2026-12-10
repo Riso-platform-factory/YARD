@@ -399,6 +399,8 @@ fn sample_app_menus_translate_to_vietnamese_while_keeping_macos_window_name(
         assert_eq!(en_menus.len(), 5, "expected 5 standard menus");
 
         // Switch settings to Vietnamese and rebuild menus live.
+        #[cfg(target_os = "macos")]
+        let before_switch = trace.lines().len();
         app.write_settings(cx, json!({ "language": { "locale": "vi" } }));
 
         let vi_menus: Vec<(String, Vec<MenuEntry>)> = cx.read(|cx| {
@@ -435,20 +437,19 @@ fn sample_app_menus_translate_to_vietnamese_while_keeping_macos_window_name(
                 vi_menus[4].0, "Window",
                 "macOS Window menu must keep literal name \"Window\" in OwnedMenu even in Vietnamese"
             );
+            assert!(
+                trace.lines()[before_switch..].iter().any(|line| {
+                    line.target.starts_with("yard_i18n")
+                        && line.message == "translated"
+                        && line.fields.get("key").map(String::as_str) == Some("yard_shell.window")
+                }),
+                "yard_shell::set_menus must look up yard_shell.window in vi for the macOS Window menu"
+            );
             let translated_window_title = cx.read(|cx| yard_i18n::t(cx, "yard_shell.window"));
             assert_ne!(
                 translated_window_title.as_ref(),
                 "Window",
                 "yard_shell.window must translate \"Window\" in Vietnamese"
-            );
-            assert!(
-                trace.lines().iter().any(|line| {
-                    line.target.starts_with("yard_i18n")
-                        && line.message == "translated"
-                        && line.fields.get("locale").map(String::as_str) == Some("vi")
-                        && line.fields.get("key").map(String::as_str) == Some("yard_shell.window")
-                }),
-                "yard_shell::set_menus must look up yard_shell.window in vi for the macOS Window menu"
             );
         }
         #[cfg(not(target_os = "macos"))]
@@ -556,7 +557,6 @@ fn sample_app_boots_directly_into_vietnamese_menus_and_keeps_macos_window_name(
             trace.lines().iter().any(|line| {
                 line.target.starts_with("yard_i18n")
                     && line.message == "translated"
-                    && line.fields.get("locale").map(String::as_str) == Some("vi")
                     && line.fields.get("key").map(String::as_str) == Some("yard_shell.window")
             }),
             "startup in vi must look up yard_shell.window for the macOS Window menu"

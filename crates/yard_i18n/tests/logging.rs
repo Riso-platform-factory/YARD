@@ -602,7 +602,7 @@ fn logging_covers_registration_locale_apply_and_missing_key_warnings(cx: &mut Te
         cx.run_until_parked();
         let _ = trace.take_step();
 
-        // 4. locale-apply{requested, resolved} with debug!("applied").
+        // 4. locale-apply{source, status} with debug!("applied").
         let outcome =
             cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
         assert_eq!(outcome, WriteOutcome::Written);
@@ -618,27 +618,15 @@ fn logging_covers_registration_locale_apply_and_missing_key_warnings(cx: &mut Te
             trace.was_entered(apply_span.id),
             "locale-apply span must be entered while applying the locale"
         );
-        let requested = apply_span
-            .opening_fields
-            .get("requested")
-            .unwrap_or_else(|| {
-                panic!(
-                    "locale-apply missing opening `requested`: {:#?}",
-                    apply_span.opening_fields
-                )
-            });
-        assert!(
-            requested.contains("vi"),
-            "expected requested field to name \"vi\", got {requested:?}"
-        );
         assert_eq!(
-            apply_span
-                .opening_fields
-                .get("resolved")
-                .map(String::as_str),
-            Some("vi"),
+            apply_span.opening_fields.get("status").map(String::as_str),
+            Some("matched"),
             "locale-apply opening fields: {:#?}",
             apply_span.opening_fields
+        );
+        assert_eq!(
+            apply_span.opening_fields.get("source").map(String::as_str),
+            Some("setting")
         );
         let in_apply = events_in_span(&step.events, apply_span.id);
         assert!(

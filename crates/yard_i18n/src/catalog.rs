@@ -227,12 +227,13 @@ fn apply_locale(cx: &mut App) {
         return;
     }
 
-    let group = tracing::info_span!(
-        "locale-apply",
-        requested = request.tag.as_deref(),
-        resolved,
-        source
-    );
+    let status = match (&request.tag, &requested, &matched) {
+        (None, _, _) => "default",
+        (_, None, _) => "invalid",
+        (_, _, Some(_)) => "matched",
+        _ => "fallback",
+    };
+    let group = tracing::info_span!("locale-apply", source, status);
     let _entered = group.enter();
     let catalog = cx.global_mut::<Catalog>();
     catalog.applied_request = Some(request);
@@ -281,8 +282,8 @@ fn report_missing_catalog(cx: &mut App) {
     if unsupported.is_some() && unsupported != catalog.reported_unsupported {
         let _entered = group.enter();
         tracing::info!(
-            requested = request.tag.as_deref(),
             source = request.source,
+            status = "fallback",
             "no catalog for requested language; using English"
         );
     }
@@ -451,7 +452,7 @@ pub fn t_count(cx: &App, key: &str, count: u64) -> SharedString {
 
 fn lookup<'a>(cx: &'a App, key: &str, count: Option<u64>) -> Option<&'a SharedString> {
     let Some(catalog) = cx.try_global::<Catalog>() else {
-        tracing::warn!(locale = ENGLISH, key, "missing translation");
+        tracing::warn!(key, "missing translation");
         return None;
     };
     let parts = key.split_once('.');
@@ -461,7 +462,7 @@ fn lookup<'a>(cx: &'a App, key: &str, count: Option<u64>) -> Option<&'a SharedSt
     };
     for locale in std::iter::once(&catalog.active).chain(&catalog.parents) {
         let Some(text) = find(locale) else { continue };
-        tracing::trace!(%locale, key, "translated");
+        tracing::trace!(key, "translated");
         return Some(text);
     }
 
@@ -471,9 +472,9 @@ fn lookup<'a>(cx: &'a App, key: &str, count: Option<u64>) -> Option<&'a SharedSt
         !keys.contains(key) && keys.insert(key.into())
     };
     if first_miss {
-        log::warn!("missing translation for {key:?} in {}", catalog.active);
+        log::warn!("missing translation for {key:?}");
     } else {
-        tracing::warn!(locale = %catalog.active, key, "missing translation");
+        tracing::warn!(key, "missing translation");
     }
     find(ENGLISH)
 }

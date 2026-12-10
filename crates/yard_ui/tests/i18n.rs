@@ -148,14 +148,14 @@ impl PlatformTextSystem for RecordingTextSystem {
 }
 
 #[derive(Clone, Default)]
-struct LookupTrace(Arc<Mutex<Vec<(String, String)>>>);
+struct LookupTrace(Arc<Mutex<Vec<String>>>);
 
 impl LookupTrace {
     fn clear(&self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    fn snapshot(&self) -> Vec<(String, String)> {
+    fn snapshot(&self) -> Vec<String> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
@@ -202,12 +202,12 @@ impl tracing::Subscriber for LookupTrace {
         let mut fields = FieldMap::default();
         event.record(&mut fields);
         if fields.0.get("message").map(String::as_str) == Some("translated")
-            && let (Some(locale), Some(key)) = (fields.0.get("locale"), fields.0.get("key"))
+            && let Some(key) = fields.0.get("key")
         {
             self.0
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push((locale.clone(), key.clone()));
+                .push(key.clone());
         }
     }
 
@@ -354,16 +354,14 @@ fn step_frames(visual: &mut VisualTestContext, frames: usize) {
 
 fn assert_lookup_matches(
     cx: &TestAppContext,
-    lookups: &[(String, String)],
+    lookups: &[String],
     expected_locale: &str,
     candidates: &[(String, String, String)],
     description: &str,
 ) {
-    let matched = candidates.iter().find(|(full_key, _, _)| {
-        lookups
-            .iter()
-            .any(|(locale, key)| locale == expected_locale && key == full_key)
-    });
+    let matched = candidates
+        .iter()
+        .find(|(full_key, _, _)| lookups.contains(full_key));
     let (key, expected_en, expected_vi) = matched.unwrap_or_else(|| {
         panic!(
             "{description}: expected yard_i18n lookup in {expected_locale:?} for one of {:?}, got {lookups:#?}",
@@ -589,11 +587,9 @@ fn tab_close_button_aria_label_and_tooltip_follow_language() {
             draw_frame(&mut visual);
 
             let lookups = trace.snapshot();
-            let matched = close_named_entries.iter().find(|(full_key, _, _, _)| {
-                lookups
-                    .iter()
-                    .any(|(seen_locale, seen_key)| seen_locale == locale && seen_key == full_key)
-            });
+            let matched = close_named_entries
+                .iter()
+                .find(|(full_key, _, _, _)| lookups.contains(full_key));
             let (full_key, placeholder, expected_en, expected_vi) = matched.unwrap_or_else(|| {
                 panic!(
                     "tab close aria_label: expected lookup in {locale:?} for one of {:?}, got {lookups:#?}",

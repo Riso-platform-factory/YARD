@@ -79,9 +79,9 @@
   },
   "yard_i18n/catalog": {
     "files": {
-      "crates/yard_i18n/src/catalog.rs": "e3090c99f481f895"
+      "crates/yard_i18n/src/catalog.rs": "c136ed7e68a3d025"
     },
-    "promoted": "2026-12-09"
+    "promoted": "2026-12-10"
   },
   "yard_keymap/keymap_reload": {
     "files": {

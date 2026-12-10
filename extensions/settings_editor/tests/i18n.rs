@@ -610,14 +610,29 @@ fn text_input_accessible_name(
 
 #[test]
 fn retained_text_input_accessible_name_follows_live_language_switch() {
+    #[derive(Default, Deserialize, Serialize, JsonSchema)]
+    struct Network {
+        proxy: Option<String>,
+    }
+
+    impl Settings for Network {
+        const KEY: &'static str = "network";
+    }
+
     let catalogs = CatalogPair::load();
-    let (en_locale, vi_locale) = catalogs.pair("field.language.locale");
-    assert_eq!(vi_locale, "Mã ngôn ngữ");
-    assert_eq!(en_locale, "Locale");
+    let (en_proxy, vi_proxy) = catalogs.pair("field.network.proxy");
+    assert_eq!(vi_proxy, "Máy chủ proxy");
+    assert_eq!(en_proxy, "Proxy");
 
     let temp = TempDir::new();
     let settings_path = temp.path().join("settings.json");
-    fs::write(&settings_path, "{\"language\": {\"locale\": \"vi\"}}\n").unwrap();
+    let initial_proxy = "http://localhost:8080";
+    let updated_proxy = "http://localhost:8081";
+    fs::write(
+        &settings_path,
+        json!({"language": {"locale": "vi"}, "network": {"proxy": initial_proxy}}).to_string(),
+    )
+    .unwrap();
 
     let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
     let created_inputs: Rc<RefCell<Vec<Entity<TextInput>>>> = Rc::default();
@@ -625,6 +640,7 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
     cx.update(|cx| {
         yard_settings::init(cx);
         yard_settings::load(cx, settings_path);
+        yard_settings::register_described::<Network>(cx);
         yard_i18n::init(cx);
         yard_i18n::set_system_locale_for_tests(cx, None);
         yard_ui::init(cx);
@@ -662,24 +678,30 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
         "settings editor modal is open"
     );
 
-    click(&mut visual, "section:language");
+    click(&mut visual, "section:network");
     draw_frames(window, &mut cx, 1);
 
     assert_eq!(
         created_inputs.borrow().len(),
         1,
-        "language section creates one TextInput for language.locale"
+        "network section creates one TextInput for network.proxy"
     );
-    let locale_input = created_inputs.borrow()[0].clone();
-    locale_input.read_with(&cx, |input, _| assert_eq!(input.text(), "vi"));
+    let proxy_input = created_inputs.borrow()[0].clone();
+    proxy_input.read_with(&cx, |input, _| assert_eq!(input.text(), initial_proxy));
     assert_eq!(
-        text_input_accessible_name(&locale_input, window, &mut cx),
-        vi_locale,
+        text_input_accessible_name(&proxy_input, window, &mut cx),
+        vi_proxy,
         "in vi, retained TextInput accessible name must be Vietnamese"
     );
 
     // Switch live to English while the editor stays open and retains the same TextInput.
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let outcome = cx.update(|cx| {
+        assert_eq!(
+            yard_settings::write_value(cx, "network", "proxy", json!(updated_proxy)),
+            WriteOutcome::Written,
+        );
+        yard_settings::write_value(cx, "language", "locale", json!("en"))
+    });
     assert_eq!(outcome, WriteOutcome::Written);
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
@@ -693,10 +715,10 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
         1,
         "live language switch must retain the existing TextInput instead of recreating it"
     );
-    locale_input.read_with(&cx, |input, _| assert_eq!(input.text(), "en"));
+    proxy_input.read_with(&cx, |input, _| assert_eq!(input.text(), updated_proxy));
     assert_eq!(
-        text_input_accessible_name(&locale_input, window, &mut cx),
-        en_locale,
+        text_input_accessible_name(&proxy_input, window, &mut cx),
+        en_proxy,
         "after switching live to en, retained TextInput accessible name must update to English"
     );
 
@@ -712,8 +734,8 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
         "second live language switch still retains the same TextInput"
     );
     assert_eq!(
-        text_input_accessible_name(&locale_input, window, &mut cx),
-        vi_locale,
+        text_input_accessible_name(&proxy_input, window, &mut cx),
+        vi_proxy,
         "after switching live back to vi, retained TextInput accessible name must return to Vietnamese"
     );
 }

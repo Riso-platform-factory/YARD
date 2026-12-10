@@ -34,7 +34,9 @@ Each takes `cx` (to read the resolved language) and returns a `SharedString`; a 
 
 ## The language list in settings
 
-- The Language section's dropdown lists **Follow system** (localized) and each language that has a catalog, by its own name (**English**, **Tiếng Việt**), sorted by that name. Applications give endonyms for their own languages; a language without one shows its tag.
+- The Language section's dropdown lists **Follow system** (localized) and each language that has a catalog, by its own name (**English**, **Tiếng Việt**), sorted by that name. Applications give endonyms for their own languages, in their catalog under the reserved key `"@language"` (for example `"@language": "Tiếng Việt"`); a language without one shows its tag. A catalog registered while the list is open appears the next time it opens. The application's own catalog (`app`) gives the name first, then YARD's, then other extensions' in namespace order. Names are sorted case- and accent-insensitively (`Éwé` before `Zulu`), ties by tag. Two languages with the same name show their tags (`English (en-GB)`, `English (en-US)`) in the row and its accessible name.
+- **Follow system** always resets `language.locale`, even when it already looks selected (an explicit `null` is removed). A blank or whitespace configured tag is kept and shown as "Empty language tag" with the English fallback note.
+- The Language choice uses the settings row layout: the label and help on the leading side and the dropdown on the trailing side, stacked at narrow widths.
 - A configured tag that is not in the list still shows as selected (with a note when it falls back to English); opening the editor never rewrites it.
 - Choosing writes `language.locale` as today; **Follow system** resets it.
 

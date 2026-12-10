@@ -1,15 +1,21 @@
 use gpui::{App, Global, SharedString};
 use icu_locale_core::Locale;
+use icu_normalizer::DecomposingNormalizerBorrowed;
 use icu_plurals::{PluralCategory, PluralRules};
+use icu_properties::{
+    CodePointMapData,
+    props::{GeneralCategory, GeneralCategoryGroup},
+};
 use serde::de::{MapAccess, Visitor};
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::{self, Write as _},
     rc::Rc,
 };
 
 const ENGLISH: &str = "en";
+const ENDONYM_KEY: &str = "@language";
 
 /// The language used by the application.
 #[derive(Debug, Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -59,6 +65,11 @@ impl std::error::Error for CatalogError {}
 
 type Messages = HashMap<String, Message>;
 
+struct NamespaceCatalog {
+    messages: Messages,
+    endonym: Option<SharedString>,
+}
+
 enum Message {
     Text(SharedString),
     Plural {
@@ -69,12 +80,13 @@ enum Message {
 
 struct LocaleCatalog {
     rules: Option<PluralRules>,
-    namespaces: HashMap<String, Messages>,
+    namespaces: BTreeMap<String, NamespaceCatalog>,
+    builtin_endonym: Option<SharedString>,
 }
 
 impl LocaleCatalog {
     fn lookup(&self, namespace: &str, key: &str, count: Option<u64>) -> Option<&SharedString> {
-        match self.namespaces.get(namespace)?.get(key)? {
+        match self.namespaces.get(namespace)?.messages.get(key)? {
             Message::Text(text) => Some(text),
             Message::Plural { other, forms } => {
                 let form = count
@@ -154,6 +166,53 @@ pub fn locale(cx: &App) -> SharedString {
         .map_or(SharedString::new_static(ENGLISH), |catalog| {
             catalog.active.clone()
         })
+}
+
+/// A catalog language and the name presented to speakers of that language.
+pub struct CatalogLanguage {
+    pub tag: SharedString,
+    pub endonym: SharedString,
+}
+
+/// Lists registered languages by endonym, ignoring case and accents and breaking ties by tag.
+/// Names come from the app, YARD, or the first extension in namespace order, in that order.
+/// A language without a name uses its tag.
+pub fn catalog_languages(cx: &App) -> Vec<CatalogLanguage> {
+    let Some(catalog) = cx.try_global::<Catalog>() else {
+        return Vec::new();
+    };
+    let mut languages: Vec<_> = catalog
+        .catalogs
+        .iter()
+        .map(|(tag, locale)| {
+            let tag = SharedString::from(tag.as_str());
+            let endonym = locale
+                .namespaces
+                .get("app")
+                .and_then(|app| app.endonym.as_ref())
+                .or(locale.builtin_endonym.as_ref())
+                .or_else(|| {
+                    locale
+                        .namespaces
+                        .values()
+                        .find_map(|namespace| namespace.endonym.as_ref())
+                })
+                .unwrap_or(&tag)
+                .clone();
+            CatalogLanguage { tag, endonym }
+        })
+        .collect();
+    let nfd = DecomposingNormalizerBorrowed::new_nfd();
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    languages.sort_by_cached_key(|language| {
+        let name: String = nfd
+            .normalize_iter(language.endonym.chars())
+            .filter(|&character| !GeneralCategoryGroup::Mark.contains(categories.get(character)))
+            .flat_map(char::to_lowercase)
+            .collect();
+        (name, language.tag.clone())
+    });
+    languages
 }
 
 /// Keeps a callback for this app's lifetime and runs it when the resolved language changes.
@@ -297,7 +356,7 @@ pub fn register(
     locale: &str,
     json: &str,
 ) -> Result<(), CatalogError> {
-    let (tag, messages) = match parse_catalog(namespace, locale, json) {
+    let (tag, catalog) = match parse_catalog(namespace, locale, json) {
         Ok(catalog) => catalog,
         Err(error) => {
             let _group = tracing::info_span!("catalog-register", namespace, locale).entered();
@@ -305,23 +364,40 @@ pub fn register(
             return Err(error);
         }
     };
-    let group = tracing::info_span!("catalog-register", namespace, locale, keys = messages.len());
+    let group = tracing::info_span!(
+        "catalog-register",
+        namespace,
+        locale,
+        keys = catalog.messages.len()
+    );
     {
         let _entered = group.enter();
-        cx.default_global::<Catalog>()
-            .catalogs
+        let locales = &mut cx.default_global::<Catalog>().catalogs;
+        let registered = locales
             .entry(tag.to_string())
-            .or_insert_with(|| LocaleCatalog {
+            .or_insert_with_key(|canonical_tag| LocaleCatalog {
                 rules: PluralRules::try_new_cardinal((&tag).into()).ok(),
-                namespaces: HashMap::new(),
-            })
-            .namespaces
-            .insert(namespace.into(), messages);
+                namespaces: BTreeMap::new(),
+                builtin_endonym: builtin_endonym(canonical_tag),
+            });
+        registered.namespaces.insert(namespace.into(), catalog);
         tracing::debug!("registered");
     }
     apply_locale(cx);
     cx.refresh_windows();
     Ok(())
+}
+
+fn builtin_endonym(tag: &str) -> Option<SharedString> {
+    let json = match tag {
+        ENGLISH => include_str!("../locales/en.json"),
+        "vi" => include_str!("../locales/vi.json"),
+        _ => return None,
+    };
+    parse_catalog("yard_i18n", tag, json)
+        .expect("built-in endonym catalog must be valid")
+        .1
+        .endonym
 }
 
 #[derive(serde::Deserialize)]
@@ -373,7 +449,7 @@ fn parse_catalog(
     namespace: &str,
     locale: &str,
     json: &str,
-) -> Result<(Locale, Messages), CatalogError> {
+) -> Result<(Locale, NamespaceCatalog), CatalogError> {
     if namespace.is_empty() || namespace.contains('.') {
         return Err(CatalogError::BadNamespace);
     }
@@ -383,7 +459,16 @@ fn parse_catalog(
     else {
         return Err(CatalogError::NotAnObject);
     };
-    let entries = entries.map_err(|key| CatalogError::DuplicateKey { key })?;
+    let mut entries = entries.map_err(|key| CatalogError::DuplicateKey { key })?;
+    let endonym = match entries.remove(ENDONYM_KEY) {
+        Some(CatalogValue::Text(text)) if !text.trim().is_empty() => Some(text.into()),
+        Some(CatalogValue::Text(_)) | None => None,
+        Some(_) => {
+            return Err(CatalogError::BadValue {
+                key: ENDONYM_KEY.into(),
+            });
+        }
+    };
     let mut messages = HashMap::with_capacity(entries.len());
     for (key, value) in entries {
         if key.is_empty() {
@@ -392,7 +477,7 @@ fn parse_catalog(
         let message = parse_message(&key, value)?;
         messages.insert(key, message);
     }
-    Ok((locale, messages))
+    Ok((locale, NamespaceCatalog { messages, endonym }))
 }
 
 fn parse_message(key: &str, value: CatalogValue) -> Result<Message, CatalogError> {
@@ -451,11 +536,14 @@ pub fn t_count(cx: &App, key: &str, count: u64) -> SharedString {
 }
 
 fn lookup<'a>(cx: &'a App, key: &str, count: Option<u64>) -> Option<&'a SharedString> {
+    let parts = key.split_once('.');
+    if key == ENDONYM_KEY || parts.is_some_and(|(_, key)| key == ENDONYM_KEY) {
+        return None;
+    }
     let Some(catalog) = cx.try_global::<Catalog>() else {
         tracing::warn!(key, "missing translation");
         return None;
     };
-    let parts = key.split_once('.');
     let find = |locale: &str| {
         let (namespace, key) = parts?;
         catalog.catalogs.get(locale)?.lookup(namespace, key, count)

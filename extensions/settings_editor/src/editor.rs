@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px, rems,
+    prelude::FluentBuilder, px, relative, rems,
 };
 use serde_json::Value;
 use std::{
@@ -17,8 +17,8 @@ use yard_i18n::{t, t_with};
 use yard_settings::{DescribedSection, WriteOutcome, WriteRefusal};
 use yard_shell::Extension;
 use yard_ui::{
-    Button, Dropdown, Label, List, ListItem, Modal, ModalHeader, ModalView, Section, Switch,
-    TextColor, TextInput, TextInputEvent, h_flex, v_flex,
+    Button, Dropdown, Label, LabelSize, List, ListItem, Modal, ModalHeader, ModalView, Section,
+    Switch, TextColor, TextInput, TextInputEvent, h_flex, v_flex,
 };
 
 gpui::actions!(settings_editor, [Open]);
@@ -315,6 +315,7 @@ impl SettingsEditor {
         section: &DescribedSection,
         field: (usize, &str),
         schema: &Value,
+        compact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -328,6 +329,7 @@ impl SettingsEditor {
         let value = &section.value[name];
         let modified = *value != section.defaults[name];
         let FieldControl { mut kind, nullable } = field_control(&section.schema, schema);
+        let language_choice = (key, name) == ("language", "locale") && kind == FieldKind::Text;
         let appearance = match (key, name) {
             ("theme", "dark") => Some(yard_ui::ThemeAppearance::Dark),
             ("theme", "light") => Some(yard_ui::ThemeAppearance::Light),
@@ -392,6 +394,10 @@ impl SettingsEditor {
                             }
                         }
                     })
+                    .into_any_element()
+            }
+            FieldKind::Text if language_choice => {
+                language_dropdown(id, title.clone(), value.as_str(), change.clone(), cx)
                     .into_any_element()
             }
             FieldKind::Text | FieldKind::Number { .. } => {
@@ -467,16 +473,14 @@ impl SettingsEditor {
                     .on_click(move |_, cx| change(None, cx)),
             )
         });
-        v_flex()
-            .id(row_id)
-            .role(Role::Group)
-            .track_focus(&focus)
-            .w_full()
+        let labels = v_flex()
+            .min_w_0()
             .gap_1()
             .child(
                 h_flex()
                     .w_full()
                     .gap_2()
+                    .when(language_choice, |row| row.flex_wrap())
                     .child(Label::new(title))
                     .when(modified, |row| {
                         row.child(
@@ -485,16 +489,113 @@ impl SettingsEditor {
                     })
                     .children(reset),
             )
-            .children(
-                field_help(key, name, schema, cx)
-                    .map(|help| Label::new(help).color(TextColor::Muted)),
-            )
-            .child(control)
+            .children(field_help(key, name, schema, cx).map(|help| {
+                let help = Label::new(help).color(TextColor::Muted);
+                if language_choice {
+                    help.size(LabelSize::Small)
+                } else {
+                    help
+                }
+            }));
+        let content = if language_choice && !compact {
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap_3()
+                .child(labels.flex_1())
+                .child(div().min_w_0().max_w(relative(0.55)).child(control))
+        } else {
+            v_flex().w_full().gap_1().child(labels).child(control)
+        };
+        v_flex()
+            .id(row_id)
+            .role(Role::Group)
+            .track_focus(&focus)
+            .w_full()
+            .gap_1()
+            .child(content)
             .children(self.errors.get(name).map(|error| {
                 Label::new(error.message(self.inputs.get(name), cx)).color(TextColor::Error)
             }))
             .into_any_element()
     }
+}
+
+fn language_dropdown(
+    id: String,
+    title: SharedString,
+    configured: Option<&str>,
+    change: impl Fn(Option<Value>, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let languages = yard_i18n::catalog_languages(cx);
+    let follow_system = t(cx, "settings_editor.language.follow_system");
+    let mut name_counts = HashMap::new();
+    for language in &languages {
+        *name_counts.entry(language.endonym.as_str()).or_insert(0) += 1;
+    }
+    let mut labels = vec![follow_system.clone()];
+    labels.extend(languages.iter().map(|language| {
+        if language.endonym == follow_system || name_counts[language.endonym.as_str()] > 1 {
+            format!("{} ({})", language.endonym, language.tag).into()
+        } else {
+            language.endonym.clone()
+        }
+    }));
+    let mut fallback = false;
+    let selected = match configured {
+        None => 0,
+        Some(tag) => languages
+            .iter()
+            .position(|language| language.tag.eq_ignore_ascii_case(tag))
+            .map_or_else(
+                || {
+                    let selected = labels.len();
+                    let blank = tag.trim().is_empty();
+                    labels.push(if blank {
+                        t(cx, "settings_editor.language.empty_tag")
+                    } else {
+                        tag.into()
+                    });
+                    fallback = blank || yard_i18n::locale(cx).as_str() == "en";
+                    selected
+                },
+                |index| index + 1,
+            ),
+    };
+
+    v_flex()
+        .gap_1()
+        .items_start()
+        .child(
+            div()
+                .max_w(relative(1.))
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(Dropdown::new(id, title, labels, Some(selected)).on_select(
+                    move |index, _, cx| {
+                        if index == 0 {
+                            change(None, cx);
+                        } else if let Some(language) = languages.get(index - 1) {
+                            let current =
+                                &yard_settings::get::<yard_i18n::LanguageSettings>(cx).locale;
+                            if !current
+                                .as_deref()
+                                .is_some_and(|tag| language.tag.eq_ignore_ascii_case(tag))
+                            {
+                                change(Some(Value::String(language.tag.to_string())), cx);
+                            }
+                        }
+                    },
+                )),
+        )
+        .when(fallback, |row| {
+            row.child(
+                Label::new(t(cx, "settings_editor.language.english_fallback"))
+                    .size(LabelSize::Small)
+                    .color(TextColor::Muted),
+            )
+        })
 }
 
 // Scroll on entry so a focused row stays reachable without pinning manual scrolling.
@@ -577,6 +678,10 @@ impl ModalView for SettingsEditor {}
 
 impl Render for SettingsEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = window.viewport_size();
+        let modal_width = (size.width - px(32.)).clamp(px(1.), px(800.));
+        let width = rems(modal_width / window.rem_size());
+        let compact = modal_width < rems(40.).to_pixels(yard_ui::ui_font_size(cx));
         // TODO(settings-ui): Search across sections. Add a query that filters described fields by title and help across all sections.
         let sections = yard_settings::described_sections(cx);
         let selected = sections
@@ -596,7 +701,7 @@ impl Render for SettingsEditor {
             })
             .enumerate()
             .map(|(index, (section, name, schema))| {
-                self.render_field(section, (index, name), schema, window, cx)
+                self.render_field(section, (index, name), schema, compact, window, cx)
             })
             .collect::<Vec<_>>();
 
@@ -638,9 +743,6 @@ impl Render for SettingsEditor {
                 )
             })
             .collect::<Vec<_>>();
-        let size = window.viewport_size();
-        let width =
-            rems((f32::from(size.width) - 32.).clamp(1., 800.) / f32::from(window.rem_size()));
         let height = (size.height - px(140.)).clamp(px(96.), px(600.));
         Modal::new("settings-editor")
             .width(width)

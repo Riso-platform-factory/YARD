@@ -8,11 +8,11 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "70baedd513e0d648",
+      "extensions/settings_editor/src/editor.rs": "6a665bcdb7754757",
       "extensions/settings_editor/src/editor/fields.rs": "8478785272dbd83d",
       "extensions/settings_editor/src/editor/labels.rs": "76f8a8f8aa4969f6"
     },
-    "promoted": "2026-11-30"
+    "promoted": "2026-12-11"
   },
   "yard/menus": {
     "files": {
@@ -79,9 +79,9 @@
   },
   "yard_i18n/catalog": {
     "files": {
-      "crates/yard_i18n/src/catalog.rs": "c136ed7e68a3d025"
+      "crates/yard_i18n/src/catalog.rs": "8f6afacb7d5881dc"
     },
-    "promoted": "2026-12-10"
+    "promoted": "2026-12-11"
   },
   "yard_keymap/keymap_reload": {
     "files": {

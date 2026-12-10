@@ -62,8 +62,7 @@ No new groups. Built-in icons are constants and register nothing at start. Drawi
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `xtask/import_lucide` (the importer).
-- **Production parts changed,** stamped after review: `yard_ui/icon` (the new `IconName` variants, the sorted table, and lookups), `yard_ui/icon_registry` and `yard_ui/button` (binary search instead of scanning), `yard_shell/shell` (the same), and the bundled notices in `xtask` (dev today).
+Done. What ships is production: the converted icons and the notice (part A, `45364c8`), and the `IconName` table, the lookups, and the notice in bundles (part B, `82c2dad`), stamped after review in `yard_ui/icon`, `yard_ui/icon_registry`, `yard_ui/button`, and `yard_shell/shell`. The importer (`cargo xtask import-lucide`) stays in `xtask`'s dev tooling beside `bundle`, `update`, and `new-app`, whose staging and repository helpers it uses: it is a maintainer command that runs only when the pinned Lucide release changes, and it moves to production with the rest of `xtask` when that is reviewed. The tour is `c4eb654`.
 
 ## Parts
 

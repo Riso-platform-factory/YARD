@@ -59,14 +59,14 @@ Zed draws every icon from one set: `assets/icons/*.svg` with `IconName` in `crat
      | Error | `XCircle` |
 
    - The side bar toggles use Zed's dock and side bar icons, not YARD's own drawings.
-3. **A meaning Zed's set does not have** gets a new icon drawn to Zed's guidelines:
+3. **A meaning Zed's set does not have** uses the built-in Lucide icon (`icon-set`, #64: Lucide 1.89.0 converted to Zed's 16 px grid, `yard.<name>`); only a meaning neither set has gets a new icon drawn to Zed's guidelines:
    - a 16×16 view box;
    - 1.2 px strokes for outlined icons;
    - the shape kept inside a 12×12 area;
    - `filled` and `outlined` for variants;
    - snake_case file names, and PascalCase `IconName`s.
 
-   Lucide is the first source. The lead approves it in the review, with a screenshot beside Zed icons.
+   The lead approves a new drawing in the review, with a screenshot beside Zed icons.
 4. **Every glyph goes through the product icon theme** (`icon-registry`), so a theme that replaces `yard.check` replaces every check.
 5. **Color comes from the `icon*` tokens by role:** `icon`, `icon_muted`, `icon_disabled`, `icon_accent`, and status colors. Use them with the sizes in rule 3.
 6. **An icon-only control** has an accessible label and a tooltip.

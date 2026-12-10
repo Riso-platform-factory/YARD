@@ -1,18 +1,25 @@
 //! Imports the pinned Lucide release into YARD's 16×16 icon grid.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs::{self, File};
-use std::io::{self, Read};
-use std::path::Path;
+use std::io::{self, Cursor, Read, Seek};
+use std::path::{Path, PathBuf};
 
 use roxmltree::Document;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 use super::bundle::{Staging, repository};
 
 pub const LUCIDE_VERSION: &str = "1.89.0";
+const LUCIDE_ARCHIVE_SHA256: &str =
+    "2a52c519abcb0613a3ce9536e0b7b59a1f33c9fe2cbb060136350d77d3e96883";
+const LUCIDE_ARCHIVE_PIN: ArchivePin<'static> = ArchivePin {
+    sha256: LUCIDE_ARCHIVE_SHA256,
+    exact_size: Some(1_665_896),
+};
 
 const MAX_ARCHIVE_ENTRIES: usize = 16_384;
 const MAX_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
@@ -30,6 +37,23 @@ const ZED_DUPLICATES: &[&str] = &[
     "panel-left-close",
     "panel-right-open",
     "panel-right-close",
+];
+
+const KEYCAPS: &[&str] = &[
+    "arrow_left",
+    "arrow_right",
+    "backspace",
+    "command",
+    "control",
+    "delete",
+    "escape",
+    "option",
+    "page_down",
+    "page_up",
+    "return",
+    "shift",
+    "space",
+    "tab",
 ];
 
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
@@ -62,7 +86,9 @@ pub struct ImportedLucide {
 #[derive(Debug)]
 pub enum ImportLucideError {
     Io(io::Error),
+    UnpinnedArchive,
     InvalidArchive(String),
+    InvalidZedSource { path: PathBuf, reason: &'static str },
     WrongVersion { found: String },
     MissingIconsDir,
     InvalidMetadata { icon: String, reason: String },
@@ -74,7 +100,12 @@ impl fmt::Display for ImportLucideError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "{error}"),
+            Self::UnpinnedArchive => write!(
+                f,
+                "updating the bundled icons requires the pinned lucide-icons-{LUCIDE_VERSION}.zip archive (SHA-256 {LUCIDE_ARCHIVE_SHA256})"
+            ),
             Self::InvalidArchive(reason) => write!(f, "invalid Lucide archive: {reason}"),
+            Self::InvalidZedSource { path, reason } => write!(f, "{}: {reason}", path.display()),
             Self::WrongVersion { found } => {
                 write!(f, "expected Lucide {LUCIDE_VERSION}, found {found}")
             }
@@ -109,15 +140,51 @@ struct Alias {
     name: String,
 }
 
+#[derive(Clone, Copy)]
+struct ArchivePin<'a> {
+    sha256: &'a str,
+    exact_size: Option<u64>,
+}
+
 /// Validates the complete input before publishing any changes to the output.
 pub fn import_lucide(archive: &Path, out_dir: &Path) -> Result<ImportedLucide, ImportLucideError> {
+    import_with_pin(
+        archive,
+        out_dir,
+        &repository().join("crates/yard_ui"),
+        LUCIDE_ARCHIVE_PIN,
+    )
+}
+
+/// Runs the importer against a fixture `yard_ui` tree and a lowercase hex SHA-256.
+/// Use the fixture's `assets/lucide` as `out_dir` to exercise the bundled import.
+#[doc(hidden)]
+pub fn import_lucide_for_test(
+    archive: &Path,
+    out_dir: &Path,
+    yard_ui: &Path,
+    expected_sha256: &str,
+) -> Result<ImportedLucide, ImportLucideError> {
+    import_with_pin(
+        archive,
+        out_dir,
+        yard_ui,
+        ArchivePin {
+            sha256: expected_sha256,
+            exact_size: None,
+        },
+    )
+}
+
+fn import_with_pin(
+    archive: &Path,
+    out_dir: &Path,
+    yard_ui: &Path,
+    pin: ArchivePin<'_>,
+) -> Result<ImportedLucide, ImportLucideError> {
     let _span = tracing::info_span!("import-lucide").entered();
-    match convert_archive(archive) {
-        Ok((files, counts)) => {
-            if let Err(error) = publish(out_dir, files) {
-                log::error!("could not publish Lucide icons: {error}");
-                return Err(error.into());
-            }
+    match import(archive, out_dir, yard_ui, pin) {
+        Ok(counts) => {
             tracing::debug!(
                 converted = counts.converted,
                 deprecated = counts.deprecated,
@@ -136,19 +203,131 @@ pub fn import_lucide(archive: &Path, out_dir: &Path) -> Result<ImportedLucide, I
     }
 }
 
+fn import(
+    archive: &Path,
+    out_dir: &Path,
+    yard_ui: &Path,
+    pin: ArchivePin<'_>,
+) -> Result<ImportedLucide, ImportLucideError> {
+    let out_dir = resolve_destination(out_dir)?;
+    let bundled = resolve_destination(&yard_ui.join("assets/lucide"))?;
+    let updates_bundle = same_destination(&out_dir, &bundled)?;
+    let sources = read_archive(archive, updates_bundle.then_some(pin))?;
+    let zed = zed_svg_names(&yard_ui.join("assets/icons"))?;
+    let (files, counts) = convert_archive(sources, &zed)?;
+    let catalog = updates_bundle
+        .then(|| render_catalog(&files, &zed))
+        .transpose()?;
+    let catalog_path = yard_ui.join("src/icon/catalog.rs");
+    let catalog = catalog.map(|source| (catalog_path.as_path(), source));
+    publish(&out_dir, files, catalog).inspect_err(|error| {
+        log::error!("could not publish Lucide icons: {error}");
+    })?;
+    Ok(counts)
+}
+
+// Scratch output folders may be new. Resolve their existing ancestors before
+// comparing destinations, and propagate errors for dangling symlinks.
+fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    match path.canonicalize() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if path.symlink_metadata().is_ok() {
+                return Err(error);
+            }
+            match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) => Ok(resolve_destination(parent)?.join(name)),
+                _ => Err(error),
+            }
+        }
+        result => result,
+    }
+}
+
+fn same_destination(path: &Path, bundled: &Path) -> io::Result<bool> {
+    if path == bundled || same_existing_path(path, bundled)? {
+        return Ok(true);
+    }
+    let Some((name, parent)) = path.file_name().zip(path.parent()) else {
+        return Ok(false);
+    };
+    let bundled_parent = bundled.parent().expect("bundled directory has a parent");
+    let bundled_name = bundled.file_name().expect("bundled directory has a name");
+    if !name.eq_ignore_ascii_case(bundled_name) || !same_existing_path(parent, bundled_parent)? {
+        return Ok(false);
+    }
+    // An absent destination can still alias the bundled path on a volume
+    // where the known sibling's name can be opened with either spelling.
+    Ok(name == bundled_name
+        || same_existing_path(&bundled_parent.join("icons"), &bundled_parent.join("ICONS"))?)
+}
+
+fn same_existing_path(path: &Path, other: &Path) -> io::Result<bool> {
+    // On case-insensitive Unix filesystems, canonicalization can retain the
+    // spelling of the input even when both paths identify the same directory.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let identity = |path: &Path| match path.metadata() {
+            Ok(metadata) => Ok(Some((metadata.dev(), metadata.ino()))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
+        let path_id = identity(path)?;
+        Ok(path_id.is_some() && path_id == identity(other)?)
+    }
+    #[cfg(not(unix))]
+    {
+        let canonical = |path: &Path| match path.canonicalize() {
+            Ok(path) => Ok(Some(path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
+        let path = canonical(path)?;
+        Ok(path.is_some() && path == canonical(other)?)
+    }
+}
+
 struct IconSources {
     svgs: BTreeMap<String, Vec<u8>>,
     metadata: BTreeMap<String, Metadata>,
 }
 
-fn read_archive(path: &Path) -> Result<IconSources, ImportLucideError> {
-    let invalid = |reason: &str| ImportLucideError::InvalidArchive(reason.to_owned());
+fn read_archive(
+    path: &Path,
+    pin: Option<ArchivePin<'_>>,
+) -> Result<IconSources, ImportLucideError> {
     let file = File::open(path).inspect_err(|error| {
         log::error!(
             "could not read the Lucide archive {}: {error}",
             path.display()
         );
     })?;
+    if let Some(pin) = pin {
+        // Parse the same bounded byte buffer that was hashed, even if the
+        // archive on disk changes during the import.
+        let mut bytes = Vec::new();
+        let limit = pin.exact_size.unwrap_or(MAX_ARCHIVE_BYTES);
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        let size = bytes.len() as u64;
+        if size > limit
+            || pin.exact_size.is_some_and(|expected| size != expected)
+            || format!("{:x}", Sha256::digest(&bytes)) != pin.sha256
+        {
+            return Err(ImportLucideError::UnpinnedArchive);
+        }
+        read_zip(Cursor::new(bytes), None)
+    } else {
+        read_zip(file, Some(path))
+    }
+}
+
+fn read_zip(
+    file: impl Read + Seek,
+    unverified_path: Option<&Path>,
+) -> Result<IconSources, ImportLucideError> {
+    let invalid = |reason: &str| ImportLucideError::InvalidArchive(reason.to_owned());
     let mut zip = ZipArchive::new(file)
         .map_err(|error| ImportLucideError::InvalidArchive(error.to_string()))?;
     if zip.len() > MAX_ARCHIVE_ENTRIES {
@@ -176,7 +355,9 @@ fn read_archive(path: &Path) -> Result<IconSources, ImportLucideError> {
         } else {
             // The GitHub release zip contains icons/ directly. Its version is in
             // the release filename. Source snapshots identify it in their root.
-            if first == "icons" {
+            if first == "icons"
+                && let Some(path) = unverified_path
+            {
                 let version = path
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -273,10 +454,53 @@ fn check_version(version: &str) -> Result<(), ImportLucideError> {
     }
 }
 
+fn zed_svg_names(zed_dir: &Path) -> Result<BTreeSet<String>, ImportLucideError> {
+    let mut names = BTreeSet::new();
+    let log_zed_error = |error: &io::Error| {
+        log::error!(
+            "could not read the bundled Zed icons at {}: {error}",
+            zed_dir.display()
+        );
+    };
+    for entry in fs::read_dir(zed_dir).inspect_err(log_zed_error)? {
+        let entry = entry.inspect_err(log_zed_error)?;
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "svg") {
+            continue;
+        }
+        if !entry.file_type().inspect_err(log_zed_error)?.is_file() {
+            return Err(ImportLucideError::InvalidZedSource {
+                path,
+                reason: "expected a regular .svg file",
+            });
+        }
+        let filename =
+            entry
+                .file_name()
+                .into_string()
+                .map_err(|_| ImportLucideError::InvalidZedSource {
+                    path,
+                    reason: "expected a UTF-8 SVG filename",
+                })?;
+        names.insert(filename);
+    }
+    for keycap in KEYCAPS {
+        let filename = format!("{keycap}.svg");
+        if !names.contains(&filename) {
+            return Err(ImportLucideError::InvalidZedSource {
+                path: zed_dir.join(filename),
+                reason: "required Zed keycap is missing",
+            });
+        }
+    }
+    Ok(names)
+}
+
 fn convert_archive(
-    path: &Path,
+    sources: IconSources,
+    zed: &BTreeSet<String>,
 ) -> Result<(BTreeMap<String, String>, ImportedLucide), ImportLucideError> {
-    let IconSources { svgs, metadata } = read_archive(path)?;
+    let IconSources { svgs, metadata } = sources;
     let aliases: BTreeSet<_> = metadata
         .values()
         .flat_map(|data| data.aliases.iter().map(|alias| alias.name.as_str()))
@@ -287,21 +511,6 @@ fn convert_archive(
             reason: "missing SVG".to_owned(),
         });
     }
-    let mut zed = BTreeSet::from(["ellipsis.svg".into()]);
-    let zed_dir = repository().join("crates/yard_ui/assets/icons");
-    let log_zed_error = |error: &io::Error| {
-        log::error!(
-            "could not read the bundled Zed icons at {}: {error}",
-            zed_dir.display()
-        );
-    };
-    for entry in fs::read_dir(&zed_dir).inspect_err(log_zed_error)? {
-        let entry = entry.inspect_err(log_zed_error)?;
-        if entry.path().extension().is_some_and(|ext| ext == "svg") {
-            zed.insert(entry.file_name());
-        }
-    }
-
     let mut files = BTreeMap::new();
     let mut counts = ImportedLucide::default();
     for (icon, svg) in svgs {
@@ -318,7 +527,7 @@ fn convert_archive(
             None => counts.aliases += 1,
             Some(data) if data.deprecated => counts.deprecated += 1,
             Some(_) if ZED_DUPLICATES.contains(&icon.as_str()) => counts.zed_duplicates += 1,
-            Some(_) if zed.contains(std::ffi::OsStr::new(&filename)) => counts.zed_collisions += 1,
+            Some(_) if zed.contains(&filename) => counts.zed_collisions += 1,
             Some(_) => {
                 files.insert(filename, normalized);
             }
@@ -326,6 +535,60 @@ fn convert_archive(
     }
     counts.converted = files.len();
     Ok((files, counts))
+}
+
+fn render_catalog(
+    files: &BTreeMap<String, String>,
+    zed: &BTreeSet<String>,
+) -> Result<String, ImportLucideError> {
+    let sources: BTreeMap<_, _> = files
+        .keys()
+        .map(|name| (name, "lucide"))
+        .chain(zed.iter().map(|name| (name, "icons")))
+        .collect();
+
+    let mut catalog = String::from(
+        "// Generated by `cargo xtask import-lucide <archive>`. Do not edit.\n\nicon_catalog! {\n    icons {\n",
+    );
+    let mut variants = BTreeSet::new();
+    for (filename, source) in sources {
+        let stem = filename.strip_suffix(".svg").expect("SVG filenames");
+        if source == "icons" && KEYCAPS.contains(&stem) {
+            continue;
+        }
+        if !stem.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || stem.split('_').any(|word| {
+                word.is_empty()
+                    || !word
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            })
+        {
+            return Err(ImportLucideError::InvalidArchive(format!(
+                "{filename} is not a snake_case SVG filename"
+            )));
+        }
+        let mut variant = String::new();
+        for word in stem.split('_') {
+            let mut letters = word.chars();
+            if let Some(first) = letters.next() {
+                variant.push(first.to_ascii_uppercase());
+                variant.push_str(letters.as_str());
+            }
+        }
+        if variant == "Self" || !variants.insert(variant.clone()) {
+            return Err(ImportLucideError::InvalidArchive(format!(
+                "{filename} has an invalid or duplicate icon variant {variant:?}"
+            )));
+        }
+        writeln!(catalog, "        {variant}, {stem:?}, {source:?};").unwrap();
+    }
+    catalog.push_str("    }\n    keycaps {\n");
+    for keycap in KEYCAPS {
+        writeln!(catalog, "        {keycap:?};").unwrap();
+    }
+    catalog.push_str("    }\n}\n");
+    Ok(catalog)
 }
 
 fn normalize(icon: &str, bytes: &[u8]) -> Result<String, ImportLucideError> {
@@ -405,11 +668,19 @@ fn normalize(icon: &str, bytes: &[u8]) -> Result<String, ImportLucideError> {
     Ok(output)
 }
 
-fn publish(out_dir: &Path, files: BTreeMap<String, String>) -> io::Result<()> {
+fn publish(
+    out_dir: &Path,
+    files: BTreeMap<String, String>,
+    catalog: Option<(&Path, String)>,
+) -> io::Result<()> {
     fs::create_dir_all(out_dir)?;
     let mut staging = Staging::new(out_dir, "import-lucide")?;
     for (name, svg) in &files {
         fs::write(staging.path.join(name), svg)?;
+    }
+    let staged_catalog = staging.path.join("catalog.rs");
+    if let Some((_, source)) = &catalog {
+        fs::write(&staged_catalog, source)?;
     }
 
     let mut stale = Vec::new();
@@ -432,6 +703,11 @@ fn publish(out_dir: &Path, files: BTreeMap<String, String>) -> io::Result<()> {
     }
     for path in stale {
         staging.remove_file(&path).map_err(io::Error::other)?;
+    }
+    if let Some((path, _)) = catalog {
+        staging
+            .publish(&staged_catalog, path)
+            .map_err(io::Error::other)?;
     }
     staging.close(true);
     Ok(())

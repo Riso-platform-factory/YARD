@@ -50,6 +50,29 @@ const ICON_SIZES: [IconSize; 5] = [
     IconSize::XLarge,
 ];
 
+const SHOWCASE_ICONS: [IconName; 20] = [
+    IconName::ArrowDown,
+    IconName::Check,
+    IconName::ChevronRight,
+    IconName::Close,
+    IconName::Ellipsis,
+    IconName::Info,
+    IconName::Menu,
+    IconName::Plus,
+    IconName::ThreadsSidebarLeftOpen,
+    IconName::Warning,
+    IconName::AlarmClock,
+    IconName::BadgePlus,
+    IconName::Bell,
+    IconName::BrainCircuit,
+    IconName::Calendar,
+    IconName::Database,
+    IconName::Inbox,
+    IconName::Search,
+    IconName::Settings,
+    IconName::Star,
+];
+
 const DIVIDER_COLORS: [DividerColor; 3] = [
     DividerColor::Border,
     DividerColor::BorderFaded,
@@ -218,11 +241,11 @@ impl Render for IconPage {
                 v_flex()
                     .gap(rems(0.25))
                     .children(ICON_SIZES.into_iter().map(|size| {
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap(icon_gap)
-                            .children(IconName::ALL.iter().map(|&name| Icon::new(name).size(size)))
+                        h_flex().w_full().flex_wrap().gap(icon_gap).children(
+                            SHOWCASE_ICONS
+                                .into_iter()
+                                .map(|name| Icon::new(name).size(size)),
+                        )
                     })),
             ))
             .child(group(
@@ -237,7 +260,7 @@ impl Render for IconPage {
                 "Name",
                 v_flex()
                     .gap(rems(0.25))
-                    .children(IconName::ALL.iter().map(|&name| {
+                    .children(SHOWCASE_ICONS.into_iter().map(|name| {
                         h_flex()
                             .gap(rems(0.5))
                             .child(Icon::new(name))

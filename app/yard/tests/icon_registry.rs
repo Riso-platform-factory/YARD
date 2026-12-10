@@ -576,3 +576,98 @@ fn windows_caption_replaces_only_themed_buttons(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[gpui::test]
+fn product_icon_theme_replaces_lucide_icon_and_restores_default(cx: &mut TestAppContext) {
+    let app = TestApp::builder()
+        .extension("lucide-theme", |cx, ext| {
+            ext.register_product_icon_theme(
+                cx,
+                ProductIconTheme::new("Lucide Override").icon("yard.calendar", REPLACEMENT),
+            );
+        })
+        .settings(json!({"theme": {"mode": "dark"}}))
+        .boot(cx);
+
+    let calendar = cx
+        .read(|cx| icon_id(cx, "yard.calendar"))
+        .expect("Lucide icon yard.calendar must resolve through icon_id");
+    assert_eq!(calendar.as_str(), "yard.calendar");
+
+    let disk_calendar = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("repository root")
+            .join("crates/yard_ui/assets/lucide/calendar.svg"),
+    )
+    .expect("crates/yard_ui/assets/lucide/calendar.svg exists");
+    let bundled_calendar = Assets
+        .load("icons/calendar.svg")
+        .unwrap()
+        .expect("icons/calendar.svg must be bundled in Assets");
+    assert_eq!(bundled_calendar.as_ref(), disk_calendar.as_slice());
+
+    let calendar_for_mount = calendar.clone();
+    mount(&app, cx, move |_, _| {
+        div()
+            .child(
+                Icon::new(calendar_for_mount.clone())
+                    .size(IconSize::Small)
+                    .color(TextColor::Accent),
+            )
+            .child(
+                IconButton::new("calendar-btn", calendar_for_mount.clone())
+                    .icon_size(IconSize::XLarge)
+                    .icon_color(TextColor::Muted),
+            )
+            .into_any_element()
+    });
+
+    cx.update(clear_icon_draws_for_test);
+    app.draw(cx);
+    let initial_draws = cx.read(icon_draws_for_test);
+    let initial_icon = initial_draws
+        .iter()
+        .find(|d| {
+            d.id.as_str() == "yard.calendar"
+                && d.size
+                    == app
+                        .visual(cx)
+                        .update(|window, _| IconSize::Small.rems().to_pixels(window.rem_size()))
+        })
+        .expect("initial Icon draw for yard.calendar")
+        .clone();
+    let initial_button = initial_draws
+        .iter()
+        .find(|d| d.id.as_str() == "yard.calendar" && d.size != initial_icon.size)
+        .expect("initial IconButton draw for yard.calendar")
+        .clone();
+    assert_eq!(initial_icon.bytes, bundled_calendar.as_ref());
+    assert_eq!(initial_button.bytes, bundled_calendar.as_ref());
+    assert!(
+        app.visual(cx).debug_bounds("ICON-Calendar").is_some(),
+        "IconButton for yard.calendar must resolve debug selector ICON-Calendar"
+    );
+
+    for (theme_name, expected_bytes) in [
+        ("Lucide Override", REPLACEMENT),
+        ("Default", bundled_calendar.as_ref()),
+    ] {
+        cx.update(clear_icon_draws_for_test);
+        app.write_settings(
+            cx,
+            json!({"theme": {"mode": "dark", "product_icon_theme": theme_name}}),
+        );
+        let draws = cx.read(icon_draws_for_test);
+        for (label, baseline) in [("Icon", &initial_icon), ("IconButton", &initial_button)] {
+            let redrawn = draws
+                .iter()
+                .find(|d| d.id.as_str() == "yard.calendar" && d.size == baseline.size)
+                .unwrap_or_else(|| panic!("{theme_name}: {label} did not redraw yard.calendar"));
+            assert_eq!(redrawn.bytes, expected_bytes, "{theme_name}: {label} bytes");
+            assert_eq!(redrawn.size, baseline.size, "{theme_name}: {label} size");
+            assert_eq!(redrawn.color, baseline.color, "{theme_name}: {label} color");
+        }
+    }
+}

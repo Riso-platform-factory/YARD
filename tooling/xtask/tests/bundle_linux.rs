@@ -133,7 +133,14 @@ fn each_config_lays_out_its_package() {
             .expect("the Linux app folder contains the fonts NOTICE with the Lilex entry");
         let lilex_ofl = support::lilex_ofl_in(&app)
             .expect("the Linux app folder contains the Lilex OFL licence");
-        let shipped_notices = [notice.as_str(), fonts_notice.as_str(), lilex_ofl.as_str()];
+        let lucide_notice =
+            support::lucide_notice_in(&app).expect("the Linux app folder contains Lucide-NOTICE");
+        let shipped_notices = [
+            notice.as_str(),
+            fonts_notice.as_str(),
+            lilex_ofl.as_str(),
+            lucide_notice.as_str(),
+        ];
         let all_files = files(&app);
         for shipped in shipped_notices {
             let expected_mode = if cfg!(unix) { 0o644 } else { 0 };
@@ -359,10 +366,13 @@ fn a_dev_bundle_runs_libexec_with_dev_and_its_environment() {
         .expect("the Linux dev app folder contains the fonts NOTICE with the Lilex entry");
     let lilex_ofl = support::lilex_ofl_in(app)
         .expect("the Linux dev app folder contains the Lilex OFL licence");
+    let lucide_notice =
+        support::lucide_notice_in(app).expect("the Linux dev app folder contains Lucide-NOTICE");
     let mut expected_layout = [
         (notice, unix(0o644)),
         (fonts_notice, unix(0o644)),
         (lilex_ofl, unix(0o644)),
+        (lucide_notice, unix(0o644)),
         ("bin/lab".to_owned(), unix(0o755)),
         ("install.sh".to_owned(), unix(0o755)),
         ("libexec/lab".to_owned(), unix(0o755)),

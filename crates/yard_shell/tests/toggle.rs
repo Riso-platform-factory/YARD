@@ -769,3 +769,57 @@ fn the_toggles_operations_are_saved_and_restored(cx: &mut TestAppContext) {
         assert!(errors().is_empty(), "{:?}", errors());
     });
 }
+
+#[gpui::test]
+fn toggle_resolves_lucide_and_ellipsis_icons_and_refuses_unknown_names(cx: &mut TestAppContext) {
+    captured(cx, |cx, _trace| {
+        let mut app = cx.new_app();
+        let (host, _views) = extension(&mut app);
+        app.update(|cx| {
+            host.place_root(cx, "root", "yard.row");
+            host.place(cx, "target", "tour.card", "root", "children");
+            for (node, icon) in [
+                ("toggle_calendar", "calendar"),
+                ("toggle_arrow", "arrow_down_0_1"),
+                ("toggle_ellipsis", "ellipsis"),
+                ("toggle_unknown", "nope"),
+                ("toggle_excluded", "x"),
+                ("toggle_keycap", "delete"),
+            ] {
+                host.place_with_props(
+                    cx,
+                    node,
+                    "yard.toggle",
+                    "root",
+                    "children",
+                    json!({ "node": "target", "icon": icon }),
+                );
+            }
+        });
+
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+
+        for selector in ["ICON-Calendar", "ICON-ArrowDown01", "ICON-Ellipsis"] {
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "yard.toggle must resolve and draw {selector}"
+            );
+        }
+
+        let warned = warnings();
+        for (node, bad_icon) in [
+            ("toggle_unknown", "nope"),
+            ("toggle_excluded", "x"),
+            ("toggle_keycap", "delete"),
+        ] {
+            assert!(
+                warned
+                    .iter()
+                    .any(|line| line.contains(node) && line.contains(bad_icon)),
+                "expected warning for unknown toggle icon {bad_icon:?} on {node}, got: {warned:?}"
+            );
+        }
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+}

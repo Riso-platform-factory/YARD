@@ -996,10 +996,8 @@ impl serde::Serialize for ToggleIcon {
 impl<'de> serde::Deserialize<'de> for ToggleIcon {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = <String as serde::Deserialize>::deserialize(deserializer)?;
-        yard_ui::IconName::ALL
-            .iter()
-            .map(|icon| ToggleIcon(*icon))
-            .find(|icon| icon.name() == name)
+        yard_ui::IconName::from_name(&name)
+            .map(ToggleIcon)
             .ok_or_else(|| serde::de::Error::custom(format!("unknown icon {name:?}")))
     }
 }

@@ -9,119 +9,74 @@ use gpui::{
 };
 use std::borrow::Cow;
 
-/// The bundled icons.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IconName {
-    ArrowDown,
-    ArrowUp,
-    Check,
-    ChevronDown,
-    ChevronRight,
-    Close,
-    Dash,
-    GenericClose,
-    GenericMaximize,
-    GenericMinimize,
-    GenericRestore,
-    Image,
-    Info,
-    LoadCircle,
-    Menu,
-    Person,
-    Plus,
-    ThreadsSidebarLeftOpen,
-    ThreadsSidebarLeftClosed,
-    ThreadsSidebarRightOpen,
-    ThreadsSidebarRightClosed,
-    Warning,
-    XCircle,
+struct IconEntry {
+    id: &'static str,
+    path: &'static str,
+    bytes: &'static [u8],
 }
 
-impl IconName {
-    pub const ALL: &[IconName] = &[
-        Self::ArrowDown,
-        Self::ArrowUp,
-        Self::Check,
-        Self::ChevronDown,
-        Self::ChevronRight,
-        Self::Close,
-        Self::Dash,
-        Self::GenericClose,
-        Self::GenericMaximize,
-        Self::GenericMinimize,
-        Self::GenericRestore,
-        Self::Image,
-        Self::Info,
-        Self::LoadCircle,
-        Self::Menu,
-        Self::Person,
-        Self::Plus,
-        Self::ThreadsSidebarLeftOpen,
-        Self::ThreadsSidebarLeftClosed,
-        Self::ThreadsSidebarRightOpen,
-        Self::ThreadsSidebarRightClosed,
-        Self::Warning,
-        Self::XCircle,
-    ];
-
-    pub fn path(self) -> &'static str {
-        match self {
-            Self::ArrowDown => "icons/arrow_down.svg",
-            Self::ArrowUp => "icons/arrow_up.svg",
-            Self::Check => "icons/check.svg",
-            Self::ChevronDown => "icons/chevron_down.svg",
-            Self::ChevronRight => "icons/chevron_right.svg",
-            Self::Close => "icons/close.svg",
-            Self::Dash => "icons/dash.svg",
-            Self::GenericClose => "icons/generic_close.svg",
-            Self::GenericMaximize => "icons/generic_maximize.svg",
-            Self::GenericMinimize => "icons/generic_minimize.svg",
-            Self::GenericRestore => "icons/generic_restore.svg",
-            Self::Image => "icons/image.svg",
-            Self::Info => "icons/info.svg",
-            Self::LoadCircle => "icons/load_circle.svg",
-            Self::Menu => "icons/menu.svg",
-            Self::Person => "icons/person.svg",
-            Self::Plus => "icons/plus.svg",
-            Self::ThreadsSidebarLeftOpen => "icons/threads_sidebar_left_open.svg",
-            Self::ThreadsSidebarLeftClosed => "icons/threads_sidebar_left_closed.svg",
-            Self::ThreadsSidebarRightOpen => "icons/threads_sidebar_right_open.svg",
-            Self::ThreadsSidebarRightClosed => "icons/threads_sidebar_right_closed.svg",
-            Self::Warning => "icons/warning.svg",
-            Self::XCircle => "icons/x_circle.svg",
+// Keep the enum indices, iteration order and lookup table aligned from one list.
+macro_rules! icon_catalog {
+    (
+        icons { $($variant:ident, $stem:literal, $dir:literal;)* }
+        keycaps { $($keycap:literal;)* }
+    ) => {
+        /// The bundled icons.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u16)]
+        pub enum IconName {
+            $($variant,)*
         }
+
+        impl IconName {
+            pub const ALL: &[Self] = &[$(Self::$variant,)*];
+        }
+
+        pub(super) static ENTRIES: &[super::IconEntry] = &[
+            $(super::IconEntry {
+                id: concat!("yard.", $stem),
+                path: concat!("icons/", $stem, ".svg"),
+                bytes: include_bytes!(concat!("../../assets/", $dir, "/", $stem, ".svg")),
+            },)*
+        ];
+
+        pub(super) static KEYCAPS: &[(&str, &[u8])] = &[
+            $((
+                concat!("icons/", $keycap, ".svg"),
+                include_bytes!(concat!("../../assets/icons/", $keycap, ".svg")),
+            ),)*
+        ];
+    };
+}
+
+mod catalog;
+pub use catalog::IconName;
+use catalog::{ENTRIES, KEYCAPS};
+
+impl IconName {
+    pub fn path(self) -> &'static str {
+        ENTRIES[self as usize].path
     }
 
     pub(crate) fn id(self) -> &'static str {
-        match self {
-            Self::ArrowDown => "yard.arrow_down",
-            Self::ArrowUp => "yard.arrow_up",
-            Self::Check => "yard.check",
-            Self::ChevronDown => "yard.chevron_down",
-            Self::ChevronRight => "yard.chevron_right",
-            Self::Close => "yard.close",
-            Self::Dash => "yard.dash",
-            Self::GenericClose => "yard.generic_close",
-            Self::GenericMaximize => "yard.generic_maximize",
-            Self::GenericMinimize => "yard.generic_minimize",
-            Self::GenericRestore => "yard.generic_restore",
-            Self::Image => "yard.image",
-            Self::Info => "yard.info",
-            Self::LoadCircle => "yard.load_circle",
-            Self::Menu => "yard.menu",
-            Self::Person => "yard.person",
-            Self::Plus => "yard.plus",
-            Self::ThreadsSidebarLeftOpen => "yard.threads_sidebar_left_open",
-            Self::ThreadsSidebarLeftClosed => "yard.threads_sidebar_left_closed",
-            Self::ThreadsSidebarRightOpen => "yard.threads_sidebar_right_open",
-            Self::ThreadsSidebarRightClosed => "yard.threads_sidebar_right_closed",
-            Self::Warning => "yard.warning",
-            Self::XCircle => "yard.x_circle",
-        }
+        ENTRIES[self as usize].id
     }
 
     pub(crate) fn bytes(self) -> &'static [u8] {
-        bundled(self.path()).expect("every IconName has a bundled SVG")
+        ENTRIES[self as usize].bytes
+    }
+
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        let index = ENTRIES.binary_search_by(|entry| entry.id.cmp(id)).ok()?;
+        Some(Self::ALL[index])
+    }
+
+    /// Finds a built-in icon by its snake_case name, such as `arrow_down`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let index = ENTRIES
+            .binary_search_by(|entry| entry.id["yard.".len()..].cmp(name))
+            .ok()?;
+        Some(Self::ALL[index])
     }
 }
 
@@ -251,146 +206,14 @@ pub use draw_record::{IconDraw, clear_icon_draws_for_test, icon_draws_for_test};
 /// The bundled icon files, given to GPUI by the startup.
 pub struct Assets;
 
-const FILES: &[(&str, &[u8])] = &[
-    (
-        "icons/arrow_down.svg",
-        include_bytes!("../assets/icons/arrow_down.svg"),
-    ),
-    (
-        "icons/arrow_left.svg",
-        include_bytes!("../assets/icons/arrow_left.svg"),
-    ),
-    (
-        "icons/arrow_right.svg",
-        include_bytes!("../assets/icons/arrow_right.svg"),
-    ),
-    (
-        "icons/arrow_up.svg",
-        include_bytes!("../assets/icons/arrow_up.svg"),
-    ),
-    (
-        "icons/backspace.svg",
-        include_bytes!("../assets/icons/backspace.svg"),
-    ),
-    (
-        "icons/command.svg",
-        include_bytes!("../assets/icons/command.svg"),
-    ),
-    (
-        "icons/control.svg",
-        include_bytes!("../assets/icons/control.svg"),
-    ),
-    (
-        "icons/delete.svg",
-        include_bytes!("../assets/icons/delete.svg"),
-    ),
-    (
-        "icons/escape.svg",
-        include_bytes!("../assets/icons/escape.svg"),
-    ),
-    (
-        "icons/option.svg",
-        include_bytes!("../assets/icons/option.svg"),
-    ),
-    (
-        "icons/page_down.svg",
-        include_bytes!("../assets/icons/page_down.svg"),
-    ),
-    (
-        "icons/page_up.svg",
-        include_bytes!("../assets/icons/page_up.svg"),
-    ),
-    (
-        "icons/return.svg",
-        include_bytes!("../assets/icons/return.svg"),
-    ),
-    (
-        "icons/shift.svg",
-        include_bytes!("../assets/icons/shift.svg"),
-    ),
-    (
-        "icons/space.svg",
-        include_bytes!("../assets/icons/space.svg"),
-    ),
-    ("icons/tab.svg", include_bytes!("../assets/icons/tab.svg")),
-    (
-        "icons/check.svg",
-        include_bytes!("../assets/icons/check.svg"),
-    ),
-    (
-        "icons/chevron_down.svg",
-        include_bytes!("../assets/icons/chevron_down.svg"),
-    ),
-    (
-        "icons/chevron_right.svg",
-        include_bytes!("../assets/icons/chevron_right.svg"),
-    ),
-    (
-        "icons/close.svg",
-        include_bytes!("../assets/icons/close.svg"),
-    ),
-    ("icons/dash.svg", include_bytes!("../assets/icons/dash.svg")),
-    (
-        "icons/generic_close.svg",
-        include_bytes!("../assets/icons/generic_close.svg"),
-    ),
-    (
-        "icons/generic_maximize.svg",
-        include_bytes!("../assets/icons/generic_maximize.svg"),
-    ),
-    (
-        "icons/generic_minimize.svg",
-        include_bytes!("../assets/icons/generic_minimize.svg"),
-    ),
-    (
-        "icons/generic_restore.svg",
-        include_bytes!("../assets/icons/generic_restore.svg"),
-    ),
-    (
-        "icons/image.svg",
-        include_bytes!("../assets/icons/image.svg"),
-    ),
-    ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
-    (
-        "icons/load_circle.svg",
-        include_bytes!("../assets/icons/load_circle.svg"),
-    ),
-    ("icons/menu.svg", include_bytes!("../assets/icons/menu.svg")),
-    (
-        "icons/person.svg",
-        include_bytes!("../assets/icons/person.svg"),
-    ),
-    ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
-    (
-        "icons/threads_sidebar_left_open.svg",
-        include_bytes!("../assets/icons/threads_sidebar_left_open.svg"),
-    ),
-    (
-        "icons/threads_sidebar_left_closed.svg",
-        include_bytes!("../assets/icons/threads_sidebar_left_closed.svg"),
-    ),
-    (
-        "icons/threads_sidebar_right_open.svg",
-        include_bytes!("../assets/icons/threads_sidebar_right_open.svg"),
-    ),
-    (
-        "icons/threads_sidebar_right_closed.svg",
-        include_bytes!("../assets/icons/threads_sidebar_right_closed.svg"),
-    ),
-    (
-        "icons/warning.svg",
-        include_bytes!("../assets/icons/warning.svg"),
-    ),
-    (
-        "icons/x_circle.svg",
-        include_bytes!("../assets/icons/x_circle.svg"),
-    ),
-];
-
 fn bundled(path: &str) -> Option<&'static [u8]> {
-    FILES
-        .iter()
-        .find_map(|&(bundled, bytes)| (bundled == path).then_some(bytes))
+    if let Ok(index) = ENTRIES.binary_search_by(|entry| entry.path.cmp(path)) {
+        return Some(ENTRIES[index].bytes);
+    }
+    let index = KEYCAPS
+        .binary_search_by(|&(keycap, _)| keycap.cmp(path))
+        .ok()?;
+    Some(KEYCAPS[index].1)
 }
 
 impl AssetSource for Assets {
@@ -410,10 +233,19 @@ impl AssetSource for Assets {
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(FILES
+        let icons = &ENTRIES[ENTRIES.partition_point(|entry| entry.path < path)..];
+        let keycaps = &KEYCAPS[KEYCAPS.partition_point(|&(keycap, _)| keycap < path)..];
+        Ok(icons
             .iter()
-            .filter(|(bundled, _)| bundled.starts_with(path))
-            .map(|&(bundled, _)| SharedString::new_static(bundled))
+            .map(|entry| entry.path)
+            .take_while(|bundled| bundled.starts_with(path))
+            .chain(
+                keycaps
+                    .iter()
+                    .map(|&(keycap, _)| keycap)
+                    .take_while(|bundled| bundled.starts_with(path)),
+            )
+            .map(SharedString::new_static)
             .collect())
     }
 }

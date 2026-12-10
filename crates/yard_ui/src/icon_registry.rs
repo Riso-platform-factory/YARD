@@ -55,10 +55,8 @@ impl fmt::Display for IconId {
 
 /// Finds a built-in or registered icon with this exact id.
 pub fn icon_id(cx: &App, id: &str) -> Option<IconId> {
-    IconName::ALL
-        .iter()
-        .find(|icon| icon.id() == id)
-        .map(|&icon| IconId::from(icon))
+    IconName::from_id(id)
+        .map(IconId::from)
         .or_else(|| cx.try_global::<Registry>()?.icons.get(id).cloned())
 }
 

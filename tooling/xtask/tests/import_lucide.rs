@@ -27,11 +27,14 @@ mod support;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use sha2::{Digest, Sha256};
 use support::tempdir;
-use xtask::{ImportLucideError, ImportedLucide, LUCIDE_VERSION, import_lucide};
+use xtask::{
+    ImportLucideError, ImportedLucide, LUCIDE_VERSION, import_lucide, import_lucide_for_test,
+};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -1363,5 +1366,764 @@ fn mid_publish_failure_rolls_back_previous_output_and_removes_staging_dir() {
     assert_eq!(
         fs::read(blocker.join("keep.txt")).unwrap(),
         prev_blocker_file
+    );
+}
+
+#[test]
+fn partial_release_archive_is_refused_for_repository_destination_and_converts_elsewhere() {
+    let temp = tempdir();
+    let partial_zip = temp
+        .path()
+        .join(format!("lucide-icons-{LUCIDE_VERSION}.zip"));
+    let calendar_svg = lucide_svg(CALENDAR_CHILDREN);
+    write_zip(
+        &partial_zip,
+        &[
+            ("icons/", b""),
+            ("icons/calendar.svg", calendar_svg.as_bytes()),
+            ("icons/calendar.json", STANDARD_JSON.as_bytes()),
+        ],
+    );
+
+    let repo = xtask::repository();
+    let repo_lucide = repo.join("crates/yard_ui/assets/lucide");
+    let repo_catalog = repo.join("crates/yard_ui/src/icon/catalog.rs");
+    let snapshot_dir_names = |dir: &Path| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let before_names = snapshot_dir_names(&repo_lucide);
+    let before_notice = fs::read(repo_lucide.join("NOTICE")).unwrap();
+    let before_calendar = fs::read(repo_lucide.join("calendar.svg")).unwrap();
+    let before_catalog = fs::read(&repo_catalog).unwrap();
+
+    let assert_repo_unchanged = |context: &str| {
+        assert_eq!(
+            snapshot_dir_names(&repo_lucide),
+            before_names,
+            "{context}: repository assets/lucide entries must not change"
+        );
+        assert_eq!(
+            fs::read(repo_lucide.join("NOTICE")).unwrap(),
+            before_notice,
+            "{context}: repository Lucide NOTICE must not change"
+        );
+        assert_eq!(
+            fs::read(repo_lucide.join("calendar.svg")).unwrap(),
+            before_calendar,
+            "{context}: repository calendar.svg must not change"
+        );
+        assert_eq!(
+            fs::read(&repo_catalog).unwrap(),
+            before_catalog,
+            "{context}: repository catalog.rs must not change"
+        );
+    };
+
+    // 1. Default repository destination via CLI (`OUT_DIR` omitted).
+    let default_cli = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(&repo)
+        .args(["import-lucide", partial_zip.to_str().unwrap()])
+        .output()
+        .expect("xtask binary runs");
+    assert!(
+        !default_cli.status.success(),
+        "default CLI import must refuse a partial archive with a wrong digest"
+    );
+    let default_stderr = String::from_utf8_lossy(&default_cli.stderr);
+    assert!(
+        default_stderr.contains("pinned") || default_stderr.contains("SHA-256"),
+        "expected refusal mentioning pinned archive or SHA-256, got stderr:\n{default_stderr}"
+    );
+    assert_repo_unchanged("CLI default destination");
+
+    // 2. Explicit repository destination via library API (direct and normalized alias).
+    let err = import_lucide(&partial_zip, &repo_lucide)
+        .expect_err("explicit repository destination must refuse a partial archive");
+    assert!(
+        matches!(err, ImportLucideError::UnpinnedArchive),
+        "expected ImportLucideError::UnpinnedArchive, got: {err:?}"
+    );
+    assert_repo_unchanged("library explicit destination");
+
+    let aliased_repo_lucide = repo.join("crates/yard_ui/assets/icons/../lucide");
+    let err = import_lucide(&partial_zip, &aliased_repo_lucide)
+        .expect_err("aliased repository destination must refuse a partial archive");
+    assert!(
+        matches!(err, ImportLucideError::UnpinnedArchive),
+        "expected ImportLucideError::UnpinnedArchive for aliased path, got: {err:?}"
+    );
+    assert_repo_unchanged("library aliased destination");
+
+    // 3. Explicit repository destination via CLI.
+    let explicit_cli = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(&repo)
+        .args([
+            "import-lucide",
+            partial_zip.to_str().unwrap(),
+            repo_lucide.to_str().unwrap(),
+        ])
+        .output()
+        .expect("xtask binary runs");
+    assert!(
+        !explicit_cli.status.success(),
+        "explicit CLI repository import must refuse a partial archive with a wrong digest"
+    );
+    assert_repo_unchanged("CLI explicit destination");
+
+    // 4. The exact same partial archive converts cleanly into a separate folder.
+    let scratch_out = temp.path().join("scratch-lucide");
+    let report = import_lucide(&partial_zip, &scratch_out)
+        .expect("partial release archive must still convert into a non-repository folder");
+    assert_eq!(
+        report,
+        ImportedLucide {
+            converted: 1,
+            ..ImportedLucide::default()
+        }
+    );
+    let files = read_dir_files(&scratch_out);
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["calendar.svg"]
+    );
+    assert_normalized_svg(
+        "calendar.svg",
+        &files["calendar.svg"],
+        &["d=\"M8 2v4\"", "d=\"M3 10h18\""],
+    );
+
+    let cli_scratch_out = temp.path().join("cli-scratch-lucide");
+    let scratch_cli = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(&repo)
+        .args([
+            "import-lucide",
+            partial_zip.to_str().unwrap(),
+            cli_scratch_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("xtask binary runs");
+    assert!(
+        scratch_cli.status.success(),
+        "CLI must convert partial archive into a non-repository folder:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&scratch_cli.stdout),
+        String::from_utf8_lossy(&scratch_cli.stderr)
+    );
+    assert_eq!(read_dir_files(&cli_scratch_out), files);
+}
+
+#[test]
+fn refuses_digit_leading_stem_in_archive_and_writes_nothing() {
+    let temp = tempdir();
+    let good_svg = lucide_svg(CALENDAR_CHILDREN);
+    for bad_stem in ["0-arrow", "1bad"] {
+        let zip_path = temp.path().join(format!("digit-{bad_stem}.zip"));
+        let out_dir = temp.path().join(format!("digit-{bad_stem}-out"));
+        let svg_entry = format!("lucide-1.89.0/icons/{bad_stem}.svg");
+        let json_entry = format!("lucide-1.89.0/icons/{bad_stem}.json");
+        write_zip(
+            &zip_path,
+            &[
+                (&svg_entry, good_svg.as_bytes()),
+                (&json_entry, STANDARD_JSON.as_bytes()),
+            ],
+        );
+        let err = import_lucide(&zip_path, &out_dir)
+            .expect_err("digit-leading icon stem must be refused");
+        assert!(
+            matches!(err, ImportLucideError::InvalidArchive(_)),
+            "expected InvalidArchive for digit-leading stem `{bad_stem}`, got: {err:?}"
+        );
+        assert!(
+            !out_dir.exists(),
+            "refused digit-leading stem `{bad_stem}` must write nothing"
+        );
+    }
+}
+
+const PREV_NOTICE: &[u8] = b"Lucide notice sentinel\n";
+const PREV_CALENDAR_SVG: &[u8] = b"<svg><!-- previous calendar --></svg>\n";
+const PREV_STALE_SVG: &[u8] = b"<svg><!-- previous stale --></svg>\n";
+const PREV_CATALOG: &[u8] = b"// previous catalog sentinel\n";
+
+struct FixtureYardUi {
+    root: PathBuf,
+    zed_icons: PathBuf,
+    bundled_lucide: PathBuf,
+    catalog: PathBuf,
+}
+
+impl FixtureYardUi {
+    fn create(root: PathBuf) -> Self {
+        let zed_icons = root.join("assets/icons");
+        let bundled_lucide = root.join("assets/lucide");
+        let catalog = root.join("src/icon/catalog.rs");
+
+        fs::create_dir_all(&zed_icons).unwrap();
+        let repo_zed_icons = xtask::repository().join("crates/yard_ui/assets/icons");
+        for entry in fs::read_dir(&repo_zed_icons).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                fs::copy(entry.path(), zed_icons.join(entry.file_name())).unwrap();
+            }
+        }
+
+        fs::create_dir_all(&bundled_lucide).unwrap();
+        fs::write(bundled_lucide.join("NOTICE"), PREV_NOTICE).unwrap();
+        fs::write(bundled_lucide.join("calendar.svg"), PREV_CALENDAR_SVG).unwrap();
+        fs::write(bundled_lucide.join("stale_keep.svg"), PREV_STALE_SVG).unwrap();
+
+        fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        fs::write(&catalog, PREV_CATALOG).unwrap();
+
+        Self {
+            root,
+            zed_icons,
+            bundled_lucide,
+            catalog,
+        }
+    }
+
+    fn expected_initial_lucide_files() -> BTreeMap<String, Vec<u8>> {
+        BTreeMap::from([
+            ("NOTICE".to_owned(), PREV_NOTICE.to_vec()),
+            ("calendar.svg".to_owned(), PREV_CALENDAR_SVG.to_vec()),
+            ("stale_keep.svg".to_owned(), PREV_STALE_SVG.to_vec()),
+        ])
+    }
+
+    fn assert_unchanged(&self, context: &str) {
+        assert_eq!(
+            read_dir_files(&self.bundled_lucide),
+            Self::expected_initial_lucide_files(),
+            "{context}: fixture assets/lucide files must remain unchanged"
+        );
+        assert_eq!(
+            fs::read(&self.catalog).unwrap(),
+            PREV_CATALOG,
+            "{context}: fixture src/icon/catalog.rs must remain unchanged"
+        );
+    }
+}
+
+fn sha256_hex(path: &Path) -> String {
+    let bytes = fs::read(path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    format!("{:x}", Sha256::digest(&bytes))
+}
+
+#[test]
+fn bundled_seam_refuses_wrong_digest_and_updates_svgs_and_catalog_with_matching_digest() {
+    let temp = tempdir();
+    let yard_ui = FixtureYardUi::create(temp.path().join("yard-ui"));
+
+    let archive = temp
+        .path()
+        .join(format!("lucide-icons-{LUCIDE_VERSION}.zip"));
+    let calendar_svg = lucide_svg(CALENDAR_CHILDREN);
+    let brain_svg = lucide_svg(BRAIN_CIRCUIT_CHILDREN);
+    write_zip(
+        &archive,
+        &[
+            ("icons/", b""),
+            ("icons/calendar.svg", calendar_svg.as_bytes()),
+            ("icons/calendar.json", STANDARD_JSON.as_bytes()),
+            ("icons/brain-circuit.svg", brain_svg.as_bytes()),
+            ("icons/brain-circuit.json", STANDARD_JSON.as_bytes()),
+        ],
+    );
+
+    let actual_digest = sha256_hex(&archive);
+    let wrong_digest = "0".repeat(64);
+    assert_ne!(actual_digest, wrong_digest);
+
+    // 1. Direct bundled destination with wrong digest is refused; nothing changes.
+    let err = import_lucide_for_test(
+        &archive,
+        &yard_ui.bundled_lucide,
+        &yard_ui.root,
+        &wrong_digest,
+    )
+    .expect_err("bundled destination must refuse wrong digest");
+    assert!(
+        matches!(err, ImportLucideError::UnpinnedArchive),
+        "expected ImportLucideError::UnpinnedArchive, got: {err:?}"
+    );
+    yard_ui.assert_unchanged("wrong digest direct bundled destination");
+
+    // 2. Explicit aliased bundled destination with wrong digest is also refused; nothing changes.
+    let aliased_bundled = yard_ui.root.join("assets/icons/../lucide");
+    let err = import_lucide_for_test(&archive, &aliased_bundled, &yard_ui.root, &wrong_digest)
+        .expect_err("aliased bundled destination must refuse wrong digest");
+    assert!(
+        matches!(err, ImportLucideError::UnpinnedArchive),
+        "expected ImportLucideError::UnpinnedArchive for aliased path, got: {err:?}"
+    );
+    yard_ui.assert_unchanged("wrong digest aliased bundled destination");
+
+    // 3. Separate scratch destination still converts without matching the bundled digest
+    //    and leaves the bundled tree untouched.
+    let scratch_out = temp.path().join("scratch-lucide");
+    let scratch_report =
+        import_lucide_for_test(&archive, &scratch_out, &yard_ui.root, &wrong_digest)
+            .expect("non-bundled scratch destination must not require the bundled pin");
+    assert_eq!(
+        scratch_report,
+        ImportedLucide {
+            converted: 2,
+            ..ImportedLucide::default()
+        }
+    );
+    let scratch_files = read_dir_files(&scratch_out);
+    assert_eq!(
+        scratch_files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["brain_circuit.svg", "calendar.svg"]
+    );
+    yard_ui.assert_unchanged("scratch import leaves fixture bundled tree untouched");
+
+    // 4. Matching digest updates both the bundled SVGs and src/icon/catalog.rs.
+    let report = import_lucide_for_test(
+        &archive,
+        &yard_ui.bundled_lucide,
+        &yard_ui.root,
+        &actual_digest,
+    )
+    .expect("matching digest must update bundled SVGs and catalog");
+    assert_eq!(
+        report,
+        ImportedLucide {
+            converted: 2,
+            ..ImportedLucide::default()
+        }
+    );
+
+    let mut bundled_files = read_dir_files(&yard_ui.bundled_lucide);
+    assert_eq!(
+        bundled_files.remove("NOTICE").as_deref(),
+        Some(PREV_NOTICE),
+        "bundled update must preserve NOTICE"
+    );
+    assert_eq!(
+        bundled_files, scratch_files,
+        "bundled SVGs must match normalized output and prune stale SVGs"
+    );
+
+    let catalog = fs::read_to_string(&yard_ui.catalog).unwrap();
+    assert!(
+        catalog
+            .starts_with("// Generated by `cargo xtask import-lucide <archive>`. Do not edit.\n"),
+        "catalog must start with generated header:\n{catalog}"
+    );
+    for expected in [
+        "        BrainCircuit, \"brain_circuit\", \"lucide\";\n",
+        "        Calendar, \"calendar\", \"lucide\";\n",
+        "        Check, \"check\", \"icons\";\n",
+        "        Ellipsis, \"ellipsis\", \"icons\";\n",
+        "    keycaps {\n",
+        "        \"delete\";\n",
+        "        \"tab\";\n",
+    ] {
+        assert!(
+            catalog.contains(expected),
+            "generated catalog missing expected entry `{expected}`:\n{catalog}"
+        );
+    }
+    assert!(
+        !catalog.contains("Delete, \"delete\""),
+        "Zed keycaps must stay asset-only and not appear in icons {{}}:\n{catalog}"
+    );
+
+    // 5. Matching digest through an explicit aliased bundled path updates both SVGs and catalog.
+    let yard_ui_alias = FixtureYardUi::create(temp.path().join("yard-ui-alias"));
+    let alias_dest = yard_ui_alias.root.join("assets/icons/../lucide");
+    let alias_report =
+        import_lucide_for_test(&archive, &alias_dest, &yard_ui_alias.root, &actual_digest)
+            .expect("matching digest via aliased bundled path must update SVGs and catalog");
+    assert_eq!(alias_report, report);
+    assert_eq!(
+        read_dir_files(&yard_ui_alias.bundled_lucide),
+        read_dir_files(&yard_ui.bundled_lucide)
+    );
+    assert_eq!(
+        fs::read(&yard_ui_alias.catalog).unwrap(),
+        catalog.as_bytes(),
+        "aliased bundled path must generate the exact same catalog"
+    );
+}
+
+#[test]
+fn bundled_seam_refuses_zed_svg_directory_and_missing_keycap_with_nothing_written() {
+    let temp = tempdir();
+    let archive = temp.path().join("lucide-1.89.0.zip");
+    build_valid_fixture_zip(&archive);
+    let digest = sha256_hex(&archive);
+
+    // 1. A directory named `*.svg` in assets/icons is refused with nothing written.
+    let yard_ui_dir = FixtureYardUi::create(temp.path().join("yard-ui-svg-dir"));
+    let bad_zed_dir = yard_ui_dir.zed_icons.join("scratch.svg");
+    fs::create_dir(&bad_zed_dir).unwrap();
+
+    let err = import_lucide_for_test(
+        &archive,
+        &yard_ui_dir.bundled_lucide,
+        &yard_ui_dir.root,
+        &digest,
+    )
+    .expect_err("directory named *.svg in Zed icons folder must be refused");
+    assert!(
+        matches!(err, ImportLucideError::InvalidZedSource { ref path, .. } if path == &bad_zed_dir),
+        "expected ImportLucideError::InvalidZedSource for `scratch.svg`, got: {err:?}"
+    );
+    yard_ui_dir.assert_unchanged("Zed *.svg directory refusal (bundled)");
+
+    let fresh_out_dir = temp.path().join("fresh-out-svg-dir");
+    let err = import_lucide_for_test(&archive, &fresh_out_dir, &yard_ui_dir.root, &digest)
+        .expect_err("directory named *.svg in Zed icons folder must be refused for scratch output");
+    assert!(
+        matches!(err, ImportLucideError::InvalidZedSource { ref path, .. } if path == &bad_zed_dir),
+        "expected ImportLucideError::InvalidZedSource for `scratch.svg`, got: {err:?}"
+    );
+    assert!(
+        !fresh_out_dir.exists(),
+        "refused Zed *.svg directory must write nothing to fresh out_dir"
+    );
+
+    // 2. A missing required Zed keycap (`delete.svg`, which the archive also carries)
+    //    is refused with nothing written.
+    let yard_ui_keycap = FixtureYardUi::create(temp.path().join("yard-ui-missing-keycap"));
+    let missing_keycap = yard_ui_keycap.zed_icons.join("delete.svg");
+    fs::remove_file(&missing_keycap).unwrap();
+
+    let err = import_lucide_for_test(
+        &archive,
+        &yard_ui_keycap.bundled_lucide,
+        &yard_ui_keycap.root,
+        &digest,
+    )
+    .expect_err("missing Zed keycap must be refused");
+    assert!(
+        matches!(
+            err,
+            ImportLucideError::InvalidZedSource { ref path, reason }
+                if path == &missing_keycap && reason.contains("keycap")
+        ),
+        "expected ImportLucideError::InvalidZedSource for missing keycap `delete.svg`, got: {err:?}"
+    );
+    yard_ui_keycap.assert_unchanged("missing Zed keycap refusal (bundled)");
+
+    let fresh_out_keycap = temp.path().join("fresh-out-missing-keycap");
+    let err = import_lucide_for_test(&archive, &fresh_out_keycap, &yard_ui_keycap.root, &digest)
+        .expect_err("missing Zed keycap must be refused for scratch output");
+    assert!(
+        matches!(err, ImportLucideError::InvalidZedSource { ref path, .. } if path == &missing_keycap),
+        "expected ImportLucideError::InvalidZedSource for missing keycap, got: {err:?}"
+    );
+    assert!(
+        !fresh_out_keycap.exists(),
+        "refused missing Zed keycap must write nothing to fresh out_dir"
+    );
+}
+
+#[test]
+fn bundled_seam_catalog_is_byte_identical_across_runs() {
+    let temp = tempdir();
+    let yard_ui = FixtureYardUi::create(temp.path().join("yard-ui"));
+    let archive = temp.path().join("lucide-1.89.0.zip");
+    build_valid_fixture_zip(&archive);
+    let digest = sha256_hex(&archive);
+
+    let expected_report = ImportedLucide {
+        converted: 3,
+        deprecated: 1,
+        aliases: 1,
+        zed_duplicates: 2,
+        zed_collisions: 2,
+    };
+
+    let first_report =
+        import_lucide_for_test(&archive, &yard_ui.bundled_lucide, &yard_ui.root, &digest)
+            .expect("first bundled seam import succeeds");
+    assert_eq!(first_report, expected_report);
+
+    let first_svgs = read_dir_files(&yard_ui.bundled_lucide);
+    let first_catalog = fs::read(&yard_ui.catalog).unwrap();
+    let catalog_text = std::str::from_utf8(&first_catalog).unwrap();
+    for expected in [
+        "        ArrowDown01, \"arrow_down_0_1\", \"lucide\";\n",
+        "        BrainCircuit, \"brain_circuit\", \"lucide\";\n",
+        "        Calendar, \"calendar\", \"lucide\";\n",
+        "        Check, \"check\", \"icons\";\n",
+        "        Ellipsis, \"ellipsis\", \"icons\";\n",
+    ] {
+        assert!(
+            catalog_text.contains(expected),
+            "expected `{expected}` in generated catalog:\n{catalog_text}"
+        );
+    }
+    for excluded in ["SwissFranc", "\"arrow_down_01\"", "\"x\", \"lucide\""] {
+        assert!(
+            !catalog_text.contains(excluded),
+            "excluded entry `{excluded}` must not appear in generated catalog:\n{catalog_text}"
+        );
+    }
+
+    // Dirty the output before the second run to confirm regeneration replaces both SVGs and catalog.
+    fs::write(
+        yard_ui.bundled_lucide.join("stale_second_run.svg"),
+        b"<svg/>",
+    )
+    .unwrap();
+    fs::write(&yard_ui.catalog, b"// modified before second run\n").unwrap();
+
+    let second_report =
+        import_lucide_for_test(&archive, &yard_ui.bundled_lucide, &yard_ui.root, &digest)
+            .expect("second bundled seam import succeeds");
+    assert_eq!(second_report, expected_report);
+
+    assert_eq!(
+        fs::read(&yard_ui.catalog).unwrap(),
+        first_catalog,
+        "generated catalog must match byte for byte across runs"
+    );
+    assert_eq!(
+        read_dir_files(&yard_ui.bundled_lucide),
+        first_svgs,
+        "bundled SVGs and NOTICE must match byte for byte across runs"
+    );
+}
+
+#[test]
+fn bundled_seam_refuses_pascal_case_collision_self_and_digit_leading_stems() {
+    let temp = tempdir();
+    let arrow_svg = lucide_svg(ARROW_DOWN_0_1_CHILDREN);
+    let calendar_svg = lucide_svg(CALENDAR_CHILDREN);
+
+    // 1. PascalCase collision (`arrow-down-0-1` and `arrow-down-01` both canonical -> `ArrowDown01`).
+    let collision_yard_ui = FixtureYardUi::create(temp.path().join("yard-ui-collision"));
+    let collision_zip = temp.path().join("pascal-collision.zip");
+    write_zip(
+        &collision_zip,
+        &[
+            (
+                "lucide-1.89.0/icons/arrow-down-0-1.svg",
+                arrow_svg.as_bytes(),
+            ),
+            (
+                "lucide-1.89.0/icons/arrow-down-0-1.json",
+                STANDARD_JSON.as_bytes(),
+            ),
+            (
+                "lucide-1.89.0/icons/arrow-down-01.svg",
+                arrow_svg.as_bytes(),
+            ),
+            (
+                "lucide-1.89.0/icons/arrow-down-01.json",
+                STANDARD_JSON.as_bytes(),
+            ),
+        ],
+    );
+    let collision_digest = sha256_hex(&collision_zip);
+    let err = import_lucide_for_test(
+        &collision_zip,
+        &collision_yard_ui.bundled_lucide,
+        &collision_yard_ui.root,
+        &collision_digest,
+    )
+    .expect_err("PascalCase variant collision must be refused");
+    assert!(
+        matches!(err, ImportLucideError::InvalidArchive(ref reason) if reason.contains("ArrowDown01")),
+        "expected ImportLucideError::InvalidArchive naming ArrowDown01, got: {err:?}"
+    );
+    collision_yard_ui.assert_unchanged("PascalCase collision refusal");
+
+    // 2. `self` stem (`Self` is a Rust keyword and invalid enum variant).
+    let self_yard_ui = FixtureYardUi::create(temp.path().join("yard-ui-self"));
+    let self_zip = temp.path().join("self-stem.zip");
+    write_zip(
+        &self_zip,
+        &[
+            ("lucide-1.89.0/icons/self.svg", calendar_svg.as_bytes()),
+            ("lucide-1.89.0/icons/self.json", STANDARD_JSON.as_bytes()),
+        ],
+    );
+    let self_digest = sha256_hex(&self_zip);
+    let err = import_lucide_for_test(
+        &self_zip,
+        &self_yard_ui.bundled_lucide,
+        &self_yard_ui.root,
+        &self_digest,
+    )
+    .expect_err("`self` stem must be refused");
+    assert!(
+        matches!(err, ImportLucideError::InvalidArchive(ref reason) if reason.contains("Self")),
+        "expected ImportLucideError::InvalidArchive naming Self, got: {err:?}"
+    );
+    self_yard_ui.assert_unchanged("`self` stem refusal");
+
+    // 3a. Digit-leading stem in a pinned archive targeting the bundled destination.
+    let digit_archive_yard_ui = FixtureYardUi::create(temp.path().join("yard-ui-digit-archive"));
+    let digit_zip = temp.path().join("digit-stem.zip");
+    write_zip(
+        &digit_zip,
+        &[
+            ("lucide-1.89.0/icons/0-arrow.svg", calendar_svg.as_bytes()),
+            ("lucide-1.89.0/icons/0-arrow.json", STANDARD_JSON.as_bytes()),
+        ],
+    );
+    let digit_digest = sha256_hex(&digit_zip);
+    let err = import_lucide_for_test(
+        &digit_zip,
+        &digit_archive_yard_ui.bundled_lucide,
+        &digit_archive_yard_ui.root,
+        &digit_digest,
+    )
+    .expect_err("digit-leading stem in archive must be refused");
+    assert!(
+        matches!(err, ImportLucideError::InvalidArchive(_)),
+        "expected ImportLucideError::InvalidArchive for digit-leading archive stem, got: {err:?}"
+    );
+    digit_archive_yard_ui.assert_unchanged("digit-leading archive stem refusal");
+
+    // 3b. Digit-leading stem in the Zed icons folder (exercises render_catalog's stem check).
+    let digit_zed_yard_ui = FixtureYardUi::create(temp.path().join("yard-ui-digit-zed"));
+    fs::write(
+        digit_zed_yard_ui.zed_icons.join("0_digit.svg"),
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path d=\"M2 2h12\"/></svg>\n",
+    )
+    .unwrap();
+    let valid_zip = temp.path().join("valid-for-zed-digit.zip");
+    write_zip(
+        &valid_zip,
+        &[
+            ("lucide-1.89.0/icons/calendar.svg", calendar_svg.as_bytes()),
+            (
+                "lucide-1.89.0/icons/calendar.json",
+                STANDARD_JSON.as_bytes(),
+            ),
+        ],
+    );
+    let valid_digest = sha256_hex(&valid_zip);
+    let err = import_lucide_for_test(
+        &valid_zip,
+        &digit_zed_yard_ui.bundled_lucide,
+        &digit_zed_yard_ui.root,
+        &valid_digest,
+    )
+    .expect_err("digit-leading stem in Zed icons folder must be refused");
+    assert!(
+        matches!(err, ImportLucideError::InvalidArchive(ref reason) if reason.contains("0_digit.svg")),
+        "expected ImportLucideError::InvalidArchive naming 0_digit.svg, got: {err:?}"
+    );
+    digit_zed_yard_ui.assert_unchanged("digit-leading Zed stem refusal");
+}
+
+#[test]
+fn bundled_seam_catalog_publish_failure_after_svg_staging_rolls_back_svgs_and_catalog() {
+    let temp = tempdir();
+    let calendar_svg = lucide_svg(CALENDAR_CHILDREN);
+    let brain_svg = lucide_svg(BRAIN_CIRCUIT_CHILDREN);
+    let archive = temp.path().join("catalog-publish-fail.zip");
+    write_zip(
+        &archive,
+        &[
+            (
+                "lucide-1.89.0/icons/brain-circuit.svg",
+                brain_svg.as_bytes(),
+            ),
+            (
+                "lucide-1.89.0/icons/brain-circuit.json",
+                STANDARD_JSON.as_bytes(),
+            ),
+            ("lucide-1.89.0/icons/calendar.svg", calendar_svg.as_bytes()),
+            (
+                "lucide-1.89.0/icons/calendar.json",
+                STANDARD_JSON.as_bytes(),
+            ),
+        ],
+    );
+    let digest = sha256_hex(&archive);
+
+    // 1. Replace src/icon/catalog.rs with a directory so SVG staging, SVG publish
+    //    (add brain_circuit.svg, replace calendar.svg), and stale SVG removal
+    //    (stale_keep.svg) all run before catalog publish fails.
+    let yard_ui = FixtureYardUi::create(temp.path().join("yard-ui-catalog-dir"));
+    let catalog_keep = b"keep catalog directory intact\n";
+    fs::remove_file(&yard_ui.catalog).unwrap();
+    fs::create_dir(&yard_ui.catalog).unwrap();
+    fs::write(yard_ui.catalog.join("keep.txt"), catalog_keep).unwrap();
+
+    let err = import_lucide_for_test(&archive, &yard_ui.bundled_lucide, &yard_ui.root, &digest)
+        .expect_err("publishing catalog over a directory must fail");
+    assert!(
+        matches!(err, ImportLucideError::Io(_)),
+        "expected ImportLucideError::Io on catalog publish failure, got: {err:?}"
+    );
+
+    assert_eq!(
+        read_dir_files(&yard_ui.bundled_lucide),
+        FixtureYardUi::expected_initial_lucide_files(),
+        "rollback after catalog publish failure must restore previous SVGs, remove new SVGs, keep NOTICE, and clean staging"
+    );
+    assert!(
+        yard_ui.catalog.is_dir(),
+        "blocking catalog directory must remain a directory after rollback"
+    );
+    assert_eq!(
+        fs::read(yard_ui.catalog.join("keep.txt")).unwrap(),
+        catalog_keep,
+        "contents inside blocking catalog directory must remain intact"
+    );
+
+    // 2. When an SVG publish fails mid-way on the bundled destination, both
+    //    previous SVGs and the previous regular catalog.rs file survive intact.
+    let yard_ui_svg_fail = FixtureYardUi::create(temp.path().join("yard-ui-svg-mid-fail"));
+    let svg_blocker = yard_ui_svg_fail.bundled_lucide.join("calendar.svg");
+    fs::remove_file(&svg_blocker).unwrap();
+    fs::create_dir(&svg_blocker).unwrap();
+    let blocker_keep = b"keep calendar blocker dir\n";
+    fs::write(svg_blocker.join("keep.txt"), blocker_keep).unwrap();
+
+    let err = import_lucide_for_test(
+        &archive,
+        &yard_ui_svg_fail.bundled_lucide,
+        &yard_ui_svg_fail.root,
+        &digest,
+    )
+    .expect_err("mid-SVG publish failure on bundled destination must fail");
+    assert!(
+        matches!(err, ImportLucideError::Io(_)),
+        "expected ImportLucideError::Io on mid-SVG publish failure, got: {err:?}"
+    );
+
+    let mut entries: Vec<String> = fs::read_dir(&yard_ui_svg_fail.bundled_lucide)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        ["NOTICE", "calendar.svg", "stale_keep.svg"],
+        "mid-SVG rollback must remove newly published brain_circuit.svg and staging dir"
+    );
+    assert_eq!(
+        fs::read(yard_ui_svg_fail.bundled_lucide.join("NOTICE")).unwrap(),
+        PREV_NOTICE
+    );
+    assert_eq!(
+        fs::read(yard_ui_svg_fail.bundled_lucide.join("stale_keep.svg")).unwrap(),
+        PREV_STALE_SVG
+    );
+    assert!(svg_blocker.is_dir());
+    assert_eq!(
+        fs::read(svg_blocker.join("keep.txt")).unwrap(),
+        blocker_keep
+    );
+    assert_eq!(
+        fs::read(&yard_ui_svg_fail.catalog).unwrap(),
+        PREV_CATALOG,
+        "previous regular catalog.rs file must remain intact after bundled rollback"
     );
 }

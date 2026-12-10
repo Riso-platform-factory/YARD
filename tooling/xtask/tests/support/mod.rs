@@ -861,3 +861,14 @@ pub fn fonts_notice_in(folder: &std::path::Path) -> Option<String> {
 pub fn lilex_ofl_in(folder: &std::path::Path) -> Option<String> {
     shipped_asset_in(folder, "../../crates/yard_ui/assets/fonts/lilex/OFL.txt")
 }
+
+/// Finds `Lucide-NOTICE` in the folder shipped to users, byte-identical to
+/// `crates/yard_ui/assets/lucide/NOTICE`.
+#[allow(dead_code)] // Only the platform bundle layout tests use this helper.
+pub fn lucide_notice_in(folder: &std::path::Path) -> Option<String> {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/yard_ui/assets/lucide/NOTICE");
+    let expected = std::fs::read(source).ok()?;
+    let bytes = std::fs::read(folder.join("Lucide-NOTICE")).ok()?;
+    (bytes == expected).then(|| "Lucide-NOTICE".to_owned())
+}

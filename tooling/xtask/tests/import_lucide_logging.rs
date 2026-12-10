@@ -555,3 +555,81 @@ fn import_lucide_logs_io_error_with_failing_input_and_without_file_contents() {
         );
     }
 }
+
+#[test]
+fn import_lucide_logs_unpinned_repository_refusal_as_info_without_error() {
+    let _guard = lock_logs();
+
+    let temp = tempdir();
+    let partial_zip = temp.path().join("lucide-icons-1.89.0.zip");
+    let svg = sentinel_svg(SVG_PATH_SENTINEL);
+    let json = format!(
+        "{{\"contributors\":[\"colebemis\"],\"tags\":[\"{JSON_TAG_SENTINEL}\"],\"categories\":[\"design\"]}}\n"
+    );
+    write_zip(
+        &partial_zip,
+        &[
+            ("icons/calendar.svg", svg.as_bytes()),
+            ("icons/calendar.json", json.as_bytes()),
+        ],
+    );
+
+    let repo_lucide = xtask::repository().join("crates/yard_ui/assets/lucide");
+    let trace = Trace::default();
+    let err = tracing::subscriber::with_default(trace.clone(), || {
+        import_lucide(&partial_zip, &repo_lucide)
+            .expect_err("unpinned archive must be refused for repository destination")
+    });
+    assert!(
+        matches!(err, ImportLucideError::UnpinnedArchive),
+        "expected ImportLucideError::UnpinnedArchive, got: {err:?}"
+    );
+
+    let records = trace.records.lock().unwrap();
+    let groups: Vec<tracing::span::Id> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Group { id, name, .. } if *name == "import-lucide" => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        groups.len(),
+        1,
+        "expected one `import-lucide` group for unpinned refusal: {records:?}"
+    );
+    let lines: Vec<(Level, &str)> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Line {
+                group,
+                level,
+                message,
+                ..
+            } if group.as_ref() == Some(&groups[0]) => Some((*level, message.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        lines.iter().any(|&(level, _)| level == Level::INFO),
+        "unpinned refusal must log INFO inside `import-lucide`: {lines:?}"
+    );
+    assert!(
+        !records.iter().any(|record| matches!(
+            record,
+            Record::Line {
+                level: Level::ERROR,
+                ..
+            }
+        )),
+        "unpinned refusal must not log ERROR: {records:?}"
+    );
+
+    let text = trace.text.lock().unwrap();
+    for forbidden in [SVG_PATH_SENTINEL, JSON_TAG_SENTINEL, "<svg", "<path"] {
+        assert!(
+            !text.contains(forbidden),
+            "unpinned refusal trace leaked file content `{forbidden}`:\n{text}"
+        );
+    }
+}

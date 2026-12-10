@@ -85,7 +85,15 @@ fn each_config_lays_out_its_bundle() {
             .expect("Contents/Resources contains the fonts NOTICE with the Lilex entry");
         let lilex_ofl = support::lilex_ofl_in(&resources)
             .expect("Contents/Resources contains the Lilex OFL licence");
-        let mut resource_files = vec![format!("{name}.icns"), notice, fonts_notice, lilex_ofl];
+        let lucide_notice = support::lucide_notice_in(&resources)
+            .expect("Contents/Resources contains Lucide-NOTICE");
+        let mut resource_files = vec![
+            format!("{name}.icns"),
+            notice,
+            fonts_notice,
+            lilex_ofl,
+            lucide_notice,
+        ];
         resource_files.sort();
         assert_eq!(entries(&resources), resource_files);
 
@@ -278,6 +286,45 @@ fn a_dev_bundle_wraps_the_binary_to_run_dev_with_its_environment() {
         !build.args.iter().any(|arg| arg == "--no-default-features"),
         "a review bundle builds with dev: {:?}",
         build.args
+    );
+    assert_eq!(
+        support::lucide_notice_in(&bundled.app.join("Contents/Resources")).as_deref(),
+        Some("Lucide-NOTICE"),
+        "macOS dev bundle Contents/Resources contains Lucide-NOTICE"
+    );
+}
+
+#[test]
+fn a_dev_bundle_ships_the_lucide_notice_byte_identical_to_the_source() {
+    let temp = tempdir();
+    let out = temp.path().join("out");
+    let mut runner = FakeRunner::new(temp.path());
+    let options = MacosArgs {
+        dev: true,
+        ..options(&under_test("plain"), &out)
+    };
+    let bundled = bundle_macos(
+        &options,
+        &xtask::Secrets::default(),
+        &xtask::Interrupt::default(),
+        &mut runner,
+    )
+    .unwrap();
+
+    let resources = bundled.app.join("Contents/Resources");
+    let source = xtask::repository().join("crates/yard_ui/assets/lucide/NOTICE");
+    let expected = std::fs::read(&source).expect("source Lucide NOTICE exists");
+    let bundled_notice = resources.join("Lucide-NOTICE");
+    assert_eq!(
+        std::fs::read(&bundled_notice).expect("Contents/Resources/Lucide-NOTICE exists"),
+        expected,
+        "macOS dev bundle must carry Contents/Resources/Lucide-NOTICE byte-identical to {}",
+        source.display()
+    );
+    assert_eq!(
+        support::lucide_notice_in(&resources).as_deref(),
+        Some("Lucide-NOTICE"),
+        "Contents/Resources contains Lucide-NOTICE"
     );
 }
 

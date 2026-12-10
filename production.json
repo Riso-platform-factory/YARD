@@ -414,12 +414,12 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "b07acdf58debb755",
+      "crates/yard_shell/src/shell.rs": "806a4dc72a534559",
       "crates/yard_shell/src/shell/items.rs": "688f799932af9729",
       "crates/yard_shell/src/shell/pages.rs": "c66fc2805479fd95",
       "crates/yard_shell/src/shell/side_bars.rs": "800439aba386bfdc"
     },
-    "promoted": "2026-12-09"
+    "promoted": "2026-12-10"
   },
   "yard_shell/system_events": {
     "files": {
@@ -514,9 +514,9 @@
   },
   "yard_ui/button": {
     "files": {
-      "crates/yard_ui/src/button.rs": "a3758a494b28210c"
+      "crates/yard_ui/src/button.rs": "a585bf65b9d90bb1"
     },
-    "promoted": "2026-12-05"
+    "promoted": "2026-12-10"
   },
   "yard_ui/card": {
     "files": {
@@ -580,17 +580,18 @@
   },
   "yard_ui/icon": {
     "files": {
-      "crates/yard_ui/src/icon.rs": "eb2267c3d7d873eb",
+      "crates/yard_ui/src/icon.rs": "5ddedc8ecb4e628e",
+      "crates/yard_ui/src/icon/catalog.rs": "dff57214bec86cce",
       "crates/yard_ui/src/icon/draw_record.rs": "b13c7ed0aaac353e",
       "crates/yard_ui/src/icon/paint.rs": "ede7bb5eda72db67"
     },
-    "promoted": "2026-12-05"
+    "promoted": "2026-12-10"
   },
   "yard_ui/icon_registry": {
     "files": {
-      "crates/yard_ui/src/icon_registry.rs": "c25abaaff4709005"
+      "crates/yard_ui/src/icon_registry.rs": "54933ebaf7de14ad"
     },
-    "promoted": "2026-11-30"
+    "promoted": "2026-12-10"
   },
   "yard_ui/image": {
     "files": {

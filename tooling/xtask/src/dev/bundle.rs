@@ -18,6 +18,10 @@ const THIRD_PARTY_NOTICES: &[(&str, &[u8])] = &[
         "Lilex-OFL.txt",
         include_bytes!("../../../../crates/yard_ui/assets/fonts/lilex/OFL.txt"),
     ),
+    (
+        "Lucide-NOTICE",
+        include_bytes!("../../../../crates/yard_ui/assets/lucide/NOTICE"),
+    ),
 ];
 
 fn write_notices(folder: &Path) -> io::Result<()> {
@@ -84,9 +88,10 @@ enum Task {
     Update(UpdateArgs),
     /// Captures the UI gallery in One Light and One Dark.
     GalleryBaseline(GalleryBaselineArgs),
-    /// Normalizes icons from the pinned Lucide release archive.
+    /// Normalizes icons from the pinned Lucide release and updates the bundled catalog.
     ImportLucide {
         archive: PathBuf,
+        /// Optional destination. Updating the bundled assets requires the pinned archive.
         out_dir: Option<PathBuf>,
     },
     /// What Inno Setup runs to sign the installer and the uninstaller of

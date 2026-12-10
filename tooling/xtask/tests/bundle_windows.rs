@@ -111,6 +111,7 @@ struct Staged {
     notice: Option<String>,
     fonts_notice: Option<String>,
     lilex_ofl: Option<String>,
+    lucide_notice: Option<String>,
 }
 
 /// Keeps what the staging folder holds as `ISCC` starts.
@@ -128,6 +129,7 @@ fn watch_staging(runner: &mut FakeRunner, name: &str) -> Arc<Mutex<Staged>> {
                 notice: support::vscode_notice_in(&payload_app),
                 fonts_notice: support::fonts_notice_in(&payload_app),
                 lilex_ofl: support::lilex_ofl_in(&payload_app),
+                lucide_notice: support::lucide_notice_in(&payload_app),
                 iss: std::fs::read_to_string(&script).unwrap(),
                 ico: std::fs::read(folder.join(format!("{name}.ico"))).unwrap(),
                 exe: std::fs::read(payload_app.join(format!("{name}.exe"))).unwrap(),
@@ -315,11 +317,16 @@ fn each_config_lays_out_its_installer_and_zip() {
             .lilex_ofl
             .as_ref()
             .expect("the Windows payload contains the Lilex OFL licence");
+        let lucide_notice = staged
+            .lucide_notice
+            .as_ref()
+            .expect("the Windows payload contains Lucide-NOTICE");
         let mut script_without_notices = staged.iss.clone();
         for (label, file) in [
             ("VS Code notice", notice),
             ("fonts NOTICE", fonts_notice),
             ("Lilex OFL licence", lilex_ofl),
+            ("Lucide NOTICE", lucide_notice),
         ] {
             let source_prefix = format!("Source: \"payload\\{name}\\{file}\"");
             let entry = staged
@@ -359,6 +366,7 @@ fn each_config_lays_out_its_installer_and_zip() {
                 format!("payload/{name}/{notice}"),
                 format!("payload/{name}/{fonts_notice}"),
                 format!("payload/{name}/{lilex_ofl}"),
+                format!("payload/{name}/{lucide_notice}"),
             ]),
             "{folder}: the staged files"
         );
@@ -494,8 +502,12 @@ fn a_dev_bundle_runs_dev_from_its_shortcut_and_its_url_command() {
         .lilex_ofl
         .as_ref()
         .expect("the Windows dev payload contains the Lilex OFL licence");
+    let lucide_notice = staged
+        .lucide_notice
+        .as_ref()
+        .expect("the Windows dev payload contains Lucide-NOTICE");
     let mut expected = expected_lines("Other Lab", "1.0.0", "test.yard.other", "yardother", true);
-    for file in [notice, fonts_notice, lilex_ofl] {
+    for file in [notice, fonts_notice, lilex_ofl, lucide_notice] {
         expected.push(format!(
             "Source: \"payload\\Other Lab\\{file}\"; DestDir: \"{{app}}\"; Flags: ignoreversion"
         ));

@@ -529,7 +529,7 @@ impl RenderOnce for IconButton {
         let button = with_focus_ring(button.track_focus(&focus), &focus, window, cx)
             .debug_selector(|| {
                 let id = self.icon.as_str();
-                match IconName::ALL.iter().find(|name| name.id() == id) {
+                match IconName::from_id(id) {
                     Some(name) => format!("ICON-{name:?}"),
                     None => format!("ICON-{id}"),
                 }

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Accessibility contract tests for `DatePicker` and its calendar
 //! (`docs/src/development/date-pickers.md`, part A).
 

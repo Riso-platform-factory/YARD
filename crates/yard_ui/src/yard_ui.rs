@@ -8,8 +8,7 @@ mod checkbox;
 mod client_decorations;
 mod colors;
 mod data_table;
-#[cfg(feature = "dev")]
-mod dev;
+mod date_pickers;
 mod divider;
 pub mod drag_drop;
 mod dropdown;
@@ -68,8 +67,7 @@ pub use colors::{
     register_window_bar_colors, set_high_contrast,
 };
 pub use data_table::*;
-#[cfg(feature = "dev")]
-pub use dev::{
+pub use date_pickers::{
     DateConstraints, DatePicker, DateRange, DateRangePicker, TimeConstraints, TimePicker, init,
 };
 pub use divider::*;

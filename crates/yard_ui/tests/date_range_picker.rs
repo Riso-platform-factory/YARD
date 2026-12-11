@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Behavioral and controlled-ownership tests for `DateRangePicker` and `DateRange`
 //! (`docs/src/development/date-pickers.md`, part C).
 

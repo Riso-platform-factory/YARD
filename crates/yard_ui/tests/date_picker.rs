@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Behavioral and controlled-ownership tests for `DatePicker` and its calendar
 //! (`docs/src/development/date-pickers.md`, part A).
 

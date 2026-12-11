@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Visual, theme, narrow-width, short-window, and large-UI-font layout tests for
 //! `DateRangePicker` (`docs/src/development/date-pickers.md`, part C).
 

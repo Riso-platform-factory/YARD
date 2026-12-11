@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Visual, theme, responsive layout, large-font, weekday-truncation, and icon
 //! tests for `DatePicker` (`docs/src/development/date-pickers.md`, part A).
 

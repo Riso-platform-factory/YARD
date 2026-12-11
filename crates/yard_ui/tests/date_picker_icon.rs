@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Contract check for the left chevron added in `date-pickers` (#75 part A):
 //! `IconName::ChevronLeft` must serve Zed's `assets/icons/chevron_left.svg` at
 //! the pinned Zed commit in `Cargo.lock`, replacing the Lucide glyph.

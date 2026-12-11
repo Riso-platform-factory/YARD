@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace, diagnostic log, and privacy tests for `TimePicker`
 //! (`docs/src/development/date-pickers.md`, part B).
 //!

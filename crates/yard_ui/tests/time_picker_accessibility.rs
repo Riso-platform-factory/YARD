@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Accessibility contract tests for `TimePicker`
 //! (`docs/src/development/date-pickers.md`, part B).
 

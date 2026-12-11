@@ -479,41 +479,39 @@ fn expected_specs() -> Vec<Spec> {
         "yard_tree_view",
         Ui,
     );
-    if cfg!(feature = "dev") {
-        for (context, keys) in [
-            (
-                "YardDateSegments",
-                &["left", "right", "up", "down", "enter", "escape"][..],
-            ),
-            (
-                "YardTimeSegments",
-                &["left", "right", "up", "down", "enter", "escape"][..],
-            ),
-            ("YardDateTrigger", &["enter", "space", "down"][..]),
-            (
-                "YardDateCalendar",
-                &[
-                    "left",
-                    "right",
-                    "up",
-                    "down",
-                    "home",
-                    "end",
-                    "pageup",
-                    "pagedown",
-                    "shift-pageup",
-                    "shift-pagedown",
-                    "enter",
-                    "space",
-                    "escape",
-                    "tab",
-                    "shift-tab",
-                ][..],
-            ),
-        ] {
-            for &key in keys {
-                extend(&[(key, "PickerKey", Some(context))], "yard_date_picker", Ui);
-            }
+    for (context, keys) in [
+        (
+            "YardDateSegments",
+            &["left", "right", "up", "down", "enter", "escape"][..],
+        ),
+        (
+            "YardTimeSegments",
+            &["left", "right", "up", "down", "enter", "escape"][..],
+        ),
+        ("YardDateTrigger", &["enter", "space", "down"][..]),
+        (
+            "YardDateCalendar",
+            &[
+                "left",
+                "right",
+                "up",
+                "down",
+                "home",
+                "end",
+                "pageup",
+                "pagedown",
+                "shift-pageup",
+                "shift-pagedown",
+                "enter",
+                "space",
+                "escape",
+                "tab",
+                "shift-tab",
+            ][..],
+        ),
+    ] {
+        for &key in keys {
+            extend(&[(key, "PickerKey", Some(context))], "yard_date_picker", Ui);
         }
     }
     extend(

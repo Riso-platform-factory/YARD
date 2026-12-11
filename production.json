@@ -561,6 +561,19 @@
     },
     "promoted": "2026-12-04"
   },
+  "yard_ui/date_pickers": {
+    "files": {
+      "crates/yard_ui/src/date_pickers.rs": "666a708fe2ec2073",
+      "crates/yard_ui/src/date_pickers/accessibility.rs": "cc3554051acbf462",
+      "crates/yard_ui/src/date_pickers/calendar.rs": "46afa402430ab5b3",
+      "crates/yard_ui/src/date_pickers/constraints.rs": "b6f15ef10d43bee4",
+      "crates/yard_ui/src/date_pickers/feedback.rs": "23fd1998ea579539",
+      "crates/yard_ui/src/date_pickers/range.rs": "fdcfcdc175da3393",
+      "crates/yard_ui/src/date_pickers/segments.rs": "d05df749e2cf000a",
+      "crates/yard_ui/src/date_pickers/time.rs": "5c30e9859d22466a"
+    },
+    "promoted": "2026-12-11"
+  },
   "yard_ui/divider": {
     "files": {
       "crates/yard_ui/src/divider.rs": "3c8ddc057b198a1f"

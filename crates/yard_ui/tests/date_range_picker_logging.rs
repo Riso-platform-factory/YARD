@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace, diagnostic log, and privacy tests for `DateRangePicker`
 //! (`docs/src/development/date-pickers.md`, part C).
 //!

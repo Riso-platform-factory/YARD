@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Locale contract tests for `TimePicker` and the assumed `yard_i18n/formats`
 //! time-field helpers (`en`, `vi`, `fa-IR`, `en-GB`, `ar-EG`, and `ko`).
 //!

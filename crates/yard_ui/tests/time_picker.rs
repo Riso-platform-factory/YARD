@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Behavioral, clock, bounds, weekend-context, and controlled-ownership tests
 //! for `TimePicker` (`docs/src/development/date-pickers.md`, part B).
 

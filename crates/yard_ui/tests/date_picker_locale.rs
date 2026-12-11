@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Locale contract tests for `DatePicker` and the assumed `yard_i18n/formats`
 //! calendar/field helpers (`en`, `vi`, and `fa-IR`).
 //!

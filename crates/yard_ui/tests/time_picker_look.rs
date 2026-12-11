@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Visual, theme, narrow-width, and large-UI-font layout tests for `TimePicker`
 //! (`docs/src/development/date-pickers.md`, part B).
 

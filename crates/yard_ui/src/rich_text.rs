@@ -193,6 +193,35 @@ pub struct RichTextLayout {
     pub truncated: bool,
 }
 
+#[derive(Clone, Debug)]
+#[allow(dead_code, reason = "used by the printing part in development")]
+pub(crate) struct SpanSnapshot {
+    pub range: Range<usize>,
+    pub style: SpanStyle,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code, reason = "used by the printing part in development")]
+pub(crate) struct SpanStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub strikethrough: bool,
+    pub code: bool,
+    pub link: bool,
+}
+
+impl From<&Span> for SpanStyle {
+    fn from(span: &Span) -> Self {
+        Self {
+            bold: span.bold,
+            italic: span.italic,
+            strikethrough: span.strikethrough,
+            code: span.code,
+            link: span.url.is_some(),
+        }
+    }
+}
+
 impl RichText {
     /// Uses the construction site for keyboard focus identity. Assign an
     /// explicit ID when creating multiple rich texts at the same call site.
@@ -228,6 +257,22 @@ impl RichText {
     pub fn on_link(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_link = Some(Rc::new(handler));
         self
+    }
+
+    /// The normalized source and its semantic spans before screen layout.
+    #[allow(dead_code, reason = "used by the printing part in development")]
+    pub(crate) fn span_snapshot(&self) -> (&str, impl Iterator<Item = SpanSnapshot>) {
+        let mut start = 0;
+        let spans = self.spans.iter().map(move |span| {
+            let end = start + span.text.len();
+            let range = start..end;
+            start = end;
+            SpanSnapshot {
+                range,
+                style: SpanStyle::from(span),
+            }
+        });
+        (&self.text, spans)
     }
 
     pub fn span(mut self, mut span: Span) -> Self {

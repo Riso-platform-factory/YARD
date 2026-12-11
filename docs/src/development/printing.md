@@ -18,9 +18,9 @@ The research behind this contract is kept by the lead. Its sources:
 - An extension passes a `PrintDocument` made from its `RichText` spans (all of the text, not what is scrolled into view or clamped on screen).
 - **Paper:** A4 (the default) or US Letter, portrait, 36 pt margins, an optional page number at the foot; no header and no document metadata.
 - **Look:** a print style fixed for paper: white page, dark text, 11 pt body, the span styles (bold, italic, code, links underlined without a link annotation), independent of the theme, density, window size, and scroll.
-- **Layout:** text is shaped with `rustybuzz` from the exact font bytes that are embedded, wrapped at line breaks (and grapheme boundaries for long words), and packed into pages; blank lines are kept.
-- **Text in the PDF is selectable and copyable:** font subsets are embedded with their Unicode mapping, so ligatures and Vietnamese marks extract correctly.
-- **Scripts:** left-to-right text that the bundled fonts cover, including Vietnamese; text they cannot show (CJK, emoji, right-to-left) is refused with a reason, never printed as boxes.
+- **Layout:** text is shaped with `rustybuzz` from the exact font bytes that are embedded, wrapped at line breaks (and grapheme boundaries for long words), and packed into pages; blank lines are kept. Text is shaped by whole graphemes across span boundaries, so a base letter and its marks are never split even when a style changes between them. A space at a soft wrap belongs to neither line: it does not count against the line it ends, nor indent the next.
+- **Text in the PDF is selectable and copyable:** font subsets are embedded with their Unicode mapping, so ligatures and Vietnamese marks extract correctly: every character code in the PDF maps to the text it stands for, a glyph that stands for different text in different places gets a code for each, and composed and decomposed input both extract.
+- **Scripts:** left-to-right text that the bundled fonts cover, including Vietnamese; text they cannot show (CJK, emoji, right-to-left) is refused with a reason, never printed as boxes. Emoji are refused by what they are (default emoji presentation and emoji sequences), even when a bundled font has a plain glyph for one.
 
 ## Export and print
 
@@ -43,7 +43,8 @@ Layout and pages log at `trace` with counts. No text, file name, path, printer n
 - **Layout:** span styles, line breaks, the screen clamp ignored, the theme and density not mattering, blank, exact, and overflowing pages, A4 and Letter, margins, page numbers, long words, ligatures and combining marks, Vietnamese, refused scripts, impossible sizes.
 - **PDF:** reopened with `lopdf`: pages, sizes, text operators, embedded fonts and their Unicode map, the extracted text in order, no metadata or link annotations; the same file under the dark and light themes; a new file, an approved overwrite, cancel, and a failed write leaving the old file.
 - **Export and print,** with recording chooser, writer, and print seams: unavailable systems, cancel, one result only, no print adapter on export, nothing submitted on cancel, a closed window, and no native call in headless runs.
-- **Logging,** in a file of its own, run 20 times.
+- **Logging,** in a file of its own, run 20 times, with scoped capture (no process-wide subscriber), every print line at `trace`, and only the allowed count fields.
+- **Sizes** a test fixture passes are checked as the encoder can represent them: anything else is refused, never a panic.
 
 ### The test extension
 

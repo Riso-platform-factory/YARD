@@ -708,10 +708,10 @@
   },
   "yard_ui/rich_text": {
     "files": {
-      "crates/yard_ui/src/rich_text.rs": "eff720d45fdeea03",
+      "crates/yard_ui/src/rich_text.rs": "193ffdc35ba73412",
       "crates/yard_ui/src/rich_text/selectable.rs": "7754402f31e1453e"
     },
-    "promoted": "2026-12-04"
+    "promoted": "2026-12-12"
   },
   "yard_ui/scroll": {
     "files": {

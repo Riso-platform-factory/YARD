@@ -1,0 +1,33 @@
+[package]
+name = "pocket_tasks"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pocket_tasks"
+path = "src/main.rs"
+
+[dependencies]
+yard_i18n = { workspace = true, default-features = false }
+gpui.workspace = true
+yard_app = { workspace = true, default-features = false }
+yard_product = { workspace = true, default-features = false }
+yard_shell = { workspace = true, default-features = false }
+yard_ui = { workspace = true, default-features = false }
+tasks = { package = "pocket_tasks_extension", path = "extensions/tasks", default-features = false }
+command_palette = { workspace = true, default-features = false }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+yard_test = { workspace = true, default-features = false }
+
+yard_paths = { workspace = true, default-features = false }
+serde_json.workspace = true
+tempfile.workspace = true
+tracing.workspace = true
+log.workspace = true
+
+[build-dependencies]
+yard_build_config = { workspace = true, default-features = false }

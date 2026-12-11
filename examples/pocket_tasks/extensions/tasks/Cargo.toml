@@ -1,0 +1,16 @@
+[package]
+name = "pocket_tasks_extension"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+log.workspace = true
+serde.workspace = true
+tracing.workspace = true
+yard_i18n = { workspace = true, default-features = false }
+yard_settings = { workspace = true, default-features = false }
+yard_shell = { workspace = true, default-features = false }
+yard_ui = { workspace = true, default-features = false }

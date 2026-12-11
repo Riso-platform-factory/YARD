@@ -1,0 +1,20 @@
+{
+  "title": "Pocket Tasks",
+  "input.label": "New task",
+  "add": "Add",
+  "filter.label": "Task filter",
+  "filter.all": "All",
+  "filter.open": "Open",
+  "filter.done": "Done",
+  "clear_done": "Clear done",
+  "empty": "No tasks to show",
+  "delete": "Delete task",
+  "delete_named": "Delete {title}",
+  "error.load": "Could not load tasks.",
+  "error.write": "Could not save changes.",
+  "close.message": "Discard the unsaved task?",
+  "close.discard": "Discard",
+  "close.cancel": "Cancel",
+  "tray.show": "Show Pocket Tasks",
+  "tray.quit": "Quit"
+}

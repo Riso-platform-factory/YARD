@@ -1,0 +1,5 @@
+name = "Pocket Tasks"
+version = "0.1.0"
+identifier = "vn.risotech.pockettasks"
+url_scheme = "pockettasks"
+icon = "icon.png"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "app/*", "examples/*", "extensions/*", "tooling/*"]
+members = ["crates/*", "app/*", "examples/*", "examples/pocket_tasks/extensions/*", "extensions/*", "tooling/*"]
 default-members = ["app/yard"]
 exclude = ["tooling/runner-checks"]
 

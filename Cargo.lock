@@ -5215,6 +5215,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocket_tasks"
+version = "0.1.0"
+dependencies = [
+ "command_palette",
+ "gpui",
+ "log",
+ "pocket_tasks_extension",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "yard_app",
+ "yard_build_config",
+ "yard_i18n",
+ "yard_paths",
+ "yard_product",
+ "yard_shell",
+ "yard_test",
+ "yard_ui",
+]
+
+[[package]]
+name = "pocket_tasks_extension"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "serde",
+ "tracing",
+ "yard_i18n",
+ "yard_settings",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "polling"
 version = "3.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

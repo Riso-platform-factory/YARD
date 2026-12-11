@@ -1,0 +1,20 @@
+{
+  "title": "Pocket Tasks",
+  "input.label": "Công việc mới",
+  "add": "Thêm",
+  "filter.label": "Lọc việc cần làm",
+  "filter.all": "Tất cả",
+  "filter.open": "Chưa xong",
+  "filter.done": "Đã xong",
+  "clear_done": "Xóa việc đã xong",
+  "empty": "Không có việc nào để hiển thị",
+  "delete": "Xóa việc",
+  "delete_named": "Xóa {title}",
+  "error.load": "Không thể tải danh sách việc cần làm.",
+  "error.write": "Không thể lưu thay đổi.",
+  "close.message": "Bỏ bản nháp chưa lưu?",
+  "close.discard": "Bỏ bản nháp",
+  "close.cancel": "Hủy",
+  "tray.show": "Hiện Pocket Tasks",
+  "tray.quit": "Thoát"
+}

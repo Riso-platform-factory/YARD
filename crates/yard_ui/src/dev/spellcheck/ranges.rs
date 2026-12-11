@@ -8,66 +8,121 @@ const BOUNDARY_BYTES: usize = 256;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Viewport {
     pub text: Arc<str>,
-    pub start: usize,
-    pub visible: Range<usize>,
+    slices: Vec<Slice>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Slice {
+    source: Range<usize>,
+    bytes: Range<usize>,
 }
 
 impl Viewport {
-    pub fn new(text: &str, visible: Range<usize>) -> Self {
-        if visible.is_empty() || text.get(visible.clone()).is_none() {
-            return Self::default();
-        }
-
-        let limit = visible.end.min(visible.start.saturating_add(MAX_BYTES));
-        let lower = visible.start.saturating_sub(BOUNDARY_BYTES);
-        let upper = text.len().min(limit.saturating_add(BOUNDARY_BYTES));
-        // A synthetic string edge can change segmentation even before the last
-        // scalar, e.g. at an apostrophe followed by a letter outside the budget.
-        // Anchor both cuts at whitespace, skipping edge text if necessary.
-        let is_separator = |byte: &u8| byte.is_ascii_whitespace();
-        let bytes = text.as_bytes();
-        let lower = if lower == 0 {
-            0
-        } else if let Some(offset) = bytes[lower..limit].iter().position(is_separator) {
-            lower + offset
-        } else {
-            return Self::default();
-        };
-        let upper = if upper == text.len() {
-            upper
-        } else if let Some(offset) = bytes[lower..upper].iter().rposition(is_separator) {
-            lower + offset + 1
-        } else {
-            return Self::default();
-        };
-        let mut tokens = text[lower..upper]
-            .split_word_bound_indices()
-            .map(|(offset, token)| lower + offset..lower + offset + token.len())
-            .take_while(|token| token.start < limit)
-            .filter(|token| {
-                token.end > visible.start
-                    && (token.end < upper || upper == text.len())
-                    && token.len() <= MAX_BYTES
+    pub fn new(text: &str, visible: &[Range<usize>]) -> Self {
+        let mut slices: Vec<Slice> = Vec::new();
+        let mut packed = String::new();
+        for range in visible {
+            let budget = MAX_BYTES.saturating_sub(packed.len());
+            if budget == 0 {
+                break;
+            }
+            let Some(source) = whole_tokens(text, range.clone(), budget) else {
+                continue;
+            };
+            if let Some(previous) = slices.last_mut()
+                && source.start <= previous.source.end
+            {
+                if source.end > previous.source.end {
+                    packed.push_str(&text[previous.source.end..source.end]);
+                    previous.source.end = source.end;
+                    previous.bytes.end = packed.len();
+                }
+                continue;
+            }
+            // Separate disjoint slices without submitting the intervening text.
+            if !packed.is_empty() {
+                if source.len() >= budget {
+                    break;
+                }
+                packed.push('\n');
+            }
+            let start = packed.len();
+            packed.push_str(&text[source.clone()]);
+            slices.push(Slice {
+                source,
+                bytes: start..packed.len(),
             });
-        let Some(first) = tokens.next() else {
-            return Self::default();
-        };
-        let start = first.start;
-        let end = tokens
-            .take_while(|token| token.end - start <= MAX_BYTES)
-            .last()
-            .map_or(first.end, |token| token.end);
-
-        let visible = start.max(visible.start)..end.min(visible.end);
-        if visible.is_empty() || text[start..end].trim().is_empty() {
-            return Self::default();
         }
         Self {
-            text: Arc::from(&text[start..end]),
-            start,
-            visible,
+            text: Arc::from(packed),
+            slices,
         }
     }
+
+    pub fn source_range(&self, bytes: &Range<usize>) -> Option<Range<usize>> {
+        let slice = self.slices.get(
+            self.slices
+                .partition_point(|slice| slice.bytes.end <= bytes.start),
+        )?;
+        (bytes.start >= slice.bytes.start && bytes.end <= slice.bytes.end).then(|| {
+            slice.source.start + (bytes.start - slice.bytes.start)
+                ..slice.source.start + (bytes.end - slice.bytes.start)
+        })
+    }
+
+    pub fn packed_range(&self, source: &Range<usize>) -> Option<Range<usize>> {
+        let slice = self.slices.get(
+            self.slices
+                .partition_point(|slice| slice.source.end <= source.start),
+        )?;
+        (source.start >= slice.source.start && source.end <= slice.source.end).then(|| {
+            slice.bytes.start + (source.start - slice.source.start)
+                ..slice.bytes.start + (source.end - slice.source.start)
+        })
+    }
+}
+
+fn whole_tokens(text: &str, visible: Range<usize>, budget: usize) -> Option<Range<usize>> {
+    if visible.is_empty() || text.get(visible.clone()).is_none() {
+        return None;
+    }
+
+    let limit = visible.end.min(visible.start.saturating_add(budget));
+    let lower = visible.start.saturating_sub(BOUNDARY_BYTES);
+    let upper = text.len().min(limit.saturating_add(BOUNDARY_BYTES));
+    // A synthetic string edge can change segmentation even before the last
+    // scalar, e.g. at an apostrophe followed by a letter outside the budget.
+    // Anchor both cuts at whitespace, skipping edge text if necessary.
+    let is_separator = |byte: &u8| byte.is_ascii_whitespace();
+    let bytes = text.as_bytes();
+    let lower = if lower == 0 {
+        0
+    } else {
+        lower + bytes[lower..limit].iter().position(is_separator)?
+    };
+    let upper = if upper == text.len() {
+        upper
+    } else {
+        lower + bytes[lower..upper].iter().rposition(is_separator)? + 1
+    };
+    let mut tokens = text[lower..upper]
+        .split_word_bound_indices()
+        .map(|(offset, token)| lower + offset..lower + offset + token.len())
+        .take_while(|token| token.start < limit)
+        .filter(|token| {
+            token.end > visible.start
+                && (token.end < upper || upper == text.len())
+                && token.len() <= budget
+        });
+    let first = tokens.next()?;
+    let start = first.start;
+    let end = tokens
+        .take_while(|token| token.end - start <= budget)
+        .last()
+        .map_or(first.end, |token| token.end);
+
+    (start.max(visible.start) < end.min(visible.end) && !text[start..end].trim().is_empty())
+        .then_some(start..end)
 }
 
 pub(super) fn utf8_ranges(text: &str, ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {

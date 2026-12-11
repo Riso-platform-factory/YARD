@@ -226,8 +226,13 @@ impl SpellcheckBackend {
         self.memory_state().calls.clone()
     }
 
+    #[doc(hidden)]
+    pub fn is_system(&self) -> bool {
+        self.0.memory.is_none()
+    }
+
     fn name(&self) -> &'static str {
-        if self.0.memory.is_some() {
+        if !self.is_system() {
             "memory"
         } else if cfg!(target_os = "macos") {
             "macos"
@@ -240,7 +245,7 @@ impl SpellcheckBackend {
 
     fn queue(&self, job: impl FnOnce(&mut Driver) + Send + 'static) -> Result<()> {
         #[cfg(target_os = "macos")]
-        if self.0.memory.is_none() {
+        if self.is_system() {
             native::ensure_initialized()?;
         }
         let worker = self

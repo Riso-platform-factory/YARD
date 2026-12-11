@@ -1,6 +1,8 @@
 //! The labelled, bordered form field around a single-line editor.
 
-use crate::{Label, Space, TextColor, TextInput, TextInputEvent, v_flex};
+use crate::{
+    Label, Space, TextColor, TextInput, TextInputEvent, editor_spellcheck::FieldSpellcheck, v_flex,
+};
 use gpui::{
     AnyElement, App, AppContext, BorderStyle, Bounds, Context, Corners, Div, Element, ElementId,
     Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId,
@@ -128,6 +130,7 @@ struct InputOptions {
 
 /// A single-line editor with a label and space for help or a validation error.
 pub struct TextField {
+    pub(crate) spelling: FieldSpellcheck,
     input: Entity<TextInput>,
     pub(crate) menu: crate::text_input::context_menu::Options,
     focus: FocusHandle,
@@ -179,6 +182,7 @@ impl TextField {
             disabled: false,
             read_only: false,
             initial_options: Some(InputOptions::default()),
+            spelling: FieldSpellcheck::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -297,7 +301,7 @@ impl TextField {
         }
     }
 
-    fn configure_input(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn configure_input(&mut self, cx: &mut Context<Self>) {
         let Some(options) = self.initial_options.take() else {
             return;
         };
@@ -321,6 +325,7 @@ impl TextField {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.configure_input(cx);
+        self.spelling.apply(&self.input, cx);
         FieldChrome {
             focus: &self.focus,
             menu: &self.menu,

@@ -38,6 +38,11 @@ mod text;
 mod text_area;
 mod text_field;
 pub mod text_input;
+#[cfg(feature = "dev")]
+use dev::spellcheck::editor as editor_spellcheck;
+#[cfg(not(feature = "dev"))]
+#[path = "text_input/spellcheck_disabled.rs"]
+mod editor_spellcheck;
 mod text_menu;
 mod theme_catalog;
 mod theme_description;

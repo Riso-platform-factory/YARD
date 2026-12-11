@@ -142,6 +142,9 @@ impl Element for TextAreaElement {
                     self.area.read(cx).failed.report("paint");
                 }
             }
+            self.area.read(cx).spelling.paint(window, cx, |range| {
+                layout.spelling_fragments(frame.origin, range, frame.visible_rows.clone())
+            });
             if let Some(caret) = frame.caret.take() {
                 window.paint_quad(caret);
             }

@@ -33,6 +33,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Space, TextInputEvent,
+    editor_spellcheck::EditorSpellcheck,
     text::{CARET_WIDTH, editor_text},
 };
 
@@ -282,6 +283,7 @@ const AUTOSCROLL: Duration = Duration::from_millis(30);
 /// A multi-line text input with wrapping, vertical scrolling, selection,
 /// clipboard, undo, and IME composition.
 pub struct TextArea {
+    pub(crate) spelling: EditorSpellcheck,
     focus: FocusHandle,
     pub(crate) menu: crate::text_input::context_menu::Options,
     editing: Editing,
@@ -378,6 +380,7 @@ impl TextArea {
             scroll_y: Pixels::ZERO,
             reveal: false,
             revision: 0,
+            spelling: EditorSpellcheck::default(),
             metrics: None,
             layout: None,
             utf16: RefCell::new(None),
@@ -443,11 +446,16 @@ impl TextArea {
     /// Turns read-only on or off. Turning it on ends a composition, keeping
     /// its text.
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only == read_only {
+            return;
+        }
         if read_only && self.editing.marked().is_some() {
             self.editing.unmark();
             self.revision += 1;
         }
         self.read_only = read_only;
+        self.spelling
+            .refresh_eligibility(self.spelling_eligible(), cx);
         cx.notify();
     }
 
@@ -463,6 +471,7 @@ impl TextArea {
         let changed = self.text() != text;
         tracing::debug!(text_len = text.len(), changed, "set");
         self.editing.set_text(text);
+        self.spelling.changed(cx);
         self.revision += 1;
         self.preferred_x = None;
         // A loaded value is shown from its first row. The caret, at the end,
@@ -764,6 +773,7 @@ impl TextArea {
 
     /// After the value or the composition changed.
     fn edited(&mut self, changed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.spelling.changed(cx);
         self.revision += 1;
         self.preferred_x = None;
         self.reveal = true;
@@ -805,8 +815,12 @@ impl TextArea {
         self.edited(changed, window, cx);
     }
 
+    pub(crate) fn spelling_eligible(&self) -> bool {
+        !self.disabled && !self.read_only
+    }
+
     fn editable(&self) -> bool {
-        !self.disabled && !self.read_only && self.editing.marked().is_none()
+        self.spelling_eligible() && self.editing.marked().is_none()
     }
 
     /// The UTF-16 index of the current revision, built on first use.
@@ -1026,6 +1040,8 @@ impl TextArea {
         });
         self.fragments_computed = 0;
         let Some(layout) = self.layout(window) else {
+            self.spelling
+                .update(self.spelling_eligible(), self.editing.text(), |_| {}, cx);
             return Frame {
                 layout: None,
                 origin: inner.origin,
@@ -1052,6 +1068,18 @@ impl TextArea {
         let first_row = (self.scroll_y / layout.line_height()).floor() as usize;
         let last_row = ((self.scroll_y + inner.size.height) / layout.line_height()).ceil() as usize;
         let visible_rows = first_row.min(layout.row_count())..last_row.min(layout.row_count());
+        let origin = point(bounds.left() + padding_x, inner.top() - self.scroll_y);
+        let effective_clip = inner.intersect(&viewport);
+        self.spelling.update(
+            self.spelling_eligible(),
+            self.editing.text(),
+            |ranges| {
+                if self.editing.marked().is_none() {
+                    layout.spelling_ranges(origin, effective_clip, visible_rows.clone(), ranges);
+                }
+            },
+            cx,
+        );
 
         let player = cx.theme().players().local();
         let selection = self.editing.selection();
@@ -1072,7 +1100,7 @@ impl TextArea {
         .then(|| fill(self.caret_bounds(&layout, caret_row, cursor), player.cursor));
         self.sync_a11y(layout.clone());
         Frame {
-            origin: point(bounds.left() + padding_x, inner.top() - self.scroll_y),
+            origin,
             clip: inner,
             layout: Some(layout),
             visible_rows,

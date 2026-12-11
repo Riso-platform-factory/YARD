@@ -9299,6 +9299,7 @@ dependencies = [
  "yard_product",
  "yard_settings",
  "yard_shell",
+ "yard_ui",
 ]
 
 [[package]]

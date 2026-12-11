@@ -13,6 +13,7 @@ use yard_shell::{AutostartBackend, SecretStore, Shell, TrayBackend};
 mod dock_taskbar;
 mod global_shortcuts;
 mod system_events;
+use crate::{SpellcheckFixture, install_test_spellcheck};
 use dock_taskbar::{DockTaskbarFixture, install_test_dock_taskbar};
 use global_shortcuts::{GlobalShortcutsFixture, install_test_global_shortcuts};
 use system_events::{SystemEventsFixture, install_test_system_events};
@@ -126,6 +127,7 @@ impl TestAppBuilder {
         let dock_taskbar_backend = install_test_dock_taskbar(cx);
         let system_events_backend = install_test_system_events(cx);
         let global_shortcuts_backend = install_test_global_shortcuts(cx);
+        let spellcheck_backend = install_test_spellcheck(cx);
         let window = {
             let product = self.application.product;
             cx.set_app_identity(product.identifier, product.name);
@@ -171,6 +173,7 @@ impl TestAppBuilder {
             tray_backend,
             _system_events_backend: system_events_backend,
             _global_shortcuts_backend: global_shortcuts_backend,
+            _spellcheck_backend: spellcheck_backend,
             _home: home,
         }
     }
@@ -190,6 +193,7 @@ pub struct TestApp {
     tray_backend: TrayBackend,
     _system_events_backend: SystemEventsFixture,
     _global_shortcuts_backend: GlobalShortcutsFixture,
+    pub(crate) _spellcheck_backend: SpellcheckFixture,
     _home: TestHome,
 }
 

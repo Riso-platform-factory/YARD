@@ -13,6 +13,7 @@ pub(crate) use number_keys::{
     NumberDecrease, NumberIncrease, NumberLargeDecrease, NumberLargeIncrease,
 };
 
+use crate::editor_spellcheck::EditorSpellcheck;
 use crate::text::{CARET_WIDTH, editor_text};
 use editing::{Edit, Editing};
 use failure::Failure;
@@ -28,7 +29,7 @@ use gpui::{
     prelude::*,
     px, relative, size,
 };
-use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
 use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -202,6 +203,7 @@ enum Motion {
 /// The shaped single line, retained for hit testing and input methods.
 struct Layout {
     lines: Vec<WrappedLine>,
+    spelling_glyphs: Option<Rc<[PositionedGlyph]>>,
     line_height: Pixels,
     bounds: Bounds<Pixels>,
     display_len: usize,
@@ -248,6 +250,83 @@ impl Layout {
     }
 }
 
+pub(crate) struct PositionedGlyph {
+    pub(crate) bytes: Range<usize>,
+    pub(crate) x: Pixels,
+}
+
+/// GPUI gives glyphs in visual order. Recover cluster ends from the same
+/// starts in logical order, since an RTL cluster's next glyph can precede it.
+pub(crate) fn glyph_starts(glyphs: &[(usize, Pixels)]) -> Vec<usize> {
+    let mut starts: Vec<_> = glyphs.iter().map(|&(index, _)| index).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+}
+
+pub(crate) fn cluster_end(starts: &[usize], index: usize, len: usize) -> usize {
+    let next = starts.partition_point(|start| *start <= index);
+    starts.get(next).copied().unwrap_or(len)
+}
+
+pub(crate) fn glyph_cells(
+    glyphs: &[PositionedGlyph],
+    right: Pixels,
+) -> impl Iterator<Item = (&Range<usize>, Range<Pixels>)> {
+    let mut clusters = glyphs.chunk_by(|a, b| a.bytes == b.bytes).peekable();
+    std::iter::from_fn(move || {
+        let start = &clusters.next()?[0];
+        let end = clusters.peek().map_or(right, |cluster| cluster[0].x);
+        Some((&start.bytes, start.x..end))
+    })
+}
+
+pub(crate) fn visible_glyph_ranges(
+    glyphs: &[PositionedGlyph],
+    width: Pixels,
+    clip: Range<Pixels>,
+    ranges: &mut Vec<Range<usize>>,
+) {
+    for (bytes, cell) in glyph_cells(glyphs, width) {
+        if bytes.is_empty() || cell.is_empty() || cell.start >= clip.end || cell.end <= clip.start {
+            continue;
+        }
+        if let Some(previous) = ranges.last_mut()
+            && bytes.start <= previous.end
+            && previous.start <= bytes.end
+        {
+            previous.start = previous.start.min(bytes.start);
+            previous.end = previous.end.max(bytes.end);
+        } else {
+            ranges.push(bytes.clone());
+        }
+    }
+}
+
+pub(crate) fn glyph_underlines(
+    glyphs: &[PositionedGlyph],
+    width: Pixels,
+    range: Range<usize>,
+    origin: Point<Pixels>,
+) -> impl Iterator<Item = (Point<Pixels>, Pixels)> + '_ {
+    let mut cells = glyph_cells(glyphs, width)
+        .filter(|(_, cell)| !cell.is_empty())
+        .peekable();
+    let matches = move |bytes: &Range<usize>| bytes.start < range.end && range.start < bytes.end;
+    std::iter::from_fn(move || {
+        let (_, mut span) = cells.find(|(bytes, _)| matches(bytes))?;
+        while let Some((_, next)) =
+            cells.next_if(|(bytes, cell)| matches(bytes) && span.end == cell.start)
+        {
+            span.end = next.end;
+        }
+        Some((
+            origin + point(span.start, Pixels::ZERO),
+            span.end - span.start,
+        ))
+    })
+}
+
 type NumericAction = Rc<dyn Fn(AccessibleAction, Option<&ActionData>, &mut Window, &mut App)>;
 
 #[derive(Clone)]
@@ -273,6 +352,7 @@ impl NumericAccessibility {
 
 /// A borderless single-line input with selection, clipboard, undo and IME composition.
 pub struct TextInput {
+    pub(crate) spelling: EditorSpellcheck,
     focus: FocusHandle,
     pub(crate) menu: crate::text_input::context_menu::Options,
     editing: Editing,
@@ -280,6 +360,7 @@ pub struct TextInput {
     placeholder: SharedString,
     description: Option<SharedString>,
     invalid: bool,
+    numeric: bool,
     numeric_accessibility: Option<NumericAccessibility>,
     disabled: bool,
     read_only: bool,
@@ -350,6 +431,8 @@ impl TextInput {
             placeholder: SharedString::default(),
             description: None,
             invalid: false,
+            spelling: EditorSpellcheck::default(),
+            numeric: false,
             numeric_accessibility: None,
             disabled: false,
             read_only: false,
@@ -367,6 +450,11 @@ impl TextInput {
             _blink: blink,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn numeric(mut self) -> Self {
+        self.numeric = true;
+        self
     }
 
     pub(crate) fn with_menu(mut self, menu: crate::text_input::context_menu::Options) -> Self {
@@ -424,10 +512,15 @@ impl TextInput {
     }
 
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled == disabled {
+            return;
+        }
         if disabled {
             self.cancel_composition(cx);
         }
         self.apply_disabled(disabled);
+        self.spelling
+            .refresh_eligibility(self.spelling_eligible(), cx);
         cx.notify();
     }
 
@@ -438,10 +531,15 @@ impl TextInput {
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only == read_only {
+            return;
+        }
         if read_only {
             self.cancel_composition(cx);
         }
         self.read_only = read_only;
+        self.spelling
+            .refresh_eligibility(self.spelling_eligible(), cx);
         cx.notify();
     }
 
@@ -459,15 +557,18 @@ impl TextInput {
     }
 
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked == masked {
+            return;
+        }
         if masked {
             self.cancel_composition(cx);
         }
-        if self.masked != masked {
-            self.masked = masked;
-            self.layout = None;
-            self.scroll = Pixels::ZERO;
-            cx.notify();
-        }
+        self.masked = masked;
+        self.spelling
+            .refresh_eligibility(self.spelling_eligible(), cx);
+        self.layout = None;
+        self.scroll = Pixels::ZERO;
+        cx.notify();
     }
 
     /// Limits user edits to this many graphemes.
@@ -503,6 +604,10 @@ impl TextInput {
 
     pub(crate) fn is_disabled(&self) -> bool {
         self.disabled
+    }
+
+    pub(crate) fn spelling_eligible(&self) -> bool {
+        self.editable() && !self.masked && !self.numeric
     }
 
     fn editable(&self) -> bool {
@@ -579,6 +684,9 @@ impl TextInput {
         let text = single_line(&text.into());
         let changed = self.text() != text;
         self.editing.set_text(text);
+        if !changed {
+            self.spelling.changed(cx);
+        }
         self.scroll = Pixels::ZERO;
         if changed {
             self.changed(cx);
@@ -620,6 +728,7 @@ impl TextInput {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.spelling.changed(cx);
         self.show_cursor(cx);
         self.failed.changed();
         tracing::trace!(length = self.text().len(), "text changed");
@@ -633,9 +742,13 @@ impl TextInput {
         edit: Edit,
         cx: &mut Context<Self>,
     ) {
+        let composing = self.editing.marked().is_some();
         if self.editing.replace(range, text, edit) {
             self.changed(cx);
         } else {
+            if composing {
+                self.spelling.changed(cx);
+            }
             self.show_cursor(cx);
         }
     }
@@ -832,6 +945,7 @@ impl TextInput {
                 self.edit(Some(marked), limited, Edit::Other, cx);
                 return true;
             }
+            self.spelling.changed(cx);
         }
         self.editing.unmark();
         false
@@ -1087,6 +1201,7 @@ impl EntityInputHandler for TextInput {
         if self.text() != before {
             self.changed(cx);
         } else {
+            self.spelling.changed(cx);
             self.show_cursor(cx);
         }
     }
@@ -1295,8 +1410,47 @@ impl Element for TextElement {
                 &input.failed,
             )
         });
+        let clip = bounds.intersect(&window.content_mask().bounds);
+        let spelling_glyphs = if input.spelling.active()
+            && input.spelling_eligible()
+            && input.editing.marked().is_none()
+            && clip.size.width > Pixels::ZERO
+            && clip.size.height > Pixels::ZERO
+            && let Some(line) = lines.first()
+        {
+            if let Some(previous) = &input.layout
+                && let Some(glyphs) = &previous.spelling_glyphs
+                && previous
+                    .lines
+                    .first()
+                    .is_some_and(|old| Arc::ptr_eq(&old.unwrapped_layout, &line.unwrapped_layout))
+            {
+                Some(glyphs.clone())
+            } else {
+                let glyphs: Vec<_> = line
+                    .unwrapped_layout
+                    .runs
+                    .iter()
+                    .flat_map(|run| &run.glyphs)
+                    .map(|glyph| (glyph.index.min(line.len()), glyph.position.x))
+                    .collect();
+                let starts = glyph_starts(&glyphs);
+                Some(
+                    glyphs
+                        .into_iter()
+                        .map(|(index, x)| PositionedGlyph {
+                            bytes: index..cluster_end(&starts, index, line.len()),
+                            x,
+                        })
+                        .collect(),
+                )
+            }
+        } else {
+            None
+        };
         let layout = Rc::new(Layout {
             lines,
+            spelling_glyphs,
             display_len: display.len(),
             mask_offsets,
             line_height: style.line_height,
@@ -1338,6 +1492,25 @@ impl Element for TextElement {
                 player.cursor,
             )
         });
+        if input.spelling.active() {
+            let width = layout
+                .lines
+                .first()
+                .map_or(Pixels::ZERO, |line| line.unwrapped_layout.width);
+            self.input.update(cx, |input, cx| {
+                input.spelling.update(
+                    input.spelling_eligible(),
+                    input.editing.text(),
+                    |ranges| {
+                        if let Some(glyphs) = &layout.spelling_glyphs {
+                            let clip = clip.left() - origin.x..clip.right() - origin.x;
+                            visible_glyph_ranges(glyphs, width, clip, ranges);
+                        }
+                    },
+                    cx,
+                );
+            });
+        }
         Prepaint {
             layout,
             painted: placeholder,
@@ -1392,6 +1565,24 @@ impl Element for TextElement {
                     let input = self.input.read(cx);
                     input.failed.report("paint", error);
                 }
+            }
+            if let Some(line) = layout.lines.first()
+                && let Some(glyphs) = &layout.spelling_glyphs
+            {
+                self.input.read(cx).spelling.paint(window, cx, |range| {
+                    let metrics = &line.unwrapped_layout;
+                    let y = gpui::underline_y_offset(
+                        layout.line_height,
+                        metrics.ascent,
+                        metrics.descent,
+                    );
+                    glyph_underlines(
+                        glyphs,
+                        metrics.width,
+                        range,
+                        origin + point(Pixels::ZERO, y),
+                    )
+                });
             }
             if let Some(cursor) = prepaint.cursor.take() {
                 window.paint_quad(cursor);

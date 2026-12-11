@@ -70,6 +70,7 @@ impl NumberField {
         let menu = crate::text_input::context_menu::Options::default();
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
+                .numeric()
                 .show_focus_ring(false)
                 .with_menu(menu.clone())
         });

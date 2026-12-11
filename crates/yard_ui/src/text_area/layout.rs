@@ -2,7 +2,10 @@
 //! at the inner width, and the visual rows with their byte extents and the x
 //! of each glyph boundary, so that lookups scale with a row, not a paragraph.
 
-use crate::text_input::editing::Boundaries;
+use crate::text_input::{
+    PositionedGlyph, cluster_end, editing::Boundaries, glyph_starts, glyph_underlines,
+    visible_glyph_ranges,
+};
 use gpui::{
     Bounds, Font, Hsla, Pixels, Point, SharedString, TextRun, UnderlineStyle, Window, WrappedLine,
     point, px, size,
@@ -145,7 +148,8 @@ struct Row {
     line: usize,
     /// The glyphs' byte offsets and their x from the row's start, in visual
     /// order.
-    glyphs: Vec<(usize, Pixels)>,
+    glyphs: Vec<PositionedGlyph>,
+    first_glyph_offset: Pixels,
     /// The row's width: the right edge of its last glyph.
     width: Pixels,
     /// The glyphs run in byte order.
@@ -226,6 +230,7 @@ impl Layout {
                 range: 0..0,
                 line: 0,
                 glyphs: Vec::new(),
+                first_glyph_offset: Pixels::ZERO,
                 width: Pixels::ZERO,
                 forward: true,
             });
@@ -440,6 +445,52 @@ impl Layout {
         first..self.line_rows(self.line_of(range.end)).end
     }
 
+    pub(super) fn spelling_ranges(
+        &self,
+        origin: Point<Pixels>,
+        clip: Bounds<Pixels>,
+        rows: Range<usize>,
+        ranges: &mut Vec<Range<usize>>,
+    ) {
+        if clip.size.width <= Pixels::ZERO || clip.size.height <= Pixels::ZERO {
+            return;
+        }
+        for row in rows {
+            let top = self.row_origin(origin, row).y;
+            if top >= clip.bottom() || top + self.line_height() <= clip.top() {
+                continue;
+            }
+            let row = &self.rows[row];
+            let x = origin.x + row.first_glyph_offset;
+            visible_glyph_ranges(
+                &row.glyphs,
+                row.width,
+                clip.left() - x..clip.right() - x,
+                ranges,
+            );
+        }
+    }
+
+    pub(super) fn spelling_fragments(
+        &self,
+        origin: Point<Pixels>,
+        range: Range<usize>,
+        rows: Range<usize>,
+    ) -> impl Iterator<Item = (Point<Pixels>, Pixels)> + '_ {
+        let holding = self.rows_holding(&range);
+        (holding.start.max(rows.start)..holding.end.min(rows.end)).flat_map(move |index| {
+            let row = &self.rows[index];
+            let origin = self.row_origin(origin, index)
+                + point(row.first_glyph_offset, self.underline_y(index));
+            glyph_underlines(&row.glyphs, row.width, range.clone(), origin)
+        })
+    }
+
+    fn underline_y(&self, row: usize) -> Pixels {
+        let metrics = &self.lines[self.rows[row].line].shaped.unwrapped_layout;
+        gpui::underline_y_offset(self.line_height(), metrics.ascent, metrics.descent)
+    }
+
     /// The x of the row's visual end.
     pub(crate) fn row_width(&self, row: usize) -> Pixels {
         self.rows[row].width
@@ -489,9 +540,9 @@ impl Layout {
         }
         let glyph = row
             .glyphs
-            .partition_point(|(start, _)| *start <= offset)
+            .partition_point(|glyph| glyph.bytes.start <= offset)
             .saturating_sub(1);
-        row.glyphs.get(glyph).map_or(Pixels::ZERO, |(_, x)| *x)
+        row.glyphs.get(glyph).map_or(Pixels::ZERO, |glyph| glyph.x)
     }
 
     /// The offset in `row` closest to `x`, from the row's start. A glyph's
@@ -505,17 +556,22 @@ impl Layout {
                 row.range.end
             };
         }
-        let glyph = row.glyphs.partition_point(|(_, left)| *left <= x);
+        let glyph = row.glyphs.partition_point(|glyph| glyph.x <= x);
         if glyph == 0 {
             return row.range.start;
         }
-        let (start, left) = row.glyphs[glyph - 1];
+        let left = &row.glyphs[glyph - 1];
         let (end, right) = row
             .glyphs
             .get(glyph)
-            .copied()
-            .unwrap_or((row.range.end, row.width));
-        if x < (left + right) / 2. { start } else { end }
+            .map_or((row.range.end, row.width), |glyph| {
+                (glyph.bytes.start, glyph.x)
+            });
+        if x < (left.x + right) / 2. {
+            left.bytes.start
+        } else {
+            end
+        }
     }
 
     /// The logical lines with a row in `rows`, with each line's first row.
@@ -551,14 +607,8 @@ fn push_rows(
         .flat_map(|run| run.glyphs.iter())
         .map(|glyph| (glyph.index.min(len), glyph.position.x))
         .collect();
-    // Where each glyph ends: the next glyph start in byte order.
-    let mut starts: Vec<usize> = glyphs.iter().map(|(index, _)| *index).collect();
-    starts.sort_unstable();
-    starts.dedup();
-    let end_of = |index: usize| {
-        let next = starts.partition_point(|start| *start <= index);
-        starts.get(next).copied().unwrap_or(len)
-    };
+    let starts = glyph_starts(&glyphs);
+    let end_of = |index| cluster_end(&starts, index, len);
     // The glyph indexes, in visual order, where each wrapped row begins. GPUI
     // gives the boundaries in run order, so each is visited once.
     let mut run_starts = Vec::with_capacity(layout.runs.len());
@@ -599,8 +649,16 @@ fn push_rows(
             line,
             glyphs: row_glyphs
                 .iter()
-                .map(|(index, x)| (start + index, *x - start_x))
+                .map(|&(index, x)| PositionedGlyph {
+                    bytes: start + index..start + end_of(index),
+                    x: x - start_x,
+                })
                 .collect(),
+            first_glyph_offset: if row_start == 0 {
+                start_x
+            } else {
+                Pixels::ZERO
+            },
             width: right - start_x,
             forward,
         });

@@ -1,6 +1,7 @@
 //! Opt-in, local spelling for the visible text of an editor.
 
 mod backend;
+pub(crate) mod editor;
 mod languages;
 mod native;
 mod ranges;
@@ -79,6 +80,7 @@ pub fn init_spellcheck() -> Result<(), SpellcheckUnavailable> {
 
 struct Service {
     backend: SpellcheckBackend,
+    explicitly_installed: bool,
     data_dir: Option<PathBuf>,
 }
 
@@ -88,6 +90,7 @@ impl Default for Service {
     fn default() -> Self {
         Self {
             backend: SpellcheckBackend::system(),
+            explicitly_installed: false,
             data_dir: None,
         }
     }
@@ -108,7 +111,15 @@ pub fn set_spellcheck_data_dir(cx: &mut App, dir: PathBuf) {
 
 #[doc(hidden)]
 pub fn set_spellcheck_backend(cx: &mut App, backend: SpellcheckBackend) {
-    cx.default_global::<Service>().backend = backend;
+    let service = cx.default_global::<Service>();
+    service.backend = backend;
+    service.explicitly_installed = true;
+}
+
+#[doc(hidden)]
+pub fn spellcheck_backend(cx: &App) -> Option<&SpellcheckBackend> {
+    let service = cx.try_global::<Service>()?;
+    service.explicitly_installed.then_some(&service.backend)
 }
 
 /// Lists installed dictionary tags in the order reported by the system.
@@ -233,6 +244,16 @@ impl SpellcheckField {
         revision: u64,
         cx: &mut Context<Self>,
     ) {
+        self.set_visible_ranges(text, &[visible], revision, cx);
+    }
+
+    fn set_visible_ranges(
+        &mut self,
+        text: &str,
+        visible: &[Range<usize>],
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
         if revision != self.document_revision {
             self.document_revision = revision;
             self.action_generation.fetch_add(1, Ordering::Release);
@@ -243,6 +264,13 @@ impl SpellcheckField {
             self.invalidate(cx);
             self.schedule(cx);
         }
+    }
+
+    // The layout will supply a new viewport. Keep the debounce burst across edits.
+    fn invalidate_document(&mut self, revision: u64, cx: &mut Context<Self>) {
+        self.document_revision = revision;
+        self.viewport = Viewport::default();
+        self.invalidate(cx);
     }
 
     pub fn misspellings(&self) -> &[Range<usize>] {
@@ -266,6 +294,7 @@ impl SpellcheckField {
             Spellcheck::Language(tag) => tag.clone(),
         };
         self.status = SpellcheckStatus::Checking;
+        self.schedule(cx);
         cx.notify();
         let backend = self.backend.clone();
         let dir = cx.global::<Service>().data_dir.clone();
@@ -282,11 +311,13 @@ impl SpellcheckField {
                         field.language = Some(language);
                         field.words_ready = dir.is_none();
                         field.refresh_learned(cx);
-                        field.schedule(cx);
+                        field.start_check(cx);
                         Some(tag)
                     }
                     Err(reason) => {
                         field.status = SpellcheckStatus::Unavailable { reason };
+                        field.burst_start = None;
+                        field.invalidate(cx);
                         None
                     }
                 };
@@ -323,7 +354,9 @@ impl SpellcheckField {
     }
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
-        if self.language.is_none() || self.viewport.text.is_empty() {
+        if (self.language.is_none() && self.status != SpellcheckStatus::Checking)
+            || self.viewport.text.is_empty()
+        {
             self.burst_start = None;
             return;
         }
@@ -346,11 +379,11 @@ impl SpellcheckField {
         if self.check.is_some() || !self.ready || !self.words_ready {
             return;
         }
-        self.burst_start = None;
-        self.ready = false;
         let Some(language) = &self.language else {
             return;
         };
+        self.burst_start = None;
+        self.ready = false;
         let cached = self
             .cache
             .iter()
@@ -394,13 +427,10 @@ impl SpellcheckField {
 
     fn publish_marks(&mut self, marks: &[Range<usize>], cx: &mut Context<Self>) {
         let language = &self.language.as_ref().unwrap().tag;
-        let start = self.viewport.start;
-        let visible = &self.viewport.visible;
         let marks: Vec<_> = marks
             .iter()
             .filter(|range| !self.accepted(language, &self.viewport.text[(*range).clone()]))
-            .map(|range| start + range.start..start + range.end)
-            .filter(|range| range.start < visible.end && visible.start < range.end)
+            .filter_map(|range| self.viewport.source_range(range))
             .collect();
         if marks != self.marks {
             self.marks = marks;
@@ -432,8 +462,8 @@ impl SpellcheckField {
         let ignored = self.ignored.get(&language.tag);
         let before = self.marks.len();
         self.marks.retain(|range| {
-            let start = self.viewport.start;
-            let word = &self.viewport.text[range.start - start..range.end - start];
+            let bytes = self.viewport.packed_range(range).unwrap();
+            let word = &self.viewport.text[bytes];
             !self.learned.contains(word) && !ignored.is_some_and(|words| words.contains(word))
         });
         if before != self.marks.len() {
@@ -464,10 +494,12 @@ impl SpellcheckField {
     }
 
     fn target_word(&self, target: &SpellcheckTarget) -> Option<&str> {
-        self.is_current_target(target).then(|| {
-            let start = self.viewport.start;
-            &self.viewport.text[target.range.start - start..target.range.end - start]
-        })
+        if !self.is_current_target(target) {
+            return None;
+        }
+        self.viewport
+            .text
+            .get(self.viewport.packed_range(&target.range)?)
     }
 
     pub fn suggestions(
@@ -479,8 +511,7 @@ impl SpellcheckField {
             tracing::trace!("dropped stale spellcheck suggestions");
             return Task::ready(Vec::new());
         }
-        let start = self.viewport.start;
-        let bytes = target.range.start - start..target.range.end - start;
+        let bytes = self.viewport.packed_range(&target.range).unwrap();
         let range = ranges::utf16_range(&self.viewport.text, bytes);
         let backend = self.backend.clone();
         let document = self.document;

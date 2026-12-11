@@ -27,6 +27,7 @@ dev = [
     "dep:colors_tour",
     "dep:data_table_tour",
     "dep:data_tour",
+    "dep:date_pickers_tour",
     "dep:dock_taskbar_tour",
     "dep:documents_tour",
     "dep:external_open_tour",
@@ -90,6 +91,7 @@ close_tour = { path = "../../examples/close_tour", optional = true }
 colors_tour = { path = "../../examples/colors_tour", optional = true }
 data_table_tour = { path = "../../examples/data_table_tour", optional = true }
 data_tour = { path = "../../examples/data_tour", optional = true }
+date_pickers_tour = { path = "../../examples/date_pickers_tour", optional = true }
 dock_taskbar_tour = { path = "../../examples/dock_taskbar_tour", optional = true }
 undo_stack_tour = { path = "../../examples/undo_stack_tour", optional = true }
 documents_tour = { path = "../../examples/documents_tour", optional = true }

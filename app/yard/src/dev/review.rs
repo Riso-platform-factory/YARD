@@ -53,6 +53,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("data_table_tour", data_table_tour::init),
         ("data_peer", data_tour::peer),
         ("data_tour", data_tour::init),
+        ("date_pickers_tour", date_pickers_tour::init),
         ("dock_taskbar_tour", dock_taskbar_tour::init),
         ("documents_tour_peer", documents_tour::peer),
         ("documents_tour", documents_tour::init),

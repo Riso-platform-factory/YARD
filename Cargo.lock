@@ -1464,6 +1464,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "date_pickers_tour"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui",
+ "log",
+ "tracing",
+ "yard_i18n",
+ "yard_settings",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8896,6 +8910,7 @@ dependencies = [
  "context_menu_tour",
  "data_table_tour",
  "data_tour",
+ "date_pickers_tour",
  "dock_taskbar_tour",
  "documents_tour",
  "external_open_tour",

@@ -1,0 +1,51 @@
+# builder-guides: guides for building an application, and a worked example
+
+A developer building on YARD finds each engine's contract under `development/`, written for the people who build the platform. `builder-guides` adds, under "Building an Application", one guide per handle API that had only a contract, and one small application in `examples/` that uses them together, so a developer can read working code instead of assembling it from contracts.
+
+The research behind this contract is kept by the lead. Its sources:
+- YARD's contracts and production code for each API the guides cover, and `cargo xtask new-app`'s template (`tooling/xtask/templates/new-app`);
+- Tauri's guides, Flutter's cookbook, and Qt's examples, for the shape of a guide and of a worked example.
+
+## Part A: the guides
+
+Done (`f108ee6`): storing data, secrets, translations, colors and themes, windows and quitting, the tray, notifications, launch at login, and testing, and a UI kit page for switches, dropdowns, and toolbars; the cache folder is in "Extensions". Each guide was checked against the production code.
+
+## Part B: Pocket Tasks
+
+`examples/pocket_tasks` is a to-do application shaped exactly like what `cargo xtask new-app` creates: a binary crate with `product.toml` (name "Pocket Tasks", identifier `vn.risotech.pockettasks`, scheme `pockettasks`), `build.rs`, `src/main.rs`, `src/menus.rs`, its own extension `tasks` in `extensions/tasks/`, English and Vietnamese catalogs, and tests. It depends on YARD crates with `default-features = false` only, so it uses production code alone, has no stage, and is never in `production.json`. It runs with `cargo run -p pocket_tasks`.
+
+### What it does
+
+- **A list of tasks:** a text field and **Add** (also `enter`) add a task to the end; each row has a checkbox that marks it done and a delete button with the built-in trash icon and a tooltip; an empty list says so.
+- **A toolbar:** a dropdown that shows all, open, or done tasks, and **Clear done**, disabled when nothing is done.
+- **Storing data** (`storing-data.md`): tasks live in the table `"tasks.items"` (id, title, done, position, created), created by one migration step; every change is a write task, and the view updates from its result. A failed write keeps the list as it was and shows the error in a status line; the next launch shows what was saved.
+- **Settings:** a section `tasks` with `"show_done": true`; turning it off hides done tasks under every filter, applied at once when the file changes.
+- **Translations** (`translations.md`): every string comes from the catalogs; the Vietnamese catalog is complete.
+- **Windows and quitting** (`windows-and-quitting.md`): while the text field holds text not yet added, the window is marked edited and closing or quitting asks whether to discard it.
+- **Tray** (`tray.md`): an icon with "Show Pocket Tasks" and "Quit"; showing reopens the window when it is closed.
+- **UI:** the UI design rules: theme tokens and the spacing scale, `yard_ui` components only, the built-in icons.
+
+### Logging
+
+Its extension logs like any other: `pocket-tasks-load{count}`, `pocket-tasks-add`, `pocket-tasks-toggle{done}`, `pocket-tasks-delete`, `pocket-tasks-clear-done{count}`, each ending with a `debug` result; a failed write is a `WARN` with a fixed reason. No task title appears in any line.
+
+### Tests
+
+With `yard_test`'s `TestApp` and a fresh home: adding (button and `enter`), empty titles refused, toggling, deleting, filtering, **Clear done**, order kept; the list surviving a restart on the same home; `show_done` applied when the setting changes; the Vietnamese catalog complete and used; the close guard with and without unsaved text; the tray menu set; logging in its own file, run 20 times, with planted titles absent from every line.
+
+### Running it
+
+The example's `README.md` gives the commands (`cargo run -p pocket_tasks`, `cargo test -p pocket_tasks`) and, for each feature, the guide it follows.
+
+## Stages
+
+None: guides are documentation, and `examples/pocket_tasks` has no stage. No production part changes; a gap found in a production API while building the example is reported, not worked around.
+
+## Parts
+
+- **A:** the guides (done).
+- **B:** Pocket Tasks.
+
+## Not in this slice
+
+- Bundling the example as an installer, syncing tasks, due dates, reminders, and drag to reorder.

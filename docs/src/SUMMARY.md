@@ -93,6 +93,7 @@
   - [Undo Stack](./development/undo-stack.md)
   - [Locale Formats](./development/locale-formats.md)
   - [Date Pickers](./development/date-pickers.md)
+  - [Builder Guides](./development/builder-guides.md)
   - [Global Shortcuts](./development/global-shortcuts.md)
   - [Spellcheck](./development/spellcheck.md)
   - [Printing](./development/printing.md)

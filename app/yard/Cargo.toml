@@ -33,6 +33,7 @@ dev = [
     "dep:external_open_tour",
     "dep:feedback_tour",
     "dep:file_dialog_tour",
+    "dep:global_shortcuts_tour",
     "dep:http_tour",
     "dep:i18n_tour",
     "dep:icon_set_tour",
@@ -98,6 +99,7 @@ documents_tour = { path = "../../examples/documents_tour", optional = true }
 external_open_tour = { path = "../../examples/external_open_tour", optional = true }
 feedback_tour = { path = "../../examples/feedback_tour", optional = true }
 file_dialog_tour = { path = "../../examples/file_dialog_tour", optional = true }
+global_shortcuts_tour = { path = "../../examples/global_shortcuts_tour", optional = true }
 http_tour = { path = "../../examples/http_tour", optional = true }
 i18n_tour = { path = "../../examples/i18n_tour", optional = true }
 icon_set_tour = { path = "../../examples/icon_set_tour", optional = true }

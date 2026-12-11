@@ -39,6 +39,7 @@ pub const ALL_TOUR_ENV_VARS: &[&str] = &[
     "DOCUMENTS_TOUR",
     "EXTERNAL_OPEN_TOUR",
     "FILE_DIALOG_TOUR",
+    "GLOBAL_SHORTCUTS_TOUR",
     "HTTP_TOUR",
     "I18N_TOUR",
     "ICONS_TOUR",

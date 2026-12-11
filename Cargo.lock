@@ -2347,6 +2347,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "global_shortcuts_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "glow"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8964,6 +8975,7 @@ dependencies = [
  "feedback_tour",
  "file_dialog_tour",
  "form_controls_tour",
+ "global_shortcuts_tour",
  "gpui",
  "http_tour",
  "i18n_tour",

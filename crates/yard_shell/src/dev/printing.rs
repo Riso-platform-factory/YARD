@@ -1,5 +1,6 @@
-//! Exports an owned print snapshot to PDF.
+//! Exports and prints an owned print snapshot.
 
+mod print;
 mod writer;
 
 use std::{
@@ -23,6 +24,11 @@ use tracing::{Instrument as _, instrument::WithSubscriber as _};
 use yard_ui::print_layout::{PrintDocument, PrintOptions, Refused, layout};
 
 use crate::{Extension, Prompt, file_dialog::PrivateSaveDialogError};
+pub use print::{
+    ExportedParent, ParentExporter, PortalError, PortalResponse, PortalTransport, PrintBackend,
+    PrintFailure, PrintJob, PrintOutcome, PrintResult, PrintSeam, PrintSystem, set_parent_exporter,
+    set_portal_transport, set_print_seam, set_print_system,
+};
 pub use writer::{
     PdfOverwriteApproval, PdfTemporaryFile, PdfWriteError, PdfWriter, default_pdf_writer,
     set_pdf_writer,
@@ -173,7 +179,7 @@ pub trait PrintAdapter: Send + Sync + 'static {
     fn print(&self, pdf_bytes: &[u8], window: AnyWindowHandle);
 }
 
-// TODO(printing): Use the installed adapter when native printing is added.
+// Kept for the export isolation tests.
 struct InstalledPrintAdapter {
     _adapter: Arc<dyn PrintAdapter>,
 }

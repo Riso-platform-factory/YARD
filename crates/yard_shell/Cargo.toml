@@ -11,6 +11,11 @@ path = "src/yard_shell.rs"
 [features]
 default = ["dev"]
 dev = [
+    "dep:ashpd",
+    "dep:objc2-pdf-kit",
+    "dep:wayland-backend",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
     "yard_data/dev",
     "yard_http/dev",
     "yard_i18n/dev",
@@ -60,6 +65,10 @@ global-hotkey = { version = "0.11", default-features = false }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2.workspace = true
+objc2-pdf-kit = { version = "0.3.2", default-features = false, features = [
+    "PDFDocument",
+    "objc2-app-kit",
+], optional = true }
 objc2-app-kit = { workspace = true, features = [
     "std",
     "NSAccessibility",
@@ -108,7 +117,14 @@ objc2-foundation = { workspace = true, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13.13", default-features = false, features = [
+    "async-io",
+    "print",
+], optional = true }
 ksni.workspace = true
+wayland-backend = { version = "=0.3.17", features = ["client_system", "dlopen"], optional = true }
+wayland-client = { version = "=0.31.15", optional = true }
+wayland-protocols = { version = "=0.32.13", features = ["client", "unstable"], optional = true }
 x11rb = { version = "0.13.2", features = ["xinput", "xkb"] }
 xkeysym = "0.2.1"
 zbus = "5.19.0"

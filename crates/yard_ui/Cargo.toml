@@ -12,7 +12,16 @@ path = "src/yard_ui.rs"
 default = ["dev"]
 test-support = []
 # Compiles the parts that are not in production.
-dev = ["yard_http/dev", "yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev"]
+dev = [
+    "dep:futures",
+    "objc2-app-kit/NSSpellChecker",
+    "windows/Win32_Globalization",
+    "windows/Win32_System_Com",
+    "yard_http/dev",
+    "yard_i18n/dev",
+    "yard_keymap/dev",
+    "yard_settings/dev",
+]
 
 [dependencies]
 chrono = "0.4.45"
@@ -22,6 +31,7 @@ yard_i18n = { workspace = true, default-features = false }
 yard_keymap = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false }
 gpui.workspace = true
+futures = { workspace = true, optional = true }
 image = { workspace = true, features = ["jpeg", "gif", "webp"] }
 sum_tree.workspace = true
 theme.workspace = true

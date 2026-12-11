@@ -14,8 +14,8 @@ Linux has no system spell service. The best reader of the installed Hunspell dic
 
 ## In a field
 
-- `.spellcheck(Spellcheck::AppLanguage)` (follows the application's language), `.spellcheck(Spellcheck::Language(tag))`, or `Spellcheck::Off` (the default); `set_spellcheck(option, cx)` changes it live. A field's status is `Off`, `Checking`, `Available { language }`, or `Unavailable { reason }`; the installed languages are listed for a selector.
-- **Language:** an exact match first; a bare language may use a regional dictionary the system prefers. A Vietnamese field never falls back to English; an unavailable language says so.
+- `.spellcheck(Spellcheck::AppLanguage)` (follows the application's language), `.spellcheck(Spellcheck::Language(tag))`, or `Spellcheck::Off` (the default); `set_spellcheck(option, cx)` changes it live. A field's status is `Off`, `Checking`, `Available { language }`, or `Unavailable { reason }`; the installed languages are listed for a selector. `Checking` lasts only until the language is resolved; checks of the text that run later do not change the status: a check that fails is logged and leaves no marks for that text.
+- **Language:** an exact match first; a bare language may use a regional dictionary the system prefers. A Vietnamese field never falls back to English; an unavailable language says so. On Windows, which lists its dictionaries in no order, a bare language uses its only installed region, or the one in the user's preferred languages; with several and none preferred it is unavailable (no language).
 - **Never checked:** passwords, numbers, disabled and read-only fields, placeholders, and text being composed by an input method.
 - **The underline:** wavy, in the theme's warning colour, under the misspelled word, for visible text only; spelling never reshapes the text, and input-method marks keep their own look.
 
@@ -23,13 +23,14 @@ Linux has no system spell service. The best reader of the installed Hunspell dic
 
 - When the pointer or the caret is on a misspelled word, the text menu starts with up to five suggestions (in the system's order), then **Ignore** and **Learn in this app**; "No suggestions" when there are none. Suggestions load off the UI thread; the menu shows a loading row and updates in place while it is still open.
 - Choosing a suggestion replaces only that word, if the text has not changed since, as one undoable edit.
+- Every action (a suggestion, Ignore, Learn) carries its target: the field's text revision, the word's range, and the language. It is checked again when chosen and does nothing if any of them changed.
 - **Ignore** accepts that word in that field and language until the field goes away.
-- **Learn in this app** adds it to the application's own word list for that language, in its data folder, written atomically; it never changes the system's dictionary. Words learned are accepted, not suggested.
+- **Learn in this app** adds it to the application's own word list for that language, in its data folder, written atomically under a lock file held from reading to replacing, so two processes learning at once never lose a word; it never changes the system's dictionary. Words learned are accepted, not suggested.
 
 ## Work and privacy
 
-- Checks run 250 ms after typing or scrolling stops (with a maximum wait during long activity), on whole words in the visible lines only, off the UI thread, one at a time per field, newest first; late results for older text are dropped.
-- **macOS:** `NSSpellChecker`, first used on the main thread, then on one worker (verified on each supported version; otherwise its asynchronous call). **Windows:** `ISpellChecker` on one COM thread, from Windows 8.
+- Checks run 250 ms after typing or scrolling stops (with a maximum wait during long activity), on whole words in the visible lines only (a word cut by the edge of the visible text is read whole or skipped, never sent in part), off the UI thread, one at a time per field, newest first; late results for older text are dropped. A range the system returns is kept only when it is exactly one whole word of the text sent; ranges that cross a word boundary, cover part of a word, or overlap are dropped. Each field keeps the results of its last 8 checked texts, so scrolling back does not ask the system again.
+- **macOS:** `NSSpellChecker`, first used on the main thread at startup (never from a field on the UI thread), then on one worker (verified on each supported version; otherwise its asynchronous call); each field has its own spell document tag, closed on the worker when the field goes away. **Windows:** `ISpellChecker` on one COM thread, from Windows 8; reading its errors stops at the end marker (`S_FALSE`) and after a bounded number of records, valid or not.
 - Text goes only to the system's local spell checker. YARD sends nothing over the network and downloads no dictionary.
 
 ## Logging
@@ -41,7 +42,7 @@ Linux has no system spell service. The best reader of the installed Hunspell dic
 | `spellcheck-suggest{backend}` | suggestions are asked for |
 | `spellcheck-word{action}` | Ignore or Learn |
 
-Waiting, cache hits, and dropped results log at `trace`; an unavailable language is an `info`. No text, word, suggestion, or learned word appears in any line.
+A group opens only for work that runs: a request dropped before the worker reaches it logs at `trace` only. Waiting, cache hits, and dropped results log at `trace`; an unavailable language is an `info`. No text, word, suggestion, or learned word appears in any line.
 
 ## Tests
 

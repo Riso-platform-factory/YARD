@@ -62,8 +62,7 @@ A group opens only for work that runs: a request dropped before the worker reach
 
 ## Stages
 
-- **New parts,** written in `src/dev/` and promoted after review: `yard_ui/spellcheck` (the backends, the checker service, and the app word list), and `yard_shell/spellcheck` (the bridge that shows a failed Learn as a shell toast).
-- **Production parts changed,** stamped after review: `yard_ui/text_input`, `yard_ui/text_area`, `yard_ui/text_field`, `yard_ui/text_menu` (the spelling section), `yard_ui/menu` (a crate-private way to replace a row of a menu that is still open), `yard_app/startup` (the data folder for the word list), `yard_ui`'s `Cargo.toml` features (more of `objc2-app-kit` and `windows`; no new package), and the `yard_ui` locales.
+Done on macOS and Windows. `yard_ui/spellcheck` and `yard_shell/spellcheck` are production (promoted `a26aee7`): the backends and the service (part A, `ab6bb92`), the underline in fields with startup (part B, `84d6840`), and the menu, Ignore, and Learn (part C, `36546a8`). Production parts changed and stamped after review: `yard_ui/text_input`, `text_area`, `text_field`, `number_field`, `menu`, `text_menu`, `yard_app/startup`, `yard_test/harness`, `yard_ui`'s `Cargo.toml` features, and the `yard_ui` locales. The tour is `ebccfe5` and stays in `app/yard/src/dev/review.rs`. Linux stays unavailable until the licence decision (`TODO(spellcheck-linux)`).
 
 ## Parts
 

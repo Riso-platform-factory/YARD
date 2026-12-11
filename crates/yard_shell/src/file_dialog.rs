@@ -5,6 +5,13 @@ use gpui::{App, PathPromptOptions};
 use std::path::{Path, PathBuf};
 use tracing::{Instrument, Span};
 
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivateSaveDialogError {
+    Unavailable,
+    Failed,
+}
+
 impl crate::Extension {
     /// Opens the system chooser. The callback receives the selected paths, or
     /// `None` if the request is refused or the dialog ends without a selection.
@@ -58,6 +65,48 @@ impl crate::Extension {
             receiver
         });
         finish_dialog(receiver, span, std::slice::from_ref, cx, on_path);
+    }
+
+    /// Opens the save chooser without logging paths or native error text.
+    /// A dismissed dialog returns `Ok(None)`, and a dialog failure returns `Err`.
+    #[doc(hidden)]
+    pub fn choose_new_path_private(
+        &self,
+        directory: &Path,
+        suggested_name: Option<&str>,
+        cx: &mut App,
+    ) -> impl Future<Output = Result<Option<PathBuf>, PrivateSaveDialogError>> + use<> {
+        // TODO(file-dialog-private-log): GPUI may still log errors from its own dialog setup.
+        // Windows GPUI canonicalizes and logs folder setup errors, so use its default folder.
+        let directory = if cfg!(windows) {
+            Path::new("")
+        } else {
+            directory
+        };
+        let receiver = cx.prompt_for_new_path(directory, suggested_name);
+        async move {
+            match receiver.await {
+                Ok(Ok(selection)) => Ok(selection),
+                Ok(Err(error)) => Err(classify_private_save_error(error.as_ref())),
+                Err(_) => Ok(None),
+            }
+        }
+    }
+}
+
+fn classify_private_save_error(mut error: &dyn std::error::Error) -> PrivateSaveDialogError {
+    // GPUI at the workspace pin converts the portal's typed error to this
+    // dedicated message. Classify it here before discarding the error.
+    const NO_PORTAL: &str =
+        "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
+    loop {
+        if error.to_string() == NO_PORTAL {
+            return PrivateSaveDialogError::Unavailable;
+        }
+        match error.source() {
+            Some(source) => error = source,
+            None => return PrivateSaveDialogError::Failed,
+        }
     }
 }
 

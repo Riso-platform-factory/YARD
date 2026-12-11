@@ -9,6 +9,8 @@
   "documents.save_all": "Lưu tất cả",
   "documents.discard_all": "Bỏ tất cả thay đổi",
   "documents.cancel": "Hủy",
+  "printing.replace_title": "Thay thế tệp hiện có bằng bản PDF này?",
+  "printing.replace": "Thay thế",
   "menu_bar.always_on_top": "Luôn ở trên cùng",
   "menu_bar.always_on_top_unavailable": "Cửa sổ này không hỗ trợ chế độ luôn ở trên cùng.",
   "action.toggle_always_on_top": "yard: bật/tắt chế độ luôn ở trên cùng",

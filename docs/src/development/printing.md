@@ -24,7 +24,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## Export and print
 
-- `ext.export_pdf(document, options, destination, window, cx, done)`: `destination` is `Choose` (the save dialog, suggesting `Document.pdf`) or a path the caller owns (created new, never overwritten). The result arrives once: `Saved { pages }`, `Cancelled`, `Unavailable`, `Refused(reason)`, or `Failed(reason)`. The file is written to a temporary file beside it and moved into place; a failure leaves what was there before.
+- `ext.export_pdf(document, options, destination, window, cx, done)`: `destination` is `Choose` (the save dialog, suggesting `Document.pdf`) or a path the caller owns (created new, never overwritten). The result arrives once: `Saved { pages }`, `Cancelled`, `Unavailable`, `Refused(reason)`, or `Failed(reason)`. The file is written to a temporary file beside it, created exclusively and written through that same handle, and moved into place with a move that never replaces (no copy or link is left behind); a failure leaves what was there before. The system's dialog is used as a path picker only (GPUI returns just a path and may change it): when the returned path names an existing file, YARD asks its own confirmation naming that exact file, and overwrites only that file, the one it saw when asking (checked again just before the move); a name that was free is created new, and a file that appeared meanwhile is not overwritten (`Failed`). The last instant before the move cannot be made atomic with the APIs of the three systems; anyone able to swap a file there can already write that folder. Closing the window races fairly with the move: whichever is first wins, and the result says which. A system without a save dialog (no file chooser portal) is `Unavailable`. The starting folder is found off the UI thread, and the variant passes the dialog nothing whose failure the system or GPUI would log with a path (`TODO(file-dialog-private-log)` for what GPUI may still log on its own).
 - `ext.print(document, options, window, cx, done)`: the system's print dialog over the window; `HandedOff` once the system accepted the job (YARD cannot know whether paper came out), `Cancelled` when the system says so, `Incomplete` when it cannot tell, `Unavailable`, or `Failed(reason)`. One print at a time per window; closing the window first drops it.
 - The PDF for printing stays in memory (macOS) or in an unnamed private file (Linux) until the system has it; nothing is kept.
 - The save dialog is used through a variant that does not log the chosen path.
@@ -33,8 +33,8 @@ The research behind this contract is kept by the lead. Its sources:
 
 | Group | When |
 |---|---|
-| `pdf-export{pages, destination}` | a PDF is laid out and written (`destination` is `chosen` or `given`); it ends with a `debug` line carrying `result` |
-| `print{backend, pages}` | a print is asked for; it ends with a `debug` line carrying `result` |
+| `pdf-export{destination}` | a PDF is laid out and written (`destination` is `chosen` or `given`); it ends with a `debug` line carrying `result` and `pages` (a group's fields are fixed when it opens, before the pages are known) |
+| `print{backend}` | a print is asked for; it ends with a `debug` line carrying `result` and `pages` |
 
 Layout and pages log at `trace` with counts. No text, file name, path, printer name, or native error text appears in any line.
 

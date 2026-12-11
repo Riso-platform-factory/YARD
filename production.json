@@ -352,9 +352,9 @@
   },
   "yard_shell/file_dialog": {
     "files": {
-      "crates/yard_shell/src/file_dialog.rs": "f01c54b233bde6e2"
+      "crates/yard_shell/src/file_dialog.rs": "a3728e77611918e4"
     },
-    "promoted": "2026-11-25"
+    "promoted": "2026-12-12"
   },
   "yard_shell/file_watch": {
     "files": {

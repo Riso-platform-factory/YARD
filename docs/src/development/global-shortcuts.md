@@ -55,8 +55,7 @@ Native work for a registration (the X11 worker's grabs and rollback included) ru
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_shell/global_shortcuts` (the handle, the registry, and the adapters).
-- **Production parts changed,** stamped after review: `yard_app/startup` (installing the service), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` (`global-hotkey` on macOS, and as a test dependency on Windows; `x11rb` and `xkeysym` on Linux).
+Done. `yard_shell/global_shortcuts` is production (promoted `dc2e862`): the handle, the registry, the memory fake, and the logging (part A, `a85fe0e`), and the macOS, Windows, and X11 adapters with startup (part B, `fb6b1fc`). Production parts changed and stamped after review: `yard_app/startup` (installing the service), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` (`global-hotkey` on macOS, and as a test dependency on Windows; `x11rb` and `xkeysym` on Linux). The tour is `11ca088` and stays in `app/yard/src/dev/review.rs`. The X11 suites run only on Linux with Xvfb, and presses from another application are checked by a person (YARD-testing).
 
 ## Parts
 

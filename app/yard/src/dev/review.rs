@@ -76,6 +76,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("secrets_tour", secrets_tour::init),
         ("settings_tour", settings_tour::init),
         ("settings_guest", settings_tour::guest_init),
+        ("spellcheck_tour", spellcheck_tour::init),
         ("system_events_tour", system_events_tour::init),
         ("text_area_tour", text_area_tour::init),
         ("theme_tour", theme_tour::init),

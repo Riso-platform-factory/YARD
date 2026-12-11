@@ -1,33 +1,38 @@
 use super::segments::Segmented;
 
 use super::{
-    PickerKey, State,
+    DateConstraints, DateRange, PickerKey, State,
     accessibility::{
-        DIALOG, GRID, HEADER_ROW, HEADING, NEXT, PICKER, PREV, STATUS, Semantic, blank_id, day_id,
-        header_id, row_id,
+        APPLY, DIALOG, GRID, HEADER_ROW, HEADING, NEXT, PICKER, PREV, Rendered, STATUS, Semantic,
+        blank_id, day_id, header_id, row_id,
     },
     compact_label,
     constraints::{FIRST_DATE, LAST_DATE, Refusal},
+    feedback::{self, Kind},
     named,
+    range::{self, CellMark},
     segments::localize_digits,
     tr,
 };
 use crate::{
-    ButtonStyle, IconButton, IconName, Label, Space, TextColor, Tooltip, close_window_overlay,
-    h_flex, v_flex,
+    Button, ButtonStyle, IconButton, IconName, Label, Space, TextColor, Tooltip,
+    close_window_overlay, h_flex, v_flex,
 };
 use chrono::{Datelike, Days, Months, NaiveDate, TimeDelta, Weekday};
 use gpui::{
-    App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window,
     accesskit::{Action, Live, Node, Role},
     div,
     prelude::FluentBuilder,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use theme::ActiveTheme;
-use yard_i18n::{WeekdayLength, format_full_date, format_weekday, format_year_month};
+use yard_i18n::{WeekInfo, WeekdayLength, format_full_date, format_weekday, format_year_month};
 
 const COLUMNS: usize = 7;
 const ROWS: usize = 6;
@@ -35,15 +40,130 @@ const ROWS: usize = 6;
 const WEEK_ROW_START: usize = 2;
 
 pub(super) struct Calendar {
-    picker: WeakEntity<State>,
+    picker: Owner,
     pub(super) active: NaiveDate,
     pub(super) closed: bool,
     first_hint: bool,
     keyboard_focus: bool,
     refused: Option<NaiveDate>,
+    range: Option<range::Draft>,
+    apply_focus: Option<FocusHandle>,
     scroll: ScrollHandle,
     reveal: Rc<Cell<Option<usize>>>,
     focuses: [FocusHandle; ROWS * COLUMNS],
+}
+
+pub(super) enum Owner {
+    Date(WeakEntity<State>),
+    Range(WeakEntity<range::State>),
+}
+
+enum Picker {
+    Date(Entity<State>),
+    Range(Entity<range::State>),
+}
+
+impl Owner {
+    fn upgrade(&self) -> Option<Picker> {
+        match self {
+            Self::Date(picker) => picker.upgrade().map(Picker::Date),
+            Self::Range(picker) => picker.upgrade().map(Picker::Range),
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Date(_) => Kind::Date,
+            Self::Range(_) => Kind::Range,
+        }
+    }
+}
+
+struct CalendarView<'a> {
+    id: &'a ElementId,
+    rendered: &'a Rc<RefCell<Rendered>>,
+    constraints: &'a DateConstraints,
+    week: Option<WeekInfo>,
+    digits: [char; 10],
+    today: Option<NaiveDate>,
+    first_allowed: Option<NaiveDate>,
+    value: Option<NaiveDate>,
+}
+
+impl Picker {
+    fn view<'a>(&'a self, cx: &'a App) -> CalendarView<'a> {
+        match self {
+            Self::Date(picker) => {
+                let state = picker.read(cx);
+                CalendarView {
+                    id: &state.id,
+                    rendered: &state.rendered,
+                    constraints: &state.props.constraints,
+                    week: state.week,
+                    digits: state.digits,
+                    today: state.props.today,
+                    first_allowed: state.first_allowed,
+                    value: state.props.value,
+                }
+            }
+            Self::Range(picker) => {
+                let state = picker.read(cx);
+                CalendarView {
+                    id: &state.id,
+                    rendered: &state.rendered,
+                    constraints: &state.props.constraints,
+                    week: state.week,
+                    digits: state.digits,
+                    today: state.props.today,
+                    first_allowed: state.first_allowed,
+                    value: state.props.value.map(|range| range.start()),
+                }
+            }
+        }
+    }
+
+    fn set_calendar(
+        &self,
+        calendar: Option<WeakEntity<Calendar>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match self {
+            Self::Date(picker) => picker.update(cx, |state, cx| {
+                if calendar.is_some() {
+                    state.cancel_edit(window, cx);
+                }
+                state.calendar = calendar;
+            }),
+            Self::Range(picker) => picker.update(cx, |state, _| state.calendar = calendar),
+        }
+    }
+
+    fn field_target(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Date(picker) => picker.read(cx).field_target(),
+            Self::Range(picker) => picker.read(cx).trigger_focus.clone(),
+        }
+    }
+
+    fn exit_target(&self, forward: bool, cx: &App) -> FocusHandle {
+        match self {
+            Self::Date(picker) => {
+                let state = picker.read(cx);
+                state.tab_exit.set(Some(forward));
+                if forward {
+                    state.trigger_focus.clone()
+                } else {
+                    state.field_target()
+                }
+            }
+            Self::Range(picker) => {
+                let state = picker.read(cx);
+                state.tab_exit.set(Some(forward));
+                state.trigger_focus.clone()
+            }
+        }
+    }
 }
 
 impl EventEmitter<DismissEvent> for Calendar {}
@@ -53,7 +173,7 @@ impl Focusable for Calendar {
         let first_weekday = self
             .picker
             .upgrade()
-            .map_or(Weekday::Mon, |picker| picker.read(cx).first_weekday());
+            .map_or(Weekday::Mon, |picker| picker.view(cx).first_weekday());
         self.focuses[grid_index(self.active, first_weekday)].clone()
     }
 }
@@ -65,35 +185,27 @@ impl Calendar {
         Space::S48.px(window, cx) + Space::S40.px(window, cx) + Space::S32.px(window, cx)
     }
 
-    pub(super) fn open(
-        picker: WeakEntity<State>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<Self> {
-        let _span = tracing::info_span!("picker-open", kind = "date").entered();
+    pub(super) fn open(picker: Owner, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let kind = picker.kind().as_str();
+        let _span = tracing::info_span!("picker-open", kind).entered();
         let entity = picker
             .upgrade()
             .expect("a trigger keeps its picker mounted");
-        let state = entity.read(cx);
+        let state = entity.view(cx);
         let active = state
-            .props
             .value
             .filter(|date| (FIRST_DATE..=LAST_DATE).contains(date))
             .or_else(|| {
                 state
-                    .props
                     .today
-                    .filter(|&date| state.props.constraints.check(date, state.week).is_ok())
+                    .filter(|&date| state.constraints.check(date, state.week).is_ok())
             })
             .or(state.first_allowed)
-            .unwrap_or_else(|| {
-                state
-                    .props
-                    .constraints
-                    .limits()
-                    .0
-                    .clamp(FIRST_DATE, LAST_DATE)
-            });
+            .unwrap_or_else(|| state.constraints.limits().0.clamp(FIRST_DATE, LAST_DATE));
+        let range = match &entity {
+            Picker::Date(_) => None,
+            Picker::Range(picker) => Some(range::Draft::new(picker.read(cx).props.value)),
+        };
         let active_row = grid_index(active, state.first_weekday()) / COLUMNS;
         let calendar = cx.new(|cx| Self {
             picker,
@@ -102,15 +214,14 @@ impl Calendar {
             first_hint: true,
             keyboard_focus: window.last_input_was_keyboard(),
             refused: None,
+            range,
+            apply_focus: None,
             scroll: ScrollHandle::new(),
             reveal: Rc::new(Cell::new(Some(active_row))),
             focuses: std::array::from_fn(|_| cx.focus_handle()),
         });
-        entity.update(cx, |state, cx| {
-            state.cancel_edit(window, cx);
-            state.calendar = Some(calendar.downgrade());
-        });
-        tracing::debug!("opened date calendar");
+        entity.set_calendar(Some(calendar.downgrade()), window, cx);
+        tracing::debug!("opened calendar");
         calendar
     }
 
@@ -124,9 +235,11 @@ impl Calendar {
         if self.closed {
             return;
         }
-        let _span = tracing::info_span!("picker-dismiss", kind = "date", reason).entered();
+        let _span =
+            tracing::info_span!("picker-dismiss", kind = self.picker.kind().as_str(), reason)
+                .entered();
         self.close(restore, reason, window, cx);
-        tracing::debug!("dismissed date calendar");
+        tracing::debug!("dismissed calendar");
     }
 
     fn close(
@@ -138,10 +251,10 @@ impl Calendar {
     ) {
         self.closed = true;
         if let Some(picker) = self.picker.upgrade() {
-            picker.update(cx, |state, _| state.calendar = None);
+            picker.set_calendar(None, window, cx);
             close_window_overlay(window, cx, reason);
             if restore {
-                picker.read(cx).field_target().focus(window, cx);
+                picker.field_target(cx).focus(window, cx);
             }
         }
     }
@@ -156,31 +269,99 @@ impl Calendar {
         if self.closed {
             return;
         }
-        if let Some(picker) = self.picker.upgrade() {
-            let accepted = picker.update(cx, |state, cx| {
-                state.submit(Ok(Some(date)), via, window, cx)
-            });
-            if accepted {
-                self.close(true, "commit", window, cx);
+        match self.picker.upgrade() {
+            Some(Picker::Date(picker)) => {
+                let accepted = picker.update(cx, |state, cx| {
+                    state.submit(Ok(Some(date)), via, window, cx)
+                });
+                if accepted {
+                    self.close(true, "commit", window, cx);
+                } else {
+                    self.refused = Some(date);
+                    self.keyboard_focus = via != "calendar-pointer";
+                    self.focus_handle(cx).focus(window, cx);
+                    window.refresh();
+                }
+            }
+            Some(Picker::Range(picker)) => {
+                let state = picker.read(cx);
+                if state.props.disabled {
+                    return;
+                }
+                let draft = self.range.as_mut().expect("range calendar has a draft");
+                draft.sync(state.props.value, &state.props.constraints, state.week);
+                draft.choose(date, &state.props.constraints, state.week);
+                self.move_to(date, window, cx);
+            }
+            None => {}
+        }
+    }
+
+    fn applicable(&self, state: &range::State) -> Option<DateRange> {
+        if state.props.disabled {
+            return None;
+        }
+        self.range
+            .as_ref()?
+            .applicable(&state.props.constraints, state.week)
+    }
+
+    fn apply(&mut self, via: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        let Some(Picker::Range(picker)) = self.picker.upgrade() else {
+            return;
+        };
+        let state = picker.read(cx);
+        self.range
+            .as_mut()
+            .expect("range calendar has a draft")
+            .sync(state.props.value, &state.props.constraints, state.week);
+        let Some(value) = self.applicable(state) else {
+            return;
+        };
+        let on_change = state.props.on_change.clone();
+        feedback::submit(Kind::Range, Ok(Some(value)), via, |value| {
+            self.close(true, "commit", window, cx);
+            if let Some(on_change) = on_change {
+                on_change(value, window, cx);
+            }
+        });
+    }
+
+    fn hover(&mut self, date: NaiveDate, entered: bool, window: &mut Window) {
+        if let Some(draft) = &mut self.range
+            && draft.can_preview()
+        {
+            let next = if entered {
+                Some(date)
+            } else if draft.hover == Some(date) {
+                None
             } else {
-                self.refused = Some(date);
-                self.keyboard_focus = via != "calendar-pointer";
-                self.focus_handle(cx).focus(window, cx);
+                return;
+            };
+            if draft.hover != next {
+                tracing::trace!("previewed date range");
+                draft.hover = next;
                 window.refresh();
             }
         }
     }
 
     fn move_to(&mut self, target: NaiveDate, window: &mut Window, cx: &mut Context<Self>) {
-        tracing::trace!("navigated date calendar");
+        tracing::trace!("navigated calendar");
+        if let Some(draft) = &mut self.range {
+            draft.hover = None;
+        }
         self.refused = None;
         self.keyboard_focus = window.last_input_was_keyboard();
-        if month_start(self.active) != month_start(target) {
+        if self.range.is_some() || month_start(self.active) != month_start(target) {
             self.first_hint = false;
         }
         self.active = target.clamp(FIRST_DATE, LAST_DATE);
         if let Some(picker) = self.picker.upgrade() {
-            let row = grid_index(self.active, picker.read(cx).first_weekday()) / COLUMNS;
+            let row = grid_index(self.active, picker.view(cx).first_weekday()) / COLUMNS;
             self.reveal.set(Some(row));
         }
         self.focus_handle(cx).focus(window, cx);
@@ -188,12 +369,12 @@ impl Calendar {
         window.refresh();
     }
 
-    pub(super) fn month_target(&self, picker: &State, shift: i32) -> Option<NaiveDate> {
+    fn month_target(&self, picker: &CalendarView<'_>, shift: i32) -> Option<NaiveDate> {
         let target = shift_months(self.active, shift)?;
         if !(FIRST_DATE..=LAST_DATE).contains(&target) {
             return None;
         }
-        let (min, max) = picker.props.constraints.limits();
+        let (min, max) = picker.constraints.limits();
         if min > max {
             return None;
         }
@@ -211,7 +392,7 @@ impl Calendar {
             return;
         }
         if let Some(picker) = self.picker.upgrade()
-            && let Some(target) = self.month_target(picker.read(cx), shift)
+            && let Some(target) = self.month_target(&picker.view(cx), shift)
         {
             self.move_to(target, window, cx);
         }
@@ -224,7 +405,11 @@ impl Calendar {
         let Some(picker) = self.picker.upgrade() else {
             return;
         };
-        let first = picker.read(cx).first_weekday();
+        let first = picker.view(cx).first_weekday();
+        let apply_focused = self
+            .apply_focus
+            .as_ref()
+            .is_some_and(|focus| focus.is_focused(window));
         let offset = i64::from(weekday_offset(self.active, first));
         let target = match key {
             "left" => Some(self.active - Days::new(1)),
@@ -238,7 +423,11 @@ impl Calendar {
             "shift-pageup" => shift_months(self.active, -12),
             "shift-pagedown" => shift_months(self.active, 12),
             "enter" | "space" => {
-                self.choose(self.active, "calendar-key", window, cx);
+                if apply_focused {
+                    self.apply("apply-key", window, cx);
+                } else {
+                    self.choose(self.active, "calendar-key", window, cx);
+                }
                 return;
             }
             "escape" => {
@@ -246,21 +435,27 @@ impl Calendar {
                 return;
             }
             "tab" | "shift-tab" => {
-                self.dismiss("tab", false, window, cx);
-                let state = picker.read(cx);
                 let forward = key == "tab";
-                let anchor = if forward {
-                    state.trigger_focus.clone()
-                } else {
-                    state.field_target()
-                };
-                state.tab_exit.set(Some(forward));
-                anchor.focus(window, cx);
+                if !apply_focused
+                    && forward
+                    && let Some(focus) = &self.apply_focus
+                    && let Picker::Range(picker) = &picker
+                    && self.applicable(picker.read(cx)).is_some()
+                {
+                    focus.focus(window, cx);
+                    return;
+                }
+                if apply_focused && !forward {
+                    self.focus_handle(cx).focus(window, cx);
+                    return;
+                }
+                self.dismiss("tab", false, window, cx);
+                picker.exit_target(forward, cx).focus(window, cx);
                 return;
             }
             _ => return,
         };
-        if let Some(target) = target {
+        if let Some(target) = target.filter(|_| !apply_focused) {
             // At either civil boundary, Page Up/Down stops instead of jumping
             // to the first or last day of the already displayed month.
             if key.ends_with("pageup") || key.ends_with("pagedown") {
@@ -277,21 +472,37 @@ impl Calendar {
         format_year_month(cx, self.active.year(), self.active.month())
     }
 
-    pub(super) fn status_node(&self, state: &State, cx: &App) -> Node {
+    fn status_node(&self, state: &CalendarView<'_>, cx: &App) -> Node {
         let mut node = Node::new(Role::Status);
         let message = if self.first_hint {
             tr(cx, "keys")
         } else {
             self.heading(cx)
         };
-        let reason = state
-            .props
-            .constraints
-            .check(self.refused.unwrap_or(self.active), state.week)
-            .err();
-        let text = reason.map_or_else(
+        let day_reason = || {
+            state
+                .constraints
+                .check(self.refused.unwrap_or(self.active), state.week)
+                .err()
+                .map(|reason| reason.message(cx))
+        };
+        let detail = if let Some(draft) = &self.range {
+            draft
+                .status(state.constraints, state.week, cx)
+                .or_else(|| {
+                    state
+                        .first_allowed
+                        .is_none()
+                        .then(|| Refusal::Empty.message(cx))
+                })
+                .or_else(day_reason)
+                .or_else(|| Some(tr(cx, "range_choose_start")))
+        } else {
+            day_reason()
+        };
+        let text = detail.map_or_else(
             || message.to_string(),
-            |reason| format!("{message} {}", reason.message(cx)),
+            |detail| format!("{message} {detail}"),
         );
         node.set_live(Live::Polite);
         node.set_label(text.clone());
@@ -305,7 +516,7 @@ impl Calendar {
         node
     }
 
-    pub(super) fn rows(&self, state: &State) -> impl Iterator<Item = [Option<NaiveDate>; COLUMNS]> {
+    fn rows(&self, state: &CalendarView<'_>) -> impl Iterator<Item = [Option<NaiveDate>; COLUMNS]> {
         let start = grid_start(self.active, state.first_weekday());
         (0..ROWS).map(move |row| {
             std::array::from_fn(|column| {
@@ -315,20 +526,31 @@ impl Calendar {
         })
     }
 
-    pub(super) fn day_node(&self, state: &State, day: NaiveDate, cx: &App) -> Node {
+    fn day_node(&self, state: &CalendarView<'_>, day: NaiveDate, mark: CellMark, cx: &App) -> Node {
         let mut node = Node::new(Role::GridCell);
-        node.set_label(format_full_date(cx, day).to_string());
-        node.set_selected(state.props.value == Some(day));
-        if let Err(reason) = state.props.constraints.check(day, state.week) {
+        let date = format_full_date(cx, day);
+        node.set_label(mark.label_key().map_or_else(
+            || date.to_string(),
+            |key| format!("{date}, {}", tr(cx, key)),
+        ));
+        if self.range.is_some() {
+            node.set_selected(mark.selected());
+            if mark == CellMark::Interior {
+                node.set_value(tr(cx, "range_interior").to_string());
+            }
+        } else {
+            node.set_selected(state.value == Some(day));
+        }
+        if let Err(reason) = state.constraints.check(day, state.week) {
             node.set_disabled();
             node.set_description(reason.message(cx).to_string());
-        } else if state.props.today == Some(day) {
+        } else if state.today == Some(day) {
             node.set_description(tr(cx, "today").to_string());
         }
         node
     }
 
-    pub(super) fn arrow_node(&self, state: &State, shift: i32, cx: &App) -> Node {
+    fn arrow_node(&self, state: &CalendarView<'_>, shift: i32, cx: &App) -> Node {
         let mut node = Node::new(Role::Button);
         node.set_label(tr(cx, arrow_key(shift)).to_string());
         if self.month_target(state, shift).is_none() {
@@ -343,7 +565,7 @@ impl Calendar {
         node
     }
 
-    fn arrow(&self, shift: i32, picker: &State, cx: &Context<Self>) -> impl IntoElement {
+    fn arrow(&self, shift: i32, picker: &CalendarView<'_>, cx: &Context<Self>) -> impl IntoElement {
         let prev = shift < 0;
         let suffix = if prev {
             "calendar/prev-month"
@@ -363,7 +585,7 @@ impl Calendar {
             let _ = weak.update(cx, |calendar, cx| calendar.move_month(shift, window, cx));
         };
         let mut semantic = Semantic::new(
-            &picker.rendered,
+            picker.rendered,
             if prev { PREV } else { NEXT },
             DIALOG,
             node,
@@ -395,7 +617,7 @@ impl Calendar {
 
     fn day(
         &self,
-        state: &State,
+        state: &CalendarView<'_>,
         date: NaiveDate,
         width: gpui::Pixels,
         window: &Window,
@@ -406,18 +628,33 @@ impl Calendar {
             .num_days() as usize;
         let focus = &self.focuses[index];
         let colors = cx.theme().colors();
-        let mut node = self.day_node(state, date, cx);
+        let mark = self
+            .range
+            .as_ref()
+            .map_or(CellMark::Outside, |draft| draft.cell(date, self.active));
+        let mut node = self.day_node(state, date, mark, cx);
         node.set_row_index(index / COLUMNS + 1);
         node.set_column_index(index % COLUMNS);
         let description = node.description().map(str::to_owned);
         let disabled = node.is_disabled();
-        let selected = node.is_selected() == Some(true);
-        let today = state.props.today == Some(date);
+        let interior = mark == CellMark::Interior;
+        let preview_interior = mark == CellMark::PreviewInterior;
+        let preview_end = mark == CellMark::PreviewEnd;
+        let selected = node.is_selected() == Some(true) && !interior;
+        let today = state.today == Some(date);
         let outside = date.month() != self.active.month();
         let fill = if disabled {
             colors.ghost_element_disabled
+        } else if mark == CellMark::Start {
+            colors.ghost_element_selected
         } else if selected {
             colors.element_selected
+        } else if interior {
+            colors.ghost_element_selected.opacity(0.5)
+        } else if preview_end {
+            colors.ghost_element_selected.opacity(0.7)
+        } else if preview_interior {
+            colors.ghost_element_selected.opacity(0.25)
         } else if today {
             colors.element_background
         } else {
@@ -434,8 +671,7 @@ impl Calendar {
         };
         let click = cx.weak_entity();
         let mut semantic =
-            Semantic::new(&state.rendered, day_id(date), row_id(index / COLUMNS), node)
-                .focus(focus);
+            Semantic::new(state.rendered, day_id(date), row_id(index / COLUMNS), node).focus(focus);
         if !disabled {
             let click = click.clone();
             semantic = semantic.on_action(Action::Click, move |_, window, cx| {
@@ -456,12 +692,24 @@ impl Calendar {
             .rounded_sm()
             .bg(fill)
             .when(selected || today, |cell| {
-                let border = if selected {
+                let border = if mark == CellMark::Start {
+                    colors.border_selected.opacity(0.75)
+                } else if selected {
                     colors.border_selected
                 } else {
                     colors.border_variant
                 };
                 cell.border_1().border_color(border)
+            })
+            .when(interior && !today, |cell| {
+                cell.border_b_1()
+                    .border_color(colors.border_selected.opacity(0.5))
+            })
+            .when(preview_end, |cell| {
+                cell.border_1().border_color(colors.border_variant)
+            })
+            .when(preview_interior, |cell| {
+                cell.border_b_1().border_color(colors.border_variant)
             })
             .when_some(description, |cell, text| {
                 cell.tooltip(Tooltip::text_with_private_selector(
@@ -472,6 +720,12 @@ impl Calendar {
             .when(!disabled, |cell| {
                 cell.hover(|style| style.bg(colors.ghost_element_hover))
                     .active(|style| style.bg(colors.ghost_element_active))
+            })
+            .when(self.range.is_some(), |cell| {
+                let calendar = click.clone();
+                cell.on_hover(move |&over, window, cx| {
+                    let _ = calendar.update(cx, |calendar, _| calendar.hover(date, over, window));
+                })
             })
             .on_mouse_down(MouseButton::Left, {
                 let calendar = click.clone();
@@ -495,14 +749,81 @@ impl Calendar {
             |cell| cell.child(crate::focus_ring(cx)),
         )
     }
+    fn apply_button(
+        &mut self,
+        picker: &Entity<range::State>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let picker = picker.read(cx);
+        let enabled = self.applicable(picker).is_some();
+        let rendered = picker.rendered.clone();
+        let selector = picker.selector("calendar/apply");
+        let label = tr(cx, "range_apply");
+        let button = Button::new("range-apply", label.clone())
+            .style(ButtonStyle::Filled)
+            .disabled(!enabled)
+            .on_click({
+                let weak = cx.weak_entity();
+                move |window, cx| {
+                    let _ = weak.update(cx, |calendar, cx| {
+                        calendar.apply("apply-pointer", window, cx)
+                    });
+                }
+            });
+        let focus = button.control_focus(window, cx);
+        self.apply_focus = Some(focus.clone());
+        let mut node = Node::new(Role::Button);
+        node.set_label(label.to_string());
+        if !enabled {
+            node.set_disabled();
+        }
+        let weak = cx.weak_entity();
+        let activate = move |window: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |calendar, cx| {
+                calendar.apply("apply-accessibility", window, cx);
+            });
+        };
+        let mut semantic = Semantic::new(&rendered, APPLY, DIALOG, node).focus(&focus);
+        if enabled {
+            let activate = activate.clone();
+            semantic = semantic.on_action(Action::Click, move |_, window, cx| activate(window, cx));
+        }
+        let button = button.render_control(window, cx, move |button, _, _| {
+            if enabled {
+                button.on_a11y_action(Action::Click, move |_, window, cx| activate(window, cx))
+            } else {
+                button
+            }
+        });
+        semantic
+            .record(named(h_flex(), selector))
+            .when(!enabled, |element| {
+                element.capture_any_mouse_down(|_, window, _| window.prevent_default())
+            })
+            .self_end()
+            .flex_none()
+            .child(button)
+    }
 }
 
 impl Render for Calendar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(state) = self.picker.upgrade() else {
+        let Some(picker) = self.picker.upgrade() else {
             return div().into_any_element();
         };
-        let state = state.read(cx);
+        let range_picker = match &picker {
+            Picker::Date(_) => None,
+            Picker::Range(picker) => Some(picker),
+        };
+        if let Some(picker) = range_picker
+            && let Some(draft) = &mut self.range
+        {
+            let state = picker.read(cx);
+            draft.sync(state.props.value, &state.props.constraints, state.week);
+        }
+        let apply = range_picker.map(|picker| self.apply_button(picker, window, cx));
+        let state = &picker.view(cx);
         let edge = Space::S8.px(window, cx);
         let width = Space::S32
             .px(window, cx)
@@ -517,14 +838,14 @@ impl Render for Calendar {
             .gap(Space::S4.rems(cx))
             .child(self.arrow(-1, state, cx))
             .child(
-                Semantic::new(&state.rendered, HEADING, DIALOG, heading_node)
+                Semantic::new(state.rendered, HEADING, DIALOG, heading_node)
                     .render(named(div(), state.selector("calendar/heading")))
                     .child(Label::new(heading)),
             )
             .child(self.arrow(1, state, cx));
         let mut row = Node::new(Role::Row);
         row.set_row_index(0);
-        let heading_row = Semantic::new(&state.rendered, HEADER_ROW, GRID, row)
+        let heading_row = Semantic::new(state.rendered, HEADER_ROW, GRID, row)
             .render(h_flex().id("date-weekdays"))
             .flex_none()
             .children(
@@ -536,7 +857,7 @@ impl Render for Calendar {
                         let mut node = Self::header_node(weekday, cx);
                         node.set_column_index(index);
                         node.set_row_index(0);
-                        Semantic::new(&state.rendered, header_id(index), HEADER_ROW, node)
+                        Semantic::new(state.rendered, header_id(index), HEADER_ROW, node)
                             .render(named(
                                 h_flex(),
                                 state.selector(&format!("calendar/weekday/{index}")),
@@ -555,7 +876,7 @@ impl Render for Calendar {
         let weeks = self.rows(state).enumerate().map(|(row, dates)| {
             let mut node = Node::new(Role::Row);
             node.set_row_index(row + 1);
-            Semantic::new(&state.rendered, row_id(row), GRID, node)
+            Semantic::new(state.rendered, row_id(row), GRID, node)
                 .render(h_flex().id(("date-week", row)))
                 .flex_none()
                 .children(dates.into_iter().enumerate().map(|(column, date)| {
@@ -567,7 +888,7 @@ impl Render for Calendar {
                         node.set_column_index(column);
                         node.set_disabled();
                         Semantic::new(
-                            &state.rendered,
+                            state.rendered,
                             blank_id(row * COLUMNS + column),
                             row_id(row),
                             node,
@@ -609,9 +930,38 @@ impl Render for Calendar {
         grid.set_column_count(COLUMNS);
         grid.set_row_count(ROWS + 1);
         let status = self.status_node(state, cx);
+        // Reserve a day row, the month header and enough room for a stacked
+        // status and action. In a shorter viewport the action shares the footer.
+        let stacked_height = Self::minimum_height(window, cx)
+            + Space::S48.px(window, cx)
+            + Space::S40.px(window, cx)
+            + edge * 4.;
+        let compact_footer = apply.is_some() && window.viewport_size().height <= stacked_height;
         let status_text: SharedString = status.label().unwrap_or_default().to_owned().into();
         let empty = state.first_allowed.is_none();
-        Semantic::new(&state.rendered, DIALOG, PICKER, self.dialog_node(cx))
+        let status = Semantic::new(state.rendered, STATUS, DIALOG, status)
+            .render(named(div(), state.selector("calendar/status")))
+            .child(
+                compact_label(status_text)
+                    .color(TextColor::Muted)
+                    .when(compact_footer, |label| label.truncate()),
+            );
+        let footer = if compact_footer {
+            h_flex()
+                .flex_none()
+                .gap(Space::S4.rems(cx))
+                .child(status.flex_1().min_w_0().overflow_hidden())
+                .children(apply)
+                .into_any_element()
+        } else {
+            v_flex()
+                .flex_none()
+                .gap(Space::S4.rems(cx))
+                .child(status)
+                .children(apply)
+                .into_any_element()
+        };
+        Semantic::new(state.rendered, DIALOG, PICKER, self.dialog_node(cx))
             .render(named(v_flex(), state.selector("calendar")))
             .key_context("YardDateCalendar")
             .on_action(
@@ -625,7 +975,7 @@ impl Render for Calendar {
             .min_h_0()
             .child(header.flex_none())
             .child(
-                Semantic::new(&state.rendered, GRID, DIALOG, grid)
+                Semantic::new(state.rendered, GRID, DIALOG, grid)
                     .render(named(grid_body, state.selector("calendar/grid")))
                     .min_h_0()
                     .overflow_y_scroll()
@@ -633,19 +983,14 @@ impl Render for Calendar {
                     .child(heading_row)
                     .children(weeks),
             )
-            .when(empty, |element| {
+            .when(empty && !compact_footer, |element| {
                 element.child(
                     named(div(), state.selector("calendar/empty"))
                         .flex_none()
                         .child(compact_label(Refusal::Empty.message(cx)).color(TextColor::Muted)),
                 )
             })
-            .child(
-                Semantic::new(&state.rendered, STATUS, DIALOG, status)
-                    .render(named(div(), state.selector("calendar/status")))
-                    .flex_none()
-                    .child(compact_label(status_text).color(TextColor::Muted)),
-            )
+            .child(footer)
             .into_any_element()
     }
 }
@@ -653,15 +998,22 @@ impl Render for Calendar {
 impl Drop for Calendar {
     fn drop(&mut self) {
         if !self.closed {
-            let _span =
-                tracing::info_span!("picker-dismiss", kind = "date", reason = "overlay-closed")
-                    .entered();
-            tracing::debug!("released date calendar");
+            let _span = tracing::info_span!(
+                "picker-dismiss",
+                kind = self.picker.kind().as_str(),
+                reason = "overlay-closed"
+            )
+            .entered();
+            tracing::debug!("released calendar");
         }
     }
 }
 
-impl State {
+impl CalendarView<'_> {
+    fn selector(&self, suffix: &str) -> String {
+        format!("{}/{suffix}", self.id)
+    }
+
     fn first_weekday(&self) -> Weekday {
         self.week.map_or(Weekday::Mon, |week| week.first_weekday())
     }

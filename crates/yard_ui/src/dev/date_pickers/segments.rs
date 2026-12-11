@@ -273,7 +273,7 @@ pub(super) trait Segmented: Sized + 'static {
             let delta = if increment { 1 } else { -1 };
             let next = current + delta;
             match Self::KIND {
-                Kind::Date => next.clamp(segment.min, segment.max),
+                Kind::Date | Kind::Range => next.clamp(segment.min, segment.max),
                 Kind::Time if segment.contains(current) && segment.contains(next) => next,
                 Kind::Time => {
                     let reason = if segment.contains(current) {

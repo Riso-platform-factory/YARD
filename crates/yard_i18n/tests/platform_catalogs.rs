@@ -26,6 +26,8 @@ const ALLOWED_SAME_EN_VI: &[(&str, &str)] = &[
     ("yard_shell", "background_jobs.percent"),
     ("yard_shell", "background_jobs.ended"),
     ("yard_ui", "badge_count"),
+    // Placeholder-only date range pattern shared by both locales.
+    ("yard_ui", "date_picker_range_value"),
 ];
 
 fn workspace_root() -> PathBuf {

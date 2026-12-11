@@ -19,6 +19,7 @@ pub(super) const STATUS: NodeId = NodeId(8);
 pub(super) const HEADER_ROW: NodeId = NodeId(9);
 pub(super) const HEADING: NodeId = NodeId(10);
 pub(super) const EDIT_STATUS: NodeId = NodeId(11);
+pub(super) const APPLY: NodeId = NodeId(12);
 
 pub(super) fn segment_id(index: usize) -> NodeId {
     NodeId(20 + index as u64)

@@ -4,10 +4,12 @@ mod accessibility;
 mod calendar;
 mod constraints;
 mod feedback;
+mod range;
 mod segments;
 mod time;
 
 pub use constraints::DateConstraints;
+pub use range::{DateRange, DateRangePicker};
 pub use time::{TimeConstraints, TimePicker};
 
 use self::accessibility::{PICKER, PickerRegistry, Rendered, Semantic, TRIGGER};
@@ -385,10 +387,10 @@ impl RenderOnce for DatePicker {
         let picker = state.read(cx);
         let field_focused = picker.field_focus.contains_focused(window, cx);
         let problem = picker.message();
-        let trigger = Trigger(state.clone());
+        let trigger = Trigger::Date(state.clone());
         let popover = Popover::new(("date-calendar", state.entity_id()), trigger, {
             let state = state.downgrade();
-            move |window, cx| Calendar::open(state.clone(), window, cx)
+            move |window, cx| Calendar::open(calendar::Owner::Date(state.clone()), window, cx)
         })
         .with_scroll_body(Calendar::minimum_height(window, cx));
         let clear = picker
@@ -453,7 +455,10 @@ impl RenderOnce for DatePicker {
     }
 }
 
-struct Trigger(Entity<State>);
+enum Trigger {
+    Date(Entity<State>),
+    Range(Entity<range::State>),
+}
 
 impl IntoElement for Trigger {
     type Element = Div;
@@ -469,7 +474,10 @@ impl PopoverTrigger for Trigger {
     }
 
     fn popover_focus(&self, _: &mut Window, cx: &mut App) -> FocusHandle {
-        self.0.read(cx).trigger_focus.clone()
+        match self {
+            Self::Date(state) => state.read(cx).trigger_focus.clone(),
+            Self::Range(state) => state.read(cx).trigger_focus.clone(),
+        }
     }
 
     fn render_popover_trigger(
@@ -479,20 +487,37 @@ impl PopoverTrigger for Trigger {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let picker = self.0.read(cx);
-        let focus = picker.trigger_focus.clone();
-        let disabled = picker.props.disabled;
-        let node = picker.trigger_node(expanded, cx);
+        let (focus, rendered, selector, node) = match &self {
+            Self::Date(state) => {
+                let picker = state.read(cx);
+                (
+                    &picker.trigger_focus,
+                    &picker.rendered,
+                    picker.selector("trigger"),
+                    picker.trigger_node(expanded, cx),
+                )
+            }
+            Self::Range(state) => {
+                let picker = state.read(cx);
+                (
+                    &picker.trigger_focus,
+                    &picker.rendered,
+                    picker.selector("trigger"),
+                    picker.trigger_node(expanded, cx),
+                )
+            }
+        };
+        let disabled = node.is_disabled();
         let tooltip = tr(cx, "calendar");
         let colors = cx.theme().colors();
         let open = Rc::new(open);
-        let mut semantic = Semantic::new(&picker.rendered, TRIGGER, PICKER, node).focus(&focus);
+        let mut semantic = Semantic::new(rendered, TRIGGER, PICKER, node).focus(focus);
         if !disabled {
             let open = open.clone();
             semantic = semantic.on_action(Action::Click, move |_, window, cx| open(window, cx));
         }
         let button = semantic
-            .render(named(h_flex(), picker.selector("trigger")))
+            .render(named(h_flex(), selector))
             .track_focus(&focus.clone().tab_stop(!disabled))
             .key_context("YardDateTrigger")
             .rounded_sm()
@@ -517,7 +542,7 @@ impl PopoverTrigger for Trigger {
                     })
                     .on_action(move |_: &PickerKey, window, cx| open(window, cx))
             });
-        crate::button::with_focus_ring(button, &focus, window, cx)
+        crate::button::with_focus_ring(button, focus, window, cx)
     }
 }
 

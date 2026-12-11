@@ -18,6 +18,7 @@ use std::{cell::RefCell, rc::Rc};
 pub(super) enum Kind {
     Date,
     Time,
+    Range,
 }
 
 impl Kind {
@@ -25,11 +26,16 @@ impl Kind {
         match self {
             Self::Date => "date",
             Self::Time => "time",
+            Self::Range => "range",
         }
     }
 
     pub(super) fn translate(self, cx: &App, key: &str) -> SharedString {
-        yard_i18n::t(cx, &format!("yard_ui.{}_picker_{key}", self.as_str()))
+        let catalog = match self {
+            Self::Date | Self::Range => "date",
+            Self::Time => "time",
+        };
+        yard_i18n::t(cx, &format!("yard_ui.{catalog}_picker_{key}"))
     }
 }
 
@@ -102,8 +108,6 @@ pub(super) fn clear_button<S: Segmented>(
     group: Option<&FocusHandle>,
     cx: &App,
 ) -> Stateful<Div> {
-    let label = Kind::Date.translate(cx, "clear");
-    let disabled = picker.disabled();
     let weak = state.downgrade();
     let clear = move |window: &mut Window, cx: &mut App| {
         let _ = weak.update(cx, |picker, cx| {
@@ -112,21 +116,42 @@ pub(super) fn clear_button<S: Segmented>(
             }
         });
     };
+    render_clear(
+        picker.rendered(),
+        picker.selector("clear"),
+        S::KIND,
+        picker.disabled(),
+        group,
+        clear,
+        cx,
+    )
+}
+
+pub(super) fn render_clear(
+    rendered: &Rc<RefCell<Rendered>>,
+    selector: String,
+    kind: Kind,
+    disabled: bool,
+    group: Option<&FocusHandle>,
+    clear: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let label = Kind::Date.translate(cx, "clear");
     let mut node = Node::new(Role::Button);
     node.set_label(label.to_string());
     if disabled {
         node.set_disabled();
     }
-    let mut semantic = Semantic::new(picker.rendered(), CLEAR, PICKER, node);
+    let mut semantic = Semantic::new(rendered, CLEAR, PICKER, node);
     if !disabled {
         let clear = clear.clone();
         semantic = semantic.on_action(Action::Click, move |_, window, cx| clear(window, cx));
     }
     semantic
-        .record(named(div(), picker.selector("clear")))
+        .record(named(div(), selector))
         .when_some(group, |element, group| element.track_focus(group))
         .child(
-            crate::Button::new(format!("{}-clear", S::KIND.as_str()), label)
+            crate::Button::new(format!("{}-clear", kind.as_str()), label)
                 .style(crate::ButtonStyle::Transparent)
                 .disabled(disabled)
                 .on_click(clear),

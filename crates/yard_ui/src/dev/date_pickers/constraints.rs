@@ -1,3 +1,4 @@
+use super::DateRange;
 use chrono::{Datelike, NaiveDate};
 use gpui::{App, SharedString};
 use std::collections::BTreeSet;
@@ -73,6 +74,43 @@ impl DateConstraints {
         }
     }
 
+    pub(super) fn check_range(
+        &self,
+        range: DateRange,
+        week: Option<WeekInfo>,
+    ) -> Result<(), Refusal> {
+        if range.start() > range.end() {
+            return Err(Refusal::ReversedRange);
+        }
+        if let Some(reason) = self.problem(week) {
+            return Err(reason);
+        }
+        let (min, max) = self.limits();
+        if range.start() < min || range.end() > max {
+            return Err(Refusal::Bounds);
+        }
+        let blackout = self
+            .disabled_dates
+            .range(range.start()..=range.end())
+            .next()
+            .copied();
+        // Any excluded weekday in the range first occurs within seven days.
+        if self.no_weekends
+            && let Some(week) = week
+        {
+            let weekend = range
+                .start()
+                .iter_days()
+                .take(7)
+                .take_while(|&date| date <= range.end())
+                .find(|date| week.is_weekend(date.weekday()));
+            if weekend.is_some_and(|weekend| blackout.is_none_or(|date| weekend < date)) {
+                return Err(Refusal::Weekend);
+            }
+        }
+        blackout.map_or(Ok(()), |_| Err(Refusal::Blackout))
+    }
+
     pub(super) fn first_allowed(&self, week: Option<WeekInfo>) -> Option<NaiveDate> {
         if self.problem(week).is_some() {
             return None;
@@ -87,6 +125,7 @@ impl DateConstraints {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Refusal {
     Reversed,
+    ReversedRange,
     MissingWeek,
     Bounds,
     Blackout,
@@ -99,6 +138,7 @@ impl Refusal {
     pub(super) fn key(self) -> &'static str {
         match self {
             Self::Reversed => "reversed",
+            Self::ReversedRange => "range_reversed",
             Self::MissingWeek => "missing_week",
             Self::Bounds => "bounds",
             Self::Blackout => "blackout",

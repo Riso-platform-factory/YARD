@@ -69,7 +69,9 @@ pub use colors::{
 };
 pub use data_table::*;
 #[cfg(feature = "dev")]
-pub use dev::{DateConstraints, DatePicker, TimeConstraints, TimePicker, init};
+pub use dev::{
+    DateConstraints, DatePicker, DateRange, DateRangePicker, TimeConstraints, TimePicker, init,
+};
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;

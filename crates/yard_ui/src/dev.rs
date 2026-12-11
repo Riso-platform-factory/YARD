@@ -1,3 +1,5 @@
 mod date_pickers;
 
-pub use date_pickers::{DateConstraints, DatePicker, TimeConstraints, TimePicker, init};
+pub use date_pickers::{
+    DateConstraints, DatePicker, DateRange, DateRangePicker, TimeConstraints, TimePicker, init,
+};

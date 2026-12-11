@@ -4,8 +4,13 @@
 
 use crate::{Icon, IconId, IconName, IconSize, TextColor, icon::resolved_svg};
 use gpui::{
-    AnyView, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Rems, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
+    A11ySubtreeBuilder, AnyView, App, Bounds, Div, Element, ElementId, FocusHandle,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
+    Pixels, Rems, RenderOnce, SharedString, Styled, Window,
+    accesskit::{Action, ActionData, Node, Role},
+    div,
+    prelude::FluentBuilder,
+    rems,
 };
 use std::sync::Arc;
 use ui::{
@@ -214,7 +219,6 @@ impl Button {
         self
     }
 
-    // TODO(accessibility): Expose disabled buttons as disabled. Update GPUI once it provides aria_disabled.
     pub fn disabled(mut self, value: bool) -> Self {
         self.disabled = value;
         self.inner = self.inner.disabled(value);
@@ -274,7 +278,7 @@ impl Button {
         self,
         window: &mut Window,
         cx: &mut App,
-        decorate: impl FnOnce(ui::ButtonLike, &mut Window, &mut App) -> E,
+        decorate: impl FnOnce(ButtonControl, &mut Window, &mut App) -> E,
     ) -> impl IntoElement {
         tracing::trace!(
             id = %self.id,
@@ -308,8 +312,12 @@ impl Button {
             self.end_icon.map(|id| Icon::new(id).color(icon_color)),
             cx,
         );
+        let control = ButtonControl {
+            inner: self.inner.track_focus(&focus).child(content),
+            disabled: self.disabled,
+        };
         toolbar.wrap(with_focus_ring(
-            decorate(self.inner.track_focus(&focus).child(content), window, cx),
+            decorate(control, window, cx),
             &focus,
             window,
             cx,
@@ -320,6 +328,124 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         self.render_control(window, cx, |button, _, _| button)
+    }
+}
+
+#[derive(IntoElement)]
+pub(crate) struct ButtonControl {
+    inner: ui::ButtonLike,
+    disabled: bool,
+}
+
+impl ButtonControl {
+    pub(crate) fn aria_expanded(mut self, expanded: bool) -> Self {
+        self.inner = self.inner.aria_expanded(expanded);
+        self
+    }
+
+    #[allow(dead_code, reason = "Used by the dev range picker")]
+    pub(crate) fn on_a11y_action(
+        mut self,
+        action: Action,
+        listener: impl FnMut(Option<&ActionData>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        if !self.disabled || action != Action::Click {
+            self.inner = self.inner.on_a11y_action(action, listener);
+        }
+        self
+    }
+}
+
+impl RenderOnce for ButtonControl {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        ButtonAccessibility {
+            element: self.inner.render(window, cx).into_element(),
+            disabled: self.disabled,
+        }
+    }
+}
+
+// The pinned ButtonLike handles interaction but does not publish its disabled state.
+struct ButtonAccessibility<E> {
+    element: E,
+    disabled: bool,
+}
+
+impl<E: Element> Element for ButtonAccessibility<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.element.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.element.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.element.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.element
+            .prepaint(id, inspector_id, bounds, layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.element.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut Node) {
+        self.element.write_a11y_info(node);
+        if self.disabled {
+            node.set_disabled();
+            node.remove_action(Action::Click);
+        }
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        self.element.a11y_synthetic_children(prepaint, builder);
+    }
+}
+
+impl<E: Element> IntoElement for ButtonAccessibility<E> {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
     }
 }
 

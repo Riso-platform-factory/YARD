@@ -58,8 +58,7 @@ The components log as other `yard_ui` controls do: opening, committing, and refu
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/date_pickers`.
-- **Production parts changed,** stamped after review: `yard_i18n/formats` (week information and field parts, after `locale-formats` is promoted), `yard_ui/icon` (Zed's left chevron), `yard_ui/button` (every disabled `Button` carries its disabled state on its own accessibility node, which also settles that part's old accessibility TODO), `yard_ui/popover` (an opt-in layout in which the content scrolls its own body and keeps its header in view), and the `yard_ui` locales.
+Done. `yard_ui/date_pickers` is production (promoted `5efdfd9`): the date picker and the calendar (part A, `0d4af73`), the time picker (part B, `e392807`), and the range picker (part C, `602096a`), with the fixes from running the tour (`941bf74`: a choice after a refused end starts a new range, short weekday headers; `978a501`: a refusal from a day between the ends names the range). Production parts changed and stamped after review: `yard_i18n/formats` (week information, field parts, and the compact weekday width), `yard_ui/icon` (Zed's left chevron), `yard_ui/button` (every disabled `Button` carries its disabled state on its own accessibility node, which also settles that part's old accessibility TODO), `yard_ui/popover` (an opt-in layout in which the content scrolls its own body and keeps its header in view), and the `yard_ui` locales. The tour is `7fc41a5` and stays in `app/yard/src/dev/review.rs`.
 
 ## Parts
 

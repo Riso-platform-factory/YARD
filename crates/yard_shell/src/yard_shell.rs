@@ -1,10 +1,5 @@
 //! The window shell and extension component registry.
 
-#[cfg(feature = "dev")]
-mod dev;
-#[cfg(feature = "dev")]
-pub use dev::*;
-
 mod autostart;
 pub use autostart::*;
 
@@ -45,6 +40,9 @@ mod file_watch;
 pub use file_watch::*;
 
 mod notification;
+
+mod global_shortcuts;
+pub use global_shortcuts::*;
 
 mod http;
 pub use http::*;

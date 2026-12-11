@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Chord parsing, normalization, platform-spelling equivalence, and typed-refusal
 //! tests for `yard_shell/global_shortcuts` (#77 part A).
 //!

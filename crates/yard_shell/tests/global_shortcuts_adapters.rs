@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Cross-platform pure adapter tests for `yard_shell/global_shortcuts` (#77 part B):
 //! platform/session selection, key and modifier mapping (`global-hotkey` and X11),
 //! US physical key position rules, X11 lock-variant expansion, native status mapping,

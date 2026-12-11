@@ -28,9 +28,9 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "19222d9b47a289bd",
+      "crates/yard_app/src/startup.rs": "9aafed1303c98b9e",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
-      "crates/yard_app/src/startup/global_shortcuts_disabled.rs": "d89b1d3bddead1af",
+      "crates/yard_app/src/startup/global_shortcuts.rs": "7f20fe2dee4fa16e",
       "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
     },
     "promoted": "2026-12-11"
@@ -364,6 +364,20 @@
     },
     "promoted": "2026-12-07"
   },
+  "yard_shell/global_shortcuts": {
+    "files": {
+      "crates/yard_shell/src/global_shortcuts.rs": "c42c79ed40d28506",
+      "crates/yard_shell/src/global_shortcuts/backend.rs": "fb71cf851b1e0f3a",
+      "crates/yard_shell/src/global_shortcuts/chord.rs": "a6ad5d852f1c7f56",
+      "crates/yard_shell/src/global_shortcuts/global_shortcuts_adapters.rs": "411949a4d7895aca",
+      "crates/yard_shell/src/global_shortcuts/logging.rs": "4b89f91b9cce7b06",
+      "crates/yard_shell/src/global_shortcuts/system.rs": "6889250ae5975de9",
+      "crates/yard_shell/src/global_shortcuts/system/desktop.rs": "a0405f298a2ef1b3",
+      "crates/yard_shell/src/global_shortcuts/system/windows.rs": "7d92955af083c4b5",
+      "crates/yard_shell/src/global_shortcuts/system/x11.rs": "7ab55a7a2458199a"
+    },
+    "promoted": "2026-12-11"
+  },
   "yard_shell/http": {
     "files": {
       "crates/yard_shell/src/http.rs": "bee13facbc12f88b"
@@ -496,9 +510,9 @@
   },
   "yard_test/harness": {
     "files": {
-      "crates/yard_test/src/harness.rs": "cc37a6844637ba2f",
+      "crates/yard_test/src/harness.rs": "5118eea1f2d39606",
       "crates/yard_test/src/harness/dock_taskbar.rs": "439249d5a1c82eeb",
-      "crates/yard_test/src/harness/global_shortcuts_disabled.rs": "1ab037ba9925a9ad",
+      "crates/yard_test/src/harness/global_shortcuts.rs": "733c3870aceddf33",
       "crates/yard_test/src/harness/system_events.rs": "cf2375d56316696a"
     },
     "promoted": "2026-12-11"

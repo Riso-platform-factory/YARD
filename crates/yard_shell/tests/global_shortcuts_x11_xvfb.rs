@@ -1,4 +1,4 @@
-#![cfg(all(feature = "dev", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 
 //! Linux X11 protocol integration tests for `yard_shell/global_shortcuts` (#77 part B)
 //! against an isolated private `Xvfb` server.

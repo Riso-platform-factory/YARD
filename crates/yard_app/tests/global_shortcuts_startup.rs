@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Startup tests for `global_shortcuts` (#77 part B) through `yard_app::init_with_backends`.
 //!
 //! Verifies that:

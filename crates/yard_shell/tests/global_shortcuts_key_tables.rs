@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Entry-by-entry Windows and macOS key-table tests for `yard_shell/global_shortcuts` (#77 part B).
 //!
 //! Verifies every allowed chord key (26 ASCII letters `a`..=`z`, 10 digits `0`..=`9`,

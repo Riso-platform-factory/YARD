@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Regression tests for Windows release-queue drain and teardown fallback (#77 part B).
 //!
 //! Alone in its own integration test binary because it uses `capture_logs_on_all_threads`

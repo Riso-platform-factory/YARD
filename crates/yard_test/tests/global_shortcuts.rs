@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Test-harness global-shortcuts tests (#77 part B) for `yard_test::TestApp`.
 //!
 //! Verifies that `TestApp` installs `GlobalShortcutBackend::memory()` before
@@ -8,7 +6,7 @@
 //! and delivers fake presses to the extension callback.
 //!
 //! Assumed seam on `yard_test::TestApp`:
-//! - `#[cfg(feature = "dev")] pub fn global_shortcuts_backend(&self) -> &GlobalShortcutBackend`
+//! - `pub fn global_shortcuts_backend(&self) -> &GlobalShortcutBackend`
 
 use gpui::{App, Global, TestAppContext};
 use yard_shell::{

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Regression tests for non-blocking stalled native releases and Windows-key refusal
 //! ordering (#77 part B).
 //!

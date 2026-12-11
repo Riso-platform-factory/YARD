@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Settings-driven global-shortcut integration tests (#77 part B) driven through
 //! real `yard_test::TestApp` startup and `app.write_settings(...)` with the
 //! installed memory fake backend (`app.global_shortcuts_backend()`).
@@ -14,7 +12,7 @@
 //! - no window with keep-alive preserving delivery, settings updates, and `reopen`.
 //!
 //! Assumed seam on `yard_test::TestApp`:
-//! - `#[cfg(feature = "dev")] pub fn global_shortcuts_backend(&self) -> &GlobalShortcutBackend`
+//! - `pub fn global_shortcuts_backend(&self) -> &GlobalShortcutBackend`
 //!   (installed automatically by `TestApp` as `GlobalShortcutBackend::memory()`).
 
 use gpui::{App, Global, TestAppContext, VisualTestContext};

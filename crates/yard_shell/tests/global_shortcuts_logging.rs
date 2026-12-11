@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Lifecycle trace and diagnostic log tests for `yard_shell/global_shortcuts`
 //! (#77 part A).
 //!

@@ -11,8 +11,10 @@ use yard_product::Product;
 use yard_shell::{AutostartBackend, SecretStore, Shell, TrayBackend};
 
 mod dock_taskbar;
+mod global_shortcuts;
 mod system_events;
 use dock_taskbar::{DockTaskbarFixture, install_test_dock_taskbar};
+use global_shortcuts::{GlobalShortcutsFixture, install_test_global_shortcuts};
 use system_events::{SystemEventsFixture, install_test_system_events};
 
 const DEFAULT_APPLICATION: Application = Application {
@@ -123,7 +125,7 @@ impl TestAppBuilder {
         let tray_backend = TrayBackend::memory();
         let dock_taskbar_backend = install_test_dock_taskbar(cx);
         let system_events_backend = install_test_system_events(cx);
-        let global_shortcuts_backend = crate::install_test_global_shortcuts(cx);
+        let global_shortcuts_backend = install_test_global_shortcuts(cx);
         let window = {
             let product = self.application.product;
             cx.set_app_identity(product.identifier, product.name);
@@ -187,7 +189,7 @@ pub struct TestApp {
     window: WindowHandle<Shell>,
     tray_backend: TrayBackend,
     _system_events_backend: SystemEventsFixture,
-    pub(crate) _global_shortcuts_backend: crate::GlobalShortcutsFixture,
+    _global_shortcuts_backend: GlobalShortcutsFixture,
     _home: TestHome,
 }
 

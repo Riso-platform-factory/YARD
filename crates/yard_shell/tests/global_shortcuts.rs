@@ -1,5 +1,3 @@
-#![cfg(feature = "dev")]
-
 //! Handle registration, ownership, window/residency/quit lifetime, settings
 //! non-persistence, and UI-thread delivery tests for `yard_shell/global_shortcuts`
 //! (#77 part A) through the real `Extension` handle and the recording fake

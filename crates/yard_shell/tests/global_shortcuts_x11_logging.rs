@@ -1,4 +1,4 @@
-#![cfg(all(feature = "dev", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 
 //! All-threads X11 logging regression tests for `yard_shell/global_shortcuts` (#77 part B).
 //!

@@ -11,7 +11,9 @@ pub use yard_shell::{
 };
 
 mod dock_taskbar;
+mod global_shortcuts;
 mod system_events;
+use global_shortcuts::install_global_shortcuts;
 use system_events::install_system_events;
 
 /// What an extension registers when the application starts.
@@ -420,7 +422,7 @@ fn init_app(
     let client = {
         let _group = tracing::info_span!("app-init").entered();
         yard_log::init_app(cx);
-        crate::install_global_shortcuts(cx);
+        install_global_shortcuts(cx);
         yard_settings::init(cx);
         yard_settings::load(cx, paths.settings_file());
         yard_settings::watch(cx);

@@ -123,6 +123,7 @@ impl TestAppBuilder {
         let tray_backend = TrayBackend::memory();
         let dock_taskbar_backend = install_test_dock_taskbar(cx);
         let system_events_backend = install_test_system_events(cx);
+        let global_shortcuts_backend = crate::install_test_global_shortcuts(cx);
         let window = {
             let product = self.application.product;
             cx.set_app_identity(product.identifier, product.name);
@@ -167,6 +168,7 @@ impl TestAppBuilder {
             window,
             tray_backend,
             _system_events_backend: system_events_backend,
+            _global_shortcuts_backend: global_shortcuts_backend,
             _home: home,
         }
     }
@@ -185,6 +187,7 @@ pub struct TestApp {
     window: WindowHandle<Shell>,
     tray_backend: TrayBackend,
     _system_events_backend: SystemEventsFixture,
+    pub(crate) _global_shortcuts_backend: crate::GlobalShortcutsFixture,
     _home: TestHome,
 }
 

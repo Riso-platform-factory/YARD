@@ -1,6 +1,7 @@
 use super::{
     GlobalShortcutChord, GlobalShortcutError, GlobalShortcutUnavailable,
     logging::{Cause, Diagnostics},
+    system::{System, SystemConfig},
 };
 use futures::channel::{mpsc, oneshot};
 use std::{
@@ -8,12 +9,25 @@ use std::{
     fmt, mem,
     sync::{Arc, Mutex, Weak},
 };
-use tracing::Span;
+use tracing::{Dispatch, Span, dispatcher};
 
-type NativeResult = Result<(), GlobalShortcutError>;
+pub(super) type NativeResult = Result<(), GlobalShortcutError>;
+
+pub(super) const MAX_NATIVE_ID: u64 = 0xbfff;
 
 #[derive(Clone)]
-pub struct GlobalShortcutBackend(Option<Arc<Mutex<Memory>>>);
+pub struct GlobalShortcutBackend(Implementation);
+
+#[derive(Clone)]
+enum Implementation {
+    Memory(Arc<Mutex<Memory>>),
+    System(SystemConfig),
+}
+
+pub(super) struct ConnectedBackend {
+    pub(super) handle: GlobalShortcutBackend,
+    system: Option<System>,
+}
 
 impl fmt::Debug for GlobalShortcutBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -73,50 +87,112 @@ struct Memory {
     active: BTreeMap<u64, GlobalShortcutChord>,
     failed_releases: BTreeMap<u64, ReleaseInfo>,
     pending: VecDeque<PendingGlobalShortcutRegister>,
+    pending_unregister: VecDeque<PendingGlobalShortcutUnregister>,
     reserved: HashSet<GlobalShortcutChord>,
     operations: Vec<GlobalShortcutOp>,
     unavailable: Option<GlobalShortcutUnavailable>,
     manual_register: bool,
+    manual_unregister: bool,
+    refuse_platform_modifier: bool,
+    fail_teardown: bool,
+    teardown_warned: bool,
+    stopped: bool,
     fail_register: bool,
-    fail_unregister: bool,
+    fail_unregister: usize,
     events: Option<mpsc::UnboundedSender<u64>>,
     _native_details: Option<GlobalShortcutNativeDetails>,
 }
 
 impl GlobalShortcutBackend {
     pub fn system() -> Self {
-        // TODO(global-shortcuts): connect the native adapters in part B.
-        Self(None)
+        Self(Implementation::System(SystemConfig::new()))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn x11_for_tests(display: &str) -> Self {
+        Self(Implementation::System(SystemConfig::X11 {
+            display: display.into(),
+            stats: Some(Arc::default()),
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn x11_stats(&self) -> &super::system::X11Stats {
+        let Implementation::System(SystemConfig::X11 {
+            stats: Some(stats), ..
+        }) = &self.0
+        else {
+            panic!("the X11 worker fixture requires a test backend");
+        };
+        stats
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn x11_worker_running(&self) -> bool {
+        self.x11_stats()
+            .running
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn x11_worker_wakeups(&self) -> u64 {
+        self.x11_stats()
+            .wakeups
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[doc(hidden)]
     pub fn memory() -> Self {
-        Self(Some(Arc::default()))
+        Self(Implementation::Memory(Arc::default()))
     }
 
     pub(super) fn code(&self) -> &'static str {
-        if self.0.is_some() { "memory" } else { "system" }
+        match &self.0 {
+            Implementation::Memory(_) => "memory",
+            Implementation::System(system) => system.code(),
+        }
     }
 
     pub(super) fn connect(
-        &self,
-    ) -> Result<Option<mpsc::UnboundedReceiver<u64>>, GlobalShortcutError> {
-        let Some(memory) = &self.0 else {
-            return Ok(None);
-        };
-        let mut memory = memory.lock().unwrap();
-        if memory
-            .events
-            .as_ref()
-            .is_some_and(|events| !events.is_closed())
-        {
-            return Err(GlobalShortcutError::Unavailable(
-                GlobalShortcutUnavailable::NoService,
-            ));
-        }
+        self,
+        cx: &gpui::App,
+    ) -> Result<(ConnectedBackend, mpsc::UnboundedReceiver<u64>), GlobalShortcutError> {
         let (events, receiver) = mpsc::unbounded();
-        memory.events = Some(events);
-        Ok(Some(receiver))
+        let system = match &self.0 {
+            Implementation::Memory(memory) => {
+                let mut memory = memory.lock().unwrap();
+                if memory
+                    .events
+                    .as_ref()
+                    .is_some_and(|events| !events.is_closed())
+                {
+                    return Err(GlobalShortcutError::Unavailable(
+                        GlobalShortcutUnavailable::NoService,
+                    ));
+                }
+                memory.stopped = false;
+                memory.teardown_warned = false;
+                memory.events = Some(events);
+                None
+            }
+            Implementation::System(config) => Some(System::new(config, events, cx)),
+        };
+        Ok((
+            ConnectedBackend {
+                handle: self,
+                system,
+            },
+            receiver,
+        ))
+    }
+}
+
+impl ConnectedBackend {
+    pub(super) fn code(&self) -> &'static str {
+        self.handle.code()
     }
 
     pub(super) fn register(
@@ -127,11 +203,21 @@ impl GlobalShortcutBackend {
         diagnostics: Arc<Diagnostics>,
     ) -> Result<(Arc<NativeRegistration>, oneshot::Receiver<NativeResult>), GlobalShortcutError>
     {
-        const MAX_NATIVE_ID: u64 = 0xbfff;
-
-        let memory = self.0.as_ref().ok_or(GlobalShortcutError::Unavailable(
-            GlobalShortcutUnavailable::NoService,
-        ))?;
+        if let Some(system) = &self.system {
+            let (native, pending, receiver) = NativeRegistration::start(
+                system.next_id()?,
+                chord,
+                extension,
+                span,
+                diagnostics,
+                None,
+            );
+            system.register(pending);
+            return Ok((native, receiver));
+        }
+        let Implementation::Memory(memory) = &self.handle.0 else {
+            unreachable!("the system connection owns its adapter");
+        };
         let mut state = memory.lock().unwrap();
         let native_id = state.next_id;
         if native_id > MAX_NATIVE_ID {
@@ -139,21 +225,14 @@ impl GlobalShortcutBackend {
         }
         // Retired IDs are never reused, so stale native messages cannot hit a later binding.
         state.next_id += 1;
-        let (sender, receiver) = oneshot::channel();
-        let registration = Arc::new(NativeRegistration {
-            id: native_id,
+        let (registration, pending, receiver) = NativeRegistration::start(
+            native_id,
             chord,
-            memory: Arc::downgrade(memory),
-            release_info: ReleaseInfo {
-                extension: extension.to_owned(),
-                diagnostics,
-            },
-            phase: Mutex::new(Phase::Pending {
-                sender,
-                span: span.clone(),
-            }),
-        });
-        let pending = PendingGlobalShortcutRegister(Some(registration.clone()));
+            extension,
+            span,
+            diagnostics,
+            Some(Arc::downgrade(memory)),
+        );
         if state.manual_register {
             state.pending.push_back(pending);
         } else {
@@ -163,22 +242,91 @@ impl GlobalShortcutBackend {
         Ok((registration, receiver))
     }
 
-    pub(super) fn retry_failed_releases(&self, cause: Cause) {
-        if let Some(memory) = &self.0 {
-            let mut memory = memory.lock().unwrap();
-            let failed = mem::take(&mut memory.failed_releases);
-            for (id, info) in failed {
-                let _ = info.release(&mut memory, id, cause);
+    pub(super) fn validate(&self, chord: &GlobalShortcutChord) -> NativeResult {
+        match &self.handle.0 {
+            Implementation::Memory(memory) if memory.lock().unwrap().refuse_platform_modifier => {
+                super::global_shortcuts_adapters::map_global_hotkey_chord(
+                    chord,
+                    gpui::OperatingSystem::Windows,
+                )?;
+                Ok(())
             }
+            _ => self
+                .system
+                .as_ref()
+                .map_or(Ok(()), |system| system.validate(chord)),
         }
     }
 
+    pub(super) fn unavailable(&self) -> Option<GlobalShortcutError> {
+        self.system.as_ref().and_then(System::unavailable)
+    }
+
+    pub(super) fn release(
+        &self,
+        registration: &Arc<NativeRegistration>,
+        cause: Cause,
+    ) -> Option<oneshot::Receiver<NativeResult>> {
+        if let Some(system) = &self.system {
+            return registration.retire(cause).then(|| {
+                system.release(
+                    registration.clone(),
+                    registration.release_info.for_current_dispatch(),
+                    cause,
+                )
+            });
+        }
+        if !registration.retire(cause) || !registration.take_retired_grant() {
+            return None;
+        }
+        let (reply, response) = oneshot::channel();
+        let Implementation::Memory(memory) = &self.handle.0 else {
+            unreachable!("the system connection owns its adapter");
+        };
+        let mut state = memory.lock().unwrap();
+        if state.manual_unregister {
+            state
+                .pending_unregister
+                .push_back(PendingGlobalShortcutUnregister(Some(ManualRelease {
+                    memory: Arc::downgrade(memory),
+                    id: registration.id,
+                    chord: registration.chord.clone(),
+                    info: registration.release_info.clone(),
+                    cause,
+                    reply,
+                })));
+        } else {
+            let result = registration
+                .release_info
+                .release(&mut state, registration.id, cause);
+            let _ = reply.send(result);
+        }
+        Some(response)
+    }
+
+    pub(super) fn stop(&self, cause: Cause) -> Option<super::system::Shutdown> {
+        if let Some(system) = &self.system {
+            return system.stop(cause);
+        }
+        let Implementation::Memory(memory) = &self.handle.0 else {
+            unreachable!("the system connection owns its adapter");
+        };
+        let mut memory = memory.lock().unwrap();
+        memory.stopped = true;
+        memory.drain_releases(cause);
+        if let Some(events) = &memory.events {
+            events.close_channel();
+        }
+        None
+    }
+}
+
+impl GlobalShortcutBackend {
     fn fixture(&self) -> std::sync::MutexGuard<'_, Memory> {
-        self.0
-            .as_ref()
-            .expect("global shortcut fixture needs a memory backend")
-            .lock()
-            .unwrap()
+        let Implementation::Memory(memory) = &self.0 else {
+            panic!("global shortcut fixture needs a memory backend")
+        };
+        memory.lock().unwrap()
     }
 
     #[doc(hidden)]
@@ -227,7 +375,32 @@ impl GlobalShortcutBackend {
 
     #[doc(hidden)]
     pub fn fail_next_unregister(&self) {
-        self.fixture().fail_unregister = true;
+        self.fail_next_unregisters(1);
+    }
+
+    #[doc(hidden)]
+    pub fn fail_next_unregisters(&self, count: usize) {
+        self.fixture().fail_unregister = count;
+    }
+
+    #[doc(hidden)]
+    pub fn set_manual_unregister(&self, manual: bool) {
+        self.fixture().manual_unregister = manual;
+    }
+
+    #[doc(hidden)]
+    pub fn take_pending_unregister(&self) -> Option<PendingGlobalShortcutUnregister> {
+        self.fixture().pending_unregister.pop_front()
+    }
+
+    #[doc(hidden)]
+    pub fn set_refuse_platform_modifier(&self, refuse: bool) {
+        self.fixture().refuse_platform_modifier = refuse;
+    }
+
+    #[doc(hidden)]
+    pub fn fail_teardown(&self, fail: bool) {
+        self.fixture().fail_teardown = fail;
     }
 
     #[doc(hidden)]
@@ -276,6 +449,25 @@ impl GlobalShortcutBackend {
 }
 
 impl Memory {
+    fn drain_releases(&mut self, cause: Cause) {
+        for (id, info) in mem::take(&mut self.failed_releases) {
+            let _ = info.release(self, id, cause);
+        }
+        if self.failed_releases.is_empty() {
+            return;
+        }
+        if self.fail_teardown {
+            if !self.teardown_warned {
+                super::logging::owner_teardown_failed();
+                self.teardown_warned = true;
+            }
+        } else {
+            for (id, _) in mem::take(&mut self.failed_releases) {
+                self.active.remove(&id);
+            }
+        }
+    }
+
     fn id_for(&self, chord: &GlobalShortcutChord) -> Option<u64> {
         self.active
             .iter()
@@ -311,11 +503,14 @@ impl Memory {
         Ok(())
     }
 
-    fn unregister(&mut self, native_id: u64) -> NativeResult {
+    fn unregister(&mut self, native_id: u64, reply: Option<NativeResult>) -> NativeResult {
         let chord = self.active[&native_id].clone();
         self.operations
             .push(GlobalShortcutOp::Unregister { native_id, chord });
-        if mem::take(&mut self.fail_unregister) {
+        if let Some(reply) = reply {
+            reply?;
+        } else if self.fail_unregister != 0 {
+            self.fail_unregister -= 1;
             return Err(GlobalShortcutError::Failed);
         }
         self.active.remove(&native_id);
@@ -324,22 +519,63 @@ impl Memory {
 }
 
 #[derive(Clone)]
-struct ReleaseInfo {
+pub(super) struct ReleaseInfo {
     extension: String,
     diagnostics: Arc<Diagnostics>,
+    dispatch: Dispatch,
 }
 
 impl ReleaseInfo {
+    fn for_current_dispatch(&self) -> Self {
+        Self {
+            dispatch: dispatcher::get_default(Clone::clone),
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn in_scope<T>(&self, work: impl FnOnce() -> T) -> T {
+        dispatcher::with_default(&self.dispatch, work)
+    }
+
     fn release(&self, memory: &mut Memory, native_id: u64, cause: Cause) -> NativeResult {
-        let _group = cause.span(&self.extension, "memory").entered();
-        let result = memory.unregister(native_id);
+        self.release_memory_with_reply(memory, native_id, cause, None)
+    }
+
+    fn release_memory_with_reply(
+        &self,
+        memory: &mut Memory,
+        native_id: u64,
+        cause: Cause,
+        mut reply: Option<NativeResult>,
+    ) -> NativeResult {
+        let (result, retry) = self.release_with("memory", cause, true, || {
+            memory.unregister(native_id, reply.take())
+        });
+        if retry {
+            memory.failed_releases.insert(native_id, self.clone());
+        }
+        result
+    }
+
+    pub(super) fn release_with(
+        &self,
+        backend: &'static str,
+        cause: Cause,
+        retry_on_failure: bool,
+        mut unregister: impl FnMut() -> NativeResult,
+    ) -> (NativeResult, bool) {
+        let _group = cause.span(&self.extension, backend).entered();
+        let result = unregister();
+        let mut retry = false;
         if result.is_err() {
             self.diagnostics.unregister_failed();
-            // The backend can retry even if quit has already stopped the UI task.
-            // Keep the original failure for close() and the operation's terminal log.
-            if memory.unregister(native_id).is_err() {
+        }
+        // The backend can retry even if quit has already stopped the UI task.
+        // Keep the original failure for close() and the operation's terminal log.
+        if result.is_err() && retry_on_failure {
+            if unregister().is_err() {
                 self.diagnostics.unregister_failed();
-                memory.failed_releases.insert(native_id, self.clone());
+                retry = true;
             } else {
                 tracing::debug!("global shortcut released on retry");
             }
@@ -350,14 +586,14 @@ impl ReleaseInfo {
             "failed"
         };
         tracing::debug!(result = status, "global shortcut release finished");
-        result
+        (result, retry)
     }
 }
 
 pub(super) struct NativeRegistration {
     pub(super) id: u64,
     pub(super) chord: GlobalShortcutChord,
-    memory: Weak<Mutex<Memory>>,
+    memory: Option<Weak<Mutex<Memory>>>,
     release_info: ReleaseInfo,
     phase: Mutex<Phase>,
 }
@@ -371,9 +607,44 @@ enum Phase {
     Finished,
     // A native reply can still arrive after the UI has removed the request.
     Retired(Cause),
+    RetiredGrant,
 }
 
 impl NativeRegistration {
+    fn start(
+        id: u64,
+        chord: GlobalShortcutChord,
+        extension: &str,
+        span: &Span,
+        diagnostics: Arc<Diagnostics>,
+        memory: Option<Weak<Mutex<Memory>>>,
+    ) -> (
+        Arc<Self>,
+        PendingGlobalShortcutRegister,
+        oneshot::Receiver<NativeResult>,
+    ) {
+        let (sender, receiver) = oneshot::channel();
+        let registration = Arc::new(Self {
+            id,
+            chord,
+            memory,
+            release_info: ReleaseInfo {
+                extension: extension.to_owned(),
+                diagnostics,
+                dispatch: dispatcher::get_default(Clone::clone),
+            },
+            phase: Mutex::new(Phase::Pending {
+                sender,
+                span: span.clone(),
+            }),
+        });
+        (
+            registration.clone(),
+            PendingGlobalShortcutRegister(Some(registration), span.clone()),
+            receiver,
+        )
+    }
+
     pub(super) fn holds_slot(&self) -> bool {
         matches!(
             *self.phase.lock().unwrap(),
@@ -381,7 +652,7 @@ impl NativeRegistration {
         )
     }
 
-    pub(super) fn release(&self, cause: Cause) -> NativeResult {
+    fn retire(&self, cause: Cause) -> bool {
         let mut phase = self.phase.lock().unwrap();
         match mem::replace(&mut *phase, Phase::Finished) {
             Phase::Pending { sender, span } => {
@@ -396,29 +667,47 @@ impl NativeRegistration {
                     ),
                 });
                 let _ = sender.send(Err(error));
-                Ok(())
+                true
             }
-            Phase::Granted => match self.memory.upgrade() {
-                Some(memory) => {
-                    self.release_info
-                        .release(&mut memory.lock().unwrap(), self.id, cause)
-                }
-                None => Ok(()),
-            },
-            Phase::Finished | Phase::Retired(_) => Ok(()),
+            Phase::Granted => {
+                *phase = Phase::RetiredGrant;
+                true
+            }
+            previous @ (Phase::Finished | Phase::Retired(_) | Phase::RetiredGrant) => {
+                *phase = previous;
+                false
+            }
         }
     }
 
+    pub(super) fn take_retired_grant(&self) -> bool {
+        let mut phase = self.phase.lock().unwrap();
+        if matches!(*phase, Phase::RetiredGrant) {
+            *phase = Phase::Finished;
+            return true;
+        }
+        false
+    }
+
     fn complete(&self, result: NativeResult) {
-        let Some(memory) = self.memory.upgrade() else {
-            return;
+        let memory = match &self.memory {
+            Some(memory) => {
+                let Some(memory) = memory.upgrade() else {
+                    return;
+                };
+                Some(memory)
+            }
+            None => None,
         };
         let mut phase = self.phase.lock().unwrap();
         let grant = |memory: &mut Memory| result.and_then(|()| memory.grant(self.id, &self.chord));
         match mem::replace(&mut *phase, Phase::Finished) {
             Phase::Pending { sender, span } => {
                 let result = span.in_scope(|| {
-                    let result = grant(&mut memory.lock().unwrap());
+                    let result = match &memory {
+                        Some(memory) => grant(&mut memory.lock().unwrap()),
+                        None => result,
+                    };
                     self.release_info.diagnostics.registered(result);
                     result
                 });
@@ -429,20 +718,49 @@ impl NativeRegistration {
             }
             Phase::Retired(cause) => {
                 // No fresh registration can observe this transient grant.
-                let mut memory = memory.lock().unwrap();
-                if grant(&mut memory).is_ok() {
-                    let _ = self.release_info.release(&mut memory, self.id, cause);
+                if let Some(memory) = memory {
+                    let mut memory = memory.lock().unwrap();
+                    if grant(&mut memory).is_ok() {
+                        let _ = self.release_info.release(&mut memory, self.id, cause);
+                        if memory.stopped {
+                            memory.drain_releases(cause);
+                        }
+                    }
+                } else if result.is_ok() {
+                    // Its already-queued retirement will release the grant in FIFO order.
+                    *phase = Phase::RetiredGrant;
                 }
             }
-            Phase::Finished | Phase::Granted => unreachable!("native registration completed twice"),
+            Phase::Finished | Phase::Granted | Phase::RetiredGrant => {
+                unreachable!("native registration completed twice");
+            }
         }
     }
 }
 
 #[doc(hidden)]
-pub struct PendingGlobalShortcutRegister(Option<Arc<NativeRegistration>>);
+pub struct PendingGlobalShortcutRegister(Option<Arc<NativeRegistration>>, Span);
 
 impl PendingGlobalShortcutRegister {
+    pub(super) fn id(&self) -> u64 {
+        self.0.as_ref().unwrap().id
+    }
+
+    pub(super) fn in_scope<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.0
+            .as_ref()
+            .unwrap()
+            .release_info
+            .in_scope(|| self.1.in_scope(work))
+    }
+
+    pub(super) fn finish(mut self, result: NativeResult) {
+        let registration = self.0.take().unwrap();
+        registration
+            .release_info
+            .in_scope(|| registration.complete(result));
+    }
+
     pub fn chord(&self) -> &GlobalShortcutChord {
         &self.0.as_ref().unwrap().chord
     }
@@ -473,5 +791,58 @@ impl Drop for PendingGlobalShortcutRegister {
         if let Some(registration) = self.0.take() {
             registration.complete(Err(GlobalShortcutError::Failed));
         }
+    }
+}
+
+/// Controls the result of a stalled native release in the memory backend.
+#[doc(hidden)]
+pub struct PendingGlobalShortcutUnregister(Option<ManualRelease>);
+
+struct ManualRelease {
+    memory: Weak<Mutex<Memory>>,
+    id: u64,
+    chord: GlobalShortcutChord,
+    info: ReleaseInfo,
+    cause: Cause,
+    reply: oneshot::Sender<NativeResult>,
+}
+
+impl PendingGlobalShortcutUnregister {
+    pub fn chord(&self) -> &GlobalShortcutChord {
+        &self.0.as_ref().unwrap().chord
+    }
+
+    pub fn confirm(mut self) {
+        self.finish(Ok(()));
+    }
+
+    pub fn fail(mut self) {
+        self.finish(Err(GlobalShortcutError::Failed));
+    }
+
+    fn finish(&mut self, reply: NativeResult) {
+        let Some(pending) = self.0.take() else {
+            return;
+        };
+        let Some(memory) = pending.memory.upgrade() else {
+            return;
+        };
+        let mut memory = memory.lock().unwrap();
+        let result = pending.info.release_memory_with_reply(
+            &mut memory,
+            pending.id,
+            pending.cause,
+            Some(reply),
+        );
+        if memory.stopped {
+            memory.drain_releases(pending.cause);
+        }
+        let _ = pending.reply.send(result);
+    }
+}
+
+impl Drop for PendingGlobalShortcutUnregister {
+    fn drop(&mut self) {
+        self.finish(Err(GlobalShortcutError::Failed));
     }
 }

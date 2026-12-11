@@ -2,19 +2,22 @@
 
 mod backend;
 mod chord;
+#[doc(hidden)]
+pub mod global_shortcuts_adapters;
 mod logging;
+mod system;
 #[cfg(test)]
 mod tests;
 
 pub use backend::{
     GlobalShortcutBackend, GlobalShortcutNativeDetails, GlobalShortcutNativeEvent,
-    GlobalShortcutOp, PendingGlobalShortcutRegister,
+    GlobalShortcutOp, PendingGlobalShortcutRegister, PendingGlobalShortcutUnregister,
 };
 pub use chord::{GlobalShortcutChord, GlobalShortcutChordError};
 
-use backend::NativeRegistration;
+use backend::{ConnectedBackend, NativeRegistration};
 use futures::{StreamExt as _, channel::oneshot};
-use gpui::{App, Global, Task};
+use gpui::{App, BackgroundExecutor, Global, Task};
 use logging::{Cause, Diagnostics, register_span};
 use std::{
     cell::{Cell, RefCell},
@@ -89,10 +92,11 @@ struct Service {
 impl Global for Service {}
 
 struct Installed {
-    backend: GlobalShortcutBackend,
+    backend: ConnectedBackend,
     diagnostics: Arc<Diagnostics>,
     entries: RefCell<BTreeMap<u64, Entry>>,
     quitting: Rc<Cell<bool>>,
+    executor: BackgroundExecutor,
 }
 
 type Callback = Box<dyn FnMut(&mut App)>;
@@ -106,7 +110,13 @@ struct Entry {
 
 #[doc(hidden)]
 pub fn global_shortcuts_backend(cx: &App) -> Option<&GlobalShortcutBackend> {
-    Some(&cx.try_global::<Service>()?.installed.as_ref()?.backend)
+    Some(
+        &cx.try_global::<Service>()?
+            .installed
+            .as_ref()?
+            .backend
+            .handle,
+    )
 }
 
 #[doc(hidden)]
@@ -115,29 +125,33 @@ pub fn set_global_shortcuts_backend(cx: &mut App, backend: GlobalShortcutBackend
     if service.installed.is_some() || service.quitting.get() {
         return;
     }
-    let Ok(receiver) = backend.connect() else {
+    let quitting = service.quitting.clone();
+    let Ok((backend, mut receiver)) = backend.connect(cx) else {
         return;
     };
     let installed = Rc::new(Installed {
         backend,
         diagnostics: Arc::default(),
         entries: RefCell::default(),
-        quitting: service.quitting.clone(),
+        quitting,
+        executor: cx.background_executor().clone(),
     });
     let target = Rc::downgrade(&installed);
-    let delivery = receiver.map(|mut receiver| {
-        cx.spawn(async move |cx| {
-            while let Some(id) = receiver.next().await {
-                let Some(installed) = target.upgrade() else {
-                    break;
-                };
-                cx.update(|cx| installed.deliver(id, cx));
-            }
-        })
+    let delivery = cx.spawn(async move |cx| {
+        while let Some(id) = receiver.next().await {
+            let Some(installed) = target.upgrade() else {
+                return;
+            };
+            cx.update(|cx| installed.deliver(id, cx));
+        }
+        if let Some(installed) = target.upgrade() {
+            let entries = mem::take(&mut *installed.entries.borrow_mut());
+            drop(entries);
+        }
     });
     let service = cx.global_mut::<Service>();
     service.installed = Some(installed);
-    service.delivery = delivery;
+    service.delivery = Some(delivery);
 }
 
 fn service(cx: &mut App) -> &Service {
@@ -147,10 +161,16 @@ fn service(cx: &mut App) -> &Service {
             let service = cx.global_mut::<Service>();
             service.quitting.set(true);
             service.delivery.take();
-            if let Some(installed) = service.installed.clone() {
-                installed.quit();
+            let shutdown = service
+                .installed
+                .clone()
+                .and_then(|installed| installed.quit());
+            let executor = cx.background_executor().clone();
+            async move {
+                if let Some(shutdown) = shutdown {
+                    shutdown.wait(executor).await;
+                }
             }
-            async {}
         })
         .detach();
     }
@@ -159,7 +179,7 @@ fn service(cx: &mut App) -> &Service {
 
 impl Installed {
     fn deliver(&self, id: u64, cx: &mut App) {
-        if self.quitting.get() {
+        if self.quitting.get() || self.backend.unavailable().is_some() {
             return;
         }
         let Some((extension, callback)) = self
@@ -178,29 +198,29 @@ impl Installed {
         callback.borrow_mut()(cx);
     }
 
-    fn release(&self, id: u64, cause: Cause) -> Result<(), GlobalShortcutError> {
-        let entry = self.entries.borrow_mut().remove(&id);
-        match entry {
-            Some(entry) => entry.native.release(cause),
-            None => Ok(()),
-        }
+    fn release(&self, id: u64, cause: Cause) -> Option<oneshot::Receiver<backend::NativeResult>> {
+        let entry = self.entries.borrow_mut().remove(&id)?;
+        self.backend.release(&entry.native, cause)
     }
 
-    fn quit(&self) {
+    fn quit(&self) -> Option<system::Shutdown> {
         let entries = mem::take(&mut *self.entries.borrow_mut());
         for entry in entries.into_values() {
-            let _ = entry.native.release(Cause::Quit);
+            self.backend.release(&entry.native, Cause::Quit);
         }
-        self.backend.retry_failed_releases(Cause::Quit);
+        self.backend.stop(Cause::Quit)
     }
 }
 
 impl Drop for Installed {
     fn drop(&mut self) {
-        for entry in self.entries.get_mut().values() {
-            let _ = entry.native.release(Cause::Drop);
+        if self.quitting.get() {
+            return;
         }
-        self.backend.retry_failed_releases(Cause::Drop);
+        for entry in self.entries.get_mut().values() {
+            self.backend.release(&entry.native, Cause::Drop);
+        }
+        self.backend.stop(Cause::Drop);
     }
 }
 
@@ -220,14 +240,20 @@ impl fmt::Debug for GlobalShortcutRegistration {
 impl GlobalShortcutRegistration {
     /// Retires the callback and releases the shortcut, reporting a native release failure.
     pub fn close(mut self) -> Task<Result<(), GlobalShortcutError>> {
-        Task::ready(self.release(Cause::Close))
+        let Some((executor, response)) = self.release(Cause::Close) else {
+            return Task::ready(Ok(()));
+        };
+        executor.spawn(async move { response.await.unwrap_or(Err(GlobalShortcutError::Failed)) })
     }
 
-    fn release(&mut self, cause: Cause) -> Result<(), GlobalShortcutError> {
-        match (self.id.take(), self.installed.upgrade()) {
-            (Some(id), Some(installed)) => installed.release(id, cause),
-            _ => Ok(()),
-        }
+    fn release(
+        &mut self,
+        cause: Cause,
+    ) -> Option<(BackgroundExecutor, oneshot::Receiver<backend::NativeResult>)> {
+        let id = self.id.take()?;
+        let installed = self.installed.upgrade()?;
+        let response = installed.release(id, cause)?;
+        Some((installed.executor.clone(), response))
     }
 }
 
@@ -271,16 +297,22 @@ impl Future for GlobalShortcutRequest {
             request.registration.take();
             return Poll::Ready(Err(SHUTTING_DOWN));
         };
+        if let Some(error) = installed.backend.unavailable() {
+            request.registration.take();
+            return Poll::Ready(Err(error));
+        }
         let result = ready!(Pin::new(&mut request.response).poll(cx)).unwrap_or(Err(SHUTTING_DOWN));
         let registration = request.registration.take().unwrap();
         result?;
         let callback = request.callback.take().unwrap();
-        installed
-            .entries
-            .borrow_mut()
-            .get_mut(&registration.id.unwrap())
-            .unwrap()
-            .callback = Some(Rc::new(RefCell::new(callback)));
+        let mut entries = installed.entries.borrow_mut();
+        let Some(entry) = entries.get_mut(&registration.id.unwrap()) else {
+            return Poll::Ready(Err(installed
+                .backend
+                .unavailable()
+                .unwrap_or(SHUTTING_DOWN)));
+        };
+        entry.callback = Some(Rc::new(RefCell::new(callback)));
         Poll::Ready(Ok(registration))
     }
 }
@@ -308,6 +340,10 @@ impl crate::Extension {
             ))?;
             let chord =
                 GlobalShortcutChord::parse(chord).map_err(|_| GlobalShortcutError::InvalidChord)?;
+            installed.backend.validate(&chord)?;
+            if let Some(error) = installed.backend.unavailable() {
+                return Err(error);
+            }
             let entries = installed.entries.borrow();
             let mut reserved = entries.values().filter(|entry| entry.native.holds_slot());
             if reserved

@@ -2403,3 +2403,169 @@ fn native_id_allocator_issues_0xbfff_then_fails_while_keeping_existing_registrat
     cx.run_until_parked();
     assert!(backend.active_chords().is_empty());
 }
+
+#[gpui::test]
+fn quit_wins_against_extension_quit_observer_installed_after_startup(cx: &mut TestAppContext) {
+    type PollResult = Option<Result<(), GlobalShortcutError>>;
+
+    #[derive(Clone, Default)]
+    struct QuitObserverState {
+        confirmed_req: Rc<RefCell<Option<GlobalShortcutRequest>>>,
+        invalid_req: Rc<RefCell<Option<GlobalShortcutRequest>>>,
+        pending_req: Rc<RefCell<Option<GlobalShortcutRequest>>>,
+        confirmed_seen: Rc<RefCell<PollResult>>,
+        invalid_seen: Rc<RefCell<PollResult>>,
+        pending_seen: Rc<RefCell<PollResult>>,
+        active_during_observer: Rc<RefCell<Option<Vec<GlobalShortcutChord>>>>,
+    }
+
+    impl gpui::Global for QuitObserverState {}
+
+    fn init_quit_observer(cx: &mut gpui::App, ext: &Extension) {
+        let state = cx.global::<QuitObserverState>().clone();
+        let state_in_quit = state.clone();
+
+        // Installed after startup, before any shortcut request is created or polled.
+        cx.on_app_quit(move |cx| {
+            let active = global_shortcuts_backend(cx)
+                .map(|backend| backend.active_chords())
+                .unwrap_or_default();
+            *state_in_quit.active_during_observer.borrow_mut() = Some(active);
+
+            if let Some(req) = state_in_quit.confirmed_req.borrow_mut().take() {
+                *state_in_quit.confirmed_seen.borrow_mut() = std::pin::pin!(req)
+                    .now_or_never()
+                    .map(|res| res.map(|_| ()));
+            }
+            if let Some(req) = state_in_quit.invalid_req.borrow_mut().take() {
+                *state_in_quit.invalid_seen.borrow_mut() = std::pin::pin!(req)
+                    .now_or_never()
+                    .map(|res| res.map(|_| ()));
+            }
+            if let Some(req) = state_in_quit.pending_req.borrow_mut().take() {
+                *state_in_quit.pending_seen.borrow_mut() = std::pin::pin!(req)
+                    .now_or_never()
+                    .map(|res| res.map(|_| ()));
+            }
+            async {}
+        })
+        .detach();
+
+        // Create unpolled confirmed and immediately-refused requests after installing the observer.
+        *state.confirmed_req.borrow_mut() =
+            Some(ext.register_global_shortcut(cx, "confirmed-before-quit", "ctrl-alt-f8", |_| {}));
+        *state.invalid_req.borrow_mut() =
+            Some(ext.register_global_shortcut(cx, "invalid-before-quit", "shift-f9", |_| {}));
+    }
+
+    // 1. Real startup path: TestApp installs the global-shortcuts service before extensions run.
+    //    The extension installs its quit observer during init (after startup, before any request
+    //    is created or polled) and first-polls confirmed, refused, and pending requests inside
+    //    its quit callback synchronously.
+    let mut app_cx = cx.new_app();
+    let app_state = QuitObserverState::default();
+    app_cx.update(|cx| cx.set_global(app_state.clone()));
+
+    let app = TestApp::builder()
+        .extension("quit_observer_ext", init_quit_observer)
+        .boot(&mut app_cx);
+
+    // Also stage a still-pending manual request before quit.
+    app.global_shortcuts_backend().set_manual_register(true);
+    let pending_ext = app_cx.update(|cx| Extension::new(cx, "quit_observer_pending").unwrap());
+    *app_state.pending_req.borrow_mut() = Some(app_cx.update(|cx| {
+        pending_ext.register_global_shortcut(cx, "pending-before-quit", "ctrl-alt-f9", |_| {})
+    }));
+    app_cx.run_until_parked();
+    let pending_native = app
+        .global_shortcuts_backend()
+        .take_pending_register()
+        .expect("pending manual request before quit");
+
+    app_cx.quit();
+    app_cx.run_until_parked();
+
+    let expected_shutting_down = Some(Err(GlobalShortcutError::Unavailable(
+        GlobalShortcutUnavailable::ShuttingDown,
+    )));
+    assert_eq!(
+        *app_state.active_during_observer.borrow(),
+        Some(Vec::new()),
+        "global-shortcuts service must observe quit and release active chords before extension quit observers run"
+    );
+    assert_eq!(
+        *app_state.confirmed_seen.borrow(),
+        expected_shutting_down,
+        "confirmed request first polled inside extension quit observer must return ShuttingDown"
+    );
+    assert_eq!(
+        *app_state.invalid_seen.borrow(),
+        expected_shutting_down,
+        "refused request first polled inside extension quit observer must return ShuttingDown"
+    );
+    assert_eq!(
+        *app_state.pending_seen.borrow(),
+        expected_shutting_down,
+        "pending request first polled inside extension quit observer must return ShuttingDown"
+    );
+
+    // Late confirmation of the pending request after quit must still clean up immediately.
+    let _late_id = pending_native.confirm();
+    app_cx.run_until_parked();
+    assert!(app.global_shortcuts_backend().active_chords().is_empty());
+
+    // 2. Direct backend install followed by an extension quit observer before creating requests.
+    let (backend, ext) = setup_memory(cx, "quick_capture");
+    let _held = resolve(
+        cx.update(|cx| ext.register_global_shortcut(cx, "held", "ctrl-alt-f10", |_| {})),
+        cx,
+    )
+    .unwrap();
+
+    let direct_confirmed: Rc<RefCell<Option<GlobalShortcutRequest>>> = Rc::default();
+    let direct_dup: Rc<RefCell<Option<GlobalShortcutRequest>>> = Rc::default();
+    let direct_confirmed_res: Rc<RefCell<PollResult>> = Rc::default();
+    let direct_dup_res: Rc<RefCell<PollResult>> = Rc::default();
+
+    let dc_cb = direct_confirmed.clone();
+    let dd_cb = direct_dup.clone();
+    let dc_out = direct_confirmed_res.clone();
+    let dd_out = direct_dup_res.clone();
+    cx.update(|cx| {
+        cx.on_app_quit(move |_| {
+            if let Some(req) = dc_cb.borrow_mut().take() {
+                *dc_out.borrow_mut() = std::pin::pin!(req)
+                    .now_or_never()
+                    .map(|res| res.map(|_| ()));
+            }
+            if let Some(req) = dd_cb.borrow_mut().take() {
+                *dd_out.borrow_mut() = std::pin::pin!(req)
+                    .now_or_never()
+                    .map(|res| res.map(|_| ()));
+            }
+            async {}
+        })
+        .detach();
+    });
+
+    *direct_confirmed.borrow_mut() = Some(
+        cx.update(|cx| ext.register_global_shortcut(cx, "ready-direct", "ctrl-alt-f11", |_| {})),
+    );
+    *direct_dup.borrow_mut() =
+        Some(cx.update(|cx| ext.register_global_shortcut(cx, "held", "ctrl-alt-f1", |_| {})));
+
+    cx.quit();
+    cx.run_until_parked();
+
+    assert_eq!(
+        *direct_confirmed_res.borrow(),
+        expected_shutting_down,
+        "confirmed request first polled in extension quit observer must see ShuttingDown"
+    );
+    assert_eq!(
+        *direct_dup_res.borrow(),
+        expected_shutting_down,
+        "duplicate-id request first polled in extension quit observer must see ShuttingDown"
+    );
+    assert!(backend.active_chords().is_empty());
+}

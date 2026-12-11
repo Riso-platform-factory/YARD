@@ -1,10 +1,10 @@
 use gpui::OperatingSystem;
 use std::{fmt, str::FromStr};
 
-const CTRL: u8 = 1;
-const ALT: u8 = 2;
-const PLATFORM: u8 = 4;
-const SHIFT: u8 = 8;
+pub(super) const CTRL: u8 = 1;
+pub(super) const ALT: u8 = 2;
+pub(super) const PLATFORM: u8 = 4;
+pub(super) const SHIFT: u8 = 8;
 
 /// A single system-wide shortcut in YARD's keymap spelling.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -47,6 +47,14 @@ impl fmt::Debug for GlobalShortcutChord {
 }
 
 impl GlobalShortcutChord {
+    pub(super) fn has(&self, modifier: u8) -> bool {
+        self.modifiers & modifier != 0
+    }
+
+    pub(super) fn key(&self) -> &str {
+        &self.key
+    }
+
     pub fn parse(input: &str) -> Result<Self, GlobalShortcutChordError> {
         use GlobalShortcutChordError::*;
 

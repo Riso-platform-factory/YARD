@@ -420,6 +420,7 @@ fn init_app(
     let client = {
         let _group = tracing::info_span!("app-init").entered();
         yard_log::init_app(cx);
+        crate::install_global_shortcuts(cx);
         yard_settings::init(cx);
         yard_settings::load(cx, paths.settings_file());
         yard_settings::watch(cx);

@@ -63,3 +63,8 @@ impl Cause {
         tracing::info_span!("global-shortcut-unregister", extension, backend, cause)
     }
 }
+
+pub(super) fn owner_teardown_failed() {
+    tracing::warn!("global shortcut owner window could not be destroyed");
+    log::warn!("global shortcut owner window could not be destroyed");
+}

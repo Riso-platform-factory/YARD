@@ -56,6 +56,7 @@ libc.workspace = true
 raw-window-handle = "0.6.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+global-hotkey = { version = "0.11", default-features = false }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2.workspace = true
@@ -108,6 +109,8 @@ objc2-foundation = { workspace = true, features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni.workspace = true
+x11rb = { version = "0.13.2", features = ["xinput", "xkb"] }
+xkeysym = "0.2.1"
 zbus = "5.19.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
@@ -140,6 +143,9 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+global-hotkey = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true

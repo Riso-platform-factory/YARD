@@ -787,3 +787,133 @@ fn planted_chords_keys_extension_ids_labels_native_errors_windows_and_other_apps
         trace.assert_no_errors();
     });
 }
+
+#[gpui::test]
+fn dropped_pending_request_without_grant_opens_no_unregister_group_while_late_grant_opens_one(
+    cx: &mut TestAppContext,
+) {
+    let backend = GlobalShortcutBackend::memory();
+    backend.set_manual_register(true);
+    let capture = cx.update(|cx| {
+        set_global_shortcuts_backend(cx, backend.clone());
+        Extension::new(cx, "quick_capture").unwrap()
+    });
+
+    // 1. Dropping a pending request before any grant opens no global-shortcut-unregister group;
+    //    a late native Conflict or Failed reply must STILL open no global-shortcut-unregister group.
+    capture_logs_on_all_threads(|trace| {
+        let req_conflict = cx.update(|cx| {
+            capture.register_global_shortcut(cx, "drop-conflict", "ctrl-alt-f1", |_| {})
+        });
+        let req_fail = cx
+            .update(|cx| capture.register_global_shortcut(cx, "drop-fail", "ctrl-alt-f2", |_| {}));
+        cx.run_until_parked();
+
+        let pending_conflict = backend
+            .take_pending_register()
+            .expect("pending conflict registration");
+        let pending_fail = backend
+            .take_pending_register()
+            .expect("pending fail registration");
+
+        drop(req_conflict);
+        drop(req_fail);
+        cx.run_until_parked();
+
+        assert!(
+            groups_named(trace, "global-shortcut-unregister").is_empty(),
+            "dropping pending requests before grant must open no global-shortcut-unregister group"
+        );
+
+        pending_conflict.conflict();
+        pending_fail.fail();
+        cx.run_until_parked();
+
+        assert!(
+            groups_named(trace, "global-shortcut-unregister").is_empty(),
+            "late refusal/failure on dropped pending requests must open no global-shortcut-unregister group"
+        );
+
+        let reg_groups = groups_named(trace, "global-shortcut-register");
+        assert_eq!(reg_groups.len(), 2, "{reg_groups:#?}");
+        assert_register_group(
+            trace,
+            &reg_groups[0],
+            "quick_capture",
+            "memory",
+            "cancelled",
+        );
+        assert_register_group(
+            trace,
+            &reg_groups[1],
+            "quick_capture",
+            "memory",
+            "cancelled",
+        );
+        assert!(diagnostic_warns(trace).is_empty());
+        trace.assert_no_errors();
+    });
+
+    // 2. Same rule across quit: pending requests retired at quit open no unregister group on quit
+    //    or on late refusal, while a late grant after quit is released inside one unregister group
+    //    with cause="quit".
+    capture_logs_on_all_threads(|trace| {
+        let req_quit_refused = cx.update(|cx| {
+            capture.register_global_shortcut(cx, "quit-refused", "ctrl-alt-f3", |_| {})
+        });
+        let req_quit_granted = cx.update(|cx| {
+            capture.register_global_shortcut(cx, "quit-granted", "ctrl-alt-f4", |_| {})
+        });
+        cx.run_until_parked();
+
+        let pending_refused = backend
+            .take_pending_register()
+            .expect("pending quit-refused registration");
+        let pending_granted = backend
+            .take_pending_register()
+            .expect("pending quit-granted registration");
+
+        cx.quit();
+        cx.run_until_parked();
+
+        assert!(
+            groups_named(trace, "global-shortcut-unregister").is_empty(),
+            "retiring ungranted pending requests at quit must open no global-shortcut-unregister group"
+        );
+
+        pending_refused.conflict();
+        cx.run_until_parked();
+        assert!(
+            groups_named(trace, "global-shortcut-unregister").is_empty(),
+            "late conflict after quit must open no global-shortcut-unregister group"
+        );
+
+        let _late_id = pending_granted.confirm();
+        cx.run_until_parked();
+        let unreg_groups = groups_named(trace, "global-shortcut-unregister");
+        assert_eq!(
+            unreg_groups.len(),
+            1,
+            "late grant after quit must be released inside one global-shortcut-unregister group: {unreg_groups:#?}"
+        );
+        assert_unregister_group(
+            trace,
+            &unreg_groups[0],
+            "quick_capture",
+            "memory",
+            "quit",
+            "unregistered",
+        );
+
+        assert_eq!(
+            resolve(req_quit_refused, cx).unwrap_err(),
+            GlobalShortcutError::Unavailable(GlobalShortcutUnavailable::ShuttingDown)
+        );
+        assert_eq!(
+            resolve(req_quit_granted, cx).unwrap_err(),
+            GlobalShortcutError::Unavailable(GlobalShortcutUnavailable::ShuttingDown)
+        );
+        assert!(diagnostic_warns(trace).is_empty());
+        trace.assert_no_errors();
+    });
+}

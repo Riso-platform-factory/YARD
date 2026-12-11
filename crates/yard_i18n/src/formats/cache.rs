@@ -32,6 +32,7 @@ pub(super) struct Formatters {
     pub number: Entries<(), DecimalFormatter>,
     pub week: Entries<(), WeekInfo>,
     pub weekdays: Entries<WeekdayLength, WeekdayFormatter>,
+    pub compact_weekdays: Entries<(), [SharedString; 7]>,
     pub date_parts: Entries<(), Vec<DateFieldPart>>,
     pub digits: Entries<(), [char; 10]>,
     pub month_years: Entries<(), MonthYearFormatter>,

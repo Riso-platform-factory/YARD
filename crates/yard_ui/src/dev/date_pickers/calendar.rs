@@ -15,14 +15,14 @@ use super::{
     tr,
 };
 use crate::{
-    Button, ButtonStyle, IconButton, IconName, Label, Space, TextColor, Tooltip,
+    Button, ButtonStyle, IconButton, IconName, Label, LabelSize, Space, TextColor, Tooltip,
     close_window_overlay, h_flex, v_flex,
 };
 use chrono::{Datelike, Days, Months, NaiveDate, TimeDelta, Weekday};
 use gpui::{
     App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window,
+    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window,
     accesskit::{Action, Live, Node, Role},
     div,
     prelude::FluentBuilder,
@@ -36,8 +36,6 @@ use yard_i18n::{WeekInfo, WeekdayLength, format_full_date, format_weekday, forma
 
 const COLUMNS: usize = 7;
 const ROWS: usize = 6;
-// The non-layout accessibility probe and weekday row precede the week rows.
-const WEEK_ROW_START: usize = 2;
 
 pub(super) struct Calendar {
     picker: Owner,
@@ -180,9 +178,12 @@ impl Focusable for Calendar {
 
 impl Calendar {
     pub(super) fn minimum_height(window: &Window, cx: &App) -> gpui::Pixels {
-        // Reserve space for the header, status and at least one row. If neither
-        // side fits, Popover uses the available viewport and may overlap the anchor.
-        Space::S48.px(window, cx) + Space::S40.px(window, cx) + Space::S32.px(window, cx)
+        // Reserve space for the month and weekday headers, status and a day row.
+        // Popover can overlap the anchor when neither side has enough room.
+        Space::S48.px(window, cx)
+            + Space::S40.px(window, cx)
+            + Space::S32.px(window, cx)
+            + Space::S24.px(window, cx)
     }
 
     pub(super) fn open(picker: Owner, window: &mut Window, cx: &mut App) -> Entity<Self> {
@@ -565,6 +566,33 @@ impl Calendar {
         node
     }
 
+    fn weekday_labels(
+        weekdays: [Weekday; COLUMNS],
+        cell_width: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> [SharedString; COLUMNS] {
+        let labels = weekdays.map(|day| format_weekday(cx, day, WeekdayLength::Short));
+        let mut style = window.text_style();
+        style.font_weight = theme::theme_settings(cx).ui_font(cx).weight;
+        style.color = TextColor::Default.hsla(cx);
+        let size = LabelSize::Small.rems().to_pixels(window.rem_size());
+        let available = cell_width - Space::S2.px(window, cx) * 2.;
+        if labels.iter().any(|label| {
+            let run = style.to_run(label.len());
+            window
+                .text_system()
+                .shape_line(label.clone(), size, &[run], None)
+                .width()
+                .ceil()
+                > available
+        }) {
+            weekdays.map(|day| format_weekday(cx, day, WeekdayLength::Compact))
+        } else {
+            labels
+        }
+    }
+
     fn arrow(&self, shift: i32, picker: &CalendarView<'_>, cx: &Context<Self>) -> impl IntoElement {
         let prev = shift < 0;
         let suffix = if prev {
@@ -845,34 +873,28 @@ impl Render for Calendar {
             .child(self.arrow(1, state, cx));
         let mut row = Node::new(Role::Row);
         row.set_row_index(0);
+        let weekdays = state.weekdays();
+        let labels = Self::weekday_labels(weekdays, width, window, cx);
         let heading_row = Semantic::new(state.rendered, HEADER_ROW, GRID, row)
             .render(h_flex().id("date-weekdays"))
             .flex_none()
-            .children(
-                state
-                    .weekdays()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, weekday)| {
-                        let mut node = Self::header_node(weekday, cx);
-                        node.set_column_index(index);
-                        node.set_row_index(0);
-                        Semantic::new(state.rendered, header_id(index), HEADER_ROW, node)
-                            .render(named(
-                                h_flex(),
-                                state.selector(&format!("calendar/weekday/{index}")),
-                            ))
-                            .w(width)
-                            .h(Space::S24.rems(cx))
-                            .justify_center()
-                            .overflow_hidden()
-                            .child(compact_label(format_weekday(
-                                cx,
-                                weekday,
-                                WeekdayLength::Short,
-                            )))
-                    }),
-            );
+            .children(weekdays.into_iter().zip(labels).enumerate().map(
+                |(index, (weekday, label))| {
+                    let mut node = Self::header_node(weekday, cx);
+                    node.set_column_index(index);
+                    node.set_row_index(0);
+                    Semantic::new(state.rendered, header_id(index), HEADER_ROW, node)
+                        .render(named(
+                            h_flex(),
+                            state.selector(&format!("calendar/weekday/{index}")),
+                        ))
+                        .w(width)
+                        .h(Space::S24.rems(cx))
+                        .justify_center()
+                        .overflow_hidden()
+                        .child(compact_label(label))
+                },
+            ));
         let weeks = self.rows(state).enumerate().map(|(row, dates)| {
             let mut node = Node::new(Role::Row);
             node.set_row_index(row + 1);
@@ -906,7 +928,7 @@ impl Render for Calendar {
             move |_, window, _| {
                 if let Some(row) = reveal.take() {
                     let viewport = scroll.bounds();
-                    let Some(row) = scroll.bounds_for_item(row + WEEK_ROW_START) else {
+                    let Some(row) = scroll.bounds_for_item(row) else {
                         return;
                     };
                     let mut offset = scroll.offset();
@@ -976,12 +998,17 @@ impl Render for Calendar {
             .child(header.flex_none())
             .child(
                 Semantic::new(state.rendered, GRID, DIALOG, grid)
-                    .render(named(grid_body, state.selector("calendar/grid")))
+                    .render(named(v_flex(), state.selector("calendar/grid")))
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .child(heading_row)
-                    .children(weeks),
+                    .child(
+                        grid_body
+                            .id("date-weeks")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .children(weeks),
+                    ),
             )
             .when(empty && !compact_footer, |element| {
                 element.child(

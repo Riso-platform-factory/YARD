@@ -86,8 +86,8 @@
   "yard_i18n/formats": {
     "files": {
       "crates/yard_i18n/src/formats.rs": "d29a41ffd55f4355",
-      "crates/yard_i18n/src/formats/cache.rs": "6deafb21a16a688a",
-      "crates/yard_i18n/src/formats/calendar.rs": "7b8f2839f4c502a4",
+      "crates/yard_i18n/src/formats/cache.rs": "3eb3aa759f1db139",
+      "crates/yard_i18n/src/formats/calendar.rs": "de007073085619d9",
       "crates/yard_i18n/src/formats/civil.rs": "d60af4af08cc0d3f",
       "crates/yard_i18n/src/formats/clock.rs": "6582fd983a3dcf63",
       "crates/yard_i18n/src/formats/relative.rs": "098fb423c1767ec4"

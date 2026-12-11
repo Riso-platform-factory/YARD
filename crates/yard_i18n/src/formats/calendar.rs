@@ -10,10 +10,15 @@ use icu_datetime::{
     FixedCalendarDateTimeFormatter,
     fieldsets::{E, YM, YMD, YMDE},
     provider::{
+        Baked,
         fields::{Day, FieldSymbol},
+        names::WeekdayNamesV1,
         pattern::{PatternItem, runtime::Pattern},
+        semantic_skeletons::marker_attrs::{Context, Length, name_attr_for},
     },
+    scaffold::AllFixedCalendarFormattingDataMarkers,
 };
+use icu_locale_core::Locale;
 
 pub(super) type WeekdayFormatter = FixedCalendarDateTimeFormatter<Gregorian, E>;
 pub(super) type MonthYearFormatter = FixedCalendarDateTimeFormatter<Gregorian, YM>;
@@ -170,7 +175,10 @@ fn field_parts(language: Language<'_>) -> Vec<DateFieldPart> {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum WeekdayLength {
+    /// Abbreviated names such as “Tue”.
     Short,
+    /// CLDR short names such as “Tu”.
+    Compact,
     Long,
 }
 
@@ -185,6 +193,21 @@ pub fn format_weekday_for(locale: &str, day: Weekday, length: WeekdayLength) -> 
 fn weekday(language: Language<'_>, day: Weekday, length: WeekdayLength) -> SharedString {
     let (style, fields) = match length {
         WeekdayLength::Short => ("weekday-short", E::short()),
+        WeekdayLength::Compact => {
+            let index = day.num_days_from_monday() as usize;
+            return language.render(
+                FormatterKind::Date,
+                ("weekday-compact", ()),
+                |cache| &mut cache.compact_weekdays,
+                |locale| compact_weekdays(&Baked, locale),
+                |names| {
+                    names.map_or_else(
+                        || ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"][index].into(),
+                        |names| names[index].clone(),
+                    )
+                },
+            );
+        }
         WeekdayLength::Long => ("weekday-long", E::long()),
     };
     language.render(
@@ -210,6 +233,37 @@ fn weekday(language: Language<'_>, day: Weekday, length: WeekdayLength) -> Share
                 .into()
         },
     )
+}
+
+fn compact_weekdays(
+    provider: &impl AllFixedCalendarFormattingDataMarkers<Gregorian, E>,
+    locale: &Locale,
+) -> Option<[SharedString; 7]> {
+    let locale = locale.into();
+    let payload = load_request(
+        |request| {
+            let mut response = provider.load(request).ok()?;
+            // Select the weekday marker from the formatter provider's several data markers.
+            response.payload = response.payload.cast::<WeekdayNamesV1>();
+            Some(response.payload)
+        },
+        |request| {
+            request.id.locale = &locale;
+            request.id.marker_attributes = name_attr_for(Context::Format, Length::Short);
+        },
+    )?;
+    let names = payload.get();
+    let mut weekdays = [const { SharedString::new_static("") }; 7];
+    for (name, day) in weekdays.iter_mut().zip(WEEKDAYS) {
+        *name = names.get(icu_weekday(day))?.to_owned().into();
+    }
+    Some(weekdays)
+}
+
+fn load_request<T: Default, R>(load: impl FnOnce(T) -> R, configure: impl FnOnce(&mut T)) -> R {
+    let mut request = T::default();
+    configure(&mut request);
+    load(request)
 }
 
 pub fn format_year_month(cx: &App, year: i32, month: u32) -> SharedString {

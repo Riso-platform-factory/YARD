@@ -413,7 +413,7 @@ impl Draft {
     ) {
         self.hover = None;
         let start = match self.selection {
-            Selection::Start(start) if start <= date => Some(start),
+            Selection::Start(start) if self.refused.is_none() && start <= date => Some(start),
             _ => None,
         };
         let candidate = DateRange::new(start.unwrap_or(date), date);

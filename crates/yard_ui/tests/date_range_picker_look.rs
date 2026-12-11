@@ -7,8 +7,8 @@
 #[path = "support/date_range_picker.rs"]
 mod support;
 
-use gpui::{Bounds, Hsla, Pixels, Quad, TestAppContext, px, size};
-use support::{Fixture, RangePickerConfig, active_day_matches, range, ymd};
+use gpui::{Bounds, Hsla, Pixels, Quad, TestAppContext, point, px, size};
+use support::{Fixture, RangePickerConfig, active_day_matches, column_headers, range, ymd};
 use yard_i18n::{WeekdayLength, format_weekday_for, week_info_for};
 use yard_ui::DateConstraints;
 
@@ -577,21 +577,21 @@ fn weekday_headers_are_never_cut_mid_character_across_en_vi_and_fa_ir() {
         recorder.clear_visual(&mut fixture.visual);
         fixture.open_calendar();
 
-        let shaped = recorder.snapshot();
+        let painted = recorder.painted_lines();
         assert!(
-            shaped.iter().all(|line| !line.contains('\u{FFFD}')),
-            "{tag}: rendered text must never contain replacement characters: {shaped:?}"
+            painted.iter().all(|line| !line.text.contains('\u{FFFD}')),
+            "{tag}: rendered text must never contain replacement characters: {painted:?}"
         );
 
         let week = week_info_for(tag).expect("week info");
         for (col, weekday) in week.weekdays_in_order().into_iter().enumerate() {
-            let expected_short = format_weekday_for(tag, weekday, WeekdayLength::Short);
-            let expected_long = format_weekday_for(tag, weekday, WeekdayLength::Long);
+            let expected = [WeekdayLength::Short, WeekdayLength::Compact]
+                .map(|length| format_weekday_for(tag, weekday, length));
             assert!(
-                shaped
+                painted
                     .iter()
-                    .any(|line| line == expected_short.as_str() || line == expected_long.as_str()),
-                "{tag}: column {col} ({weekday:?}) must render intact ICU weekday name {expected_short:?} (or {expected_long:?}); shaped: {shaped:?}"
+                    .any(|line| expected.iter().any(|name| name.as_str() == line.text)),
+                "{tag}: column {col} ({weekday:?}) must paint an intact ICU weekday name from {expected:?}; painted: {painted:?}"
             );
             let bounds = fixture.bounds(&fixture.selector(&format!("calendar/weekday/{col}")));
             assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
@@ -900,5 +900,153 @@ fn preview_by_keys_and_hover_paints_apart_from_chosen_range_for_valid_and_blocke
             "{mode}: hovered candidate end across blackout must paint apart from hovered chosen end"
         );
         fixture.leave_hover();
+    }
+}
+
+#[test]
+fn weekday_headers_use_short_names_in_vietnamese_keep_english_and_fit_columns_without_overlap() {
+    const VI_SHORT: [&str; 7] = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+    const VI_ABBREVIATED: [&str; 6] = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7"];
+    const EN_ABBREVIATED: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const EN_SHORT: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+    let layouts = [
+        (
+            "default",
+            size(px(800.), px(640.)),
+            Some(("dark", 16.)),
+            false,
+        ),
+        (
+            "narrow",
+            size(px(320.), px(560.)),
+            Some(("dark", 16.)),
+            false,
+        ),
+        (
+            "large-font",
+            size(px(1000.), px(900.)),
+            Some(("dark", 28.)),
+            false,
+        ),
+        (
+            "narrow-large-font",
+            size(px(320.), px(560.)),
+            Some(("dark", 28.)),
+            true,
+        ),
+    ];
+
+    for (case, viewport, theme, allow_en_short) in layouts {
+        for tag in ["en", "vi"] {
+            let (mut fixture, recorder) = Fixture::open_themed_with_recording(
+                viewport,
+                RangePickerConfig {
+                    value: Some(range(ymd(2028, 2, 14), ymd(2028, 2, 16))),
+                    ..RangePickerConfig::default()
+                },
+                theme,
+            );
+            fixture.set_locale(tag);
+            fixture.open_calendar();
+            recorder.clear_visual(&mut fixture.visual);
+            fixture.draw();
+
+            let painted = recorder.painted_lines();
+            let painted_texts: Vec<_> = painted.iter().map(|line| line.text.as_str()).collect();
+            assert!(
+                painted_texts.iter().all(|line| !line.contains('\u{FFFD}')),
+                "{case}/{tag}: painted text must never contain replacement characters: {painted_texts:?}"
+            );
+
+            // Accessible names always stay the full localized weekday names.
+            let expected_a11y: Vec<_> = week_info_for(tag)
+                .expect("week info")
+                .weekdays_in_order()
+                .into_iter()
+                .map(|day| format_weekday_for(tag, day, WeekdayLength::Long).to_string())
+                .collect();
+            let tree = fixture.a11y_snapshot();
+            let actual_a11y: Vec<_> = column_headers(&tree)
+                .into_iter()
+                .map(|(_, node)| node.label().unwrap_or_default().to_owned())
+                .collect();
+            assert_eq!(
+                actual_a11y, expected_a11y,
+                "{case}/{tag}: column header accessible names must stay full weekday names"
+            );
+
+            let expected_headers: [&str; 7] = if tag == "vi" {
+                for forbidden in VI_ABBREVIATED {
+                    assert!(
+                        painted_texts.iter().all(|&text| text != forbidden),
+                        "{case}/vi: must paint short weekday headers (T2..CN), not overflowing {forbidden:?}; painted={painted_texts:?}"
+                    );
+                }
+                VI_SHORT
+            } else if allow_en_short && EN_SHORT.iter().all(|&label| painted_texts.contains(&label))
+            {
+                EN_SHORT
+            } else {
+                EN_ABBREVIATED
+            };
+
+            let mut col_boxes = Vec::with_capacity(7);
+            let mut text_boxes = Vec::with_capacity(7);
+            for (col, &label) in expected_headers.iter().enumerate() {
+                let line = painted.iter().find(|line| line.text == label).unwrap_or_else(|| {
+                    panic!(
+                        "{case}/{tag}: column {col} must paint header {label:?}; painted={painted_texts:?}"
+                    )
+                });
+                let col_bounds =
+                    fixture.bounds(&fixture.selector(&format!("calendar/weekday/{col}")));
+                assert!(
+                    col_bounds.left() >= px(0.) && col_bounds.right() <= viewport.width + px(0.5),
+                    "{case}/{tag}: column {col} ({col_bounds:?}) must stay inside viewport {viewport:?}"
+                );
+                assert!(
+                    line.width <= col_bounds.size.width && line.height <= col_bounds.size.height,
+                    "{case}/{tag}: column {col} header {label:?} text size ({:?} x {:?}) must fit inside column bounds ({:?} x {:?})",
+                    line.width,
+                    line.height,
+                    col_bounds.size.width,
+                    col_bounds.size.height,
+                );
+                let text_bounds = Bounds::new(
+                    point(
+                        col_bounds.left() + (col_bounds.size.width - line.width) / 2.,
+                        col_bounds.top() + (col_bounds.size.height - line.height) / 2.,
+                    ),
+                    size(line.width, line.height),
+                );
+                assert!(
+                    text_bounds.left() >= col_bounds.left()
+                        && text_bounds.right() <= col_bounds.right()
+                        && text_bounds.top() >= col_bounds.top()
+                        && text_bounds.bottom() <= col_bounds.bottom(),
+                    "{case}/{tag}: column {col} header {label:?} text bounds {text_bounds:?} must fit inside column {col_bounds:?}"
+                );
+                col_boxes.push(col_bounds);
+                text_boxes.push(text_bounds);
+            }
+
+            for col in 0..6 {
+                assert!(
+                    !rects_overlap(col_boxes[col], col_boxes[col + 1]),
+                    "{case}/{tag}: columns {col} and {} must not overlap: {:?} vs {:?}",
+                    col + 1,
+                    col_boxes[col],
+                    col_boxes[col + 1]
+                );
+                assert!(
+                    !rects_overlap(text_boxes[col], text_boxes[col + 1]),
+                    "{case}/{tag}: header text bounds for columns {col} and {} must not overlap: {:?} vs {:?}",
+                    col + 1,
+                    text_boxes[col],
+                    text_boxes[col + 1]
+                );
+            }
+        }
     }
 }

@@ -695,3 +695,79 @@ fn date_field_parts_and_renderer_preserve_icu_literals_rtl_marks_and_persian_dig
         "fa-IR day cell must carry the Persian-digit full date"
     );
 }
+
+#[test]
+fn vietnamese_calendar_renders_short_weekday_headers_while_english_keeps_abbreviated_and_a11y_stays_full()
+ {
+    const VI_SHORT: [&str; 7] = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+    const VI_ABBREVIATED: [&str; 6] = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7"];
+    const VI_FULL: [&str; 7] = [
+        "Thứ Hai",
+        "Thứ Ba",
+        "Thứ Tư",
+        "Thứ Năm",
+        "Thứ Sáu",
+        "Thứ Bảy",
+        "Chủ Nhật",
+    ];
+    const EN_ABBREVIATED: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const EN_FULL: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+
+    for (tag, expected_painted, forbidden_painted, expected_a11y) in [
+        ("en", EN_ABBREVIATED.as_slice(), &[][..], EN_FULL),
+        (
+            "vi",
+            VI_SHORT.as_slice(),
+            VI_ABBREVIATED.as_slice(),
+            VI_FULL,
+        ),
+    ] {
+        let (mut fixture, recorder) = Fixture::open_with_recording(
+            size(px(800.), px(640.)),
+            PickerConfig {
+                value: Some(ymd(2028, 2, 14)),
+                ..PickerConfig::default()
+            },
+        );
+        fixture.set_locale(tag);
+        fixture.open_calendar();
+        recorder.clear_visual(&mut fixture.visual);
+        fixture.draw();
+
+        let painted: Vec<_> = recorder
+            .painted_lines()
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        for &label in expected_painted {
+            assert!(
+                painted.iter().any(|line| line == label),
+                "{tag}: calendar must paint column header {label:?}; painted={painted:?}"
+            );
+        }
+        for &forbidden in forbidden_painted {
+            assert!(
+                painted.iter().all(|line| line != forbidden),
+                "{tag}: calendar must use short weekday headers instead of overflowing {forbidden:?}; painted={painted:?}"
+            );
+        }
+
+        let tree = fixture.a11y_snapshot();
+        let actual_a11y: Vec<_> = column_headers(&tree)
+            .into_iter()
+            .map(|(_, node)| node.label().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(
+            actual_a11y, expected_a11y,
+            "{tag}: column header accessible names must remain full localized weekday names"
+        );
+    }
+}

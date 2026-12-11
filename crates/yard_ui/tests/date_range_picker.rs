@@ -13,7 +13,8 @@ use gpui::{
 };
 use support::{
     Fixture, RangePickerConfig, active_day_matches, apply_button, button_by_label_fragment,
-    day_cell_for, focused_node, nodes_with_role, range, status_nodes, ymd,
+    date_role_marker, day_cell_for, focused_node, mentions_date, nodes_with_role, range,
+    status_nodes, ymd,
 };
 use yard_ui::{DateConstraints, DateRange};
 
@@ -455,12 +456,15 @@ fn range_containing_disabled_day_or_excluded_weekend_is_refused_with_reason_and_
     fixture.click("calendar/apply");
     assert!(fixture.changes().is_empty());
 
-    // Choosing a disabled weekend day directly as end is also refused.
+    // Restart on Friday. Choosing a disabled weekend day directly as end is also refused.
+    fixture.click_day(ymd(2024, 2, 16));
     fixture.click_day(weekend_sat);
     assert!(!apply_is_enabled(&mut fixture));
     assert!(fixture.changes().is_empty());
 
-    // 4. Choosing a valid end (same day Fri Feb 16) clears refusal, enables Apply, and commits.
+    // 4. Choosing Fri Feb 16 clears the refusal and starts over. Choosing it again makes a one-day range.
+    fixture.click_day(ymd(2024, 2, 16));
+    assert!(!apply_is_enabled(&mut fixture));
     fixture.click_day(ymd(2024, 2, 16));
     assert!(apply_is_enabled(&mut fixture));
     fixture.click("calendar/apply");
@@ -1570,4 +1574,270 @@ fn reversed_date_range_and_ordered_out_of_bounds_range_are_distinguished_from_re
             "{locale}: both out-of-bounds ordered ranges should report the bounds reason"
         );
     }
+}
+
+#[gpui::test]
+fn choice_after_refused_end_starts_new_range_by_pointer(cx: &mut TestAppContext) {
+    let feb7 = ymd(2028, 2, 7);
+    let feb10 = ymd(2028, 2, 10);
+    let feb11 = ymd(2028, 2, 11);
+    let feb15 = ymd(2028, 2, 15);
+    let feb16 = ymd(2028, 2, 16);
+    let feb17 = ymd(2028, 2, 17);
+
+    let mut fixture = Fixture::open(
+        cx,
+        RangePickerConfig {
+            value: None,
+            today: Some(feb7),
+            constraints: DateConstraints::new().disabled_dates([feb10]),
+            ..RangePickerConfig::default()
+        },
+    );
+    let (choose_end, blackout_reason) = fixture.visual.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string(),
+            yard_i18n::t(cx, "yard_ui.date_picker_blackout").to_string(),
+        )
+    });
+
+    fixture.open_calendar();
+    assert!(!apply_is_enabled(&mut fixture));
+
+    // Choose Feb 7 as start.
+    fixture.click_day(feb7);
+    assert!(!apply_is_enabled(&mut fixture));
+    assert!(fixture.changes().is_empty());
+    let start_marker = {
+        let tree = fixture.a11y_snapshot();
+        let (_, cell) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
+        assert_eq!(cell.is_selected(), Some(true));
+        date_role_marker("en", feb7, cell.label().unwrap())
+    };
+    assert!(!start_marker.is_empty());
+
+    // Choose Feb 11 across disabled Feb 10 -> refused, as today.
+    fixture.click_day(feb11);
+    assert!(
+        !apply_is_enabled(&mut fixture),
+        "pointer: choosing Feb 11 across disabled Feb 10 must keep Apply disabled"
+    );
+    assert!(fixture.changes().is_empty());
+    assert!(fixture.calendar_is_open());
+    let refused_status = calendar_status_text(&mut fixture);
+    assert!(
+        refused_status.contains(&blackout_reason),
+        "pointer: refusing Feb 11 must announce blackout reason ({blackout_reason:?}), got {refused_status:?}"
+    );
+
+    // Next choice Feb 15 starts a new range from Feb 15 (no refusal, draft is a start only).
+    fixture.click_day(feb15);
+    assert!(fixture.calendar_is_open());
+    assert!(fixture.changes().is_empty());
+    assert!(
+        !apply_is_enabled(&mut fixture),
+        "pointer: choosing Feb 15 after refusal must leave draft as a start only with Apply disabled"
+    );
+    let after_restart_status = calendar_status_text(&mut fixture);
+    assert!(
+        !after_restart_status.contains(&blackout_reason),
+        "pointer: choosing Feb 15 after refusal must not refuse; got {after_restart_status:?}"
+    );
+    assert!(
+        after_restart_status.contains(&choose_end),
+        "pointer: choosing Feb 15 after refusal must prompt to choose an end ({choose_end:?}), got {after_restart_status:?}"
+    );
+    {
+        let tree = fixture.a11y_snapshot();
+        let (_, feb7_cell) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
+        let (_, feb11_cell) = day_cell_for(&tree, "en", feb11).expect("Feb 11 cell");
+        let (_, feb15_cell) = day_cell_for(&tree, "en", feb15).expect("Feb 15 cell");
+        let (_, feb17_cell) = day_cell_for(&tree, "en", feb17).expect("Feb 17 cell");
+        assert_eq!(
+            feb7_cell.is_selected(),
+            Some(false),
+            "pointer: previous start Feb 7 must be cleared when Feb 15 starts a new range"
+        );
+        assert!(
+            date_role_marker("en", feb7, feb7_cell.label().unwrap()).is_empty(),
+            "pointer: cleared Feb 7 must no longer carry a range role marker"
+        );
+        assert_eq!(feb11_cell.is_selected(), Some(false));
+        assert_eq!(
+            feb15_cell.is_selected(),
+            Some(true),
+            "pointer: Feb 15 must become the new chosen start"
+        );
+        assert_eq!(
+            date_role_marker("en", feb15, feb15_cell.label().unwrap()),
+            start_marker,
+            "pointer: Feb 15 must carry the range-start role marker"
+        );
+        assert_eq!(feb17_cell.is_selected(), Some(false));
+    }
+    fixture.click("calendar/apply");
+    assert!(fixture.calendar_is_open());
+    assert!(fixture.changes().is_empty());
+
+    // Choosing Feb 17 completes the valid 15..=17 range and enables Apply.
+    fixture.click_day(feb17);
+    assert!(
+        apply_is_enabled(&mut fixture),
+        "pointer: choosing Feb 17 after new start Feb 15 must enable Apply"
+    );
+    assert!(fixture.changes().is_empty());
+    let ready_status = calendar_status_text(&mut fixture);
+    assert!(
+        mentions_date("en", &ready_status, feb15) && mentions_date("en", &ready_status, feb17),
+        "pointer: status must describe the valid 15-17 range, got {ready_status:?}"
+    );
+    {
+        let tree = fixture.a11y_snapshot();
+        assert_eq!(
+            day_cell_for(&tree, "en", feb15).unwrap().1.is_selected(),
+            Some(true)
+        );
+        assert_eq!(
+            day_cell_for(&tree, "en", feb16).unwrap().1.is_selected(),
+            Some(true)
+        );
+        assert_eq!(
+            day_cell_for(&tree, "en", feb17).unwrap().1.is_selected(),
+            Some(true)
+        );
+        assert_eq!(
+            day_cell_for(&tree, "en", feb7).unwrap().1.is_selected(),
+            Some(false)
+        );
+    }
+
+    // Apply commits 15..=17 once and closes the calendar.
+    fixture.click("calendar/apply");
+    let expected = range(feb15, feb17);
+    assert_eq!(
+        fixture.changes(),
+        vec![Some(expected)],
+        "pointer: Apply must commit 2028-02-15..=2028-02-17 exactly once"
+    );
+    assert_eq!(fixture.value(), Some(expected));
+    assert!(!fixture.calendar_is_open());
+}
+
+#[gpui::test]
+fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
+    let feb7 = ymd(2028, 2, 7);
+    let feb10 = ymd(2028, 2, 10);
+    let feb11 = ymd(2028, 2, 11);
+    let feb15 = ymd(2028, 2, 15);
+    let feb17 = ymd(2028, 2, 17);
+
+    let mut fixture = Fixture::open(
+        cx,
+        RangePickerConfig {
+            value: None,
+            today: Some(feb7),
+            constraints: DateConstraints::new().disabled_dates([feb10]),
+            ..RangePickerConfig::default()
+        },
+    );
+    let (choose_end, blackout_reason) = fixture.visual.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string(),
+            yard_i18n::t(cx, "yard_ui.date_picker_blackout").to_string(),
+        )
+    });
+
+    fixture.open_calendar();
+    assert!(active_day_matches(&fixture.a11y_snapshot(), "en", feb7));
+
+    // Choose Feb 7 as start.
+    fixture.key("enter");
+    assert!(!apply_is_enabled(&mut fixture));
+    let start_marker = {
+        let tree = fixture.a11y_snapshot();
+        let (_, cell) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
+        assert_eq!(cell.is_selected(), Some(true));
+        date_role_marker("en", feb7, cell.label().unwrap())
+    };
+
+    // Navigate right to Feb 11 (crossing disabled Feb 10) and press Enter -> refused.
+    for _ in 0..4 {
+        fixture.key("right");
+    }
+    assert!(active_day_matches(&fixture.a11y_snapshot(), "en", feb11));
+    fixture.key("enter");
+    assert!(!apply_is_enabled(&mut fixture));
+    assert!(fixture.changes().is_empty());
+    assert!(fixture.calendar_is_open());
+    let refused_status = calendar_status_text(&mut fixture);
+    assert!(
+        refused_status.contains(&blackout_reason),
+        "keys: refusing Feb 11 must announce blackout reason ({blackout_reason:?}), got {refused_status:?}"
+    );
+
+    // Navigate right to Feb 15 and press Enter -> Feb 15 becomes the new start (no refusal).
+    for _ in 0..4 {
+        fixture.key("right");
+    }
+    assert!(active_day_matches(&fixture.a11y_snapshot(), "en", feb15));
+    fixture.key("enter");
+    assert!(fixture.calendar_is_open());
+    assert!(fixture.changes().is_empty());
+    assert!(
+        !apply_is_enabled(&mut fixture),
+        "keys: choosing Feb 15 after refusal must leave draft as a start only with Apply disabled"
+    );
+    let after_restart_status = calendar_status_text(&mut fixture);
+    assert!(
+        !after_restart_status.contains(&blackout_reason),
+        "keys: choosing Feb 15 after refusal must not refuse; got {after_restart_status:?}"
+    );
+    assert!(
+        after_restart_status.contains(&choose_end),
+        "keys: choosing Feb 15 after refusal must prompt to choose an end ({choose_end:?}), got {after_restart_status:?}"
+    );
+    {
+        let tree = fixture.a11y_snapshot();
+        let (_, feb7_cell) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
+        let (_, feb15_cell) = day_cell_for(&tree, "en", feb15).expect("Feb 15 cell");
+        assert_eq!(feb7_cell.is_selected(), Some(false));
+        assert!(date_role_marker("en", feb7, feb7_cell.label().unwrap()).is_empty());
+        assert_eq!(feb15_cell.is_selected(), Some(true));
+        assert_eq!(
+            date_role_marker("en", feb15, feb15_cell.label().unwrap()),
+            start_marker
+        );
+    }
+
+    // Navigate right to Feb 17 and press Enter -> valid 15..=17 range, Apply enables.
+    fixture.key("right"); // Feb 16
+    fixture.key("right"); // Feb 17
+    assert!(active_day_matches(&fixture.a11y_snapshot(), "en", feb17));
+    fixture.key("enter");
+    assert!(
+        apply_is_enabled(&mut fixture),
+        "keys: choosing Feb 17 after new start Feb 15 must enable Apply"
+    );
+    assert!(fixture.changes().is_empty());
+
+    // Tab to Apply and press Enter -> commits 15..=17 once.
+    fixture.key("tab");
+    {
+        let tree = fixture.a11y_snapshot();
+        let (apply_id, _) = apply_button(&tree).expect("enabled Apply");
+        assert_eq!(
+            focused_node(&tree).map(|(id, _)| id),
+            Some(apply_id),
+            "keys: Tab must move focus to enabled Apply"
+        );
+    }
+    fixture.key("enter");
+    let expected = range(feb15, feb17);
+    assert_eq!(
+        fixture.changes(),
+        vec![Some(expected)],
+        "keys: Apply must commit 2028-02-15..=2028-02-17 exactly once"
+    );
+    assert_eq!(fixture.value(), Some(expected));
+    assert!(!fixture.calendar_is_open());
 }

@@ -1628,7 +1628,18 @@ fn range_case_shows_constrained_range_picker_runs_actions_and_relocalizes() {
         "Apply must remain disabled after a refused span across the disabled day"
     );
 
-    // 4. Choose a valid end (2028-02-09): Apply becomes enabled; clicking Apply commits & updates status.
+    // 4. Restart on 2028-02-08, then choose 2028-02-09 and apply the range.
+    click_and_redraw(
+        &mut tour,
+        picker_sel(PICKER_RANGE, "calendar/day/2028-02-08"),
+        2,
+    );
+    assert!(
+        find_button(&range_snapshot(&mut tour, PICKER_RANGE), "Apply")
+            .expect("Apply button")
+            .is_disabled(),
+        "the first valid choice after a refusal must start a new range"
+    );
     click_and_redraw(
         &mut tour,
         picker_sel(PICKER_RANGE, "calendar/day/2028-02-09"),
@@ -1894,6 +1905,11 @@ fn date_pickers_tour_logging_emits_expected_groups_and_never_logs_dates_times_or
         click_and_redraw(
             &mut tour,
             picker_sel(PICKER_RANGE, "calendar/day/2028-02-11"),
+            2,
+        );
+        click_and_redraw(
+            &mut tour,
+            picker_sel(PICKER_RANGE, "calendar/day/2028-02-08"),
             2,
         );
         click_and_redraw(

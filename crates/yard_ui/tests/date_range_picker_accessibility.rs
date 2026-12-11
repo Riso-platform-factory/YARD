@@ -342,7 +342,9 @@ fn polite_status_states_range_progress_chosen_span_month_changes_and_refusals(
         "polite status must announce blackout refusal"
     );
 
-    // 5. Valid end (Feb 13): polite status states the chosen span [Feb 12, Feb 13].
+    // 5. Restart on Feb 12 and choose Feb 13 as the end. Polite status states the chosen span.
+    fixture.click_day(ymd(2024, 2, 12));
+    assert_eq!(polite_status_text(&mut fixture), choose_end_status);
     fixture.click_day(ymd(2024, 2, 13));
     let chosen_span_status = polite_status_text(&mut fixture);
     assert_ne!(chosen_span_status, choose_end_status);
@@ -367,7 +369,9 @@ fn polite_status_states_range_progress_chosen_span_month_changes_and_refusals(
         "weekend refusal status must differ from blackout refusal status"
     );
 
-    // 7. One-day range (Fri Feb 16 ..= Fri Feb 16): polite status states the chosen date.
+    // 7. Restart and choose Fri Feb 16 twice. Polite status states the chosen date.
+    fixture.click_day(ymd(2024, 2, 16));
+    assert_eq!(polite_status_text(&mut fixture), fri_choose_end);
     fixture.click_day(ymd(2024, 2, 16));
     let one_day_status = polite_status_text(&mut fixture);
     assert!(
@@ -452,8 +456,13 @@ fn apply_button_exposes_enabled_state_and_commits_via_accessibility_with_focus_r
     assert!(!fixture.dispatch_a11y(apply_id, Action::Click, None));
     assert!(fixture.changes().is_empty());
 
-    // Choose valid end (Feb 13) -> Apply becomes enabled and supports Action::Click.
-    let (feb13_id, _) = day_cell_for(&after_refuse, "en", ymd(2024, 2, 13)).expect("Feb 13 cell");
+    // Restart on Feb 12. Choosing Feb 13 as the end then enables Apply.
+    let (feb12_id, _) = day_cell_for(&after_refuse, "en", ymd(2024, 2, 12)).expect("Feb 12 cell");
+    assert!(fixture.dispatch_a11y(feb12_id, Action::Click, None));
+    let new_start = fixture.a11y_snapshot();
+    let (_, apply_after_start) = apply_button(&new_start).expect("Apply after new start");
+    assert!(apply_after_start.is_disabled());
+    let (feb13_id, _) = day_cell_for(&new_start, "en", ymd(2024, 2, 13)).expect("Feb 13 cell");
     assert!(fixture.dispatch_a11y(feb13_id, Action::Click, None));
     let ready = fixture.a11y_snapshot();
     let (apply_id, apply_ready) = apply_button(&ready).expect("enabled Apply");
@@ -1199,4 +1208,160 @@ fn mounted_button_control_exposes_disabled_without_click_and_enabled_with_click(
         supports_click,
         "mounted enabled Button control must advertise Action::Click"
     );
+}
+
+#[gpui::test]
+fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut TestAppContext) {
+    let feb7 = ymd(2028, 2, 7);
+    let feb10 = ymd(2028, 2, 10);
+    let feb11 = ymd(2028, 2, 11);
+    let feb15 = ymd(2028, 2, 15);
+    let feb16 = ymd(2028, 2, 16);
+    let feb17 = ymd(2028, 2, 17);
+
+    let mut fixture = Fixture::open(
+        cx,
+        RangePickerConfig {
+            value: None,
+            today: Some(feb7),
+            constraints: DateConstraints::new().disabled_dates([feb10]),
+            ..RangePickerConfig::default()
+        },
+    );
+    let (choose_end, blackout_reason) = fixture.visual.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string(),
+            yard_i18n::t(cx, "yard_ui.date_picker_blackout").to_string(),
+        )
+    });
+
+    // Open calendar via accessibility Click on the trigger button.
+    let closed = fixture.a11y_snapshot();
+    let (trigger_id, _) = nodes_with_role(&closed, Role::Button)
+        .into_iter()
+        .find(|(_, node)| node.has_popup() == Some(HasPopup::Dialog))
+        .expect("trigger button");
+    assert!(fixture.dispatch_a11y(trigger_id, Action::Click, None));
+    assert!(fixture.calendar_is_open());
+
+    // 1. Choose Feb 7 via a11y Click -> start only, Apply disabled.
+    let tree = fixture.a11y_snapshot();
+    let (feb7_id, _) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
+    assert!(fixture.dispatch_a11y(feb7_id, Action::Click, None));
+    let after_start = fixture.a11y_snapshot();
+    let (_, feb7_node) = day_cell_for(&after_start, "en", feb7).expect("Feb 7 after start");
+    assert_eq!(feb7_node.is_selected(), Some(true));
+    let start_marker = date_role_marker("en", feb7, feb7_node.label().unwrap());
+    assert!(!start_marker.is_empty());
+    let (_, apply_node) = apply_button(&after_start).expect("Apply after start");
+    assert!(apply_node.is_disabled());
+    assert!(!apply_node.supports_action(Action::Click));
+
+    // 2. Choose Feb 11 across disabled Feb 10 via a11y Click -> refused, Apply disabled.
+    let (feb11_id, _) = day_cell_for(&after_start, "en", feb11).expect("Feb 11 cell");
+    assert!(fixture.dispatch_a11y(feb11_id, Action::Click, None));
+    let after_refuse = fixture.a11y_snapshot();
+    let (apply_id, apply_refused) = apply_button(&after_refuse).expect("Apply after refusal");
+    assert!(apply_refused.is_disabled());
+    assert!(!apply_refused.supports_action(Action::Click));
+    assert!(!fixture.dispatch_a11y(apply_id, Action::Click, None));
+    assert!(fixture.changes().is_empty());
+    let refused_status = polite_status_text(&mut fixture);
+    assert!(
+        refused_status.contains(&blackout_reason),
+        "a11y: refusing Feb 11 must announce blackout reason ({blackout_reason:?}), got {refused_status:?}"
+    );
+
+    // 3. Choose Feb 15 via a11y Click -> becomes the new start (no refusal, draft is a start only).
+    let before_restart = fixture.a11y_snapshot();
+    let (feb15_id, _) = day_cell_for(&before_restart, "en", feb15).expect("Feb 15 cell");
+    assert!(fixture.dispatch_a11y(feb15_id, Action::Click, None));
+    assert!(fixture.calendar_is_open());
+    assert!(fixture.changes().is_empty());
+
+    let after_restart_status = polite_status_text(&mut fixture);
+    assert!(
+        !after_restart_status.contains(&blackout_reason),
+        "a11y: choosing Feb 15 after refusal must not refuse; got {after_restart_status:?}"
+    );
+    assert!(
+        after_restart_status.contains(&choose_end),
+        "a11y: choosing Feb 15 after refusal must prompt to choose an end ({choose_end:?}), got {after_restart_status:?}"
+    );
+
+    let after_restart = fixture.a11y_snapshot();
+    let (apply_id, apply_after_restart) =
+        apply_button(&after_restart).expect("Apply after new start");
+    assert!(
+        apply_after_restart.is_disabled(),
+        "a11y: Apply must stay disabled when Feb 15 starts a new range"
+    );
+    assert!(!apply_after_restart.supports_action(Action::Click));
+    assert!(!fixture.dispatch_a11y(apply_id, Action::Click, None));
+    assert!(fixture.changes().is_empty());
+
+    let (_, feb7_node) = day_cell_for(&after_restart, "en", feb7).expect("Feb 7 after restart");
+    let (_, feb11_node) = day_cell_for(&after_restart, "en", feb11).expect("Feb 11 after restart");
+    let (_, feb15_node) = day_cell_for(&after_restart, "en", feb15).expect("Feb 15 after restart");
+    let (_, feb17_node) = day_cell_for(&after_restart, "en", feb17).expect("Feb 17 after restart");
+    assert_eq!(feb7_node.is_selected(), Some(false));
+    assert!(date_role_marker("en", feb7, feb7_node.label().unwrap()).is_empty());
+    assert_eq!(feb11_node.is_selected(), Some(false));
+    assert_eq!(feb15_node.is_selected(), Some(true));
+    assert_eq!(
+        date_role_marker("en", feb15, feb15_node.label().unwrap()),
+        start_marker
+    );
+    assert_eq!(feb17_node.is_selected(), Some(false));
+
+    // 4. Choose Feb 17 via a11y Click -> valid 15..=17 range, Apply enables and advertises Click.
+    let (feb17_id, _) = day_cell_for(&after_restart, "en", feb17).expect("Feb 17 cell");
+    assert!(fixture.dispatch_a11y(feb17_id, Action::Click, None));
+    assert!(fixture.changes().is_empty());
+
+    let ready_status = polite_status_text(&mut fixture);
+    assert!(
+        mentions_date("en", &ready_status, feb15) && mentions_date("en", &ready_status, feb17),
+        "a11y: status must announce the valid 15-17 range, got {ready_status:?}"
+    );
+    let ready = fixture.a11y_snapshot();
+    assert_eq!(
+        day_cell_for(&ready, "en", feb15).unwrap().1.is_selected(),
+        Some(true)
+    );
+    assert_eq!(
+        day_cell_for(&ready, "en", feb16).unwrap().1.is_selected(),
+        Some(true)
+    );
+    assert_eq!(
+        day_cell_for(&ready, "en", feb17).unwrap().1.is_selected(),
+        Some(true)
+    );
+    assert_eq!(
+        day_cell_for(&ready, "en", feb7).unwrap().1.is_selected(),
+        Some(false)
+    );
+    let (apply_id, apply_ready) = apply_button(&ready).expect("enabled Apply");
+    assert!(
+        !apply_ready.is_disabled(),
+        "a11y: Apply must enable for valid 15-17 range"
+    );
+    assert!(
+        apply_ready.supports_action(Action::Click),
+        "a11y: enabled Apply must advertise Action::Click"
+    );
+
+    // 5. Activate Apply via a11y Click -> commits 15..=17 once and returns focus.
+    assert!(fixture.dispatch_a11y(apply_id, Action::Click, None));
+    let expected = range(feb15, feb17);
+    assert_eq!(
+        fixture.changes(),
+        vec![Some(expected)],
+        "a11y: Apply must commit 2028-02-15..=2028-02-17 exactly once"
+    );
+    assert_eq!(fixture.value(), Some(expected));
+    assert!(!fixture.calendar_is_open());
+    let returned = fixture.focused().expect("focus returned after a11y Apply");
+    assert_ne!(returned, fixture.before);
+    assert_ne!(returned, fixture.after);
 }

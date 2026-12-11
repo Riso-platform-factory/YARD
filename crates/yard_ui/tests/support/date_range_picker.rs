@@ -39,7 +39,10 @@ use std::{
     collections::HashSet,
     fs,
     rc::Rc,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::Duration,
 };
 use tempfile::NamedTempFile;
@@ -52,19 +55,62 @@ gpui::actions!(
     [NextField, PreviousField, HostEscape]
 );
 
-#[derive(Clone, Default)]
+const PAINT_TAG_BASE: u32 = 1000;
+
+#[derive(Clone, Debug)]
+pub struct ShapedLine {
+    tag: u32,
+    pub text: String,
+    pub font_size: Pixels,
+    pub width: Pixels,
+    pub height: Pixels,
+}
+
+#[derive(Clone)]
 pub struct RecordingTextSystem {
-    lines: Arc<Mutex<Vec<String>>>,
+    lines: Arc<Mutex<Vec<ShapedLine>>>,
+    painted_tags: Arc<Mutex<HashSet<u32>>>,
+    next_tag: Arc<AtomicU32>,
+}
+
+impl Default for RecordingTextSystem {
+    fn default() -> Self {
+        Self {
+            lines: Arc::default(),
+            painted_tags: Arc::default(),
+            next_tag: Arc::new(AtomicU32::new(PAINT_TAG_BASE)),
+        }
+    }
 }
 
 impl RecordingTextSystem {
     pub fn clear_visual(&self, visual: &mut VisualTestContext) {
         self.lines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.painted_tags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         visual.read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
     }
 
     pub fn snapshot(&self) -> Vec<String> {
-        self.lines.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.lines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|line| line.text.clone())
+            .collect()
+    }
+
+    pub fn painted_lines(&self) -> Vec<ShapedLine> {
+        let painted = self.painted_tags.lock().unwrap_or_else(|e| e.into_inner());
+        self.lines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|line| painted.contains(&line.tag))
+            .cloned()
+            .collect()
     }
 }
 
@@ -90,7 +136,12 @@ impl PlatformTextSystem for RecordingTextSystem {
     }
 
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
-        NoopTextSystem.advance(font_id, glyph_id)
+        let normalized = if glyph_id.0 >= PAINT_TAG_BASE {
+            GlyphId(1)
+        } else {
+            glyph_id
+        };
+        NoopTextSystem.advance(font_id, normalized)
     }
 
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
@@ -98,6 +149,12 @@ impl PlatformTextSystem for RecordingTextSystem {
     }
 
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        if params.glyph_id.0 >= PAINT_TAG_BASE {
+            self.painted_tags
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(params.glyph_id.0);
+        }
         NoopTextSystem.glyph_raster_bounds(params)
     }
 
@@ -110,11 +167,22 @@ impl PlatformTextSystem for RecordingTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        let mut layout = NoopTextSystem.layout_line(text, font_size, runs);
+        let tag = self.next_tag.fetch_add(1, Ordering::Relaxed);
+        for glyph in layout.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
+            glyph.id = GlyphId(tag);
+        }
         self.lines
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(text.to_owned());
-        NoopTextSystem.layout_line(text, font_size, runs)
+            .push(ShapedLine {
+                tag,
+                text: text.to_owned(),
+                font_size,
+                width: layout.width,
+                height: layout.ascent - layout.descent,
+            });
+        layout
     }
 
     fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
@@ -345,13 +413,21 @@ impl Fixture {
         viewport: Size<Pixels>,
         config: RangePickerConfig,
     ) -> (Self, RecordingTextSystem) {
+        Self::open_themed_with_recording(viewport, config, None)
+    }
+
+    pub fn open_themed_with_recording(
+        viewport: Size<Pixels>,
+        config: RangePickerConfig,
+        theme: Option<(&str, f32)>,
+    ) -> (Self, RecordingTextSystem) {
         let recorder = RecordingTextSystem::default();
         let mut app = TestAppContext::build_with_text_system(
             TestDispatcher::new(0),
             None,
             Arc::new(recorder.clone()),
         );
-        let fixture = Self::open_sized(&mut app, viewport, config);
+        let fixture = Self::open_themed(&mut app, viewport, config, theme);
         (fixture, recorder)
     }
 

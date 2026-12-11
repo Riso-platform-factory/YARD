@@ -647,3 +647,71 @@ fn date_range_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_n
     check_tooltip_hover(&mut fixture, &weekend_sel, &weekend_tip, "weekend-day");
     check_tooltip_hover(&mut fixture, &today_sel, &today_tip, "today");
 }
+
+#[gpui::test]
+fn choice_after_refused_end_emits_no_refusal_and_commits_new_range_once(cx: &mut TestAppContext) {
+    let _guard = lock_logging();
+
+    let feb7 = ymd(2028, 2, 7);
+    let feb10 = ymd(2028, 2, 10);
+    let feb11 = ymd(2028, 2, 11);
+    let feb15 = ymd(2028, 2, 15);
+    let feb17 = ymd(2028, 2, 17);
+
+    let mut fixture = Fixture::open(
+        cx,
+        RangePickerConfig {
+            value: None,
+            today: Some(feb7),
+            constraints: DateConstraints::new().disabled_dates([feb10]),
+            ..RangePickerConfig::default()
+        },
+    );
+
+    fixture.open_calendar();
+    fixture.click_day(feb7);
+
+    let ((), refuse_capture) = capture_step(|| {
+        fixture.click_day(feb11);
+    });
+    assert!(
+        refuse_capture.has_group_with_debug(
+            "picker-refuse",
+            &[("kind", "range"), ("reason", "blackout")],
+            None,
+        ),
+        "choosing Feb 11 across disabled Feb 10 must emit picker-refuse{{kind=\"range\", reason=\"blackout\"}}: {:?}",
+        refuse_capture.all_rendered_lines()
+    );
+
+    let ((), restart_capture) = capture_step(|| {
+        fixture.click_day(feb15);
+    });
+    assert!(
+        restart_capture
+            .spans
+            .iter()
+            .all(|span| span.name != "picker-refuse"),
+        "choosing Feb 15 after a refused end must start a new range without emitting picker-refuse: {:?}",
+        restart_capture.spans
+    );
+    assert!(
+        restart_capture
+            .events
+            .iter()
+            .all(|event| event.level != Level::ERROR),
+        "starting a new range on Feb 15 must not emit ERROR events: {:?}",
+        restart_capture.events
+    );
+
+    fixture.click_day(feb17);
+    let ((), commit_capture) = capture_step(|| {
+        fixture.click("calendar/apply");
+    });
+    assert!(
+        commit_capture.has_group_with_debug("picker-commit", &[("kind", "range")], Some("via")),
+        "applying 15..=17 must emit picker-commit{{kind=\"range\", via}} at DEBUG: {:?}",
+        commit_capture.all_rendered_lines()
+    );
+    assert_eq!(fixture.changes(), vec![Some(range(feb15, feb17))]);
+}

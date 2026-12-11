@@ -8,6 +8,8 @@
   "date_picker_range_choose_end": "Choose the end date.",
   "date_picker_range_chosen": "Selected range: {range}.",
   "date_picker_range_reversed": "The start date is after the end date.",
+  "date_picker_range_blackout": "The range includes an unavailable date.",
+  "date_picker_range_weekend": "The range includes a weekend date.",
   "date_picker_range_start": "Start of range",
   "date_picker_range_end": "End of range",
   "date_picker_range_interior": "Within range",

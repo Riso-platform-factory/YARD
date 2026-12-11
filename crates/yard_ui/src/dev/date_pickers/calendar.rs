@@ -545,6 +545,12 @@ impl Calendar {
         if let Err(reason) = state.constraints.check(day, state.week) {
             node.set_disabled();
             node.set_description(reason.message(cx).to_string());
+        } else if let Some(reason) = self
+            .range
+            .as_ref()
+            .and_then(|draft| draft.refusal_at(day, state.constraints, state.week))
+        {
+            node.set_description(reason.message(cx).to_string());
         } else if state.today == Some(day) {
             node.set_description(tr(cx, "today").to_string());
         }

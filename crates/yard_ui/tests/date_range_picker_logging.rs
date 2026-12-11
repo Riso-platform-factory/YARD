@@ -16,7 +16,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, Once},
 };
-use support::{Fixture, RangePickerConfig, day_cell_for, range, ymd};
+use support::{Fixture, RangePickerConfig, active_day_matches, day_cell_for, range, ymd};
 use tracing::{
     Event, Level, Metadata, Subscriber,
     field::{Field, Visit},
@@ -714,4 +714,255 @@ fn choice_after_refused_end_emits_no_refusal_and_commits_new_range_once(cx: &mut
         commit_capture.all_rendered_lines()
     );
     assert_eq!(fixture.changes(), vec![Some(range(feb15, feb17))]);
+}
+
+#[gpui::test]
+fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_dates(
+    cx: &mut TestAppContext,
+) {
+    let _guard = lock_logging();
+
+    const PLANTED_ID: &str = "planted-interior-refusal-id-91731";
+    const PLANTED_LABEL: &str = "Planted Secret Interior Span";
+    const PLANTED_HELP: &str = "Planted Confidential Refusal Help";
+
+    // February 2038 calendar:
+    // Mon 8, Tue 9, Wed 10 (blackout), Thu 11, Fri 12, Sat 13 (weekend), Sun 14 (weekend), Mon 15.
+    let start_blackout = ymd(2038, 2, 8);
+    let blackout = ymd(2038, 2, 10);
+    let end_blackout = ymd(2038, 2, 11);
+    let start_weekend = ymd(2038, 2, 12);
+    let weekend_sat = ymd(2038, 2, 13);
+    let end_weekend = ymd(2038, 2, 15);
+
+    let forbidden = [
+        PLANTED_ID,
+        PLANTED_LABEL,
+        PLANTED_HELP,
+        "2038",
+        "2038-02-08",
+        "2038-02-10",
+        "2038-02-11",
+        "2038-02-12",
+        "2038-02-13",
+        "2038-02-14",
+        "2038-02-15",
+        "February",
+        "Tháng 2",
+        "The range includes an unavailable date.",
+        "The range includes a weekend date.",
+        "This date is unavailable.",
+        "Weekend dates are unavailable.",
+    ];
+
+    let mut all_captured = Vec::new();
+    let mut check_capture = |step: &str, capture: Capture, expected_reason: Option<&str>| {
+        assert!(
+            capture.events.iter().all(|e| e.level != Level::ERROR),
+            "{step}: unexpected ERROR trace event: {:?}",
+            capture.events
+        );
+        assert!(
+            capture
+                .diagnostics
+                .iter()
+                .all(|d| d.level != log::Level::Error),
+            "{step}: unexpected ERROR diagnostic log: {:?}",
+            capture.diagnostics
+        );
+        if let Some(expected) = expected_reason {
+            assert!(
+                capture.has_group_with_debug(
+                    "picker-refuse",
+                    &[("kind", "range"), ("reason", expected)],
+                    None,
+                ),
+                "{step}: expected picker-refuse{{kind=\"range\", reason={expected:?}}} at DEBUG: {:?}",
+                capture.all_rendered_lines()
+            );
+            for span in capture.spans.iter().filter(|s| s.name == "picker-refuse") {
+                assert_eq!(
+                    span.fields.0.get("reason").map(|v| v.trim_matches('"')),
+                    Some(expected),
+                    "{step}: picker-refuse must keep fixed reason kind {expected:?}, got {span:?}"
+                );
+            }
+        }
+        all_captured.extend(capture.all_rendered_lines());
+    };
+
+    let (mut fixture, setup_capture) = capture_step(|| {
+        Fixture::open(
+            cx,
+            RangePickerConfig {
+                id: PLANTED_ID.into(),
+                label: PLANTED_LABEL.into(),
+                help: Some(PLANTED_HELP.into()),
+                value: None,
+                today: Some(start_blackout),
+                constraints: DateConstraints::new()
+                    .disabled_dates([blackout])
+                    .no_weekends(true),
+                ..RangePickerConfig::default()
+            },
+        )
+    });
+    check_capture("setup", setup_capture, None);
+
+    // 1. Interior blackout refusals (pointer, keys, a11y click) keep reason="blackout".
+    for via in ["pointer", "keys", "a11y"] {
+        fixture.open_calendar();
+        let ((), capture) = capture_step(|| match via {
+            "pointer" => {
+                fixture.click_day(start_blackout);
+                fixture.click_day(end_blackout);
+            }
+            "keys" => {
+                assert!(active_day_matches(
+                    &fixture.a11y_snapshot(),
+                    "en",
+                    start_blackout
+                ));
+                fixture.key("enter");
+                for _ in 0..3 {
+                    fixture.key("right");
+                }
+                assert!(active_day_matches(
+                    &fixture.a11y_snapshot(),
+                    "en",
+                    end_blackout
+                ));
+                fixture.key("enter");
+            }
+            "a11y" => {
+                let open_tree = fixture.a11y_snapshot();
+                let (start_id, _) = day_cell_for(&open_tree, "en", start_blackout).expect("start");
+                assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
+                let after_start = fixture.a11y_snapshot();
+                let (end_id, _) = day_cell_for(&after_start, "en", end_blackout).expect("end");
+                assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
+            }
+            _ => unreachable!(),
+        });
+        check_capture(
+            &format!("interior-blackout-{via}"),
+            capture,
+            Some("blackout"),
+        );
+
+        // Hovering the refused allowed end cell shows a private tooltip without leaking text or date.
+        if via == "pointer" {
+            let end_sel = fixture.day_selector(end_blackout);
+            fixture.leave_hover();
+            let ((), tip_capture) = capture_step(|| {
+                fixture.hover_past_tooltip_delay(&end_sel);
+            });
+            let tooltip_spans: Vec<_> = tip_capture
+                .spans
+                .iter()
+                .filter(|span| span.name == "tooltip-show")
+                .collect();
+            assert!(
+                !tooltip_spans.is_empty(),
+                "hovering refused allowed end cell must show its private tooltip"
+            );
+            for span in tooltip_spans {
+                assert!(!span.fields.0.contains_key("title"));
+            }
+            check_capture("interior-blackout-tooltip", tip_capture, None);
+        }
+
+        fixture.key("escape");
+    }
+
+    // 2. Interior weekend refusals (pointer, keys, a11y click) keep reason="weekend".
+    for via in ["pointer", "keys", "a11y"] {
+        fixture.open_calendar();
+        let ((), capture) = capture_step(|| match via {
+            "pointer" => {
+                fixture.click_day(start_weekend);
+                fixture.click_day(end_weekend);
+            }
+            "keys" => {
+                for _ in 0..4 {
+                    fixture.key("right");
+                }
+                assert!(active_day_matches(
+                    &fixture.a11y_snapshot(),
+                    "en",
+                    start_weekend
+                ));
+                fixture.key("enter");
+                for _ in 0..3 {
+                    fixture.key("right");
+                }
+                assert!(active_day_matches(
+                    &fixture.a11y_snapshot(),
+                    "en",
+                    end_weekend
+                ));
+                fixture.key("enter");
+            }
+            "a11y" => {
+                let open_tree = fixture.a11y_snapshot();
+                let (start_id, _) = day_cell_for(&open_tree, "en", start_weekend).expect("start");
+                assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
+                let after_start = fixture.a11y_snapshot();
+                let (end_id, _) = day_cell_for(&after_start, "en", end_weekend).expect("end");
+                assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
+            }
+            _ => unreachable!(),
+        });
+        check_capture(&format!("interior-weekend-{via}"), capture, Some("weekend"));
+
+        if via == "pointer" {
+            let end_sel = fixture.day_selector(end_weekend);
+            fixture.leave_hover();
+            let ((), tip_capture) = capture_step(|| {
+                fixture.hover_past_tooltip_delay(&end_sel);
+            });
+            let tooltip_spans: Vec<_> = tip_capture
+                .spans
+                .iter()
+                .filter(|span| span.name == "tooltip-show")
+                .collect();
+            assert!(
+                !tooltip_spans.is_empty(),
+                "hovering refused weekday end cell must show its private tooltip"
+            );
+            for span in tooltip_spans {
+                assert!(!span.fields.0.contains_key("title"));
+            }
+            check_capture("interior-weekend-tooltip", tip_capture, None);
+        }
+
+        fixture.key("escape");
+    }
+
+    // 3. Disabled blackout end and excluded weekend end also keep fixed reasons "blackout" / "weekend".
+    fixture.open_calendar();
+    fixture.click_day(start_blackout);
+    let ((), disabled_end_capture) = capture_step(|| {
+        fixture.click_day(blackout);
+    });
+    check_capture("disabled-end", disabled_end_capture, Some("blackout"));
+    fixture.key("escape");
+
+    fixture.open_calendar();
+    fixture.click_day(start_weekend);
+    let ((), weekend_end_capture) = capture_step(|| {
+        fixture.click_day(weekend_sat);
+    });
+    check_capture("weekend-end", weekend_end_capture, Some("weekend"));
+    fixture.key("escape");
+
+    // 4. Privacy check across all captured spans, events, and diagnostics.
+    for line in &all_captured {
+        for secret in forbidden {
+            assert!(
+                !line.contains(secret),
+                "sensitive token {secret:?} leaked into log/trace line: {line}"
+            );
+        }
+    }
 }

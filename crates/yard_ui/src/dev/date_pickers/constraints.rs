@@ -111,6 +111,26 @@ impl DateConstraints {
         blackout.map_or(Ok(()), |_| Err(Refusal::Blackout))
     }
 
+    /// Returns the display reason, giving a disallowed endpoint its own day reason.
+    pub(super) fn range_refusal(
+        &self,
+        range: DateRange,
+        week: Option<WeekInfo>,
+    ) -> Option<Refusal> {
+        let reason = self.check_range(range, week).err()?;
+        let interior = match reason {
+            Refusal::Blackout => Refusal::RangeBlackout,
+            Refusal::Weekend => Refusal::RangeWeekend,
+            _ => return Some(reason),
+        };
+        Some(
+            self.check(range.end(), week)
+                .and_then(|()| self.check(range.start(), week))
+                .err()
+                .unwrap_or(interior),
+        )
+    }
+
     pub(super) fn first_allowed(&self, week: Option<WeekInfo>) -> Option<NaiveDate> {
         if self.problem(week).is_some() {
             return None;
@@ -130,6 +150,8 @@ pub(super) enum Refusal {
     Bounds,
     Blackout,
     Weekend,
+    RangeBlackout,
+    RangeWeekend,
     Empty,
     Impossible,
 }
@@ -143,6 +165,8 @@ impl Refusal {
             Self::Bounds => "bounds",
             Self::Blackout => "blackout",
             Self::Weekend => "weekend",
+            Self::RangeBlackout => "range_blackout",
+            Self::RangeWeekend => "range_weekend",
             Self::Empty => "empty",
             Self::Impossible => "impossible",
         }

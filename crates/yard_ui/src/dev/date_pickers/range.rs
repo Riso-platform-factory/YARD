@@ -196,7 +196,7 @@ impl State {
             .or_else(|| {
                 self.props
                     .value
-                    .and_then(|value| constraints.check_range(value, self.week).err())
+                    .and_then(|value| constraints.range_refusal(value, self.week))
             })
             .or_else(|| self.first_allowed.is_none().then_some(Refusal::Empty))
     }
@@ -464,7 +464,7 @@ impl Draft {
     ) -> Option<SharedString> {
         let refused = self
             .refused
-            .and_then(|range| constraints.check_range(range, week).err());
+            .and_then(|range| constraints.range_refusal(range, week));
         if let Some(reason) = refused {
             return Some(reason.message(cx));
         }
@@ -476,16 +476,25 @@ impl Draft {
                     .err()
                     .map_or_else(|| tr(cx, "range_choose_end"), |reason| reason.message(cx)),
             ),
-            Selection::Complete(range) => {
-                Some(constraints.check_range(range, week).err().map_or_else(
-                    || {
-                        let value = range.format(cx);
-                        t_with(cx, "yard_ui.date_picker_range_chosen", &[("range", &value)])
-                    },
-                    |reason| reason.message(cx),
-                ))
-            }
+            Selection::Complete(range) => Some(constraints.range_refusal(range, week).map_or_else(
+                || {
+                    let value = range.format(cx);
+                    t_with(cx, "yard_ui.date_picker_range_chosen", &[("range", &value)])
+                },
+                |reason| reason.message(cx),
+            )),
         }
+    }
+
+    pub(super) fn refusal_at(
+        &self,
+        date: NaiveDate,
+        constraints: &DateConstraints,
+        week: Option<WeekInfo>,
+    ) -> Option<Refusal> {
+        self.refused
+            .filter(|range| range.end() == date)
+            .and_then(|range| constraints.range_refusal(range, week))
     }
 
     pub(super) fn cell(&self, date: NaiveDate, active: NaiveDate) -> CellMark {

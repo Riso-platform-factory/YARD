@@ -1594,12 +1594,10 @@ fn choice_after_refused_end_starts_new_range_by_pointer(cx: &mut TestAppContext)
             ..RangePickerConfig::default()
         },
     );
-    let (choose_end, blackout_reason) = fixture.visual.read(|cx| {
-        (
-            yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string(),
-            yard_i18n::t(cx, "yard_ui.date_picker_blackout").to_string(),
-        )
-    });
+    let choose_end = fixture
+        .visual
+        .read(|cx| yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string());
+    let blackout_reason = "The range includes an unavailable date.";
 
     fixture.open_calendar();
     assert!(!apply_is_enabled(&mut fixture));
@@ -1626,8 +1624,8 @@ fn choice_after_refused_end_starts_new_range_by_pointer(cx: &mut TestAppContext)
     assert!(fixture.calendar_is_open());
     let refused_status = calendar_status_text(&mut fixture);
     assert!(
-        refused_status.contains(&blackout_reason),
-        "pointer: refusing Feb 11 must announce blackout reason ({blackout_reason:?}), got {refused_status:?}"
+        refused_status.contains(blackout_reason),
+        "pointer: refusing Feb 11 must announce range blackout reason ({blackout_reason:?}), got {refused_status:?}"
     );
 
     // Next choice Feb 15 starts a new range from Feb 15 (no refusal, draft is a start only).
@@ -1640,7 +1638,7 @@ fn choice_after_refused_end_starts_new_range_by_pointer(cx: &mut TestAppContext)
     );
     let after_restart_status = calendar_status_text(&mut fixture);
     assert!(
-        !after_restart_status.contains(&blackout_reason),
+        !after_restart_status.contains(blackout_reason),
         "pointer: choosing Feb 15 after refusal must not refuse; got {after_restart_status:?}"
     );
     assert!(
@@ -1740,12 +1738,10 @@ fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
             ..RangePickerConfig::default()
         },
     );
-    let (choose_end, blackout_reason) = fixture.visual.read(|cx| {
-        (
-            yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string(),
-            yard_i18n::t(cx, "yard_ui.date_picker_blackout").to_string(),
-        )
-    });
+    let choose_end = fixture
+        .visual
+        .read(|cx| yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string());
+    let blackout_reason = "The range includes an unavailable date.";
 
     fixture.open_calendar();
     assert!(active_day_matches(&fixture.a11y_snapshot(), "en", feb7));
@@ -1771,8 +1767,8 @@ fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
     assert!(fixture.calendar_is_open());
     let refused_status = calendar_status_text(&mut fixture);
     assert!(
-        refused_status.contains(&blackout_reason),
-        "keys: refusing Feb 11 must announce blackout reason ({blackout_reason:?}), got {refused_status:?}"
+        refused_status.contains(blackout_reason),
+        "keys: refusing Feb 11 must announce range blackout reason ({blackout_reason:?}), got {refused_status:?}"
     );
 
     // Navigate right to Feb 15 and press Enter -> Feb 15 becomes the new start (no refusal).
@@ -1789,7 +1785,7 @@ fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
     );
     let after_restart_status = calendar_status_text(&mut fixture);
     assert!(
-        !after_restart_status.contains(&blackout_reason),
+        !after_restart_status.contains(blackout_reason),
         "keys: choosing Feb 15 after refusal must not refuse; got {after_restart_status:?}"
     );
     assert!(

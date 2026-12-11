@@ -8,6 +8,8 @@
   "date_picker_range_choose_end": "Chọn ngày kết thúc.",
   "date_picker_range_chosen": "Khoảng ngày đã chọn: {range}.",
   "date_picker_range_reversed": "Ngày bắt đầu nằm sau ngày kết thúc.",
+  "date_picker_range_blackout": "Khoảng ngày có ngày không thể chọn.",
+  "date_picker_range_weekend": "Khoảng ngày có ngày cuối tuần.",
   "date_picker_range_start": "Ngày bắt đầu",
   "date_picker_range_end": "Ngày kết thúc",
   "date_picker_range_interior": "Trong khoảng ngày",

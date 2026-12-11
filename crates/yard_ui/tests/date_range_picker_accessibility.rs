@@ -938,9 +938,13 @@ fn opening_status_announces_empty_valid_and_invalid_values_and_keeps_month_and_p
                     yard_i18n::t(cx, "yard_ui.date_picker_range_choose_start").to_string(),
                     yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string(),
                     yard_i18n::t(cx, "yard_ui.date_picker_range_reversed").to_string(),
-                    yard_i18n::t(cx, "yard_ui.date_picker_blackout").to_string(),
                 )
             })
+        };
+        let range_blackout_reason = match locale {
+            "en" => "The range includes an unavailable date.",
+            "vi" => "Khoảng ngày có ngày không thể chọn.",
+            other => unreachable!("unexpected locale {other}"),
         };
 
         let feb = format_year_month_for(locale, 2024, 2);
@@ -961,7 +965,7 @@ fn opening_status_announces_empty_valid_and_invalid_values_and_keeps_month_and_p
             if locale != "en" {
                 fixture.set_locale(locale);
             }
-            let (keys_hint, choose_start, choose_end, _, _) = read_catalog(&fixture);
+            let (keys_hint, choose_start, choose_end, _) = read_catalog(&fixture);
             fixture.open_calendar();
 
             let open_status = polite_status_text(&mut fixture);
@@ -1023,7 +1027,7 @@ fn opening_status_announces_empty_valid_and_invalid_values_and_keeps_month_and_p
             if locale != "en" {
                 fixture.set_locale(locale);
             }
-            let (keys_hint, _, _, _, _) = read_catalog(&fixture);
+            let (keys_hint, _, _, _) = read_catalog(&fixture);
             fixture.open_calendar();
 
             let open_status = polite_status_text(&mut fixture);
@@ -1071,7 +1075,7 @@ fn opening_status_announces_empty_valid_and_invalid_values_and_keeps_month_and_p
             if locale != "en" {
                 fixture.set_locale(locale);
             }
-            let (keys_hint, _, _, reversed_reason, _) = read_catalog(&fixture);
+            let (keys_hint, _, _, reversed_reason) = read_catalog(&fixture);
             fixture.open_calendar();
 
             let open_status = polite_status_text(&mut fixture);
@@ -1104,20 +1108,20 @@ fn opening_status_announces_empty_valid_and_invalid_values_and_keeps_month_and_p
             if locale != "en" {
                 fixture.set_locale(locale);
             }
-            let (keys_hint, _, _, _, blackout_reason) = read_catalog(&fixture);
+            let (keys_hint, _, _, _) = read_catalog(&fixture);
             fixture.open_calendar();
 
             let open_status = polite_status_text(&mut fixture);
             assert!(
-                open_status.contains(&keys_hint) && open_status.contains(&blackout_reason),
-                "{locale}: blackout opening status must include hint ({keys_hint:?}) and blackout reason ({blackout_reason:?}), got {open_status:?}"
+                open_status.contains(&keys_hint) && open_status.contains(range_blackout_reason),
+                "{locale}: blackout opening status must include hint ({keys_hint:?}) and range blackout reason ({range_blackout_reason:?}), got {open_status:?}"
             );
 
             fixture.key("right");
             let nav_status = polite_status_text(&mut fixture);
             assert!(
-                nav_status.contains(feb.as_str()) && nav_status.contains(&blackout_reason),
-                "{locale}: navigating blackout-invalid picker must keep month ({feb:?}) and reason ({blackout_reason:?}), got {nav_status:?}"
+                nav_status.contains(feb.as_str()) && nav_status.contains(range_blackout_reason),
+                "{locale}: navigating blackout-invalid picker must keep month ({feb:?}) and reason ({range_blackout_reason:?}), got {nav_status:?}"
             );
             open_status
         };
@@ -1228,12 +1232,10 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
             ..RangePickerConfig::default()
         },
     );
-    let (choose_end, blackout_reason) = fixture.visual.read(|cx| {
-        (
-            yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string(),
-            yard_i18n::t(cx, "yard_ui.date_picker_blackout").to_string(),
-        )
-    });
+    let choose_end = fixture
+        .visual
+        .read(|cx| yard_i18n::t(cx, "yard_ui.date_picker_range_choose_end").to_string());
+    let blackout_reason = "The range includes an unavailable date.";
 
     // Open calendar via accessibility Click on the trigger button.
     let closed = fixture.a11y_snapshot();
@@ -1268,8 +1270,8 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
     assert!(fixture.changes().is_empty());
     let refused_status = polite_status_text(&mut fixture);
     assert!(
-        refused_status.contains(&blackout_reason),
-        "a11y: refusing Feb 11 must announce blackout reason ({blackout_reason:?}), got {refused_status:?}"
+        refused_status.contains(blackout_reason),
+        "a11y: refusing Feb 11 must announce range blackout reason ({blackout_reason:?}), got {refused_status:?}"
     );
 
     // 3. Choose Feb 15 via a11y Click -> becomes the new start (no refusal, draft is a start only).
@@ -1281,7 +1283,7 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
 
     let after_restart_status = polite_status_text(&mut fixture);
     assert!(
-        !after_restart_status.contains(&blackout_reason),
+        !after_restart_status.contains(blackout_reason),
         "a11y: choosing Feb 15 after refusal must not refuse; got {after_restart_status:?}"
     );
     assert!(
@@ -1364,4 +1366,569 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
     let returned = fixture.focused().expect("focus returned after a11y Apply");
     assert_ne!(returned, fixture.before);
     assert_ne!(returned, fixture.after);
+}
+
+fn apply_button_for<'a>(
+    tree: &'a gpui::accesskit::TreeUpdate,
+    locale: &str,
+) -> Option<(gpui::accesskit::NodeId, &'a Node)> {
+    let label = if locale == "vi" {
+        "áp dụng"
+    } else {
+        "apply"
+    };
+    button_by_label_fragment(tree, label)
+}
+
+#[gpui::test]
+fn interior_blackout_refusal_names_range_in_status_and_cell_description_in_en_and_vi_by_pointer_keys_and_a11y(
+    cx: &mut TestAppContext,
+) {
+    let start = ymd(2028, 2, 8);
+    let blackout = ymd(2028, 2, 10);
+    let end = ymd(2028, 2, 11);
+
+    let locales = [
+        (
+            "en",
+            "The range includes an unavailable date.",
+            "This date is unavailable.",
+        ),
+        (
+            "vi",
+            "Khoảng ngày có ngày không thể chọn.",
+            "Không thể chọn ngày này.",
+        ),
+    ];
+
+    for (locale, range_msg, day_msg) in locales {
+        for via in ["pointer", "keys", "a11y"] {
+            let mut app = cx.new_app();
+            let mut fixture = Fixture::open(
+                &mut app,
+                RangePickerConfig {
+                    value: None,
+                    today: Some(start),
+                    constraints: DateConstraints::new().disabled_dates([blackout]),
+                    ..RangePickerConfig::default()
+                },
+            );
+            if locale != "en" {
+                fixture.set_locale(locale);
+            }
+
+            fixture.open_calendar();
+            {
+                let open_tree = fixture.a11y_snapshot();
+                let (_, end_before) = day_cell_for(&open_tree, locale, end).expect("end cell");
+                assert!(
+                    !end_before.is_disabled(),
+                    "{locale}/{via}: Feb 11 itself must be enabled"
+                );
+                assert_eq!(
+                    end_before.description(),
+                    None,
+                    "{locale}/{via}: allowed end Feb 11 should have no refusal description before refusal"
+                );
+            }
+
+            match via {
+                "pointer" => {
+                    fixture.click_day(start);
+                    fixture.click_day(end);
+                }
+                "keys" => {
+                    assert!(active_day_matches(&fixture.a11y_snapshot(), locale, start));
+                    fixture.key("enter");
+                    for _ in 0..3 {
+                        fixture.key("right");
+                    }
+                    assert!(active_day_matches(&fixture.a11y_snapshot(), locale, end));
+                    fixture.key("enter");
+                }
+                "a11y" => {
+                    let open_tree = fixture.a11y_snapshot();
+                    let (start_id, _) = day_cell_for(&open_tree, locale, start).expect("start");
+                    assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
+                    let after_start = fixture.a11y_snapshot();
+                    let (end_id, _) = day_cell_for(&after_start, locale, end).expect("end");
+                    assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
+                }
+                _ => unreachable!(),
+            }
+
+            assert!(
+                fixture.calendar_is_open(),
+                "{locale}/{via}: calendar must stay open after interior blackout refusal"
+            );
+            assert!(
+                fixture.changes().is_empty(),
+                "{locale}/{via}: interior blackout refusal must never emit on_change"
+            );
+
+            let status = polite_status_text(&mut fixture);
+            assert!(
+                status.contains(range_msg),
+                "{locale}/{via}: live status must announce range blackout reason ({range_msg:?}), got {status:?}"
+            );
+            assert!(
+                !status.contains(day_msg),
+                "{locale}/{via}: live status must not blame the allowed end day ({day_msg:?}), got {status:?}"
+            );
+
+            let tree = fixture.a11y_snapshot();
+            let (_, apply) = apply_button_for(&tree, locale).expect("Apply button");
+            assert!(
+                apply.is_disabled(),
+                "{locale}/{via}: Apply must remain disabled after interior blackout refusal"
+            );
+            assert!(
+                !apply.supports_action(Action::Click),
+                "{locale}/{via}: disabled Apply must not advertise Action::Click"
+            );
+
+            let (_, end_cell) = day_cell_for(&tree, locale, end).expect("refused end cell");
+            assert!(
+                !end_cell.is_disabled(),
+                "{locale}/{via}: allowed end cell Feb 11 must remain enabled"
+            );
+            assert_eq!(
+                end_cell.description(),
+                Some(range_msg),
+                "{locale}/{via}: refused allowed end cell must expose the range blackout reason as its accessible description"
+            );
+
+            let (_, blackout_cell) =
+                day_cell_for(&tree, locale, blackout).expect("interior blackout cell");
+            assert!(blackout_cell.is_disabled());
+            assert_eq!(
+                blackout_cell.description(),
+                Some(day_msg),
+                "{locale}/{via}: disabled interior day Feb 10 must keep its own day reason"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn interior_weekend_refusal_names_range_in_status_and_cell_description_in_en_and_vi(
+    cx: &mut TestAppContext,
+) {
+    let start = ymd(2028, 2, 11); // Friday
+    let saturday = ymd(2028, 2, 12); // Saturday (excluded weekend)
+    let end = ymd(2028, 2, 14); // Monday
+
+    let locales = [
+        (
+            "en",
+            "The range includes a weekend date.",
+            "Weekend dates are unavailable.",
+        ),
+        (
+            "vi",
+            "Khoảng ngày có ngày cuối tuần.",
+            "Không thể chọn ngày cuối tuần.",
+        ),
+    ];
+
+    for (locale, range_msg, day_msg) in locales {
+        for via in ["pointer", "keys", "a11y"] {
+            let mut app = cx.new_app();
+            let mut fixture = Fixture::open(
+                &mut app,
+                RangePickerConfig {
+                    value: None,
+                    today: Some(start),
+                    constraints: DateConstraints::new().no_weekends(true),
+                    ..RangePickerConfig::default()
+                },
+            );
+            if locale != "en" {
+                fixture.set_locale(locale);
+            }
+
+            fixture.open_calendar();
+
+            match via {
+                "pointer" => {
+                    fixture.click_day(start);
+                    fixture.click_day(end);
+                }
+                "keys" => {
+                    assert!(active_day_matches(&fixture.a11y_snapshot(), locale, start));
+                    fixture.key("enter");
+                    for _ in 0..3 {
+                        fixture.key("right");
+                    }
+                    assert!(active_day_matches(&fixture.a11y_snapshot(), locale, end));
+                    fixture.key("enter");
+                }
+                "a11y" => {
+                    let open_tree = fixture.a11y_snapshot();
+                    let (start_id, _) = day_cell_for(&open_tree, locale, start).expect("start");
+                    assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
+                    let after_start = fixture.a11y_snapshot();
+                    let (end_id, _) = day_cell_for(&after_start, locale, end).expect("end");
+                    assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
+                }
+                _ => unreachable!(),
+            }
+
+            assert!(
+                fixture.calendar_is_open(),
+                "{locale}/{via}: calendar must stay open after interior weekend refusal"
+            );
+            assert!(
+                fixture.changes().is_empty(),
+                "{locale}/{via}: interior weekend refusal must never emit on_change"
+            );
+
+            let status = polite_status_text(&mut fixture);
+            assert!(
+                status.contains(range_msg),
+                "{locale}/{via}: live status must announce range weekend reason ({range_msg:?}), got {status:?}"
+            );
+            assert!(
+                !status.contains(day_msg),
+                "{locale}/{via}: live status must not blame the allowed weekday end ({day_msg:?}), got {status:?}"
+            );
+
+            let tree = fixture.a11y_snapshot();
+            let (_, apply) = apply_button_for(&tree, locale).expect("Apply button");
+            assert!(
+                apply.is_disabled(),
+                "{locale}/{via}: Apply must remain disabled after interior weekend refusal"
+            );
+            assert!(!apply.supports_action(Action::Click));
+
+            let (_, end_cell) = day_cell_for(&tree, locale, end).expect("refused weekday end cell");
+            assert!(
+                !end_cell.is_disabled(),
+                "{locale}/{via}: weekday end Feb 14 must remain enabled"
+            );
+            assert_eq!(
+                end_cell.description(),
+                Some(range_msg),
+                "{locale}/{via}: refused weekday end cell must expose the range weekend reason as its accessible description"
+            );
+
+            let (_, sat_cell) = day_cell_for(&tree, locale, saturday).expect("Saturday cell");
+            assert!(sat_cell.is_disabled());
+            assert_eq!(
+                sat_cell.description(),
+                Some(day_msg),
+                "{locale}/{via}: Saturday itself must keep the day weekend reason"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn disabled_or_weekend_chosen_end_keeps_day_own_message_in_en_and_vi(cx: &mut TestAppContext) {
+    let locales = [
+        (
+            "en",
+            "This date is unavailable.",
+            "The range includes an unavailable date.",
+            "Weekend dates are unavailable.",
+            "The range includes a weekend date.",
+        ),
+        (
+            "vi",
+            "Không thể chọn ngày này.",
+            "Khoảng ngày có ngày không thể chọn.",
+            "Không thể chọn ngày cuối tuần.",
+            "Khoảng ngày có ngày cuối tuần.",
+        ),
+    ];
+
+    for (locale, day_blackout, range_blackout, day_weekend, range_weekend) in locales {
+        // 1. Chosen end is itself a disabled (blackout) date, with or without an interior blackout.
+        let blackout_cases = [
+            (
+                "direct-blackout-end",
+                ymd(2028, 2, 8),
+                vec![ymd(2028, 2, 10)],
+                ymd(2028, 2, 10),
+                2usize,
+            ),
+            (
+                "blackout-end-after-interior-blackout",
+                ymd(2028, 2, 8),
+                vec![ymd(2028, 2, 9), ymd(2028, 2, 10)],
+                ymd(2028, 2, 10),
+                2usize,
+            ),
+        ];
+
+        for (case, start, disabled, end, steps) in blackout_cases {
+            for via in ["pointer", "keys"] {
+                let mut app = cx.new_app();
+                let mut fixture = Fixture::open(
+                    &mut app,
+                    RangePickerConfig {
+                        value: None,
+                        today: Some(start),
+                        constraints: DateConstraints::new().disabled_dates(disabled.clone()),
+                        ..RangePickerConfig::default()
+                    },
+                );
+                if locale != "en" {
+                    fixture.set_locale(locale);
+                }
+
+                fixture.open_calendar();
+                match via {
+                    "pointer" => {
+                        fixture.click_day(start);
+                        fixture.click_day(end);
+                    }
+                    "keys" => {
+                        fixture.key("enter");
+                        for _ in 0..steps {
+                            fixture.key("right");
+                        }
+                        assert!(active_day_matches(&fixture.a11y_snapshot(), locale, end));
+                        fixture.key("enter");
+                    }
+                    _ => unreachable!(),
+                }
+
+                assert!(fixture.calendar_is_open());
+                assert!(fixture.changes().is_empty());
+
+                let status = polite_status_text(&mut fixture);
+                assert!(
+                    status.contains(day_blackout),
+                    "{locale}/{case}/{via}: disabled end must keep day blackout reason ({day_blackout:?}), got {status:?}"
+                );
+                assert!(
+                    !status.contains(range_blackout),
+                    "{locale}/{case}/{via}: disabled end must not use interior range reason ({range_blackout:?}), got {status:?}"
+                );
+
+                let tree = fixture.a11y_snapshot();
+                let (_, apply) = apply_button_for(&tree, locale).expect("Apply button");
+                assert!(apply.is_disabled());
+                let (_, end_cell) = day_cell_for(&tree, locale, end).expect("disabled end cell");
+                assert!(end_cell.is_disabled());
+                assert_eq!(
+                    end_cell.description(),
+                    Some(day_blackout),
+                    "{locale}/{case}/{via}: disabled end cell must keep its own day blackout description"
+                );
+            }
+        }
+
+        // 2. Chosen end is itself an excluded weekend date (Saturday direct, Sunday after Saturday).
+        let weekend_cases = [
+            ("saturday-end", ymd(2028, 2, 11), ymd(2028, 2, 12), 1usize),
+            ("sunday-end", ymd(2028, 2, 11), ymd(2028, 2, 13), 2usize),
+        ];
+
+        for (case, start, end, steps) in weekend_cases {
+            for via in ["pointer", "keys"] {
+                let mut app = cx.new_app();
+                let mut fixture = Fixture::open(
+                    &mut app,
+                    RangePickerConfig {
+                        value: None,
+                        today: Some(start),
+                        constraints: DateConstraints::new().no_weekends(true),
+                        ..RangePickerConfig::default()
+                    },
+                );
+                if locale != "en" {
+                    fixture.set_locale(locale);
+                }
+
+                fixture.open_calendar();
+                match via {
+                    "pointer" => {
+                        fixture.click_day(start);
+                        fixture.click_day(end);
+                    }
+                    "keys" => {
+                        fixture.key("enter");
+                        for _ in 0..steps {
+                            fixture.key("right");
+                        }
+                        assert!(active_day_matches(&fixture.a11y_snapshot(), locale, end));
+                        fixture.key("enter");
+                    }
+                    _ => unreachable!(),
+                }
+
+                assert!(fixture.calendar_is_open());
+                assert!(fixture.changes().is_empty());
+
+                let status = polite_status_text(&mut fixture);
+                assert!(
+                    status.contains(day_weekend),
+                    "{locale}/{case}/{via}: weekend end must keep day weekend reason ({day_weekend:?}), got {status:?}"
+                );
+                assert!(
+                    !status.contains(range_weekend),
+                    "{locale}/{case}/{via}: weekend end must not use interior range weekend reason ({range_weekend:?}), got {status:?}"
+                );
+
+                let tree = fixture.a11y_snapshot();
+                let (_, apply) = apply_button_for(&tree, locale).expect("Apply button");
+                assert!(apply.is_disabled());
+                let (_, end_cell) = day_cell_for(&tree, locale, end).expect("weekend end cell");
+                assert!(end_cell.is_disabled());
+                assert_eq!(
+                    end_cell.description(),
+                    Some(day_weekend),
+                    "{locale}/{case}/{via}: weekend end cell must keep its own day weekend description"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn opening_invalid_controlled_range_spanning_disabled_day_or_weekend_shows_range_message_with_hint(
+    cx: &mut TestAppContext,
+) {
+    let locales = [
+        (
+            "en",
+            "The range includes an unavailable date.",
+            "This date is unavailable.",
+            "The range includes a weekend date.",
+            "Weekend dates are unavailable.",
+        ),
+        (
+            "vi",
+            "Khoảng ngày có ngày không thể chọn.",
+            "Không thể chọn ngày này.",
+            "Khoảng ngày có ngày cuối tuần.",
+            "Không thể chọn ngày cuối tuần.",
+        ),
+    ];
+
+    for (locale, range_blackout, day_blackout, range_weekend, day_weekend) in locales {
+        let feb = format_year_month_for(locale, 2028, 2);
+
+        // 1. Invalid controlled value spanning an interior disabled day (Feb 8..=11, Feb 10 disabled).
+        {
+            let mut app = cx.new_app();
+            let value = range(ymd(2028, 2, 8), ymd(2028, 2, 11));
+            let mut fixture = Fixture::open(
+                &mut app,
+                RangePickerConfig {
+                    value: Some(value),
+                    constraints: DateConstraints::new().disabled_dates([ymd(2028, 2, 10)]),
+                    ..RangePickerConfig::default()
+                },
+            );
+            if locale != "en" {
+                fixture.set_locale(locale);
+            }
+            let keys_hint = fixture
+                .visual
+                .read(|cx| yard_i18n::t(cx, "yard_ui.date_picker_keys").to_string());
+
+            fixture.open_calendar();
+            let open_status = polite_status_text(&mut fixture);
+            assert!(
+                open_status.contains(&keys_hint) && open_status.contains(range_blackout),
+                "{locale}: opening invalid controlled range spanning disabled day must show hint ({keys_hint:?}) and range reason ({range_blackout:?}), got {open_status:?}"
+            );
+            assert!(
+                !open_status.contains(day_blackout),
+                "{locale}: opening invalid controlled range spanning disabled day must not show day reason ({day_blackout:?}), got {open_status:?}"
+            );
+            let tree = fixture.a11y_snapshot();
+            assert!(
+                apply_button_for(&tree, locale)
+                    .expect("Apply button")
+                    .1
+                    .is_disabled()
+            );
+            assert_eq!(fixture.value(), Some(value));
+            assert!(fixture.changes().is_empty());
+
+            fixture.key("right");
+            let nav_status = polite_status_text(&mut fixture);
+            assert!(
+                nav_status.contains(feb.as_str()) && nav_status.contains(range_blackout),
+                "{locale}: navigating invalid controlled range must keep month ({feb:?}) and range reason ({range_blackout:?}), got {nav_status:?}"
+            );
+            assert!(!nav_status.contains(day_blackout));
+        }
+
+        // 2. Invalid controlled value spanning an interior excluded weekend (Fri Feb 11..=Mon Feb 14).
+        {
+            let mut app = cx.new_app();
+            let value = range(ymd(2028, 2, 11), ymd(2028, 2, 14));
+            let mut fixture = Fixture::open(
+                &mut app,
+                RangePickerConfig {
+                    value: Some(value),
+                    constraints: DateConstraints::new().no_weekends(true),
+                    ..RangePickerConfig::default()
+                },
+            );
+            if locale != "en" {
+                fixture.set_locale(locale);
+            }
+            let keys_hint = fixture
+                .visual
+                .read(|cx| yard_i18n::t(cx, "yard_ui.date_picker_keys").to_string());
+
+            fixture.open_calendar();
+            let open_status = polite_status_text(&mut fixture);
+            assert!(
+                open_status.contains(&keys_hint) && open_status.contains(range_weekend),
+                "{locale}: opening invalid controlled range spanning weekend must show hint ({keys_hint:?}) and range weekend reason ({range_weekend:?}), got {open_status:?}"
+            );
+            assert!(
+                !open_status.contains(day_weekend),
+                "{locale}: opening invalid controlled range spanning weekend must not show day weekend reason ({day_weekend:?}), got {open_status:?}"
+            );
+            let tree = fixture.a11y_snapshot();
+            assert!(
+                apply_button_for(&tree, locale)
+                    .expect("Apply button")
+                    .1
+                    .is_disabled()
+            );
+            assert_eq!(fixture.value(), Some(value));
+            assert!(fixture.changes().is_empty());
+        }
+
+        // 3. Invalid controlled value whose end itself is disabled (Feb 8..=10, Feb 10 disabled)
+        //    keeps the day's own reason with the opening hint.
+        {
+            let mut app = cx.new_app();
+            let value = range(ymd(2028, 2, 8), ymd(2028, 2, 10));
+            let mut fixture = Fixture::open(
+                &mut app,
+                RangePickerConfig {
+                    value: Some(value),
+                    constraints: DateConstraints::new().disabled_dates([ymd(2028, 2, 10)]),
+                    ..RangePickerConfig::default()
+                },
+            );
+            if locale != "en" {
+                fixture.set_locale(locale);
+            }
+            let keys_hint = fixture
+                .visual
+                .read(|cx| yard_i18n::t(cx, "yard_ui.date_picker_keys").to_string());
+
+            fixture.open_calendar();
+            let open_status = polite_status_text(&mut fixture);
+            assert!(
+                open_status.contains(&keys_hint) && open_status.contains(day_blackout),
+                "{locale}: opening controlled range with disabled end must keep day reason ({day_blackout:?}) with hint ({keys_hint:?}), got {open_status:?}"
+            );
+            assert!(
+                !open_status.contains(range_blackout),
+                "{locale}: opening controlled range with disabled end must not use interior range reason ({range_blackout:?}), got {open_status:?}"
+            );
+        }
+    }
 }

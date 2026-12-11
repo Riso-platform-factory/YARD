@@ -1617,7 +1617,7 @@ fn range_case_shows_constrained_range_picker_runs_actions_and_relocalizes() {
     let refused_snap = range_snapshot(&mut tour, PICKER_RANGE);
     assert!(
         calendar_status(&refused_snap)
-            .is_some_and(|text| text.contains("This date is unavailable.")),
+            .is_some_and(|text| text.contains("The range includes an unavailable date.")),
         "crossing disabled 2028-02-10 must explain the refusal in calendar status: {:?}",
         calendar_status(&refused_snap)
     );

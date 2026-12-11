@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Lifecycle trace regression tests for superseded queued requests in
 //! `yard_ui/spellcheck` (#78 part A): a group opens only for work that runs; a
 //! request dropped before the worker reaches it opens no `spellcheck-check`

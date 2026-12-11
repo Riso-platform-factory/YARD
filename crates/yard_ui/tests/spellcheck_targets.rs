@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 #![allow(clippy::single_range_in_vec_init)] // A single misspelling is a one-element range list.
 //! Action target validation for `yard_ui/spellcheck` (#78 part A): every action
 //! (suggestion, Ignore, Learn) carries a `SpellcheckTarget` with the field's

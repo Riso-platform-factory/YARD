@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Menu actions for `spellcheck` (#78 part C) across `TextInput`, `TextArea`,
 //! and `TextField`:
 //! - choosing a suggestion replaces only that word as one undo step;

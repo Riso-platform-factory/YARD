@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Field option (`.spellcheck(...)`), live `set_spellcheck`, per-field
 //! `spellcheck_status`, turning off, and late-result dropping on `TextInput`,
 //! `TextArea`, and `TextField` (#78 part B).

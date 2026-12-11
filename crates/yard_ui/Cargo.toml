@@ -13,10 +13,6 @@ default = ["dev"]
 test-support = []
 # Compiles the parts that are not in production.
 dev = [
-    "dep:futures",
-    "objc2-app-kit/NSSpellChecker",
-    "windows/Win32_Globalization",
-    "windows/Win32_System_Com",
     "yard_http/dev",
     "yard_i18n/dev",
     "yard_keymap/dev",
@@ -31,7 +27,7 @@ yard_i18n = { workspace = true, default-features = false }
 yard_keymap = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false }
 gpui.workspace = true
-futures = { workspace = true, optional = true }
+futures.workspace = true
 image = { workspace = true, features = ["jpeg", "gif", "webp"] }
 sum_tree.workspace = true
 theme.workspace = true
@@ -47,7 +43,7 @@ unicode-segmentation.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSAccessibility", "NSWorkspace"] }
+objc2-app-kit = { workspace = true, features = ["NSAccessibility", "NSSpellChecker", "NSWorkspace"] }
 objc2-foundation = { workspace = true, features = ["NSNotification"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -59,6 +55,8 @@ windows = { workspace = true, features = [
     "UI_ViewManagement",
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Com",
     "Win32_System_SystemInformation",
     "Win32_UI_Accessibility",
     "Win32_UI_Shell",
@@ -66,7 +64,6 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-futures.workspace = true
 accesskit_consumer = "0.38.0"
 tempfile.workspace = true
 tracing-subscriber.workspace = true

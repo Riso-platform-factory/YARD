@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Paint-level wavy underline, theme warning color, horizontal/vertical
 //! scrolling, clipping, wrapping, visible-only checking, and shaping
 //! invariance tests for `TextInput`, `TextArea`, and `TextField` (#78 part B).

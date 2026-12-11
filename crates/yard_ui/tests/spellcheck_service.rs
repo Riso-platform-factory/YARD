@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 #![allow(clippy::single_range_in_vec_init)] // A single misspelling is a one-element range list.
 //! The checker service of `yard_ui/spellcheck` (#78 part A): checks wait
 //! `SPELLCHECK_DELAY` (250 ms) after the last change, at most

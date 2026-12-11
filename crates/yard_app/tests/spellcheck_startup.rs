@@ -10,20 +10,17 @@
 //! - test-context startup (`cx.is_test() == true`) installs the memory fake and
 //!   `paths.data_dir()` before extensions run without touching host OS services.
 //!
-//! Assumed seam in `yard_ui` (gated behind `#[cfg(feature = "dev")]`):
+//! Assumed seam in `yard_ui`:
 //! - `#[doc(hidden)] pub fn spellcheck_backend(cx: &App) -> Option<&SpellcheckBackend>`
 
-#[cfg(feature = "dev")]
 #[allow(dead_code)]
 #[path = "../../yard_shell/tests/support/extension_data_platform.rs"]
 mod platform;
 
 fn main() {
-    #[cfg(feature = "dev")]
     scenarios::run();
 }
 
-#[cfg(feature = "dev")]
 mod scenarios {
     use super::platform;
     use gpui::{

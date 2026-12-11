@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Lifecycle trace, diagnostic log, and privacy tests for field-level
 //! spellcheck (#78 part B): verifies logging is unchanged from part A when
 //! spelling runs through `TextInput`, `TextArea`, and `TextField`, and that no

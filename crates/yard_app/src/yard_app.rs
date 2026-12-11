@@ -10,10 +10,3 @@ pub use window_creation::{
 
 #[cfg(feature = "dev")]
 pub mod dev;
-#[cfg(feature = "dev")]
-use dev::install_spellcheck;
-#[cfg(not(feature = "dev"))]
-#[path = "startup/spellcheck_disabled.rs"]
-mod spellcheck_disabled;
-#[cfg(not(feature = "dev"))]
-use spellcheck_disabled::install_spellcheck;

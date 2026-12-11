@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Windows-style unordered bare-language resolution for `yard_ui/spellcheck`
 //! (#78 part A): on Windows, installed dictionaries have no preference order, so
 //! a bare language uses its only installed region, or the region in the user's

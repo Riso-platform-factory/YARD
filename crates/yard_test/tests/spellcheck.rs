@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Test-harness spellcheck tests (#78 part B) for `yard_test::TestApp`.
 //!
 //! Verifies that `TestApp` installs `SpellcheckBackend::memory()` before
@@ -11,7 +10,7 @@
 //! - `crates/yard_test/Cargo.toml`: `yard_ui = { workspace = true, default-features = false }`
 //!   in `[dependencies]` and `"yard_ui/dev"` in `[features].dev`.
 //! - `yard_test::TestApp`:
-//!   - `#[cfg(feature = "dev")] pub fn spellcheck_backend(&self) -> &yard_ui::SpellcheckBackend`
+//!   - `pub fn spellcheck_backend(&self) -> &yard_ui::SpellcheckBackend`
 //! - `yard_ui`:
 //!   - `#[doc(hidden)] pub fn spellcheck_backend(cx: &App) -> Option<&SpellcheckBackend>`
 

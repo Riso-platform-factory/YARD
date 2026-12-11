@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Error-path tests for `"Learn in this app"` from the spelling context menu
 //! (#78 part C) across `TextInput`, `TextArea`, and `TextField`.
 //!

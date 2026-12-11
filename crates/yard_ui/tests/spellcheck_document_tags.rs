@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 #![allow(clippy::single_range_in_vec_init)]
 //! Per-field document tag lifecycle tests for `yard_ui/spellcheck` (#78 part A):
 //! each field allocates its own non-zero document tag, passes that tag on

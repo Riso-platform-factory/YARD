@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Regression tests for the five `spellcheck` (#78 part C) review findings:
 //! 1. Left mouse-down on `Ignore` while loading must never turn into a
 //!    replacement when suggestions arrive before mouse-up at the same spot.

@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 #![allow(clippy::single_range_in_vec_init)] // A single misspelling is a one-element range list.
 //! Languages for `yard_ui/spellcheck` (#78 part A): the installed list, tag
 //! resolution, no English fallback for Vietnamese, each status that is not

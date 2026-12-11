@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 #![allow(clippy::single_range_in_vec_init)]
 //! Pure cross-platform tests for Win32 `IEnumSpellingError::Next` collection
 //! (`yard_ui::collect_windows_spelling_errors`, #78 part A): stops at `S_FALSE`

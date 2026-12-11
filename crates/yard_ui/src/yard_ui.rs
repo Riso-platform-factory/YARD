@@ -9,8 +9,6 @@ mod client_decorations;
 mod colors;
 mod data_table;
 mod date_pickers;
-#[cfg(feature = "dev")]
-mod dev;
 mod divider;
 pub mod drag_drop;
 mod dropdown;
@@ -30,6 +28,7 @@ mod radio_group;
 mod rich_text;
 mod scroll;
 mod slider;
+mod spellcheck;
 mod stack;
 mod status_bar;
 mod switch;
@@ -38,11 +37,6 @@ mod text;
 mod text_area;
 mod text_field;
 pub mod text_input;
-#[cfg(feature = "dev")]
-use dev::spellcheck::editor as editor_spellcheck;
-#[cfg(not(feature = "dev"))]
-#[path = "text_input/spellcheck_disabled.rs"]
-mod editor_spellcheck;
 mod text_menu;
 mod theme_catalog;
 mod theme_description;
@@ -77,8 +71,6 @@ pub use data_table::*;
 pub use date_pickers::{
     DateConstraints, DatePicker, DateRange, DateRangePicker, TimeConstraints, TimePicker, init,
 };
-#[cfg(feature = "dev")]
-pub use dev::spellcheck::*;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;
@@ -101,6 +93,8 @@ pub use rich_text::{
 };
 pub use scroll::*;
 pub use slider::*;
+use spellcheck::editor as editor_spellcheck;
+pub use spellcheck::*;
 pub use stack::*;
 pub use status_bar::*;
 pub use switch::Switch;

@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Context-menu presentation, opening, off-thread loading, in-place updates,
 //! suppression, and English/Vietnamese labels for `spellcheck` (#78 part C)
 //! across `TextInput`, `TextArea`, and `TextField`.

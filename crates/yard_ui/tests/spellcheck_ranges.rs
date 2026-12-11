@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 #![allow(clippy::single_range_in_vec_init)] // A single misspelling is a one-element range list.
 //! Ranges for `yard_ui/spellcheck` (#78 part A): the system counts in UTF-16,
 //! Rust in UTF-8 bytes. Misspellings come back as UTF-8 byte ranges of the text

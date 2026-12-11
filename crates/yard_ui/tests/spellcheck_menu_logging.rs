@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Lifecycle trace, diagnostic log, and privacy tests for the spellcheck
 //! context menu (#78 part C): verifies `spellcheck-suggest{backend}` and
 //! `spellcheck-word{action}` groups when opened and activated through

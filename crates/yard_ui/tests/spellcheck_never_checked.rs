@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Fields and states that must never be spellchecked (#78 part B):
 //! masked (password), number fields, disabled, read-only, placeholder text,
 //! and while an input method composes (marked text keeps its own look, and is

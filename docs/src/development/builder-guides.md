@@ -34,9 +34,9 @@ Its extension logs like any other: `pocket-tasks-load` (the number of tasks read
 
 With `yard_test`'s `TestApp` and a fresh home: adding (button and `enter`), empty titles refused, toggling, deleting, filtering, **Clear done**, order kept; the list surviving a restart on the same home; `show_done` applied when the setting changes; the Vietnamese catalog complete and used; the close guard with and without unsaved text; the tray menu set; logging in its own file, run 20 times, with planted titles absent from every line, each result and `WARN` reason checked exactly; changes made faster than writes finish (two adds, toggle then delete, `enter` during a write); a failed write's status, kept draft, the database's contents, and a successful retry; `escape` on the prompt in both languages; tray Show with a live and a minimized window; focus kept on a task after another is deleted; accessible names of the delete buttons and the status.
 
-### A platform gap it shows
+### Platform gaps it shows
 
-With several windows, a window the close guard already allowed while quitting is not asked again if a draft is typed into it while another window's prompt is open. That is the close guard's (`yard_shell`), to be fixed there (`TODO(close-guard-revalidate)`); the example does not work around it.
+The native prompt focuses its first non-cancel button, so `return` on the draft prompt discards; the prompt API cannot choose the initial focus (`TODO(prompt-initial-focus)`, in `yard_shell`'s prompt). With several windows, a window the close guard already allowed while quitting is not asked again if a draft is typed into it while another window's prompt is open. That is the close guard's (`yard_shell`), to be fixed there (`TODO(close-guard-revalidate)`); the example does not work around it.
 
 ### Running it
 
@@ -44,12 +44,12 @@ The example's `README.md` gives the commands (`cargo run -p pocket_tasks`, `carg
 
 ## Stages
 
-None: guides are documentation, and `examples/pocket_tasks` has no stage. No production part changes; a gap found in a production API while building the example is reported, not worked around.
+Done. Guides are documentation (part A, `f108ee6`), and `examples/pocket_tasks` has no stage (part B, `8580255`). No production part changed; the two gaps above belong to `yard_shell`.
 
 ## Parts
 
-- **A:** the guides (done).
-- **B:** Pocket Tasks.
+- **A:** the guides (done, `f108ee6`).
+- **B:** Pocket Tasks (done, `8580255`).
 
 ## Not in this slice
 

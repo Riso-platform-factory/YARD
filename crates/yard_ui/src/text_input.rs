@@ -777,7 +777,23 @@ impl TextInput {
         if insertion.is_empty() {
             return Some(insertion);
         }
+        let (kept, scanned) = self.measure_limited_input(range, insertion, truncate, limit);
+        self.limit_scanned = self.limit_scanned.saturating_add(scanned);
+        if kept == insertion.len() {
+            return Some(insertion);
+        }
+        let _span = tracing::debug_span!("text-field-limit", id = ?cx.entity_id()).entered();
+        tracing::debug!(before = insertion.len(), after = kept, "limited text input");
+        truncate.then_some(&insertion[..kept])
+    }
 
+    fn measure_limited_input(
+        &self,
+        range: &Range<usize>,
+        insertion: &str,
+        truncate: bool,
+        limit: usize,
+    ) -> (usize, usize) {
         let value = self.editing.text();
         let (prefix, suffix) = (&value[..range.start], &value[range.end..]);
         let outside = prefix.graphemes(true).count() + suffix.graphemes(true).count();
@@ -826,13 +842,7 @@ impl TextInput {
                 }
             }
         }
-        self.limit_scanned = self.limit_scanned.saturating_add(scanned);
-        if kept == insertion.len() {
-            return Some(insertion);
-        }
-        let _span = tracing::debug_span!("text-field-limit", id = ?cx.entity_id()).entered();
-        tracing::debug!(before = insertion.len(), after = kept, "limited text input");
-        truncate.then_some(&insertion[..kept])
+        (kept, scanned)
     }
 
     fn target(&mut self, motion: Motion) -> usize {
@@ -1038,6 +1048,31 @@ impl TextInput {
             }
         }
         window.focus(&self.focus, cx);
+        let spelling = self.spelling.menu(
+            |range| match position {
+                Some(position) => self
+                    .layout
+                    .as_ref()
+                    .filter(|layout| {
+                        layout.bounds.contains(&position)
+                            && position.y < layout.bounds.top() + layout.line_height
+                    })
+                    .is_some_and(|layout| {
+                        let (Some(glyphs), Some(line)) =
+                            (&layout.spelling_glyphs, layout.lines.first())
+                        else {
+                            return false;
+                        };
+                        let origin = point(layout.bounds.left() - self.scroll, layout.bounds.top());
+                        glyph_underlines(glyphs, line.unwrapped_layout.width, range.clone(), origin)
+                            .any(|(start, width)| (start.x..start.x + width).contains(&position.x))
+                    }),
+                None => (range.start..=range.end).contains(&self.editing.cursor()),
+            },
+            Some(Self::spelling_suggestion_fits),
+            Self::replace_spelling,
+            cx,
+        );
         Some(crate::text_input::context_menu::PreparedMenu {
             focus: self.focus.clone(),
             enabled: self.editing.menu_items(self.editable(), self.masked),
@@ -1051,7 +1086,32 @@ impl TextInput {
                     size(CARET_WIDTH, layout.line_height),
                 )
             }),
+            spelling,
         })
+    }
+
+    fn spelling_suggestion_fits(&self, range: &Range<usize>, suggestion: &str) -> bool {
+        self.max_length.is_none_or(|limit| {
+            let text = single_line(suggestion);
+            self.measure_limited_input(range, &text, false, limit).0 == text.len()
+        })
+    }
+
+    fn replace_spelling(
+        &mut self,
+        range: Range<usize>,
+        suggestion: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.spelling_eligible() || self.editing.marked().is_some() {
+            return;
+        }
+        let text = single_line(suggestion);
+        if let Some(text) = self.limit_input(&range, &text, false, cx) {
+            self.edit(Some(range), text, Edit::Other, cx);
+            window.notify_text_input_changed(&self.focus);
+        }
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

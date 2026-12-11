@@ -20,6 +20,11 @@ mod context_menu;
 mod data;
 pub use data::*;
 
+#[cfg(feature = "dev")]
+mod dev;
+#[cfg(feature = "dev")]
+pub use dev::install_spellcheck_error_toast;
+
 mod dock_taskbar;
 pub use dock_taskbar::*;
 

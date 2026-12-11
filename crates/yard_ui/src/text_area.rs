@@ -1335,6 +1335,24 @@ impl TextArea {
             }
         }
         window.focus(&self.focus, cx);
+        let spelling = self.spelling.menu(
+            |range| match position {
+                Some(position) => layout
+                    .as_ref()
+                    .filter(|_| self.inner().contains(&position))
+                    .is_some_and(|layout| {
+                        let origin = self.row_origin(layout, 0);
+                        let row = ((position.y - origin.y) / layout.line_height()).floor() as usize;
+                        layout
+                            .spelling_fragments(origin, range.clone(), row..row + 1)
+                            .any(|(start, width)| (start.x..start.x + width).contains(&position.x))
+                    }),
+                None => (range.start..=range.end).contains(&self.editing.cursor()),
+            },
+            None,
+            Self::replace_spelling,
+            cx,
+        );
         Some(crate::text_input::context_menu::PreparedMenu {
             focus: self.focus.clone(),
             enabled: self.editing.menu_items(!self.read_only, false),
@@ -1342,7 +1360,27 @@ impl TextArea {
                 let cursor = self.editing.cursor();
                 self.caret_bounds(&layout, layout.row_of(cursor, self.affinity()), cursor)
             }),
+            spelling,
         })
+    }
+
+    fn replace_spelling(
+        &mut self,
+        range: Range<usize>,
+        suggestion: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editable() {
+            self.edit(
+                "spelling",
+                Some(range),
+                &normalize(suggestion),
+                Edit::Other,
+                window,
+                cx,
+            );
+        }
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

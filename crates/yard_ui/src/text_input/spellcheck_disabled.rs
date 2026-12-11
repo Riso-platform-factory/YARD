@@ -6,6 +6,16 @@ use std::ops::Range;
 pub(crate) struct EditorSpellcheck {}
 
 impl EditorSpellcheck {
+    pub(crate) fn menu<E: 'static>(
+        &self,
+        _: impl Fn(&Range<usize>) -> bool,
+        _: Option<crate::text_menu::SuggestionFits<E>>,
+        _: fn(&mut E, Range<usize>, &str, &mut Window, &mut Context<E>),
+        _: &mut Context<E>,
+    ) -> Option<crate::text_menu::MenuSection> {
+        None
+    }
+
     pub(crate) fn active(&self) -> bool {
         false
     }

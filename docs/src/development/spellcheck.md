@@ -21,11 +21,11 @@ Linux has no system spell service. The best reader of the installed Hunspell dic
 
 ## The context menu
 
-- When the pointer or the caret is on a misspelled word, the text menu starts with up to five suggestions (in the system's order), then **Ignore** and **Learn in this app**; "No suggestions" when there are none. Suggestions load off the UI thread; the menu shows a loading row and updates in place while it is still open.
+- When the pointer or the caret is on a misspelled word, the text menu starts with up to five suggestions (in the system's order), then **Ignore** and **Learn in this app**; "No suggestions" when there are none. Suggestions load off the UI thread; the menu shows a loading row and updates in place while it is still open. Updating keeps each row's identity with its action, so a press that started on one row never activates another, and keeps the selected row (or an open submenu's parent) in view. A suggestion the field could not take (longer than its length limit allows) is left out.
 - Choosing a suggestion replaces only that word, if the text has not changed since, as one undoable edit.
-- Every action (a suggestion, Ignore, Learn) carries its target: the field's text revision, the word's range, and the language. It is checked again when chosen and does nothing if any of them changed.
+- Every action (a suggestion, Ignore, Learn) carries its target: the field's text revision, the word's range, and the language. It is checked again when chosen and does nothing if any of them changed, including a language that changed and changed back.
 - **Ignore** accepts that word in that field and language until the field goes away.
-- **Learn in this app** adds it to the application's own word list for that language, in its data folder, written atomically under a lock file held from reading to replacing, so two processes learning at once never lose a word; it never changes the system's dictionary. Words learned are accepted, not suggested.
+- **Learn in this app** adds it to the application's own word list for that language, in its data folder, written atomically under a lock file held from reading to replacing, so two processes learning at once never lose a word; it never changes the system's dictionary. Words learned are accepted, not suggested. When the list cannot be written, the word is not accepted and the application shows an error toast that names no word (`yard_ui` reports it through a hook that startup connects to the shell's toasts, as it does for opening links).
 
 ## Work and privacy
 
@@ -62,8 +62,8 @@ A group opens only for work that runs: a request dropped before the worker reach
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/spellcheck` (the backends, the checker service, and the app word list).
-- **Production parts changed,** stamped after review: `yard_ui/text_input`, `yard_ui/text_area`, `yard_ui/text_field`, `yard_ui/text_menu` (the spelling section), `yard_app/startup` (the data folder for the word list), `yard_ui`'s `Cargo.toml` features (more of `objc2-app-kit` and `windows`; no new package), and the `yard_ui` locales.
+- **New parts,** written in `src/dev/` and promoted after review: `yard_ui/spellcheck` (the backends, the checker service, and the app word list), and `yard_shell/spellcheck` (the bridge that shows a failed Learn as a shell toast).
+- **Production parts changed,** stamped after review: `yard_ui/text_input`, `yard_ui/text_area`, `yard_ui/text_field`, `yard_ui/text_menu` (the spelling section), `yard_ui/menu` (a crate-private way to replace a row of a menu that is still open), `yard_app/startup` (the data folder for the word list), `yard_ui`'s `Cargo.toml` features (more of `objc2-app-kit` and `windows`; no new package), and the `yard_ui` locales.
 
 ## Parts
 

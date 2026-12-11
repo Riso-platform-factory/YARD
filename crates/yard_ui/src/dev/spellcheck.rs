@@ -12,12 +12,13 @@ pub use native::collect_windows_spelling_errors;
 
 use self::{languages::Language, ranges::Viewport, words::Words};
 use futures::channel::oneshot;
-use gpui::{App, Context, Global, SharedString, Subscription, Task};
+use gpui::{App, Context, Global, SharedString, Subscription, Task, Window};
 use std::{
     collections::{HashMap, VecDeque},
     fmt,
     ops::Range,
     path::PathBuf,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicIsize, AtomicU64, Ordering},
@@ -71,6 +72,28 @@ impl fmt::Display for SpellcheckError {
 }
 
 impl std::error::Error for SpellcheckError {}
+
+type ReportError = dyn Fn(SpellcheckError, &mut Window, &mut App);
+
+struct ErrorHandler(Rc<ReportError>);
+impl Global for ErrorHandler {}
+
+/// Installs the application handler for spelling menu errors.
+pub fn set_spellcheck_error_handler(
+    cx: &mut App,
+    handler: impl Fn(SpellcheckError, &mut Window, &mut App) + 'static,
+) {
+    cx.set_global(ErrorHandler(Rc::new(handler)));
+}
+
+fn report_error(error: SpellcheckError, window: &mut Window, cx: &mut App) {
+    if let Some(handler) = cx
+        .try_global::<ErrorHandler>()
+        .map(|handler| handler.0.clone())
+    {
+        handler(error, window, cx);
+    }
+}
 
 /// Initializes the system spell checker at startup. On macOS, call this on
 /// the main thread after AppKit starts and before creating spellchecked fields.
@@ -143,6 +166,7 @@ pub struct SpellcheckTarget {
     pub range: Range<usize>,
     pub language: SharedString,
     field: isize,
+    language_revision: u64,
 }
 
 /// Owns spelling state for one editor. Give it text only while spelling can run,
@@ -155,6 +179,7 @@ pub struct SpellcheckField {
     backend: SpellcheckBackend,
     document: isize,
     document_revision: u64,
+    language_revision: u64,
     generation: Arc<AtomicU64>,
     action_generation: Arc<AtomicU64>,
     marks: Vec<Range<usize>>,
@@ -186,6 +211,7 @@ impl SpellcheckField {
             backend: cx.default_global::<Service>().backend.clone(),
             document: NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed),
             document_revision: 0,
+            language_revision: 0,
             generation: Arc::default(),
             action_generation: Arc::default(),
             marks: Vec::new(),
@@ -278,6 +304,7 @@ impl SpellcheckField {
     }
 
     fn resolve_language(&mut self, cx: &mut Context<Self>) {
+        self.language_revision = self.language_revision.wrapping_add(1);
         self.discovery = None;
         self.language = None;
         self.learned.clear();
@@ -479,6 +506,7 @@ impl SpellcheckField {
             range,
             language: language.tag.clone(),
             field: self.document,
+            language_revision: self.language_revision,
         })
     }
 
@@ -486,6 +514,7 @@ impl SpellcheckField {
     pub fn is_current_target(&self, target: &SpellcheckTarget) -> bool {
         target.field == self.document
             && target.revision == self.document_revision
+            && target.language_revision == self.language_revision
             && self
                 .language
                 .as_ref()

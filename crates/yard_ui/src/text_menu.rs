@@ -1,11 +1,13 @@
 use super::menu::{attach_context_menu, focused_text_menu};
 use crate::text_input::context_menu::{BuildMenu, EditorMenu, PreparedMenu, Provider};
 use crate::{Menu, NumberFieldBuilder, TextArea, TextField, TextInput};
-use gpui::{App, Div, Stateful, Window};
-use std::rc::Rc;
+use gpui::{App, Div, Stateful, Task, Window};
+use std::{ops::Range, rc::Rc};
 
 type ExtendMenu = dyn Fn(Menu, &mut Window, &mut App) -> Menu;
 struct Extension(Box<ExtendMenu>);
+pub(crate) type MenuSection = Box<dyn FnOnce(Menu, &mut App) -> (Menu, Task<Menu>)>;
+pub(crate) type SuggestionFits<E> = fn(&E, &Range<usize>, &str) -> bool;
 
 /// Registers the default editor context menus for a dev app.
 pub fn register_text_menu_provider(cx: &mut App) {
@@ -100,12 +102,17 @@ fn attach_text_menu(element: Stateful<Div>, full_target: bool, build: BuildMenu)
                     focus,
                     enabled,
                     anchor,
+                    spelling,
                 },
             actions,
             extensions,
         } = build(position, window, cx)?;
         let keys = ["undo", "redo", "cut", "copy", "paste", "select_all"];
         let mut menu = Menu::new("text-context-menu");
+        if let Some(spelling) = spelling {
+            let (section, rows) = spelling(menu, cx);
+            menu = section.update_first_row(rows);
+        }
         for ((key, action), enabled) in keys.into_iter().zip(actions).zip(enabled) {
             let label = yard_i18n::t(cx, &format!("yard_ui.{key}"));
             menu = menu.action_disabled(label, action, Some(focus.clone()), !enabled);

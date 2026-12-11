@@ -69,6 +69,7 @@ pub(crate) struct PreparedMenu {
     pub focus: FocusHandle,
     pub enabled: [bool; 6],
     pub anchor: Option<Bounds<Pixels>>,
+    pub spelling: Option<crate::text_menu::MenuSection>,
 }
 
 pub(crate) struct EditorMenu {

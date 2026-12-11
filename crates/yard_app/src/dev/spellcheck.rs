@@ -23,4 +23,5 @@ pub(crate) fn install_spellcheck(cx: &mut App, data_dir: &Path) {
         set_spellcheck_backend(cx, backend);
     }
     set_spellcheck_data_dir(cx, data_dir.to_path_buf());
+    yard_shell::install_spellcheck_error_toast(cx);
 }

@@ -1,5 +1,8 @@
-use super::{Spellcheck, SpellcheckField, SpellcheckStatus};
-use crate::{TextArea, TextField, TextInput};
+use super::{Spellcheck, SpellcheckError, SpellcheckField, SpellcheckStatus, report_error};
+use crate::{
+    Menu, TextArea, TextField, TextInput,
+    text_menu::{MenuSection, SuggestionFits},
+};
 use gpui::{
     App, AppContext as _, Context, Entity, Pixels, Point, Subscription, UnderlineStyle, Window, px,
 };
@@ -16,6 +19,106 @@ pub(crate) struct EditorSpellcheck {
 }
 
 impl EditorSpellcheck {
+    pub(crate) fn menu<E: 'static>(
+        &self,
+        hit: impl Fn(&Range<usize>) -> bool,
+        fits: Option<SuggestionFits<E>>,
+        replace: fn(&mut E, Range<usize>, &str, &mut Window, &mut Context<E>),
+        cx: &mut Context<E>,
+    ) -> Option<MenuSection> {
+        let (field, _) = self.field.as_ref()?;
+        let spelling = field.read(cx);
+        let range = spelling.misspellings().iter().find(|range| hit(range))?;
+        let target = spelling.action_target(range.clone())?;
+        let suggestions = field.update(cx, |field, cx| field.suggestions(&target, cx));
+        let field = field.downgrade();
+        let editor = cx.weak_entity();
+        Some(Box::new(move |menu, cx| {
+            let replacement_field = field.clone();
+            let replacement_target = target.clone();
+            let rows = cx.spawn(async move |cx| {
+                let mut suggestions = suggestions.await;
+                if let Some(fits) = fits
+                    && !suggestions.is_empty()
+                {
+                    cx.update(|cx| {
+                        if let Some(field) = replacement_field.upgrade()
+                            && field.read(cx).is_current_target(&replacement_target)
+                            && let Some(editor) = editor.upgrade()
+                        {
+                            let editor = editor.read(cx);
+                            suggestions.retain(|suggestion| {
+                                fits(editor, &replacement_target.range, suggestion)
+                            });
+                        } else {
+                            suggestions.clear();
+                        }
+                    });
+                }
+                let mut rows = Menu::new("spelling-suggestions");
+                if suggestions.is_empty() {
+                    return rows
+                        .entry(
+                            cx.update(|cx| yard_i18n::t(cx, "yard_ui.spellcheck_no_suggestions")),
+                            |_, _| {},
+                        )
+                        .disabled(true);
+                }
+                for suggestion in suggestions {
+                    let editor = editor.clone();
+                    let field = replacement_field.clone();
+                    let target = replacement_target.clone();
+                    rows = rows.entry(suggestion.clone(), move |window, cx| {
+                        if field
+                            .upgrade()
+                            .is_some_and(|field| field.read(cx).is_current_target(&target))
+                        {
+                            let _ = editor.update(cx, |editor, cx| {
+                                replace(editor, target.range.clone(), &suggestion, window, cx);
+                            });
+                        }
+                    });
+                }
+                rows
+            });
+            let ignore_field = field.clone();
+            let ignore_target = target.clone();
+            let menu = menu
+                .entry(
+                    yard_i18n::t(cx, "yard_ui.spellcheck_suggestions_loading"),
+                    |_, _| {},
+                )
+                .disabled(true)
+                .entry(
+                    yard_i18n::t(cx, "yard_ui.spellcheck_ignore"),
+                    move |_, cx| {
+                        let _ = ignore_field
+                            .update(cx, |field, cx| field.ignore_word(&ignore_target, cx));
+                    },
+                )
+                .entry(
+                    yard_i18n::t(cx, "yard_ui.spellcheck_learn"),
+                    move |window, cx| {
+                        if let Ok(learn) =
+                            field.update(cx, |field, cx| field.learn_word(&target, cx))
+                        {
+                            window
+                                .spawn(cx, async move |cx| {
+                                    if learn.await == Err(SpellcheckError::Storage) {
+                                        let _ = cx.update(|window, cx| {
+                                            report_error(SpellcheckError::Storage, window, cx)
+                                        });
+                                    }
+                                })
+                                .detach();
+                        }
+                    },
+                )
+                .separator();
+            (menu, rows)
+        }))
+    }
+
     pub(crate) fn active(&self) -> bool {
         self.option != Spellcheck::Off
     }

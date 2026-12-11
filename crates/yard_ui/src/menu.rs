@@ -9,7 +9,7 @@ use gpui::{
     Action, AnyElement, App, Bounds, Display, Element, ElementId, FocusHandle, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement,
     Pixels, Point, Position, RenderOnce, ScrollHandle, SharedString, Size,
-    StatefulInteractiveElement, Style, Styled, Subscription, WeakEntity, Window,
+    StatefulInteractiveElement, Style, Styled, Subscription, Task, WeakEntity, Window,
     accesskit::{Action as A11yAction, HasPopup, Node, NodeId, Role, Toggled},
     canvas, deferred, div, point,
     prelude::FluentBuilder,
@@ -155,6 +155,7 @@ enum ItemKind {
 }
 
 struct Item {
+    id: usize,
     label: SharedString,
     description: Option<SharedString>,
     access_key: Option<MenuAccessKey>,
@@ -186,6 +187,7 @@ pub struct Menu {
     expand_first_submenu: bool,
     initial_submenu: Option<usize>,
     items: Vec<Item>,
+    first_row_update: Option<Box<Task<Menu>>>,
     pub(super) text_origin: Option<FocusHandle>,
     dropdown: Option<DropdownMenu>,
 }
@@ -207,6 +209,7 @@ impl Menu {
             expand_first_submenu: false,
             initial_submenu: None,
             items: Vec::new(),
+            first_row_update: None,
             text_origin: None,
             dropdown: None,
         }
@@ -220,6 +223,7 @@ impl Menu {
             label
         };
         self.items.push(Item {
+            id: self.items.len(),
             label,
             access_key: None,
             kind,
@@ -238,6 +242,13 @@ impl Menu {
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.push(label, ItemKind::Entry(Rc::new(run)), false)
+    }
+
+    /// Replaces the disabled first row once the entries have loaded.
+    pub(super) fn update_first_row(mut self, rows: Task<Menu>) -> Self {
+        debug_assert!(self.items.first().is_some_and(|item| item.disabled));
+        self.first_row_update = Some(Box::new(rows));
+        self
     }
 
     pub fn action(
@@ -555,6 +566,7 @@ impl Menu {
                     .flatten()
             });
         let on_bar_close = self.bar_navigation.as_ref().map(|bar| bar.on_close.clone());
+        let first_row_update = self.first_row_update.take();
         let state = Rc::new(RefCell::new(OpenMenu {
             menu: self,
             anchor,
@@ -568,6 +580,7 @@ impl Menu {
             sub: None,
             hover: 0,
             trigger,
+            first_row_replacement: None,
         }));
         if !cx.has_global::<Menus>() {
             cx.set_global(Menus::default());
@@ -581,6 +594,21 @@ impl Menu {
             .insert(window.window_handle().window_id(), Rc::downgrade(&state));
         let closing_focus = focus.clone();
         let opening = Rc::downgrade(&state);
+        let first_row_task = Cell::new(first_row_update.map(|rows| {
+            let pending = opening.clone();
+            window.spawn(cx, async move |cx| {
+                let rows = (*rows).await;
+                cx.update(|window, cx| {
+                    if let Some(state) = pending.upgrade()
+                        && active(window, cx).is_some_and(|current| Rc::ptr_eq(&current, &state))
+                    {
+                        state.borrow_mut().first_row_replacement = Some(rows);
+                        window.refresh();
+                    }
+                })
+                .ok();
+            })
+        }));
         let overlay = WindowOverlay {
             owner: "menu",
             pending: false,
@@ -588,6 +616,7 @@ impl Menu {
             focus: vec![focus.clone(), sub_focus.clone()],
             render: Some(Rc::new(move |window, cx| draw(&state, window, cx))),
             close: Rc::new(move |window, cx, reason| {
+                first_row_task.take();
                 tracing::debug!(reason, "closed menu");
                 if from_bar && on_bar_close.is_none() && reason != "menu-bar-switch" {
                     tracing::debug!(reason, "left application menu bar");
@@ -710,7 +739,7 @@ fn menu_nodes(
         .map(|(index, item)| {
             let mut node = item_node(item, expanded == Some(index), submenu, window, cx);
             set_row_a11y_bounds(&mut node, scroll, index, window.scale_factor());
-            (NodeId(index as u64 + 2), node)
+            (NodeId(item.id as u64 + 2), node)
         })
         .collect();
     root.set_children(rows.iter().map(|(id, _)| *id).collect::<Vec<_>>());
@@ -756,6 +785,7 @@ struct OpenMenu {
     sub: Option<(usize, Option<usize>)>,
     hover: usize,
     trigger: Option<ElementId>,
+    first_row_replacement: Option<Menu>,
 }
 
 pub(super) fn focused_text_menu(
@@ -884,6 +914,24 @@ fn close_sub(state: &mut OpenMenu, return_to_parent: bool, window: &mut Window, 
 }
 
 impl OpenMenu {
+    fn replace_first_row(&mut self, mut rows: Menu) {
+        let count = rows.items.len();
+        let first_new_id = self.menu.items.len();
+        for (index, item) in rows.items.iter_mut().enumerate() {
+            item.id = first_new_id + index;
+        }
+        self.menu.items.splice(..1, rows.items);
+        self.selected = self
+            .selected
+            .filter(|index| *index > 0)
+            .map(|index| index - 1 + count)
+            .or_else(|| self.menu.items.iter().position(Item::selectable));
+        if let Some((parent, _)) = &mut self.sub {
+            *parent = *parent - 1 + count;
+        }
+        self.hover += 1;
+    }
+
     fn selection(&mut self) -> (&[Item], &mut Option<usize>, &ScrollHandle, bool) {
         if let Some((parent, selected)) = self.sub.as_mut()
             && let ItemKind::Submenu(menu) = &self.menu.items[*parent].kind
@@ -1332,8 +1380,14 @@ fn submenu_bounds(
 }
 
 fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
-    {
+    let rows_updated = {
         let mut view = state.borrow_mut();
+        // Keep the item indices used by the current frame until rebuilding its handlers.
+        let replacement = view.first_row_replacement.take();
+        let rows_updated = replacement.is_some();
+        if let Some(rows) = replacement {
+            view.replace_first_row(rows);
+        }
         if let Some(dropdown) = &view.menu.dropdown
             && let Some(anchor) = dropdown
                 .anchor
@@ -1342,7 +1396,8 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
         {
             view.anchor = anchor;
         }
-    }
+        rows_updated
+    };
     let view = state.borrow();
     if !view.pending_focus
         && !view.focus.contains_focused(window, cx)
@@ -1375,6 +1430,20 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
     }
     let width = surface_width(&view.menu, window, cx);
     let main_height = rows.surface_height(&view.menu, room);
+    if rows_updated && let Some(index) = view.sub.map(|(parent, _)| parent).or(view.selected) {
+        let items = &view.menu.items;
+        let top = rows.offset(&items[..index]);
+        let height = rows.height(&items[index]);
+        let y = view
+            .scroll
+            .offset()
+            .y
+            .clamp((main_height - top - height).min(-top), -top);
+        let min_scroll = (main_height - rows.offset(items)).min(Pixels::ZERO);
+        view.scroll
+            .set_offset(point(Pixels::ZERO, y.clamp(min_scroll, Pixels::ZERO)));
+        view.scroll.scroll_to_item(index);
+    }
     let at = if overlap {
         let right = viewport.width - margin;
         let bottom = viewport.height - margin;
@@ -1523,7 +1592,12 @@ fn surface(
         .items
         .iter()
         .enumerate()
-        .map(|(i, item)| item_node(item, expanded == Some(i), submenu, window, cx))
+        .map(|(i, item)| {
+            (
+                item.id,
+                item_node(item, expanded == Some(i), submenu, window, cx),
+            )
+        })
         .collect();
     let gap = Space::S8.px(window, cx);
     let padding = gap.min(size.width / 4.);
@@ -1574,8 +1648,8 @@ fn surface(
         .track_scroll(&scroll)
         .role(Role::Menu)
         .a11y_synthetic_children(move |tree| {
-            for (index, node) in entries.iter().enumerate() {
-                let id = tree.synthetic_node_id(index);
+            for (index, (row_id, node)) in entries.iter().enumerate() {
+                let id = tree.synthetic_node_id(*row_id);
                 let mut node = node.clone();
                 set_row_a11y_bounds(&mut node, &row_scroll, index, scale);
                 for action in [A11yAction::Click, A11yAction::Expand, A11yAction::Collapse] {
@@ -1668,7 +1742,7 @@ fn surface(
                 }
             }
             let row = div()
-                .id(index)
+                .id(item.id)
                 .debug_selector(move || format!("menu-row-{index}"))
                 .h(rows.height(item))
                 .flex_shrink_0()

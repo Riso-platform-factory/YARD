@@ -402,7 +402,10 @@ pub fn init_with_backends(
     open_urls: &RefCell<OpenUrls>,
     backends: Backends,
 ) {
-    init_app(cx, app, paths, extensions, menus, open_urls, backends);
+    let updater = init_app(cx, app, paths, extensions, menus, open_urls, backends);
+    if !app.update_url.is_empty() {
+        start_update_check(cx, app, updater);
+    }
 }
 
 /// Installs the native menus and records the bindings they were made with,
@@ -428,6 +431,8 @@ fn init_app(
         install_spellcheck(cx, paths.data_dir());
         yard_settings::init(cx);
         yard_settings::load(cx, paths.settings_file());
+        crate::managed_config::load(cx, app.product);
+        yard_settings::register::<yard_update::UpdateSettings>(cx);
         yard_settings::watch(cx);
         yard_i18n::init(cx);
         yard_shell::init(cx);
@@ -489,9 +494,13 @@ fn init_app(
         dock_taskbar::install(cx, product.identifier);
         yard_settings::register::<NetworkSettings>(cx);
         let agent = yard_http::user_agent(product.name, product.version);
-        let client = HttpClient::new(&agent, yard_settings::get::<NetworkSettings>(cx))
-            .inspect_err(|error| log::error!("HTTP client failed to start: {error}"))
-            .ok();
+        let client = HttpClient::new_with_managed_proxy(
+            &agent,
+            yard_settings::get::<NetworkSettings>(cx),
+            yard_settings::is_managed(cx, "network", "proxy"),
+        )
+        .inspect_err(|error| log::error!("HTTP client failed to start: {error}"))
+        .ok();
         let shell_client = client.clone().unwrap_or_else(HttpClient::unavailable);
         yard_shell::set_http_client(cx, shell_client.clone());
         yard_shell::install_http_streams(cx);
@@ -502,7 +511,10 @@ fn init_app(
             Some(paths.cache_dir().to_path_buf()),
         );
         yard_settings::observe::<NetworkSettings>(cx, move |cx| {
-            shell_client.reconfigure(yard_settings::get::<NetworkSettings>(cx));
+            shell_client.reconfigure_with_managed_proxy(
+                yard_settings::get::<NetworkSettings>(cx),
+                yard_settings::is_managed(cx, "network", "proxy"),
+            );
         })
         .detach();
         let named_paths = paths.clone();
@@ -702,6 +714,9 @@ fn start_update_check(
     app: Application,
     updater: Option<(HttpClient, yard_shell::Extension)>,
 ) {
+    if !yard_settings::get::<yard_update::UpdateSettings>(cx).automatic {
+        return;
+    }
     let product = app.product;
     let url = app.update_url;
     if url.is_empty() {

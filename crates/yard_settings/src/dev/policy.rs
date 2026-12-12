@@ -1,6 +1,8 @@
-//! Fixed startup policies. Native source readers are added by managed-config part B.
+//! Fixed startup policies and native machine policy readers.
+mod readers;
 use gpui::App;
 use http_client::{Url, http::uri::Authority};
+pub use readers::*;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 

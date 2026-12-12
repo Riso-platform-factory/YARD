@@ -9538,12 +9538,16 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "http_client",
+ "libc",
  "log",
+ "objc2-core-foundation",
  "schemars",
  "serde",
  "serde_json",
  "tracing",
+ "windows 0.62.2",
  "yard_paths",
+ "yard_product",
 ]
 
 [[package]]

@@ -10,3 +10,9 @@ pub use window_creation::{
 
 #[cfg(feature = "dev")]
 pub mod dev;
+
+#[cfg(feature = "dev")]
+use dev::managed_config;
+#[cfg(not(feature = "dev"))]
+#[path = "startup/managed_config_disabled.rs"]
+mod managed_config;

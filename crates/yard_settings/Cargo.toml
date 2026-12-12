@@ -10,9 +10,10 @@ path = "src/yard_settings.rs"
 
 [features]
 default = ["dev"]
-dev = ["yard_paths/dev"]
+dev = ["yard_paths/dev", "yard_product/dev"]
 
 [dependencies]
+yard_product = { workspace = true, default-features = false }
 http_client.workspace = true
 yard_paths = { workspace = true, default-features = false }
 gpui.workspace = true
@@ -21,6 +22,15 @@ serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { workspace = true, features = ["CFPreferences", "CFPropertyList", "CFString", "CFNumber", "CFBase"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = ["Win32_System_Registry", "Win32_Foundation"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

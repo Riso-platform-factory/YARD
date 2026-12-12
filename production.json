@@ -28,9 +28,10 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "9beb9de438c19f21",
+      "crates/yard_app/src/startup.rs": "ddc5c3d79a02d8b3",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "7f20fe2dee4fa16e",
+      "crates/yard_app/src/startup/managed_config_disabled.rs": "c3d4f39612e62bfc",
       "crates/yard_app/src/startup/spellcheck.rs": "f9edf93323a7f9f9",
       "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
     },

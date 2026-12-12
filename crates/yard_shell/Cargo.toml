@@ -16,6 +16,8 @@ dev = [
     "dep:wayland-backend",
     "dep:wayland-client",
     "dep:wayland-protocols",
+    "objc2-app-kit/NSPrintPanel",
+    "objc2-app-kit/block2",
     "yard_data/dev",
     "yard_http/dev",
     "yard_i18n/dev",

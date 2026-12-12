@@ -297,6 +297,7 @@ fn reset_outcome<T: Settings + Serialize>(cx: &mut App, field: &str) -> WriteOut
     use WriteRefusal::*;
     let section = T::KEY;
     let _group = tracing::info_span!("settings-reset", section, field).entered();
+    let policy = sections::policy_fields(cx, section);
     let result = write::update_field::<T>(cx, field, |mut content| {
         let Some(value) = content.get_mut(section) else {
             return Ok(None);
@@ -308,7 +309,7 @@ fn reset_outcome<T: Settings + Serialize>(cx: &mut App, field: &str) -> WriteOut
         if fields.is_empty() {
             content.shift_remove(section);
         } else {
-            T::deserialize(&*value).map_err(|_| InvalidValue)?;
+            sections::decode_with_policy::<T>(value, policy.as_ref()).map_err(|_| InvalidValue)?;
         }
         Ok(Some(content))
     });
@@ -333,7 +334,9 @@ fn reset_outcome<T: Settings + Serialize>(cx: &mut App, field: &str) -> WriteOut
         }
         Err(reason) => {
             match reason {
-                UnknownSection | UnknownField | TypeMismatch => tracing::info!(?reason, "refused"),
+                UnknownSection | UnknownField | TypeMismatch | Managed => {
+                    tracing::info!(?reason, "refused")
+                }
                 _ => {
                     tracing::warn!(?reason, "settings could not be reset");
                     log::warn!("settings could not be reset for {section}.{field}: {reason:?}");

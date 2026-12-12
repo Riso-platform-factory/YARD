@@ -104,7 +104,8 @@ impl FieldError {
                 number_error_message(*reason, input.map(|input| &input.control.kind), cx)
             }
             Self::Write(reason) => match reason {
-                WriteRefusal::UnknownSection
+                WriteRefusal::Managed
+                | WriteRefusal::UnknownSection
                 | WriteRefusal::UnknownField
                 | WriteRefusal::TypeMismatch => t(cx, "settings_editor.error.unavailable"),
                 WriteRefusal::NonObjectSection => t(cx, "settings_editor.error.non_object"),

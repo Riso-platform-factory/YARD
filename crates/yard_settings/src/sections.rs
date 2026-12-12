@@ -29,6 +29,8 @@ struct Store {
     watcher: Option<Task<()>>,
     content: Map<String, Value>,
     loaded: bool,
+    policies: Map<String, Value>,
+    policies_loaded: bool,
 }
 impl Global for Store {}
 
@@ -43,6 +45,8 @@ pub fn init(cx: &mut App) {
         watcher: None,
         content: Map::new(),
         loaded: false,
+        policies: Map::new(),
+        policies_loaded: false,
     });
     tracing::debug!("store created");
 }
@@ -110,7 +114,7 @@ fn changed_sections(
 }
 
 fn apply<T: Settings>(content: &Map<String, Value>, cx: &mut App) -> Result<(), String> {
-    let value = decode_section::<T>(content)?.unwrap_or_default();
+    let value = effective_section::<T>(content, cx)?.unwrap_or_default();
     cx.set_global(Section(value));
     Ok(())
 }
@@ -125,6 +129,82 @@ fn decode_section<T: Settings>(content: &Map<String, Value>) -> Result<Option<T>
     }
 }
 
+/// Whether the startup snapshot locks this field. Safe before settings initialization.
+pub fn is_managed(cx: &App, section: &str, field: &str) -> bool {
+    cx.try_global::<Store>().is_some_and(|store| {
+        store
+            .policies
+            .get(section)
+            .and_then(Value::as_object)
+            .is_some_and(|fields| fields.contains_key(field))
+    })
+}
+
+// The loader lives in dev; the store and consumers use only this production seam.
+#[allow(dead_code, reason = "the policy loader is under dev review")]
+pub(crate) fn install_policies(cx: &mut App, policies: Map<String, Value>) -> bool {
+    let store = cx.global_mut::<Store>();
+    if store.policies_loaded {
+        return false;
+    }
+    assert!(
+        store.entries.is_empty(),
+        "policies load before section registration"
+    );
+    store.policies_loaded = true;
+    store.policies = policies;
+    true
+}
+
+#[allow(dead_code, reason = "the policy loader is under dev review")]
+pub(crate) fn policies_loaded(cx: &App) -> bool {
+    cx.global::<Store>().policies_loaded
+}
+
+pub(crate) fn policy_fields(cx: &App, section: &str) -> Option<Map<String, Value>> {
+    cx.try_global::<Store>()?
+        .policies
+        .get(section)
+        .and_then(Value::as_object)
+        .cloned()
+}
+
+// Validate an effective copy; callers retain the raw user representation for persistence.
+pub(crate) fn decode_with_policy<T: Settings>(
+    value: &Value,
+    policy: Option<&Map<String, Value>>,
+) -> Result<T, ()> {
+    let Some(policy) = policy else {
+        return T::deserialize(value).map_err(|_| ());
+    };
+    let mut fields = value.as_object().cloned().ok_or(())?;
+    fields.extend(policy.clone());
+    T::deserialize(Value::Object(fields)).map_err(|_| ())
+}
+
+fn effective_section<T: Settings>(
+    content: &Map<String, Value>,
+    cx: &App,
+) -> Result<Option<T>, String> {
+    let Some(policy) = cx
+        .global::<Store>()
+        .policies
+        .get(T::KEY)
+        .and_then(Value::as_object)
+    else {
+        return decode_section::<T>(content);
+    };
+    // A saved locked value is shadowed before validation, so it cannot invalidate siblings.
+    let user = content
+        .get(T::KEY)
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    decode_with_policy::<T>(&user, Some(policy))
+        .or_else(|_| T::deserialize(Value::Object(policy.clone())).map_err(|_| ()))
+        .map(Some)
+        .map_err(|_| "section fields do not match their expected types".into())
+}
+
 /// Publishes a section's file value or defaults, keeping its first registration.
 pub fn register<T: Settings>(cx: &mut App) {
     let _group = tracing::info_span!("settings-register", section = T::KEY).entered();
@@ -136,7 +216,7 @@ pub fn register<T: Settings>(cx: &mut App) {
         log::error!("section {key} is already registered");
         return;
     }
-    let (value, from) = match decode_section::<T>(&store.content) {
+    let (value, from) = match effective_section::<T>(&store.content, cx) {
         Ok(Some(value)) => (value, "file"),
         Ok(None) => (T::default(), "defaults"),
         Err(reason) => {
@@ -164,6 +244,11 @@ pub fn get<T: Settings>(cx: &App) -> &T {
             )
         })
         .0
+}
+
+/// Returns a section only when its type has been registered.
+pub fn try_get<T: Settings>(cx: &App) -> Option<&T> {
+    cx.try_global::<Section<T>>().map(|section| &section.0)
 }
 
 /// Calls the callback whenever the section is published, until dropped.

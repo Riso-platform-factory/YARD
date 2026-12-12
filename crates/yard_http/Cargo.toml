@@ -27,3 +27,7 @@ tokio-tungstenite.workspace = true
 tracing.workspace = true
 yard_settings = { workspace = true, default-features = false }
 zed-reqwest.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true

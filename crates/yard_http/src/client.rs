@@ -233,9 +233,18 @@ pub struct HttpClient {
 
 impl HttpClient {
     pub fn new(user_agent: &str, network: &NetworkSettings) -> Result<Self> {
+        Self::new_with_managed_proxy(user_agent, network, false)
+    }
+
+    /// Configures a proxy while keeping managed values out of diagnostics.
+    pub fn new_with_managed_proxy(
+        user_agent: &str,
+        network: &NetworkSettings,
+        managed_proxy: bool,
+    ) -> Result<Self> {
         let user_agent =
             HeaderValue::from_str(user_agent).map_err(|_| anyhow!("invalid HTTP user agent"))?;
-        let transport = RwLock::new(configure(network));
+        let transport = RwLock::new(configure(network, managed_proxy));
         Ok(Self {
             shared: Arc::new(OnceLock::from(Arc::new(SharedClient {
                 user_agent,
@@ -267,8 +276,13 @@ impl HttpClient {
     }
 
     pub fn reconfigure(&self, network: &NetworkSettings) {
+        self.reconfigure_with_managed_proxy(network, false);
+    }
+
+    /// Reconfigures without logging managed proxy values.
+    pub fn reconfigure_with_managed_proxy(&self, network: &NetworkSettings, managed_proxy: bool) {
         if let Some(shared) = self.shared.get() {
-            let transport = configure(network);
+            let transport = configure(network, managed_proxy);
             *shared.transport.write().unwrap() = transport;
         }
     }
@@ -398,20 +412,24 @@ impl http_client::HttpClient for HttpClient {
     }
 }
 
-fn configure(network: &NetworkSettings) -> Result<Arc<Routes>, &'static str> {
+fn configure(network: &NetworkSettings, managed_proxy: bool) -> Result<Arc<Routes>, &'static str> {
     let proxy = network
         .proxy
         .as_deref()
         .filter(|value| !value.is_empty())
         .map(parse_proxy)
         .transpose();
-    let label = match &proxy {
-        Ok(Some(url)) => {
-            let port = url.port_or_known_default().unwrap_or(1080);
-            format!("{}://{}:{port}", url.scheme(), url.host_str().unwrap_or(""))
+    let label = if managed_proxy {
+        String::from("managed")
+    } else {
+        match &proxy {
+            Ok(Some(url)) => {
+                let port = url.port_or_known_default().unwrap_or(1080);
+                format!("{}://{}:{port}", url.scheme(), url.host_str().unwrap_or(""))
+            }
+            Ok(None) => "automatic".into(),
+            Err(_) => "invalid".into(),
         }
-        Ok(None) => "automatic".into(),
-        Err(_) => "invalid".into(),
     };
     let _span = tracing::info_span!("http-configure", proxy = %label).entered();
     match proxy {

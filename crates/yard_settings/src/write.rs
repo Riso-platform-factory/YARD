@@ -15,6 +15,7 @@ pub enum WriteOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteRefusal {
+    Managed,
     UnknownSection,
     UnknownField,
     TypeMismatch,
@@ -38,11 +39,14 @@ pub(crate) fn write_outcome<T: Settings + serde::Serialize>(
     use WriteRefusal::*;
     let key = T::KEY;
     let _group = tracing::info_span!("settings-write", section = key, field).entered();
+    let policy = sections::policy_fields(cx, key);
     let result = update_field::<T>(cx, field, |content| {
-        change_content::<T>(content, field, value.clone()).map_err(|error| match error {
-            ChangeError::NotObject => NonObjectSection,
-            ChangeError::Decode(_) => InvalidValue,
-        })
+        change_content_with_policy::<T>(content, field, value.clone(), policy.as_ref()).map_err(
+            |error| match error {
+                ChangeError::NotObject => NonObjectSection,
+                ChangeError::Decode(_) => InvalidValue,
+            },
+        )
     });
     match result {
         Ok(FieldUpdate {
@@ -72,7 +76,7 @@ pub(crate) fn write_outcome<T: Settings + serde::Serialize>(
                         "the settings file is not written: section {key} is not a JSON object"
                     );
                 }
-                TypeMismatch => tracing::info!(?reason, "refused"),
+                TypeMismatch | Managed => tracing::info!(?reason, "refused"),
                 InvalidValue => {
                     log::error!("section {key} cannot take {field}: value does not fit the field")
                 }
@@ -119,6 +123,9 @@ pub(crate) fn update_field<T: Settings + serde::Serialize>(
     }
     if !sections::is_registered_type::<T>(cx) {
         return Err(TypeMismatch);
+    }
+    if sections::is_managed(cx, T::KEY, field) {
+        return Err(Managed);
     }
     let defaults = serde_json::to_value(T::default()).map_err(|_| InvalidValue)?;
     if !defaults
@@ -198,10 +205,20 @@ enum ChangeError {
     Decode(()),
 }
 
+#[cfg(test)]
 fn change_content<T: Settings>(
+    content: Content,
+    field: &str,
+    value: Value,
+) -> Result<Option<Content>, ChangeError> {
+    change_content_with_policy::<T>(content, field, value, None)
+}
+
+fn change_content_with_policy<T: Settings>(
     mut content: Content,
     field: &str,
     value: Value,
+    policy: Option<&Map<String, Value>>,
 ) -> Result<Option<Content>, ChangeError> {
     let section = content
         .entry(T::KEY)
@@ -209,7 +226,7 @@ fn change_content<T: Settings>(
     let object = section.as_object_mut().ok_or(ChangeError::NotObject)?;
     let unchanged = object.get(field) == Some(&value);
     object.insert(field.to_owned(), value);
-    T::deserialize(&*section).map_err(|_| ChangeError::Decode(()))?;
+    sections::decode_with_policy::<T>(section, policy).map_err(ChangeError::Decode)?;
     Ok((!unchanged).then_some(content))
 }
 

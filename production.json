@@ -8,11 +8,11 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "6a665bcdb7754757",
+      "extensions/settings_editor/src/editor.rs": "c8f0277716f7bc43",
       "extensions/settings_editor/src/editor/fields.rs": "8478785272dbd83d",
       "extensions/settings_editor/src/editor/labels.rs": "76f8a8f8aa4969f6"
     },
-    "promoted": "2026-12-11"
+    "promoted": "2026-12-12"
   },
   "yard/menus": {
     "files": {
@@ -64,9 +64,9 @@
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "c9fddc283466ad20"
+      "crates/yard_http/src/client.rs": "e3f9240bc7225543"
     },
-    "promoted": "2026-12-06"
+    "promoted": "2026-12-12"
   },
   "yard_http/streams": {
     "files": {
@@ -242,21 +242,21 @@
   },
   "yard_settings/schema": {
     "files": {
-      "crates/yard_settings/src/schema.rs": "3c9f959e3fcfa558"
+      "crates/yard_settings/src/schema.rs": "ca2beb8dce7c699f"
     },
-    "promoted": "2026-11-30"
+    "promoted": "2026-12-12"
   },
   "yard_settings/sections": {
     "files": {
-      "crates/yard_settings/src/sections.rs": "84705871a4fbac8f"
+      "crates/yard_settings/src/sections.rs": "f9700618ba90dfa6"
     },
-    "promoted": "2026-12-11"
+    "promoted": "2026-12-12"
   },
   "yard_settings/write": {
     "files": {
-      "crates/yard_settings/src/write.rs": "69ff738afbd6d7db"
+      "crates/yard_settings/src/write.rs": "d887bb3cd0985faf"
     },
-    "promoted": "2026-12-11"
+    "promoted": "2026-12-12"
   },
   "yard_shell/autostart": {
     "files": {
@@ -846,9 +846,9 @@
   },
   "yard_ui/theme_setting": {
     "files": {
-      "crates/yard_ui/src/theme_setting.rs": "4b08bdae3f047030"
+      "crates/yard_ui/src/theme_setting.rs": "9c504337074baf7b"
     },
-    "promoted": "2026-11-30"
+    "promoted": "2026-12-12"
   },
   "yard_ui/theming": {
     "files": {
@@ -919,9 +919,9 @@
   },
   "yard_update/check": {
     "files": {
-      "crates/yard_update/src/check.rs": "86576064a4ea0dff"
+      "crates/yard_update/src/check.rs": "e3308ba43350a115"
     },
-    "promoted": "2026-11-29"
+    "promoted": "2026-12-12"
   },
   "yard_update/install": {
     "files": {

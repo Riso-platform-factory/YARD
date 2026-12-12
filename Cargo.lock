@@ -9422,6 +9422,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures",
+ "gpui",
  "http_client",
  "http_client_tls",
  "log",
@@ -9429,6 +9430,7 @@ dependencies = [
  "rustls",
  "schemars",
  "serde",
+ "serde_json",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -9535,6 +9537,7 @@ name = "yard_settings"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "http_client",
  "log",
  "schemars",
  "serde",
@@ -9676,6 +9679,7 @@ dependencies = [
  "http_client",
  "libc",
  "log",
+ "schemars",
  "semver",
  "serde",
  "serde_json",

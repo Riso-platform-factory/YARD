@@ -343,7 +343,15 @@ fn apply_theme(
         .color_customizations
         .clone();
     let name = selection.name;
-    let _group = tracing::info_span!("theme-apply", mode = %mode, theme = %name).entered();
+    let managed = yard_settings::is_managed(cx, "theme", "mode");
+    let logged_mode = if managed {
+        String::from("managed")
+    } else {
+        mode.to_string()
+    };
+    let logged_theme = if managed { "managed" } else { name.as_ref() };
+    let _group =
+        tracing::info_span!("theme-apply", mode = %logged_mode, theme = %logged_theme).entered();
     let found = selection.configured.is_some();
     let missing = cx.default_global::<MissingTheme>();
     if found {

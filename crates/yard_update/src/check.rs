@@ -7,6 +7,21 @@ use http_client::HttpClient;
 use std::sync::Arc;
 use yard_product::Product;
 use yard_shell::Extension;
+/// User preference, overridden by the startup policy snapshot when managed.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct UpdateSettings {
+    pub automatic: bool,
+}
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { automatic: true }
+    }
+}
+impl yard_settings::Settings for UpdateSettings {
+    const KEY: &'static str = "updates";
+}
+
 // The check installs what it finds, which only macOS does yet.
 #[cfg(target_os = "macos")]
 use {
@@ -78,6 +93,12 @@ pub fn start(
     url: &str,
     client: Arc<dyn HttpClient>,
 ) {
+    if url.is_empty() {
+        return;
+    }
+    if yard_settings::try_get::<UpdateSettings>(cx).is_some_and(|settings| !settings.automatic) {
+        return;
+    }
     init(cx);
     let extension = extension.clone();
     let url = url.to_owned();

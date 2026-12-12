@@ -13,6 +13,7 @@ default = ["dev"]
 dev = ["yard_paths/dev"]
 
 [dependencies]
+http_client.workspace = true
 yard_paths = { workspace = true, default-features = false }
 gpui.workspace = true
 schemars.workspace = true

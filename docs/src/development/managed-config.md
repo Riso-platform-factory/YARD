@@ -56,7 +56,9 @@ A refused write is an `info`. Known policy names may appear; values, unknown nam
 
 ### The test extension
 
-`examples/managed_config_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `MANAGED_CONFIG_TOUR` it does nothing. Its policies come from a fake source in a fresh `YARD_HOME`; it never writes to the system's policy locations.
+`examples/managed_config_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `MANAGED_CONFIG_TOUR` it does nothing. It never writes to the system's policy locations.
+
+Policies are read at start, before any extension runs, so the tour's policies come in through the startup: in a `dev` build only, `<NAME>_POLICY_FILE` (named from the product, as `<NAME>_HOME` is) points at a JSON file of the Linux shape (`{ "policies": { … } }`), read as a source of its own (`managed-config-load{source=file}`) instead of the system's, without the ownership checks, which are the system reader's. A production build has no such source. The tour ships one file per case in `examples/managed_config_tour/policies/`, and its README runs each case with `YARD_POLICY_FILE=examples/managed_config_tour/policies/<case>.json MANAGED_CONFIG_TOUR=<case>` and a fresh `YARD_HOME`.
 
 | Case | What it shows |
 |---|---|
@@ -73,7 +75,7 @@ A refused write is an `info`. Known policy names may appear; values, unknown nam
 
 - **A:** the list, the layer, and the refusals, with a fake source.
 - **B:** the three readers, and reading them at start (`yard_app/startup`, the HTTP client and `UpdateSettings` wired).
-- **C:** the editor and the tour.
+- **C:** the editor's locked rows, the `dev` policy file, and the tour.
 
 ## Not in this slice
 

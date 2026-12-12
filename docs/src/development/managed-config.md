@@ -20,7 +20,7 @@ A first, partial delivery of the roadmap row: three settings, read at start, wit
 | `AutomaticUpdates` | `updates.automatic` (new, default on) | a boolean; off stops the updater from starting; on cannot enable updates where the build or the system has none |
 
 - Only these names are read; an unknown name or an invalid value is refused on its own, without affecting the others. Arrays, objects, extension settings, and arbitrary keys cannot be locked.
-- **Order:** defaults, then the user's valid value, then the policy. A broken user file or section never removes a policy. When the policy is gone at the next start, the user's own choice shows again.
+- **Order:** defaults, then the user's valid value, then the policy. A broken user file or section never removes a policy. When the policy is gone at the next start, the user's own choice shows again. The user's saved value of a locked field, even an invalid one, never affects the other fields of that section: they still follow the user's file, and they can still be written and reset; the policy value is never written into the user's file.
 
 ## Where policies are read
 
@@ -43,7 +43,7 @@ The locations come from the product's identifier and file name, never from a har
 
 | Group | When |
 |---|---|
-| `managed-config-load{source}` | the policies are read at start; counts and fixed outcomes; a missing source at `debug`, a bad one a `WARN` |
+| `managed-config-load{source}` | the policies are read at start; counts and fixed outcomes; a missing source at `debug`; an unreadable source or refused entries a `WARN` in both the lifecycle trace and the diagnostic log, with counts and fixed outcomes only |
 
 A refused write is an `info`. Known policy names may appear; values, unknown names, paths, user and machine names, proxy hosts, and raw errors never do. `http-configure` and `theme-apply` stop logging values that come from a policy.
 
@@ -67,12 +67,12 @@ A refused write is an `info`. Known policy names may appear; values, unknown nam
 ## Stages
 
 - **New part,** written in `src/dev/` and promoted after review: `yard_settings/policy` (the list, the layer, the readers).
-- **Production parts changed,** stamped after review: `yard_settings/sections` and `yard_settings/write` (the overlay and the refusal), `settings_editor/editor` (the managed row), `yard_update/check` (`updates.automatic`), `yard_http/client` and `yard_ui/theme_setting` (not logging policy values), `yard_app/startup` (reading at start), and the locales.
+- **Production parts changed,** stamped after review: `yard_settings/sections` and `yard_settings/write` (the overlay and the refusal), `yard_settings/schema` (a refused reset of a locked field logs at `info`), `settings_editor/editor` (the managed row), `yard_update/check` (`updates.automatic`), `yard_http/client` and `yard_ui/theme_setting` (not logging policy values), `yard_app/startup` (reading at start), and the locales.
 
 ## Parts
 
 - **A:** the list, the layer, and the refusals, with a fake source.
-- **B:** the three readers.
+- **B:** the three readers, and reading them at start (`yard_app/startup`, the HTTP client and `UpdateSettings` wired).
 - **C:** the editor and the tour.
 
 ## Not in this slice

@@ -32,7 +32,7 @@ Status is one of `planned`, `decision` (waits on the user), or the statuses of t
 | S4 | `api-results` | Layout and registration calls return `Result<_, LayoutError>` and keep their logging. Typed ids at the public surface (`NodeId`, `ComponentId`, `SlotName`). One reserved-name list, checked when an extension is created (adding `update`, `theme`, `accessibility`, `language`). One namespacing rule for components, nodes, items, views, and pages. `yard_settings::try_get` beside `get`. | §2.2, §2.3, §2.6 | M | S3 | planned |
 | S5 | `extension-crate` | Moves the extension handle to a small crate (`yard_extension`, with a public `name()`), and the OS services (tray, autostart, secrets, notifications, external open, single instance) to `yard_os`. Each adds its methods through an extension trait. `yard_shell` keeps windows and layout, and `yard_update` no longer depends on the whole shell. | §1.2, §1.3 | L | S2 | planned |
 | S6 | `per-window-contributions` | A bar item's text and visibility can differ per window. View, item, and page texts take a closure or a catalog key, so they follow a live language switch. | §2.4, §6 | M | S3 | planned |
-| S7 | `window-kinds` | Decides whether window kinds are in scope: a preferences or inspector window beside the main one, each with its own root, toasts, modals, and session restore. | §2.5 | M | S3 | decision |
+| S7 | `window-kinds` | Decides whether window kinds are in scope: a preferences or inspector window beside the main one, each with its own root, toasts, modals, and session restore. | §2.5 | M | S3 | decided (the user, 2026-12-12): not now; one window kind, Settings stays a page in the main window, and a row of its own when an application needs another kind |
 | S8 | `layout-compaction` | Compacts the saved layout's operation log on save. It drops operations on removed nodes, keeps the last props per key, and cancels hide/show pairs. The write moves off the UI thread. The retired-anchor replay becomes migration step 1→2, and the shim in the shell goes. | §3.1 | M | S2 | planned |
 | S9 | `save-queue` | One save-queue type for the session, the state file, and the extension stores. Node state goes inside each window's session entry, or the windows get a stable id. Pending writes are joined after the run returns, not inside GPUI's 200 ms quit window. | §3.2 | M | S2 | planned |
 | S10 | `data-folder-lock` | An advisory lock in the data folder on every system. A second process on the same folder forwards and exits, or runs with saved files read-only. macOS has no single-instance guard today. | §3.3 | M | none | planned |
@@ -42,16 +42,16 @@ Status is one of `planned`, `decision` (waits on the user), or the statuses of t
 | S14 | `zed-pin-procedure` | Writes the procedure for moving the GPUI/Zed pin, and runs it once: move the pin, fix `yard_ui`, walk the "waits on GPUI" list, and run the three systems. The pinned revision goes into the ledger. Theme keys that use Zed's internal names in users' files get a YARD name. | §5.2, §5.3 | L | S12 | planned |
 | S15 | `release-tags` | Tags releases. `cargo xtask update` takes the newest tag by default. A changelog has a "breaking" section per tag. Public APIs of `yard_shell`, `yard_app`, and `yard_ui` are marked stable or unstable in rustdoc, with unstable items behind a feature. A `yard_app::prelude` re-exports the GPUI types an application needs. | §8.1 | M | S3, S4 | planned |
 | S16 | `standalone-app` | A second shape for an application: its own repository, depending on YARD's crates by git tag, beside today's copy of the monorepo. | §8.2 | M | S15 | planned |
-| S17 | `three-system-checks` | Runner checks on macOS, Linux, and Windows again, even a small set: build, `cargo test -p yard_shell`, start the sample, open and close a window. Adds a native probe of the window chrome per system and a two-process test for saved files. | §7.3 | M | none | decision (Actions quota) |
+| S17 | `three-system-checks` | Runner checks on macOS, Linux, and Windows again, even a small set: build, `cargo test -p yard_shell`, start the sample, open and close a window. Adds a native probe of the window chrome per system and a two-process test for saved files. | §7.3 | M | none | decided (the user, 2026-12-12): Linux and Windows run in the public YARD-testing repository (free runners), macOS on the lead's machine |
 | S18 | `logging-tests-merge` | Moves logging tests onto `capture_trace` and merges them into one test binary per crate. They assert on group names, fields, and levels, not on message text. | §7.2 | M | none | planned |
 | S19 | `docs-drift` | Brings the docs back in line with the code: `getting-started.md` and the template, closing the last window on macOS, the crate list, and the store's unsupported-version rule. Opening a window no longer panics on a bad saved display. | §3.5, §8.4 | S | none | planned |
 
 ## Decisions the user owns
 
 - **S1:** whether non-GPL applications are a goal, which would need a `yard_ui` back end without Zed's GPL crates (decided 2026-12-12: not for now; YARD keeps Zed's GPL UI). The notice itself does not wait.
-- **S7:** whether window kinds are in scope.
+- **S7:** whether window kinds are in scope (decided 2026-12-12: not now).
 - **S13:** whether tooling has a stage (decided 2026-12-12: no).
-- **S17:** how runner checks come back while the Actions quota is short.
+- **S17:** how runner checks come back while the Actions quota is short (decided 2026-12-12: in YARD-testing).
 
 ## Source
 

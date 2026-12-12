@@ -8,9 +8,9 @@ The research behind this contract is kept by the lead. Its sources:
 - YARD's `TextInput`, `TextArea` and its layout, the shared text context menu (`context-menu.md`), `i18n`, and the data store;
 - AppKit `NSSpellChecker`, Win32 `ISpellCheckerFactory` and `ISpellChecker`, Enchant, Hunspell, Spellbook, zspell; Electron's spell checker and context menu, WinUI `IsSpellCheckEnabled`.
 
-## Linux waits for a licence decision
+## Linux: Spellbook, to come
 
-Linux has no system spell service. The best reader of the installed Hunspell dictionaries is Spellbook, which is MPL-2.0 (file-level copyleft); Hunspell and Enchant are LGPL or GPL options. Choosing one is the user's decision. Until then, spelling on Linux reports `Unavailable` (`TODO(spellcheck-linux)`: a Linux reader of installed Hunspell dictionaries, unblocked by a licence decision).
+Linux has no system spell service. The user chose Spellbook (MPL-2.0, compatible with YARD's GPL-3.0-or-later; 2026-12-12) to read the Hunspell dictionaries the distribution installed, with no dictionary bundled. Until that slice is built, spelling on Linux reports `Unavailable` (`TODO(spellcheck-linux)`: a Spellbook reader of installed Hunspell dictionaries).
 
 ## In a field
 
@@ -62,7 +62,7 @@ A group opens only for work that runs: a request dropped before the worker reach
 
 ## Stages
 
-Done on macOS and Windows. `yard_ui/spellcheck` and `yard_shell/spellcheck` are production (promoted `a26aee7`): the backends and the service (part A, `ab6bb92`), the underline in fields with startup (part B, `84d6840`), and the menu, Ignore, and Learn (part C, `36546a8`). Production parts changed and stamped after review: `yard_ui/text_input`, `text_area`, `text_field`, `number_field`, `menu`, `text_menu`, `yard_app/startup`, `yard_test/harness`, `yard_ui`'s `Cargo.toml` features, and the `yard_ui` locales. The tour is `ebccfe5` and stays in `app/yard/src/dev/review.rs`. Linux stays unavailable until the licence decision (`TODO(spellcheck-linux)`).
+Done on macOS and Windows. `yard_ui/spellcheck` and `yard_shell/spellcheck` are production (promoted `a26aee7`): the backends and the service (part A, `ab6bb92`), the underline in fields with startup (part B, `84d6840`), and the menu, Ignore, and Learn (part C, `36546a8`). Production parts changed and stamped after review: `yard_ui/text_input`, `text_area`, `text_field`, `number_field`, `menu`, `text_menu`, `yard_app/startup`, `yard_test/harness`, `yard_ui`'s `Cargo.toml` features, and the `yard_ui` locales. The tour is `ebccfe5` and stays in `app/yard/src/dev/review.rs`. Linux stays unavailable until the Spellbook slice (`TODO(spellcheck-linux)`).
 
 ## Parts
 
@@ -73,6 +73,6 @@ Done on macOS and Windows. `yard_ui/spellcheck` and `yard_shell/spellcheck` are 
 
 ## Not in this slice
 
-- Linux (until the licence decision), grammar, automatic correction, and spelling while composing.
+- Linux (until the Spellbook slice), grammar, automatic correction, and spelling while composing.
 - Changing the system's dictionary, downloading dictionaries, and syncing learned words.
 - Spelling in text that is not a YARD input (rich text, labels).

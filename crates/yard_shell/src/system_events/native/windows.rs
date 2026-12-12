@@ -6,19 +6,7 @@ use crate::system_events_parsers::{
     parse_windows_nlm_connectivity, parse_windows_power_saver_payload,
     parse_windows_power_source_payload,
 };
-use gpui::BackgroundExecutor;
-use std::{
-    ffi::c_void,
-    slice,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU8, Ordering},
-        mpsc as sync_channel,
-    },
-    thread,
-    time::Instant,
-};
-use windows::{
+use ::windows::{
     Win32::{
         Foundation::{ERROR_SUCCESS, HANDLE},
         Networking::NetworkListManager::{
@@ -42,6 +30,18 @@ use windows::{
         UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_POWERSETTINGCHANGE},
     },
     core::{Interface, implement},
+};
+use gpui::BackgroundExecutor;
+use std::{
+    ffi::c_void,
+    slice,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+        mpsc as sync_channel,
+    },
+    thread,
+    time::Instant,
 };
 
 const REFRESH: u8 = 1;
@@ -225,7 +225,7 @@ struct PowerRegistration {
 }
 
 impl PowerRegistration {
-    fn new(guid: &windows::core::GUID, commands: &Arc<Commands>) -> Option<Self> {
+    fn new(guid: &::windows::core::GUID, commands: &Arc<Commands>) -> Option<Self> {
         let callback = Arc::new(PowerCallback {
             commands: commands.clone(),
             values: Mutex::default(),
@@ -318,7 +318,7 @@ fn wait(requests: &sync_channel::Receiver<()>, retry: Option<Instant>, clock: &B
 struct ConnectivityObserver(Arc<Commands>);
 
 impl INetworkListManagerEvents_Impl for ConnectivityObserver_Impl {
-    fn ConnectivityChanged(&self, _: NLM_CONNECTIVITY) -> windows::core::Result<()> {
+    fn ConnectivityChanged(&self, _: NLM_CONNECTIVITY) -> ::windows::core::Result<()> {
         self.0.signal(CHANGED);
         Ok(())
     }

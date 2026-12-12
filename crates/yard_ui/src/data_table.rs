@@ -365,6 +365,8 @@ pub struct DataTable<Row, RowId> {
     sort: Option<(SharedString, TableSortDirection)>,
     focus: FocusHandle,
     focus_subscription: Option<Subscription>,
+    #[cfg(any(debug_assertions, feature = "test-support"))]
+    rendered_active_descendant: Cell<Option<(Option<usize>, usize)>>,
     reveal_column: bool,
     selected_rows: HashSet<RowId>,
     widths: HashMap<SharedString, f32>,
@@ -413,6 +415,8 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             sort: None,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             focus_subscription: None,
+            #[cfg(any(debug_assertions, feature = "test-support"))]
+            rendered_active_descendant: Cell::new(None),
             reveal_column: false,
             selected_rows: HashSet::new(),
             widths: HashMap::new(),
@@ -603,6 +607,12 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     fn active_column_index(&self) -> usize {
         self.column_index(&self.active_cell.1)
             .expect("active table column")
+    }
+
+    fn focused_active_cell(&self, window: &Window) -> Option<(Option<usize>, usize)> {
+        self.focus
+            .is_focused(window)
+            .then(|| (self.active_row_index(), self.active_column_index()))
     }
 
     fn set_active(&mut self, row: Option<usize>, column: usize, cx: &mut Context<Self>) {
@@ -1179,8 +1189,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             NodeId(hash.finish())
         };
         let grid = node_id(None, None);
-        let active_column = self.active_column_index();
-        let active_row = self.active_row_index();
+        // The headless platform does not activate AccessKit. Read the claim
+        // recorded by the render branches rather than infer a second one here.
+        let claimed = self.rendered_active_descendant.get();
         let mut descendant = None;
         let mut nodes = Vec::new();
         let mut row_children = Vec::new();
@@ -1201,7 +1212,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             for (index, column) in self.columns.iter().enumerate() {
                 let id = node_id(Some(element_row), Some(&column.id));
                 children.push(id);
-                if row == active_row && index == active_column {
+                if claimed == Some((row, index)) {
                     descendant = Some(id);
                 }
                 let label = match row {
@@ -1250,6 +1261,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         let title_inset = Space::S12.px(window, cx);
         let active_header = self.active_cell.0.is_none();
         let active_column = self.active_column_index();
+        let focused_active = self.focused_active_cell(window);
         let keyboard_focus = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let element = h_flex()
             .id("header")
@@ -1302,7 +1314,11 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                             )
                         })
                         .when(active && keyboard_focus, |cell| cell.child(active_ring(cx)))
-                        .when(active, |cell| cell.aria_active_descendant())
+                        .when(focused_active == Some((None, index)), |cell| {
+                            #[cfg(any(debug_assertions, feature = "test-support"))]
+                            self.rendered_active_descendant.set(Some((None, index)));
+                            cell.aria_active_descendant()
+                        })
                         .on_click(cx.listener(move |table, _: &gpui::ClickEvent, window, cx| {
                             table.click_header(&column_id, schema_revision, window, cx);
                         }))
@@ -1351,7 +1367,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                 },
             ));
         self.row_node(None).attach_with(element, move |row| {
-            if active_header {
+            if focused_active == Some((None, active_column)) {
                 descendant.capture(active_column, row);
             }
         })
@@ -1376,6 +1392,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         let selected_color = color("ghost_element_selected", cx);
         let active_row = self.active_row_index();
         let active_column = self.active_column_index();
+        let focused_active = self.focused_active_cell(window);
         let keyboard_focus = self.focus.is_focused(window) && window.last_input_was_keyboard();
         range
             .map(|index| {
@@ -1432,7 +1449,15 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                                 .when(is_active && keyboard_focus, |cell| {
                                     cell.child(active_ring(cx))
                                 })
-                                .when(is_active, |cell| cell.aria_active_descendant())
+                                .when(
+                                    focused_active == Some((Some(index), column_index)),
+                                    |cell| {
+                                        #[cfg(any(debug_assertions, feature = "test-support"))]
+                                        self.rendered_active_descendant
+                                            .set(Some((Some(index), column_index)));
+                                        cell.aria_active_descendant()
+                                    },
+                                )
                                 .on_click(cx.listener(
                                     move |table, event: &gpui::ClickEvent, window, cx| {
                                         table.focus.focus(window, cx);
@@ -1473,7 +1498,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                 let descendant = descendant.clone();
                 self.row_node(Some(index))
                     .attach_with(element, move |row| {
-                        if active {
+                        if focused_active == Some((Some(index), active_column)) {
                             descendant.capture(active_column, row);
                         }
                     })
@@ -1499,6 +1524,8 @@ impl<Row: 'static, RowId: 'static> EventEmitter<TableColumnWidthChanged> for Dat
 
 impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row, RowId> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(any(debug_assertions, feature = "test-support"))]
+        self.rendered_active_descendant.set(None);
         if self.focus_subscription.is_none() {
             self.focus_subscription =
                 Some(cx.on_focus(&self.focus, window, |table, window, cx| {

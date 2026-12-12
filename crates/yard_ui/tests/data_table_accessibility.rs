@@ -2,12 +2,17 @@
 mod support;
 
 use gpui::{
-    IntoElement, Modifiers, ParentElement, Role, Styled, TestAppContext,
+    Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, Modifiers, ParentElement, Role,
+    Styled, TestAppContext, VisualTestContext,
     accesskit::{Node, NodeId, SortDirection, TreeUpdate},
-    div,
+    div, px,
 };
 use support::{Row, click, columns, create, draw, open, press_key, rows};
-use yard_ui::{Column, SelectionMode, Space};
+use yard_ui::{Column, DataTable, SelectionMode, Space, v_flex};
+
+gpui::actions!(data_table_a11y_test, [NextFocus, PreviousFocus]);
+
+type Table = DataTable<Row, u64>;
 
 fn node(tree: &TreeUpdate, id: NodeId) -> &Node {
     &tree
@@ -25,6 +30,40 @@ fn grid(tree: &TreeUpdate) -> &Node {
         .find(|(_, node)| node.role() == Role::Grid)
         .expect("grid node")
         .1
+}
+
+fn snapshot(visual: &mut VisualTestContext, table: &Entity<Table>) -> TreeUpdate {
+    visual.update(|window, cx| table.read(cx).debug_a11y_snapshot(window, cx))
+}
+
+fn cell_id(tree: &TreeUpdate, row_index: usize, column_index: usize) -> NodeId {
+    let row_id = grid(tree).children()[row_index];
+    node(tree, row_id).children()[column_index]
+}
+
+fn is_focused(visual: &mut VisualTestContext, table: &Entity<Table>) -> bool {
+    visual.update(|window, cx| table.read(cx).focus_handle(cx).is_focused(window))
+}
+
+fn open_two_tables(
+    cx: &mut TestAppContext,
+    first: Entity<Table>,
+    second: Entity<Table>,
+) -> (VisualTestContext, gpui::FocusHandle) {
+    let host = cx.update(|cx| cx.focus_handle());
+    let visual = open(cx, 730., 400., {
+        let (host, first, second) = (host.clone(), first, second);
+        move |_, _| {
+            v_flex()
+                .size_full()
+                .id("two-tables-host")
+                .track_focus(&host)
+                .child(div().flex_1().min_h_0().child(first.clone()))
+                .child(div().flex_1().min_h_0().child(second.clone()))
+                .into_any_element()
+        }
+    });
+    (visual, host)
 }
 
 #[gpui::test]
@@ -217,4 +256,259 @@ fn virtual_grid_reports_logical_counts_with_only_built_rows(cx: &mut TestAppCont
     assert!((2..30).contains(&grid.children().len()));
     assert_eq!(node(&tree, grid.children()[0]).row_index(), Some(0));
     assert_eq!(node(&tree, grid.children()[1]).row_index(), Some(1));
+}
+
+#[gpui::test]
+fn unfocused_tables_in_one_window_name_no_active_descendant(cx: &mut TestAppContext) {
+    let (first, second) = cx.update(|cx| {
+        yard_ui::init(cx);
+        (
+            create("first", rows(3), columns(), SelectionMode::Single, cx),
+            create("second", rows(3), columns(), SelectionMode::Multiple, cx),
+        )
+    });
+    let (mut visual, host) = open_two_tables(cx, first.clone(), second.clone());
+    draw(&mut visual);
+
+    assert!(!is_focused(&mut visual, &first));
+    assert!(!is_focused(&mut visual, &second));
+    assert_eq!(
+        grid(&snapshot(&mut visual, &first)).active_descendant(),
+        None
+    );
+    assert_eq!(
+        grid(&snapshot(&mut visual, &second)).active_descendant(),
+        None
+    );
+
+    // An ancestor holding focus (as in a tour card) must not make either unfocused table
+    // claim an active descendant, whether its active cell is in the body or the header.
+    visual.update(|window, cx| {
+        host.focus(window, cx);
+        first.update(cx, |table, cx| table.move_active_row(-1, false, cx));
+        second.update(cx, |table, cx| table.set_rows(vec![], cx).unwrap());
+    });
+    draw(&mut visual);
+
+    visual.read(|cx| {
+        assert_eq!(first.read(cx).active_cell().unwrap().0, None);
+        assert_eq!(second.read(cx).active_cell().unwrap().0, None);
+    });
+    assert!(!is_focused(&mut visual, &first));
+    assert!(!is_focused(&mut visual, &second));
+    assert_eq!(
+        grid(&snapshot(&mut visual, &first)).active_descendant(),
+        None
+    );
+    assert_eq!(
+        grid(&snapshot(&mut visual, &second)).active_descendant(),
+        None
+    );
+}
+
+#[gpui::test]
+fn only_the_focused_table_names_an_active_descendant(cx: &mut TestAppContext) {
+    let (first, second) = cx.update(|cx| {
+        yard_ui::init(cx);
+        (
+            create("first", rows(3), columns(), SelectionMode::Single, cx),
+            create("second", rows(3), columns(), SelectionMode::Multiple, cx),
+        )
+    });
+    let (mut visual, _) = open_two_tables(cx, first.clone(), second.clone());
+    draw(&mut visual);
+
+    click(&mut visual, "first/cell/1/count", Modifiers::default());
+    assert!(is_focused(&mut visual, &first));
+    assert!(!is_focused(&mut visual, &second));
+    let first_tree = snapshot(&mut visual, &first);
+    let first_cell = cell_id(&first_tree, 2, 1);
+    assert_eq!(node(&first_tree, first_cell).role(), Role::GridCell);
+    assert_eq!(grid(&first_tree).active_descendant(), Some(first_cell));
+    assert_eq!(first_tree.focus, first_cell);
+    assert_eq!(
+        grid(&snapshot(&mut visual, &second)).active_descendant(),
+        None
+    );
+
+    click(&mut visual, "second/cell/2/status", Modifiers::default());
+    assert!(!is_focused(&mut visual, &first));
+    assert!(is_focused(&mut visual, &second));
+    assert_eq!(
+        grid(&snapshot(&mut visual, &first)).active_descendant(),
+        None
+    );
+    let second_tree = snapshot(&mut visual, &second);
+    let second_cell = cell_id(&second_tree, 3, 2);
+    assert_eq!(node(&second_tree, second_cell).role(), Role::GridCell);
+    assert_eq!(grid(&second_tree).active_descendant(), Some(second_cell));
+    assert_eq!(second_tree.focus, second_cell);
+}
+
+#[gpui::test]
+fn focused_table_with_active_header_names_only_the_header_cell(cx: &mut TestAppContext) {
+    let (first, second) = cx.update(|cx| {
+        yard_ui::init(cx);
+        (
+            create("first", rows(3), columns(), SelectionMode::Single, cx),
+            create("second", rows(3), columns(), SelectionMode::Single, cx),
+        )
+    });
+    let (mut visual, _) = open_two_tables(cx, first.clone(), second.clone());
+    draw(&mut visual);
+
+    click(&mut visual, "first/cell/0/count", Modifiers::default());
+    press_key(&mut visual, "up");
+    visual.read(|cx| {
+        assert_eq!(first.read(cx).active_cell(), Some(&(None, "count".into())));
+    });
+    assert!(is_focused(&mut visual, &first));
+    assert!(!is_focused(&mut visual, &second));
+
+    let first_tree = snapshot(&mut visual, &first);
+    let header_cell = cell_id(&first_tree, 0, 1);
+    assert_eq!(node(&first_tree, header_cell).role(), Role::ColumnHeader);
+    assert_eq!(node(&first_tree, header_cell).label(), Some("Count"));
+    assert_eq!(grid(&first_tree).active_descendant(), Some(header_cell));
+    assert_eq!(first_tree.focus, header_cell);
+    for &row_id in grid(&first_tree).children().iter().skip(1) {
+        for &body_cell in node(&first_tree, row_id).children() {
+            assert_eq!(node(&first_tree, body_cell).role(), Role::GridCell);
+            assert_ne!(grid(&first_tree).active_descendant(), Some(body_cell));
+        }
+    }
+    assert_eq!(
+        grid(&snapshot(&mut visual, &second)).active_descendant(),
+        None
+    );
+
+    // Moving focus away clears the header active descendant while keeping the header cell active.
+    click(&mut visual, "second/cell/0/name", Modifiers::default());
+    assert!(!is_focused(&mut visual, &first));
+    assert!(is_focused(&mut visual, &second));
+    visual.read(|cx| {
+        assert_eq!(first.read(cx).active_cell(), Some(&(None, "count".into())));
+    });
+    assert_eq!(
+        grid(&snapshot(&mut visual, &first)).active_descendant(),
+        None
+    );
+}
+
+#[gpui::test]
+fn losing_focus_to_another_control_clears_active_descendant_and_restores_it(
+    cx: &mut TestAppContext,
+) {
+    let (table, other) = cx.update(|cx| {
+        yard_ui::init(cx);
+        cx.bind_keys([
+            KeyBinding::new("tab", NextFocus, Some("Host")),
+            KeyBinding::new("shift-tab", PreviousFocus, Some("Host")),
+        ]);
+        (
+            create("table", rows(4), columns(), SelectionMode::Multiple, cx),
+            cx.focus_handle().tab_index(1).tab_stop(true),
+        )
+    });
+    let mut visual = open(cx, 730., 300., {
+        let (table, other) = (table.clone(), other.clone());
+        move |_, _| {
+            v_flex()
+                .size_full()
+                .key_context("Host")
+                .on_action(|_: &NextFocus, window, cx| window.focus_next(cx))
+                .on_action(|_: &PreviousFocus, window, cx| window.focus_prev(cx))
+                .child(
+                    div()
+                        .tab_index(0)
+                        .tab_stop(false)
+                        .tab_group()
+                        .flex_1()
+                        .min_h_0()
+                        .child(table.clone()),
+                )
+                .child(div().id("other").track_focus(&other).h(px(16.)))
+                .into_any_element()
+        }
+    });
+    draw(&mut visual);
+
+    click(&mut visual, "table/cell/0/name", Modifiers::default());
+    press_key(&mut visual, "down");
+    press_key(&mut visual, "right");
+    visual.read(|cx| {
+        assert_eq!(
+            table.read(cx).active_cell(),
+            Some(&(Some(10_001), "count".into()))
+        );
+    });
+    let focused_body = snapshot(&mut visual, &table);
+    let expected_body = cell_id(&focused_body, 2, 1);
+    assert_eq!(grid(&focused_body).active_descendant(), Some(expected_body));
+    assert_eq!(focused_body.focus, expected_body);
+
+    press_key(&mut visual, "tab");
+    visual.update(|window, _| assert!(other.is_focused(window)));
+    assert!(!is_focused(&mut visual, &table));
+    visual.read(|cx| {
+        assert_eq!(
+            table.read(cx).active_cell(),
+            Some(&(Some(10_001), "count".into()))
+        );
+    });
+    assert_eq!(
+        grid(&snapshot(&mut visual, &table)).active_descendant(),
+        None
+    );
+
+    press_key(&mut visual, "shift-tab");
+    assert!(is_focused(&mut visual, &table));
+    visual.read(|cx| {
+        assert_eq!(
+            table.read(cx).active_cell(),
+            Some(&(Some(10_001), "count".into()))
+        );
+    });
+    let restored_body = snapshot(&mut visual, &table);
+    assert_eq!(
+        grid(&restored_body).active_descendant(),
+        Some(expected_body)
+    );
+    assert_eq!(restored_body.focus, expected_body);
+
+    // Same preservation and clearing when the active cell is in the header row.
+    press_key(&mut visual, "up");
+    press_key(&mut visual, "up");
+    visual.read(|cx| {
+        assert_eq!(table.read(cx).active_cell(), Some(&(None, "count".into())));
+    });
+    let focused_header = snapshot(&mut visual, &table);
+    let expected_header = cell_id(&focused_header, 0, 1);
+    assert_eq!(
+        grid(&focused_header).active_descendant(),
+        Some(expected_header)
+    );
+
+    press_key(&mut visual, "tab");
+    visual.update(|window, _| assert!(other.is_focused(window)));
+    assert!(!is_focused(&mut visual, &table));
+    visual.read(|cx| {
+        assert_eq!(table.read(cx).active_cell(), Some(&(None, "count".into())));
+    });
+    assert_eq!(
+        grid(&snapshot(&mut visual, &table)).active_descendant(),
+        None
+    );
+
+    press_key(&mut visual, "shift-tab");
+    assert!(is_focused(&mut visual, &table));
+    visual.read(|cx| {
+        assert_eq!(table.read(cx).active_cell(), Some(&(None, "count".into())));
+    });
+    let restored_header = snapshot(&mut visual, &table);
+    assert_eq!(
+        grid(&restored_header).active_descendant(),
+        Some(expected_header)
+    );
+    assert_eq!(restored_header.focus, expected_header);
 }

@@ -1,10 +1,12 @@
 use crate::{Label, Space, TextColor, h_flex, v_flex};
+use gpui::StatefulInteractiveElement;
 use gpui::{
     AnyElement, AnyView, App, AvailableSpace, Bounds, Context, Display, Div, Element, ElementId,
     FlexWrap, FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
-    LayoutId, ListAlignment, ListState, ParentElement, Pixels, Render, RenderOnce, SharedString,
-    Size, Style, StyleRefinement, Styled, Window, list, rems, size,
+    LayoutId, ParentElement, Pixels, Render, RenderOnce, ScrollHandle, SharedString, Size, Style,
+    StyleRefinement, Styled, Window, rems, size,
 };
+use std::{cell::RefCell, rc::Rc};
 
 /// A bounded, start-aligned column for related content.
 #[derive(IntoElement)]
@@ -54,18 +56,22 @@ impl RenderOnce for Card {
 /// The scrollable region for a card with keyboard focus targets.
 pub struct CardScroll {
     card: AnyView,
-    scroll: ListState,
+    scroll: ScrollHandle,
     previous_focus: Option<FocusHandle>,
     previous_viewport: Size<Pixels>,
+    pending_reveal: Rc<RefCell<Option<PendingReveal>>>,
+    wheel_focus: Option<FocusHandle>,
 }
 
 impl CardScroll {
     pub fn new(card: impl Into<AnyView>) -> Self {
         Self {
             card: card.into(),
-            scroll: ListState::new(1, ListAlignment::Top, Pixels::ZERO),
+            scroll: ScrollHandle::new(),
             previous_focus: None,
             previous_viewport: Size::default(),
+            pending_reveal: Rc::default(),
+            wheel_focus: None,
         }
     }
 
@@ -90,30 +96,40 @@ impl Render for CardScroll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = window.focused(cx);
         let viewport = window.viewport_size();
+        let retry = self.pending_reveal.borrow().is_some();
+        if self.wheel_focus != focus {
+            self.wheel_focus = None;
+        }
         // Wheel scrolling can move a focused control out of view until focus changes again.
         let reveal = window.last_input_was_keyboard()
-            && (focus != self.previous_focus || viewport != self.previous_viewport);
+            && (self.wheel_focus.is_none() || self.wheel_focus != focus)
+            && (retry || focus != self.previous_focus || viewport != self.previous_viewport);
         self.previous_focus = focus;
         self.previous_viewport = viewport;
-        let card = self.card.clone();
-        v_flex().relative().size_full().child(
-            list(self.scroll.clone(), move |_, _, _| {
-                v_flex()
-                    .w_full()
-                    .child(card.clone())
-                    .on_children_prepainted(move |_, window, _| {
-                        if !reveal {
-                            window.take_autoscroll();
-                        }
-                    })
-                    .into_any_element()
-            })
-            .absolute()
-            .inset_0(),
-        )
+        let mut content = v_flex()
+            .id("card-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|card, _, window, cx| {
+                // Scroll input retains keyboard modality in GPUI. Cancel on
+                // input itself, including wheel events clamped at a limit.
+                card.pending_reveal.borrow_mut().take();
+                card.wheel_focus = window.focused(cx);
+                cx.notify();
+            }))
+            .child(v_flex().w_full().flex_none().child(self.card.clone()));
+        content.style().restrict_scroll_to_axis = Some(true);
+        CardViewport {
+            child: content.into_any_element(),
+            scroll: self.scroll.clone(),
+            reveal,
+            pending_reveal: self.pending_reveal.clone(),
+        }
     }
 }
 
+#[derive(Clone, Copy)]
 enum Reveal {
     Control,
     Group,
@@ -122,6 +138,160 @@ enum Reveal {
 struct FocusTarget {
     child: AnyElement,
     kind: Reveal,
+}
+
+struct RevealTarget {
+    bounds: Bounds<Pixels>,
+    focus: FocusHandle,
+    kind: Reveal,
+}
+
+struct PendingReveal {
+    focus: FocusHandle,
+    offset: gpui::Point<Pixels>,
+}
+
+type RevealTargets = Rc<RefCell<Vec<RevealTarget>>>;
+
+#[derive(Default)]
+struct RevealScope(Rc<RefCell<Option<RevealTargets>>>);
+impl gpui::Global for RevealScope {}
+
+struct RevealScopeGuard {
+    scope: Rc<RefCell<Option<RevealTargets>>>,
+    previous: Option<RevealTargets>,
+}
+
+impl RevealScopeGuard {
+    fn enter(targets: RevealTargets, cx: &mut App) -> Self {
+        let scope = cx.default_global::<RevealScope>().0.clone();
+        let previous = scope.replace(Some(targets));
+        Self { scope, previous }
+    }
+}
+
+impl Drop for RevealScopeGuard {
+    fn drop(&mut self) {
+        self.scope.replace(self.previous.take());
+    }
+}
+
+struct CardViewport {
+    child: AnyElement,
+    scroll: ScrollHandle,
+    reveal: bool,
+    pending_reveal: Rc<RefCell<Option<PendingReveal>>>,
+}
+
+impl IntoElement for CardViewport {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for CardViewport {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let layout = self.child.request_layout(window, cx);
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Apply only a request validated against the real focused descendant in
+        // the previous frame, before any content emits accessibility nodes.
+        if let Some(pending) = self.pending_reveal.borrow_mut().take()
+            && pending.focus.is_focused(window)
+            && window.last_input_was_keyboard()
+        {
+            self.scroll.set_offset(pending.offset);
+        }
+
+        let targets = RevealTargets::default();
+        {
+            let _scope = RevealScopeGuard::enter(targets.clone(), cx);
+            self.child.prepaint(window, cx);
+        }
+        if self.reveal {
+            let targets = targets.borrow();
+            let mut control = None;
+            let mut group = None;
+            for target in targets.iter() {
+                if target.focus.is_focused(window) {
+                    match target.kind {
+                        Reveal::Control => control = Some(target),
+                        Reveal::Group if target.bounds.size.height <= bounds.size.height => {
+                            group = Some(target)
+                        }
+                        Reveal::Group => {}
+                    }
+                }
+            }
+            if let Some(target) = group.or(control) {
+                let mut offset = self.scroll.offset();
+                if target.bounds.top() < bounds.top()
+                    || target.bounds.size.height > bounds.size.height
+                {
+                    offset.y += bounds.top() - target.bounds.top();
+                } else if target.bounds.bottom() > bounds.bottom() {
+                    offset.y += bounds.bottom() - target.bounds.bottom();
+                }
+                // Padding around a target can extend beyond the content. Do
+                // not keep scheduling a reveal that the viewport must clamp.
+                offset.y = offset.y.clamp(-self.scroll.max_offset().y, Pixels::ZERO);
+                // The focus handle belongs to the actual descendant, not a
+                // positional wrapper. Insertions and moves cannot alias it.
+                // Revalidate after the next single prepaint as layout may have
+                // changed again; never retry prepaint within this frame.
+                if offset != self.scroll.offset() {
+                    *self.pending_reveal.borrow_mut() = Some(PendingReveal {
+                        focus: target.focus.clone(),
+                        offset,
+                    });
+                    tracing::trace!(?offset, "scheduled card focus reveal");
+                    window.refresh();
+                }
+            }
+        }
+        window.take_autoscroll();
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
 
 impl IntoElement for FocusTarget {
@@ -163,10 +333,23 @@ impl Element for FocusTarget {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.child.prepaint(window, cx).is_none() {
+        let Some(focus) = self.child.prepaint(window, cx) else {
+            return;
+        };
+        let targets = cx
+            .try_global::<RevealScope>()
+            .and_then(|scope| scope.0.borrow().clone());
+        if let Some(targets) = targets {
+            targets.borrow_mut().push(RevealTarget {
+                bounds: match self.kind {
+                    Reveal::Control => bounds.dilate(Space::S2.px(window, cx)),
+                    Reveal::Group => bounds,
+                },
+                focus,
+                kind: self.kind,
+            });
             return;
         }
-        // TODO(card-scroll-a11y): a focus reveal prepaints the card twice in one frame, and GPUI does not roll back accessibility nodes (YARD#32). Fix in GPUI transact or resolve the offset first.
         match self.kind {
             Reveal::Control => window.request_autoscroll(bounds.dilate(Space::S2.px(window, cx))),
             // GPUI clips prepaint to the list viewport. Leave the child's request in place

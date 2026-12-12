@@ -11,7 +11,7 @@
 use futures::FutureExt as _;
 use gpui::TestAppContext;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fmt,
     io::{self, BufRead as _, BufReader},
     process::{Child, Command, Stdio},
@@ -73,7 +73,7 @@ struct EventRecord {
 struct CapturedTrace {
     spans: BTreeMap<u64, SpanRecord>,
     events: Vec<EventRecord>,
-    stacks: BTreeMap<ThreadId, Vec<u64>>,
+    stacks: HashMap<ThreadId, Vec<u64>>,
 }
 
 #[derive(Default)]

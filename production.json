@@ -480,11 +480,11 @@
       "crates/yard_shell/src/system_events/native/macos.rs": "849f8fca5c65713c",
       "crates/yard_shell/src/system_events/native/path_monitor.rs": "472008969cbe5008",
       "crates/yard_shell/src/system_events/native/scripted.rs": "b30ec75307a45e4f",
-      "crates/yard_shell/src/system_events/native/windows.rs": "b7420f5694f724f5",
+      "crates/yard_shell/src/system_events/native/windows.rs": "0a4c798e7cbd9d59",
       "crates/yard_shell/src/system_events/native/windows_power.rs": "e1ec3d7316bfc561",
       "crates/yard_shell/src/system_events/parsers.rs": "af986ce7baff6455"
     },
-    "promoted": "2026-12-07"
+    "promoted": "2026-12-12"
   },
   "yard_shell/tray": {
     "files": {
@@ -570,9 +570,9 @@
   },
   "yard_ui/card": {
     "files": {
-      "crates/yard_ui/src/card.rs": "68bff3d67b0d2bca"
+      "crates/yard_ui/src/card.rs": "b8e470970e4d7002"
     },
-    "promoted": "2026-12-04"
+    "promoted": "2026-12-12"
   },
   "yard_ui/checkbox": {
     "files": {
@@ -596,9 +596,9 @@
   },
   "yard_ui/data_table": {
     "files": {
-      "crates/yard_ui/src/data_table.rs": "3a0bddb40403ae0d"
+      "crates/yard_ui/src/data_table.rs": "b3ffbf76e6a0392f"
     },
-    "promoted": "2026-12-04"
+    "promoted": "2026-12-12"
   },
   "yard_ui/date_pickers": {
     "files": {

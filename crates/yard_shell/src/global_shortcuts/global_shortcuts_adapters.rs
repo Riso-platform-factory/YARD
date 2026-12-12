@@ -122,6 +122,14 @@ pub struct X11ChordMapping {
 }
 
 pub fn map_x11_chord(chord: &GlobalShortcutChord) -> Result<X11ChordMapping, GlobalShortcutError> {
+    // XKB consumes these switch-VT presses before passive grabs can activate.
+    if chord.has(CTRL)
+        && chord.has(ALT)
+        && !chord.has(SHIFT)
+        && matches!(key(chord), Key::Function(_))
+    {
+        return Err(GlobalShortcutError::Conflict);
+    }
     #[cfg(target_os = "linux")]
     use xkeysym::key::{_0 as DIGIT_ZERO, F1 as FIRST_FUNCTION, a as LOWERCASE_A};
     // Protocol values keep the mapping tests independent of the X11 crate on other targets.

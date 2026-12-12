@@ -310,13 +310,14 @@ fn maps_every_allowed_key_to_global_hotkey_code_and_x11_keysym() {
             global_hotkey_codes.insert(mapped.code);
         }
 
+        let parsed = chord(&format!("ctrl-alt-shift-f{number}"));
         let x11 = map_x11_chord(&parsed)
             .unwrap_or_else(|err| panic!("F{number} must map on X11: {err:?}"));
         assert_eq!(
             x11,
             X11ChordMapping {
                 keysym: expected_keysym,
-                modifiers: X11_CONTROL_MASK | X11_MOD1_MASK,
+                modifiers: X11_CONTROL_MASK | X11_MOD1_MASK | X11_SHIFT_MASK,
             },
             "F{number} on X11"
         );
@@ -703,4 +704,46 @@ fn maps_native_statuses_and_never_leaks_native_error_text_in_display_or_logs() {
             }
         }
     });
+}
+
+// The X11 adapter must reject server SwitchScreen chords even without a server.
+#[test]
+fn x11_switch_vt_f1_is_a_conflict() {
+    assert_eq!(
+        map_x11_chord(&chord("ctrl-alt-f1")),
+        Err(GlobalShortcutError::Conflict)
+    );
+}
+
+#[test]
+fn x11_switch_vt_f9_is_a_conflict() {
+    assert_eq!(
+        map_x11_chord(&chord("ctrl-alt-f9")),
+        Err(GlobalShortcutError::Conflict)
+    );
+}
+
+#[test]
+fn x11_switch_vt_f12_remains_an_invalid_chord() {
+    assert_eq!(
+        GlobalShortcutChord::parse("ctrl-alt-f12")
+            .map_err(|_| GlobalShortcutError::InvalidChord)
+            .and_then(|parsed| map_x11_chord(&parsed)),
+        Err(GlobalShortcutError::InvalidChord)
+    );
+}
+
+#[test]
+fn switch_vt_exception_is_x11_only_and_requires_both_modifiers_without_shift() {
+    for raw in ["ctrl-alt-shift-f9", "ctrl-f9", "alt-f9"] {
+        assert!(map_x11_chord(&chord(raw)).is_ok(), "{raw}");
+    }
+    for os in [OperatingSystem::Mac, OperatingSystem::Windows] {
+        for raw in ["ctrl-alt-f1", "ctrl-alt-f9"] {
+            assert!(
+                map_global_hotkey_chord(&chord(raw), os).is_ok(),
+                "{os:?}: {raw}"
+            );
+        }
+    }
 }

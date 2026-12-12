@@ -8,6 +8,9 @@
 //! variables. When the `Xvfb` binary is not installed, each test prints a skip line and
 //! returns without failing.
 //!
+//! Delivery cases use Ctrl+Alt+Shift with F-keys: without Shift, the default
+//! XKB map consumes Ctrl+Alt+F1–F12 as server SwitchScreen actions before grabs.
+//!
 //! Assumed hidden seams on `yard_shell::GlobalShortcutBackend` (`#[cfg(target_os = "linux")]`):
 //! - `#[doc(hidden)] pub fn x11_for_tests(display: &str) -> Self`
 //!   (mirrors `SystemEventsBackend::linux_bus_for_tests(&str)` — starts the real X11
@@ -610,7 +613,7 @@ fn x11_conflict_from_second_connection_and_partial_lock_variant_rollback(cx: &mu
     let observer = X11Peer::connect(&xvfb.display);
     let ext = setup_x11_extension(cx, &xvfb.display, "quick_capture");
 
-    let base_mask = CONTROL_MASK | MOD1_MASK;
+    let base_mask = CONTROL_MASK | MOD1_MASK | SHIFT_MASK;
     let num_lock = holder.num_lock_mask();
     let f8 = holder.keycode_for_keysym(XK_F8);
     let f10 = holder.keycode_for_keysym(XK_F10);
@@ -618,9 +621,11 @@ fn x11_conflict_from_second_connection_and_partial_lock_variant_rollback(cx: &mu
     // 1. Direct conflict: another connection holds the base chord.
     holder
         .try_grab(f8, base_mask)
-        .expect("holder grabs ctrl-alt-f8");
+        .expect("holder grabs ctrl-alt-shift-f8");
     let conflict = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "direct-conflict", "ctrl-alt-f8", |_| {})),
+        cx.update(|cx| {
+            ext.register_global_shortcut(cx, "direct-conflict", "ctrl-alt-shift-f8", |_| {})
+        }),
         cx,
         Duration::from_secs(5),
     );
@@ -637,11 +642,11 @@ fn x11_conflict_from_second_connection_and_partial_lock_variant_rollback(cx: &mu
     let blocked_variant = base_mask | LOCK_MASK;
     holder
         .try_grab(f10, blocked_variant)
-        .expect("holder grabs only the Caps Lock variant of ctrl-alt-f10");
+        .expect("holder grabs only the Caps Lock variant of ctrl-alt-shift-f10");
 
     let partial_conflict = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "partial-conflict", "ctrl-alt-f10", |_| {})
+            ext.register_global_shortcut(cx, "partial-conflict", "ctrl-alt-shift-f10", |_| {})
         }),
         cx,
         Duration::from_secs(5),
@@ -669,7 +674,7 @@ fn x11_conflict_from_second_connection_and_partial_lock_variant_rollback(cx: &mu
     // Once holder releases the blocked variant, YARD can claim the chord cleanly.
     holder.ungrab(f10, blocked_variant);
     let recovered = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "recovered", "ctrl-alt-f10", |_| {})),
+        cx.update(|cx| ext.register_global_shortcut(cx, "recovered", "ctrl-alt-shift-f10", |_| {})),
         cx,
         Duration::from_secs(5),
     )
@@ -686,7 +691,9 @@ fn x11_lost_connection_turns_later_requests_unavailable(cx: &mut TestAppContext)
     let ext = setup_x11_extension(cx, &xvfb.display, "quick_capture");
 
     let active = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "before-loss", "ctrl-alt-f8", |_| {})),
+        cx.update(|cx| {
+            ext.register_global_shortcut(cx, "before-loss", "ctrl-alt-shift-f8", |_| {})
+        }),
         cx,
         Duration::from_secs(5),
     )
@@ -696,7 +703,7 @@ fn x11_lost_connection_turns_later_requests_unavailable(cx: &mut TestAppContext)
     xvfb.kill();
 
     let after_loss = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "after-loss", "ctrl-alt-f9", |_| {})),
+        cx.update(|cx| ext.register_global_shortcut(cx, "after-loss", "ctrl-alt-shift-f9", |_| {})),
         cx,
         Duration::from_secs(5),
     );
@@ -796,18 +803,19 @@ fn x11_held_key_does_not_repeat_on_consecutive_key_press_events(cx: &mut TestApp
     let hits_cb = hits.clone();
     let _reg = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "no-repeat", "ctrl-alt-f8", move |_| {
+            ext.register_global_shortcut(cx, "no-repeat", "ctrl-alt-shift-f8", move |_| {
                 hits_cb.set(hits_cb.get() + 1);
             })
         }),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f8");
+    .expect("register ctrl-alt-shift-f8");
 
-    // Hold Ctrl+Alt+F8 and send consecutive KeyPress events before KeyRelease.
+    // Hold Ctrl+Alt+Shift+F8 and send consecutive KeyPress events before KeyRelease.
     peer.press_key(XK_CONTROL_L);
     peer.press_key(XK_ALT_L);
+    peer.press_key(XK_SHIFT_L);
     peer.press_key(XK_F8);
     assert!(
         wait_until(cx, Duration::from_secs(3), || hits.get() >= 1),
@@ -823,11 +831,12 @@ fn x11_held_key_does_not_repeat_on_consecutive_key_press_events(cx: &mut TestApp
         "repeated KeyPress events while the key is held before KeyRelease must not repeat"
     );
     peer.release_key(XK_F8);
+    peer.release_key(XK_SHIFT_L);
     peer.release_key(XK_ALT_L);
     peer.release_key(XK_CONTROL_L);
 
     // After releasing the key, a fresh press must deliver again.
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F8);
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F8);
     assert!(
         wait_until(cx, Duration::from_secs(3), || hits.get() >= 2),
         "fresh press after release must deliver a second callback"
@@ -847,31 +856,32 @@ fn x11_two_shortcuts_held_overlapping_both_deliver(cx: &mut TestAppContext) {
     let hits_f8_cb = hits_f8.clone();
     let _reg_f8 = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "first", "ctrl-alt-f8", move |_| {
+            ext.register_global_shortcut(cx, "first", "ctrl-alt-shift-f8", move |_| {
                 hits_f8_cb.set(hits_f8_cb.get() + 1);
             })
         }),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f8");
+    .expect("register ctrl-alt-shift-f8");
 
     let hits_f9 = Rc::new(Cell::new(0usize));
     let hits_f9_cb = hits_f9.clone();
     let _reg_f9 = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "second", "ctrl-alt-f9", move |_| {
+            ext.register_global_shortcut(cx, "second", "ctrl-alt-shift-f9", move |_| {
                 hits_f9_cb.set(hits_f9_cb.get() + 1);
             })
         }),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f9");
+    .expect("register ctrl-alt-shift-f9");
 
     // Hold F8 down, press F9 while F8 is still held, then release both.
     peer.press_key(XK_CONTROL_L);
     peer.press_key(XK_ALT_L);
+    peer.press_key(XK_SHIFT_L);
     peer.press_key(XK_F8);
     assert!(
         wait_until(cx, Duration::from_secs(3), || hits_f8.get() >= 1),
@@ -886,6 +896,7 @@ fn x11_two_shortcuts_held_overlapping_both_deliver(cx: &mut TestAppContext) {
 
     peer.release_key(XK_F9);
     peer.release_key(XK_F8);
+    peer.release_key(XK_SHIFT_L);
     peer.release_key(XK_ALT_L);
     peer.release_key(XK_CONTROL_L);
 
@@ -907,46 +918,48 @@ fn x11_missed_key_release_does_not_block_later_shortcut_press(cx: &mut TestAppCo
     let hits_f8_cb = hits_f8.clone();
     let _reg_f8 = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "missed-release", "ctrl-alt-f8", move |_| {
+            ext.register_global_shortcut(cx, "missed-release", "ctrl-alt-shift-f8", move |_| {
                 hits_f8_cb.set(hits_f8_cb.get() + 1);
             })
         }),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f8");
+    .expect("register ctrl-alt-shift-f8");
 
     let hits_f9 = Rc::new(Cell::new(0usize));
     let hits_f9_cb = hits_f9.clone();
     let _reg_f9 = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "later-chord", "ctrl-alt-f9", move |_| {
+            ext.register_global_shortcut(cx, "later-chord", "ctrl-alt-shift-f9", move |_| {
                 hits_f9_cb.set(hits_f9_cb.get() + 1);
             })
         }),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f9");
+    .expect("register ctrl-alt-shift-f9");
 
     // Press F8 without sending its KeyRelease, then release modifiers and press F9.
     peer.press_key(XK_CONTROL_L);
     peer.press_key(XK_ALT_L);
+    peer.press_key(XK_SHIFT_L);
     peer.press_key(XK_F8);
     assert!(
         wait_until(cx, Duration::from_secs(3), || hits_f8.get() >= 1),
         "initial F8 press must deliver"
     );
+    peer.release_key(XK_SHIFT_L);
     peer.release_key(XK_ALT_L);
     peer.release_key(XK_CONTROL_L);
 
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F9);
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F9);
     assert!(
         wait_until(cx, Duration::from_secs(3), || hits_f9.get() >= 1),
         "a missed KeyRelease on one shortcut must never block pressing another shortcut"
     );
 
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F9);
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F9);
     assert!(
         wait_until(cx, Duration::from_secs(3), || hits_f9.get() >= 2),
         "subsequent presses of another shortcut must continue delivering"
@@ -974,25 +987,25 @@ fn x11_delivers_presses_with_caps_lock_and_num_lock_active(cx: &mut TestAppConte
     let hits_cb = hits.clone();
     let _reg = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "locks", "ctrl-alt-f9", move |_| {
+            ext.register_global_shortcut(cx, "locks", "ctrl-alt-shift-f9", move |_| {
                 hits_cb.set(hits_cb.get() + 1);
             })
         }),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f9");
+    .expect("register ctrl-alt-shift-f9");
 
     // 1. Caps Lock ON.
     peer.tap_key(XK_CAPS_LOCK);
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F9);
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F9);
     let caps_ok = wait_until(cx, Duration::from_secs(3), || hits.get() >= 1);
     peer.tap_key(XK_CAPS_LOCK);
     assert!(caps_ok, "shortcut must deliver with Caps Lock active");
 
     // 2. Num Lock ON.
     peer.tap_key(XK_NUM_LOCK);
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F9);
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F9);
     let num_ok = wait_until(cx, Duration::from_secs(3), || hits.get() >= 2);
     peer.tap_key(XK_NUM_LOCK);
     assert!(num_ok, "shortcut must deliver with Num Lock active");
@@ -1000,7 +1013,7 @@ fn x11_delivers_presses_with_caps_lock_and_num_lock_active(cx: &mut TestAppConte
     // 3. Both Caps Lock and Num Lock ON.
     peer.tap_key(XK_CAPS_LOCK);
     peer.tap_key(XK_NUM_LOCK);
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F9);
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F9);
     let both_ok = wait_until(cx, Duration::from_secs(3), || hits.get() >= 3);
     peer.tap_key(XK_NUM_LOCK);
     peer.tap_key(XK_CAPS_LOCK);
@@ -1025,7 +1038,7 @@ fn x11_rollback_when_last_lock_variant_fails(cx: &mut TestAppContext) {
     );
     let ext = setup_x11_extension(cx, &xvfb.display, "quick_capture");
 
-    let base_mask = CONTROL_MASK | MOD1_MASK;
+    let base_mask = CONTROL_MASK | MOD1_MASK | SHIFT_MASK;
     let variants = lock_variants(base_mask, num_lock);
     assert_eq!(
         variants.len(),
@@ -1041,7 +1054,9 @@ fn x11_rollback_when_last_lock_variant_fails(cx: &mut TestAppContext) {
         .expect("holder grabs only the last lock variant");
 
     let result = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "last-variant", "ctrl-alt-f10", |_| {})),
+        cx.update(|cx| {
+            ext.register_global_shortcut(cx, "last-variant", "ctrl-alt-shift-f10", |_| {})
+        }),
         cx,
         Duration::from_secs(5),
     );
@@ -1080,25 +1095,29 @@ fn x11_non_default_modifier_map_maps_alt_to_server_mod3_mask(cx: &mut TestAppCon
     let hits_cb = hits.clone();
     let reg = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "alt-mod3", "ctrl-alt-f9", move |_| {
+            ext.register_global_shortcut(cx, "alt-mod3", "ctrl-alt-shift-f9", move |_| {
                 hits_cb.set(hits_cb.get() + 1);
             })
         }),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f9 with Alt mapped to Mod3");
+    .expect("register ctrl-alt-shift-f9 with Alt mapped to Mod3");
 
     // Server's Mod3 variants must be grabbed; default Mod1 must NOT be grabbed.
-    for variant in lock_variants(CONTROL_MASK | MOD3_MASK, num_lock) {
-        peer.assert_grab_conflicts(f9, variant, "ctrl-alt-f9 must grab server's Mod3 mask");
+    for variant in lock_variants(CONTROL_MASK | MOD3_MASK | SHIFT_MASK, num_lock) {
+        peer.assert_grab_conflicts(
+            f9,
+            variant,
+            "ctrl-alt-shift-f9 must grab server's Mod3 mask",
+        );
     }
-    peer.try_grab(f9, CONTROL_MASK | MOD1_MASK)
+    peer.try_grab(f9, CONTROL_MASK | MOD1_MASK | SHIFT_MASK)
         .expect("YARD must not assume Mod1 for Alt when server maps Alt to Mod3");
-    peer.ungrab(f9, CONTROL_MASK | MOD1_MASK);
+    peer.ungrab(f9, CONTROL_MASK | MOD1_MASK | SHIFT_MASK);
 
-    // Pressing Ctrl + Alt_L + F9 via XTEST activates the shortcut through Mod3.
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F9);
+    // Pressing Ctrl + Alt_L + Shift_L + F9 via XTEST activates the shortcut through Mod3.
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F9);
     assert!(
         wait_until(cx, Duration::from_secs(3), || hits.get() >= 1),
         "XTEST press with Alt on Mod3 must deliver to callback"
@@ -1124,18 +1143,19 @@ fn x11_release_while_key_is_held_ends_active_keyboard_grab(cx: &mut TestAppConte
     let hits_cb = hits.clone();
     let reg = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "release-while-held", "ctrl-alt-f9", move |_| {
+            ext.register_global_shortcut(cx, "release-while-held", "ctrl-alt-shift-f9", move |_| {
                 hits_cb.set(hits_cb.get() + 1);
             })
         }),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f9");
+    .expect("register ctrl-alt-shift-f9");
 
-    // Hold Ctrl+Alt+F9 down without releasing F9.
+    // Hold Ctrl+Alt+Shift+F9 down without releasing F9.
     peer.press_key(XK_CONTROL_L);
     peer.press_key(XK_ALT_L);
+    peer.press_key(XK_SHIFT_L);
     peer.press_key(XK_F9);
     assert!(
         wait_until(cx, Duration::from_secs(3), || hits.get() >= 1),
@@ -1158,6 +1178,7 @@ fn x11_release_while_key_is_held_ends_active_keyboard_grab(cx: &mut TestAppConte
     client.ungrab_keyboard();
 
     // 2. Unrelated keystrokes reach the focused second client while F9 is still held.
+    peer.release_key(XK_SHIFT_L);
     peer.release_key(XK_ALT_L);
     peer.release_key(XK_CONTROL_L);
     let key_a = u32::from(b'a');
@@ -1181,7 +1202,9 @@ fn x11_connection_loss_retires_active_entries_and_same_chord_returns_unavailable
     let ext = setup_x11_extension(cx, &xvfb.display, "quick_capture");
 
     let active = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "before-loss", "ctrl-alt-f8", |_| {})),
+        cx.update(|cx| {
+            ext.register_global_shortcut(cx, "before-loss", "ctrl-alt-shift-f8", |_| {})
+        }),
         cx,
         Duration::from_secs(5),
     )
@@ -1196,7 +1219,7 @@ fn x11_connection_loss_retires_active_entries_and_same_chord_returns_unavailable
     // Unavailable(NoService), NEVER AlreadyRegistered against a dead entry.
     let same_chord = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "after-loss-same-chord", "ctrl-alt-f8", |_| {})
+            ext.register_global_shortcut(cx, "after-loss-same-chord", "ctrl-alt-shift-f8", |_| {})
         }),
         cx,
         Duration::from_secs(5),
@@ -1210,7 +1233,9 @@ fn x11_connection_loss_retires_active_entries_and_same_chord_returns_unavailable
     // Reusing the prior id after connection loss must also return Unavailable(NoService),
     // never DuplicateId against a dead entry.
     let same_id = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "before-loss", "ctrl-alt-f9", |_| {})),
+        cx.update(|cx| {
+            ext.register_global_shortcut(cx, "before-loss", "ctrl-alt-shift-f9", |_| {})
+        }),
         cx,
         Duration::from_secs(5),
     );
@@ -1232,13 +1257,13 @@ fn x11_cancelling_request_in_flight_leaves_no_grab_and_allows_reregister(cx: &mu
     let peer = X11Peer::connect(&xvfb.display);
     let ext = setup_x11_extension(cx, &xvfb.display, "quick_capture");
     let num_lock = peer.num_lock_mask();
-    let base_mask = CONTROL_MASK | MOD1_MASK;
+    let base_mask = CONTROL_MASK | MOD1_MASK | SHIFT_MASK;
     let f9 = peer.keycode_for_keysym(XK_F9);
 
     let cancelled_hits = Rc::new(Cell::new(0usize));
     let cancelled_hits_cb = cancelled_hits.clone();
     let in_flight = cx.update(|cx| {
-        ext.register_global_shortcut(cx, "in-flight", "ctrl-alt-f9", move |_| {
+        ext.register_global_shortcut(cx, "in-flight", "ctrl-alt-shift-f9", move |_| {
             cancelled_hits_cb.set(cancelled_hits_cb.get() + 1);
         })
     });
@@ -1248,7 +1273,7 @@ fn x11_cancelling_request_in_flight_leaves_no_grab_and_allows_reregister(cx: &mu
     // Await a sentinel registration on the same FIFO worker to ensure the cancelled
     // request and any resulting ungrab have completely settled.
     let sentinel = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "sentinel", "ctrl-alt-f10", |_| {})),
+        cx.update(|cx| ext.register_global_shortcut(cx, "sentinel", "ctrl-alt-shift-f10", |_| {})),
         cx,
         Duration::from_secs(5),
     )
@@ -1265,7 +1290,7 @@ fn x11_cancelling_request_in_flight_leaves_no_grab_and_allows_reregister(cx: &mu
         peer.ungrab(f9, variant);
     }
 
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F9);
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F9);
     thread::sleep(Duration::from_millis(50));
     cx.run_until_parked();
     assert_eq!(
@@ -1279,7 +1304,7 @@ fn x11_cancelling_request_in_flight_leaves_no_grab_and_allows_reregister(cx: &mu
     let fresh_hits_cb = fresh_hits.clone();
     let fresh = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "in-flight", "ctrl-alt-f9", move |_| {
+            ext.register_global_shortcut(cx, "in-flight", "ctrl-alt-shift-f9", move |_| {
                 fresh_hits_cb.set(fresh_hits_cb.get() + 1);
             })
         }),
@@ -1288,7 +1313,7 @@ fn x11_cancelling_request_in_flight_leaves_no_grab_and_allows_reregister(cx: &mu
     )
     .expect("re-registering cancelled chord must succeed");
 
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F9);
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F9);
     assert!(
         wait_until(cx, Duration::from_secs(3), || fresh_hits.get() >= 1),
         "fresh registration after in-flight cancel must deliver"
@@ -1309,22 +1334,22 @@ fn x11_quit_ungrabs_and_stops_worker_within_bounded_time(cx: &mut TestAppContext
     let peer = X11Peer::connect(&xvfb.display);
     let (backend, ext) = setup_x11_backend_and_extension(cx, &xvfb.display, "quick_capture");
     let num_lock = peer.num_lock_mask();
-    let base_mask = CONTROL_MASK | MOD1_MASK;
+    let base_mask = CONTROL_MASK | MOD1_MASK | SHIFT_MASK;
     let f8 = peer.keycode_for_keysym(XK_F8);
     let f9 = peer.keycode_for_keysym(XK_F9);
 
     let _reg_f8 = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "quit-f8", "ctrl-alt-f8", |_| {})),
+        cx.update(|cx| ext.register_global_shortcut(cx, "quit-f8", "ctrl-alt-shift-f8", |_| {})),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f8");
+    .expect("register ctrl-alt-shift-f8");
     let _reg_f9 = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "quit-f9", "ctrl-alt-f9", |_| {})),
+        cx.update(|cx| ext.register_global_shortcut(cx, "quit-f9", "ctrl-alt-shift-f9", |_| {})),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f9");
+    .expect("register ctrl-alt-shift-f9");
 
     assert!(
         backend.x11_worker_running(),
@@ -1371,14 +1396,14 @@ fn x11_idle_worker_does_not_wake_on_timer(cx: &mut TestAppContext) {
     let hits_cb = hits.clone();
     let _reg = resolve_async(
         cx.update(|cx| {
-            ext.register_global_shortcut(cx, "idle-check", "ctrl-alt-f9", move |_| {
+            ext.register_global_shortcut(cx, "idle-check", "ctrl-alt-shift-f9", move |_| {
                 hits_cb.set(hits_cb.get() + 1);
             })
         }),
         cx,
         Duration::from_secs(5),
     )
-    .expect("register ctrl-alt-f9");
+    .expect("register ctrl-alt-shift-f9");
 
     // Let registration settle, then measure wakeups across one quiet second.
     thread::sleep(Duration::from_millis(50));
@@ -1394,7 +1419,7 @@ fn x11_idle_worker_does_not_wake_on_timer(cx: &mut TestAppContext) {
     );
 
     // A real press must wake the worker and increment the wakeup counter.
-    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L], XK_F9);
+    peer.press_and_release_chord(&[XK_CONTROL_L, XK_ALT_L, XK_SHIFT_L], XK_F9);
     assert!(
         wait_until(cx, Duration::from_secs(3), || hits.get() >= 1),
         "shortcut must still deliver after idle wait"
@@ -1406,4 +1431,56 @@ fn x11_idle_worker_does_not_wake_on_timer(cx: &mut TestAppContext) {
 
     cx.quit();
     cx.run_until_parked();
+}
+
+// Additional required hidden seam: GlobalShortcutBackend::x11_next_native_id() -> u64.
+// It must read (without advancing) the connected System ID counter, so these
+// refusals cannot silently consume IDs before the worker rejects the chord.
+#[gpui::test]
+fn x11_switch_vt_refusal_precedes_grabs_and_native_id_allocation(cx: &mut TestAppContext) {
+    let Some(xvfb) = PrivateXvfb::start() else {
+        return;
+    };
+    let peer = X11Peer::connect(&xvfb.display);
+    let (backend, ext) = setup_x11_backend_and_extension(cx, &xvfb.display, "switch_vt");
+    let next_id = backend.x11_next_native_id();
+    for (raw, keysym, expected) in [
+        ("ctrl-alt-f1", 0xffbe, GlobalShortcutError::Conflict),
+        ("ctrl-alt-f9", XK_F9, GlobalShortcutError::Conflict),
+        ("ctrl-alt-f12", 0xffc9, GlobalShortcutError::InvalidChord),
+    ] {
+        let result = resolve_async(
+            cx.update(|cx| ext.register_global_shortcut(cx, "vt", raw, |_| {})),
+            cx,
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            result.expect_err("X server switch-VT key must be refused"),
+            expected,
+            "{raw}"
+        );
+        assert_eq!(
+            backend.x11_next_native_id(),
+            next_id,
+            "{raw} must use no native id"
+        );
+        let keycode = peer.keycode_for_keysym(keysym);
+        for mask in lock_variants(CONTROL_MASK | MOD1_MASK, peer.num_lock_mask()) {
+            peer.try_grab(keycode, mask)
+                .expect("refused VT chord must leave no server grab");
+            peer.ungrab(keycode, mask);
+        }
+    }
+    for raw in ["ctrl-alt-shift-f9", "ctrl-f9", "alt-f9"] {
+        let registration = resolve_async(
+            cx.update(|cx| ext.register_global_shortcut(cx, "allowed", raw, |_| {})),
+            cx,
+            Duration::from_secs(5),
+        )
+        .expect("non-VT chord must still register");
+        assert_eq!(
+            resolve_async(registration.close(), cx, Duration::from_secs(5)),
+            Ok(())
+        );
+    }
 }

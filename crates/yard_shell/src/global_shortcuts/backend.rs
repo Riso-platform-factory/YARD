@@ -144,6 +144,14 @@ impl GlobalShortcutBackend {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn x11_next_native_id(&self) -> u64 {
+        self.x11_stats()
+            .next_id
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     #[doc(hidden)]
     pub fn memory() -> Self {
         Self(Implementation::Memory(Arc::default()))

@@ -9,8 +9,10 @@ use futures::channel::{mpsc, oneshot};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use futures::future::{Either, select};
 use gpui::BackgroundExecutor;
+#[cfg(not(target_os = "linux"))]
+use std::cell::Cell;
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::BTreeMap,
     mem,
     sync::{
@@ -99,11 +101,15 @@ impl SystemConfig {
 pub(super) struct X11Stats {
     pub(super) running: AtomicBool,
     pub(super) wakeups: std::sync::atomic::AtomicU64,
+    pub(super) next_id: Arc<std::sync::atomic::AtomicU64>,
 }
 
 pub(super) struct System {
     platform: RefCell<Platform>,
+    #[cfg(not(target_os = "linux"))]
     next_id: Cell<u64>,
+    #[cfg(target_os = "linux")]
+    next_id: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     events: mpsc::UnboundedSender<u64>,
     lost: Arc<AtomicBool>,
@@ -116,6 +122,13 @@ impl System {
         _cx: &gpui::App,
     ) -> Self {
         let lost = Arc::<AtomicBool>::default();
+        #[cfg(target_os = "linux")]
+        let next_id = match config {
+            SystemConfig::X11 {
+                stats: Some(stats), ..
+            } => stats.next_id.clone(),
+            _ => Arc::default(),
+        };
         let platform = match config {
             #[cfg(target_os = "macos")]
             SystemConfig::Desktop => Platform::Desktop(Desktop::new(
@@ -134,7 +147,10 @@ impl System {
         };
         Self {
             platform: RefCell::new(platform),
+            #[cfg(not(target_os = "linux"))]
             next_id: Cell::new(0),
+            #[cfg(target_os = "linux")]
+            next_id,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             events,
             lost,
@@ -142,15 +158,25 @@ impl System {
     }
 
     pub(super) fn next_id(&self) -> Result<u64, GlobalShortcutError> {
+        #[cfg(not(target_os = "linux"))]
         let id = self.next_id.get();
+        #[cfg(target_os = "linux")]
+        let id = self.next_id.load(Ordering::Relaxed);
         if id > MAX_NATIVE_ID {
             return Err(GlobalShortcutError::Failed);
         }
+        #[cfg(not(target_os = "linux"))]
         self.next_id.set(id + 1);
+        #[cfg(target_os = "linux")]
+        self.next_id.store(id + 1, Ordering::Relaxed);
         Ok(id)
     }
 
     pub(super) fn validate(&self, _chord: &GlobalShortcutChord) -> NativeResult {
+        #[cfg(target_os = "linux")]
+        if matches!(*self.platform.borrow(), Platform::X11(_)) {
+            super::global_shortcuts_adapters::map_x11_chord(_chord)?;
+        }
         #[cfg(target_os = "windows")]
         super::global_shortcuts_adapters::map_global_hotkey_chord(
             _chord,

@@ -369,16 +369,16 @@
   "yard_shell/global_shortcuts": {
     "files": {
       "crates/yard_shell/src/global_shortcuts.rs": "c42c79ed40d28506",
-      "crates/yard_shell/src/global_shortcuts/backend.rs": "fb71cf851b1e0f3a",
+      "crates/yard_shell/src/global_shortcuts/backend.rs": "b00f423e082c0d1a",
       "crates/yard_shell/src/global_shortcuts/chord.rs": "a6ad5d852f1c7f56",
-      "crates/yard_shell/src/global_shortcuts/global_shortcuts_adapters.rs": "411949a4d7895aca",
+      "crates/yard_shell/src/global_shortcuts/global_shortcuts_adapters.rs": "97d656862e84e4a8",
       "crates/yard_shell/src/global_shortcuts/logging.rs": "4b89f91b9cce7b06",
-      "crates/yard_shell/src/global_shortcuts/system.rs": "6889250ae5975de9",
+      "crates/yard_shell/src/global_shortcuts/system.rs": "a5752071a001ce4d",
       "crates/yard_shell/src/global_shortcuts/system/desktop.rs": "a0405f298a2ef1b3",
       "crates/yard_shell/src/global_shortcuts/system/windows.rs": "7d92955af083c4b5",
       "crates/yard_shell/src/global_shortcuts/system/x11.rs": "7ab55a7a2458199a"
     },
-    "promoted": "2026-12-11"
+    "promoted": "2026-12-13"
   },
   "yard_shell/http": {
     "files": {

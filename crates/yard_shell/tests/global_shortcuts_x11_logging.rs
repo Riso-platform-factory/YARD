@@ -41,6 +41,7 @@ use yard_shell::{
 const X11_BAD_ACCESS: u8 = 10;
 const XK_F8: u32 = 0xffc5;
 const XK_F10: u32 = 0xffc7;
+const SHIFT_MASK: u16 = 1 << 0;
 const LOCK_MASK: u16 = 1 << 1;
 const CONTROL_MASK: u16 = 1 << 2;
 const MOD1_MASK: u16 = 1 << 3;
@@ -381,7 +382,7 @@ fn x11_worker_grabs_and_rollback_run_inside_register_group_across_threads(cx: &m
     let holder_peer = Arc::new(Mutex::new(X11Peer::connect(&xvfb.display)));
     let observer = X11Peer::connect(&xvfb.display);
 
-    let base_mask = CONTROL_MASK | MOD1_MASK;
+    let base_mask = CONTROL_MASK | MOD1_MASK | SHIFT_MASK;
     let f8 = observer.keycode_for_keysym(XK_F8);
     let f10 = observer.keycode_for_keysym(XK_F10);
     let ui_thread = thread::current().id();
@@ -461,7 +462,9 @@ fn x11_worker_grabs_and_rollback_run_inside_register_group_across_threads(cx: &m
         |trace| {
             // 1. Successful X11 registration runs its grabs inside global-shortcut-register.
             let reg = resolve_async(
-                cx.update(|cx| ok_ext.register_global_shortcut(cx, "ok-id", "ctrl-alt-f8", |_| {})),
+                cx.update(|cx| {
+                    ok_ext.register_global_shortcut(cx, "ok-id", "ctrl-alt-shift-f8", |_| {})
+                }),
                 cx,
                 Duration::from_secs(5),
             )
@@ -485,7 +488,12 @@ fn x11_worker_grabs_and_rollback_run_inside_register_group_across_threads(cx: &m
             // 2. Partial-variant conflict + rollback runs inside global-shortcut-register.
             let conflict = resolve_async(
                 cx.update(|cx| {
-                    conflict_ext.register_global_shortcut(cx, "conflict-id", "ctrl-alt-f10", |_| {})
+                    conflict_ext.register_global_shortcut(
+                        cx,
+                        "conflict-id",
+                        "ctrl-alt-shift-f10",
+                        |_| {},
+                    )
                 }),
                 cx,
                 Duration::from_secs(5),
@@ -581,12 +589,12 @@ fn x11_dropped_pending_request_without_grant_opens_no_unregister_group(cx: &mut 
     cx.executor().allow_parking();
 
     let holder = X11Peer::connect(&xvfb.display);
-    let base_mask = CONTROL_MASK | MOD1_MASK;
+    let base_mask = CONTROL_MASK | MOD1_MASK | SHIFT_MASK;
     let f8 = holder.keycode_for_keysym(XK_F8);
-    // Hold ctrl-alt-f8 on a separate connection so YARD's grab is guaranteed to conflict (never granted).
+    // Hold ctrl-alt-shift-f8 on a separate connection so YARD's grab is guaranteed to conflict (never granted).
     holder
         .try_grab(f8, base_mask)
-        .expect("holder grabs ctrl-alt-f8");
+        .expect("holder grabs ctrl-alt-shift-f8");
 
     let (cancel_ext, sentinel_ext) = cx.update(|cx| {
         set_global_shortcuts_backend(cx, GlobalShortcutBackend::x11_for_tests(&xvfb.display));
@@ -598,7 +606,7 @@ fn x11_dropped_pending_request_without_grant_opens_no_unregister_group(cx: &mut 
 
     with_all_threads_capture(None, None, |trace| {
         let req = cx.update(|cx| {
-            cancel_ext.register_global_shortcut(cx, "canary-cancel-id", "ctrl-alt-f8", |_| {})
+            cancel_ext.register_global_shortcut(cx, "canary-cancel-id", "ctrl-alt-shift-f8", |_| {})
         });
         // Drop the pending X11 request immediately before the worker replies.
         drop(req);
@@ -607,7 +615,12 @@ fn x11_dropped_pending_request_without_grant_opens_no_unregister_group(cx: &mut 
         // has finished processing cancel_x11_ext's queued command.
         let sentinel = resolve_async(
             cx.update(|cx| {
-                sentinel_ext.register_global_shortcut(cx, "sentinel-id", "ctrl-alt-f10", |_| {})
+                sentinel_ext.register_global_shortcut(
+                    cx,
+                    "sentinel-id",
+                    "ctrl-alt-shift-f10",
+                    |_| {},
+                )
             }),
             cx,
             Duration::from_secs(5),
@@ -662,4 +675,59 @@ fn x11_dropped_pending_request_without_grant_opens_no_unregister_group(cx: &mut 
     holder.ungrab(f8, base_mask);
     cx.quit();
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn x11_switch_vt_refusals_log_info_conflict_and_debug_result(cx: &mut TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(xvfb) = PrivateXvfb::start() else {
+        return;
+    };
+    cx.executor().allow_parking();
+    let ext = cx.update(|cx| {
+        set_global_shortcuts_backend(cx, GlobalShortcutBackend::x11_for_tests(&xvfb.display));
+        Extension::new(cx, "switch_vt_logging").unwrap()
+    });
+    for (raw, expected, reason) in [
+        ("ctrl-alt-f1", GlobalShortcutError::Conflict, "conflict"),
+        ("ctrl-alt-f9", GlobalShortcutError::Conflict, "conflict"),
+        (
+            "ctrl-alt-f12",
+            GlobalShortcutError::InvalidChord,
+            "invalid-chord",
+        ),
+    ] {
+        with_all_threads_capture(None, None, |trace| {
+            let result = resolve_async(
+                cx.update(|cx| ext.register_global_shortcut(cx, "vt", raw, |_| {})),
+                cx,
+                Duration::from_secs(5),
+            );
+            assert_eq!(result.expect_err("switch-VT chord"), expected);
+            let trace = trace.lock().unwrap_or_else(|e| e.into_inner());
+            let span = trace
+                .spans
+                .values()
+                .find(|span| {
+                    span.name == "global-shortcut-register"
+                        && span.fields.get("extension").map(String::as_str)
+                            == Some("switch_vt_logging")
+                })
+                .expect("register group");
+            assert_eq!(span.fields.get("backend").map(String::as_str), Some("x11"));
+            assert!(trace.events.iter().any(|event| event.span == Some(span.id)
+                && event.level == Level::INFO
+                && event.message == "global shortcut registration refused"
+                && event.fields.get("reason").map(String::as_str) == Some(reason)));
+            assert!(trace.events.iter().any(|event| event.span == Some(span.id)
+                && event.level == Level::DEBUG
+                && event.fields.get("result").map(String::as_str) == Some(reason)));
+            assert!(
+                !trace
+                    .events
+                    .iter()
+                    .any(|event| event.level == Level::WARN || event.level == Level::ERROR)
+            );
+        });
+    }
 }

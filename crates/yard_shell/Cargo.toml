@@ -104,7 +104,9 @@ objc2-core-foundation = { workspace = true, features = [
 objc2-security.workspace = true
 objc2-foundation = { workspace = true, features = [
     "std",
+    "NSArray",
     "NSData",
+    "NSEnumerator",
     "NSError",
     "NSNotification",
     "NSOperation",

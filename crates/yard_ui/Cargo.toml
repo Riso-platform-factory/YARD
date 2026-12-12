@@ -13,11 +13,6 @@ default = ["dev"]
 test-support = []
 # Compiles the parts that are not in production.
 dev = [
-    "dep:krilla",
-    "dep:rustybuzz",
-    "dep:unicode-bidi",
-    "dep:unicode-linebreak",
-    "dep:unicode-properties",
     "yard_http/dev",
     "yard_i18n/dev",
     "yard_keymap/dev",
@@ -25,11 +20,11 @@ dev = [
 ]
 
 [dependencies]
-krilla = { version = "0.8", default-features = false, optional = true }
-rustybuzz = { version = "0.20", default-features = false, features = ["std"], optional = true }
-unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"], optional = true }
-unicode-linebreak = { version = "0.1", optional = true }
-unicode-properties = { version = "0.1", default-features = false, features = ["emoji"], optional = true }
+krilla = { version = "0.8", default-features = false }
+rustybuzz = { version = "0.20", default-features = false, features = ["std"] }
+unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
+unicode-linebreak = "0.1"
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
 chrono = "0.4.45"
 yard_http = { workspace = true, default-features = false }
 sha2.workspace = true

@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Regression tests for the Linux portal flow of `ext.print` (#79 part C review,
 //! findings 1, 2, 3, 5, 6, 7), over a fake portal transport and a fake parent
 //! exporter. They run on every platform.

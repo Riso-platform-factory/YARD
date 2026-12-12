@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Lifecycle trace, diagnostic log, and privacy tests for `yard_shell/printing`
 //! (#79 part B: PDF export through the save dialog) and `yard_shell/file_dialog`'s
 //! non-path-logging save variant.

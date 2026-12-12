@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Lifecycle trace, diagnostic log, and privacy tests for `ext.print` (#79 part C).
 //!
 //! Alone in this binary (`capture_logs_on_all_threads`); run 20 times.

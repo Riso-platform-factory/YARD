@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Regression tests for how `ext.print` settles (#79 part C review, findings 4
 //! and 5), over the existing `PrintSeam`, so they run on every platform.
 //!

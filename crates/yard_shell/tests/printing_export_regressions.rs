@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Regression tests for `yard_shell/printing` (#79 part B review findings 1–7).
 //!
 //! Covers:

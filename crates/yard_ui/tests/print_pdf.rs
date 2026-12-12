@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! PDF reopening (`lopdf`) and UI-independence tests for `yard_ui/print_layout`
 //! (#79 part A): page count and MediaBox, text operators, embedded font subsets
 //! with ToUnicode CMaps, ordered text extraction, absence of metadata and link

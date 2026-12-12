@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Functional, seam, atomic-write, window-lifetime, headless, and `lopdf`
 //! reopening tests for `yard_shell/printing` (#79 part B: PDF export through
 //! the save dialog).
@@ -14,9 +13,8 @@
 //!
 //! # Assumed public API and test seams in `yard_shell`
 //!
-//! Implemented in `crates/yard_shell/src/dev/printing.rs` and re-exported at
-//! the crate root via `crates/yard_shell/src/dev.rs` (`#[cfg(feature = "dev")]
-//! pub use dev::*;`), plus a save-dialog variant in `yard_shell/file_dialog`
+//! Implemented in `crates/yard_shell/src/printing.rs` and re-exported at
+//! the crate root, plus a save-dialog variant in `yard_shell/file_dialog`
 //! that does not log the chosen path or native error text:
 //!
 //! - `Extension::export_pdf(&self, document: yard_ui::print_layout::PrintDocument, options: yard_ui::print_layout::PrintOptions, destination: PdfDestination, window: &mut Window, cx: &mut App, done: impl FnOnce(PdfExportResult, &mut App) + 'static)`

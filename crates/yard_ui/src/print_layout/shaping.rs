@@ -10,14 +10,14 @@ pub(super) struct Face(usize);
 
 impl Face {
     pub(super) const FONTS: [&'static [u8]; 8] = [
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"),
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Italic.ttf"),
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"),
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBoldItalic.ttf"),
-        include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf"),
-        include_bytes!("../../../assets/fonts/lilex/Lilex-Italic.ttf"),
-        include_bytes!("../../../assets/fonts/lilex/Lilex-Bold.ttf"),
-        include_bytes!("../../../assets/fonts/lilex/Lilex-BoldItalic.ttf"),
+        include_bytes!("../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"),
+        include_bytes!("../../assets/fonts/ibm-plex-sans/IBMPlexSans-Italic.ttf"),
+        include_bytes!("../../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"),
+        include_bytes!("../../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBoldItalic.ttf"),
+        include_bytes!("../../assets/fonts/lilex/Lilex-Regular.ttf"),
+        include_bytes!("../../assets/fonts/lilex/Lilex-Italic.ttf"),
+        include_bytes!("../../assets/fonts/lilex/Lilex-Bold.ttf"),
+        include_bytes!("../../assets/fonts/lilex/Lilex-BoldItalic.ttf"),
     ];
 
     fn for_style(style: SpanStyle) -> Self {

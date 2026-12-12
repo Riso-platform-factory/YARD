@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Lifecycle trace, diagnostic log, and privacy tests for `yard_ui/print_layout`
 //! (#79 part A): verifies that layout and PDF encoding (including refusals) open
 //! spans and emit events at `TRACE` only, carry only the exact allowlist of
@@ -307,13 +306,11 @@ fn capture_scoped<R>(_guard: &MutexGuard<'static, ()>, body: impl FnOnce() -> R)
 }
 
 fn is_print_layout_target(target: &str) -> bool {
-    const PREFIXES: &[&str] = &["yard_ui::dev::print_layout", "yard_ui::print_layout"];
-    PREFIXES.iter().any(|prefix| {
-        target == *prefix
-            || target
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with("::"))
-    })
+    const PREFIX: &str = "yard_ui::print_layout";
+    target == PREFIX
+        || target
+            .strip_prefix(PREFIX)
+            .is_some_and(|rest| rest.starts_with("::"))
 }
 
 fn assert_no_canaries_leaked(captured: &Captured, context: &str) {

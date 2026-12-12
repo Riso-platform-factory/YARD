@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! `ext.print` (#79 part C): backend selection, results, refusals, one print per
 //! window, closing the window, the handed PDF, and no export side effects.
 //!

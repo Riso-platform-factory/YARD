@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Layout and pagination tests for `yard_ui/print_layout` (#79 part A):
 //! span styles, line breaks and blank lines, blank/exact-fit/overflowing pages,
 //! A4 and Letter sizes with 36 pt margins, page numbers, grapheme-boundary

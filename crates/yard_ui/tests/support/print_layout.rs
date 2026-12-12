@@ -13,10 +13,8 @@
 //!
 //! # Assumed public API and test seam in `yard_ui`
 //!
-//! Re-exported from `yard_ui` as `pub mod print_layout` (gated behind
-//! `#[cfg(feature = "dev")]` via `pub use dev::print_layout;` until promotion;
-//! `yard_ui/rich_text` gains an internal or read-only span snapshot consumed by
-//! `PrintDocument::from_rich_text`):
+//! Available as `yard_ui::print_layout`. `PrintDocument::from_rich_text` consumes
+//! a read-only span snapshot from `yard_ui/rich_text`:
 //!
 //! - `Paper` (`Clone`, `Copy`, `Debug`, `Default` = `A4`, `PartialEq`, `Eq`):
 //!   - `Paper::A4` (210 × 297 mm ≈ 595.28 × 841.89 pt)

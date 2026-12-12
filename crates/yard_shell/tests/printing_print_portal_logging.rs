@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Logging regressions for `ext.print` (#79 part C review, findings 5, 7).
 //!
 //! Alone in this binary (`capture_logs_on_all_threads`); run 20 times.

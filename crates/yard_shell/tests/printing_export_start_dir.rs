@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Regression test for `yard_shell/printing` (#79 part B review finding 8):
 //! the starting folder for `PdfDestination::Choose` is resolved off the UI
 //! thread before opening the save dialog.

@@ -9,8 +9,6 @@ mod client_decorations;
 mod colors;
 mod data_table;
 mod date_pickers;
-#[cfg(feature = "dev")]
-mod dev;
 mod divider;
 pub mod drag_drop;
 mod dropdown;
@@ -26,6 +24,7 @@ mod modal_layer;
 mod modal_surface;
 mod number_field;
 mod popover;
+pub mod print_layout;
 mod radio_group;
 mod rich_text;
 mod scroll;
@@ -73,8 +72,6 @@ pub use data_table::*;
 pub use date_pickers::{
     DateConstraints, DatePicker, DateRange, DateRangePicker, TimeConstraints, TimePicker, init,
 };
-#[cfg(feature = "dev")]
-pub use dev::print_layout;
 pub use divider::*;
 pub use dropdown::Dropdown;
 pub use icon::*;

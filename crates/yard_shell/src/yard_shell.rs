@@ -20,11 +20,6 @@ mod context_menu;
 mod data;
 pub use data::*;
 
-#[cfg(feature = "dev")]
-mod dev;
-#[cfg(feature = "dev")]
-pub use dev::printing::*;
-
 mod dock_taskbar;
 pub use dock_taskbar::*;
 
@@ -64,6 +59,9 @@ pub use menu_bar::{
     force_menu_bar, menu_bar_a11y_nodes, register_menu_bar, set_menu_bar_always_underline,
     set_menu_bar_system_always_underline,
 };
+
+mod printing;
+pub use printing::*;
 
 mod prompt;
 pub use prompt::*;

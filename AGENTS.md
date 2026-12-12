@@ -99,7 +99,7 @@ Every change to the YARD platform itself follows these steps in order. No step i
      - Any failure recorded there becomes a YARD issue and a review finding. Promotion does not wait for hand tests.
 8. **Promotion**, only when the user says to promote that part, in this order:
    - move the part out of `dev/`, and drop `#![cfg(feature = "dev")]` from its integration tests;
-   - leave nothing under review, and take the test extension out of `app/yard/src/dev/review.rs`;
+   - leave nothing under review (`UNDER_REVIEW` empty); the test extension stays listed in `app/yard/src/dev/review.rs`, so its cases still run with `cargo run -p yard dev` and do nothing without their parameter;
    - run the tests once before stamping, to see them refuse the part, then stamp it;
    - check that the moved files are byte for byte what the user approved;
    - run `cargo run -p yard` and `cargo run -p yard dev`;
@@ -112,7 +112,7 @@ Every change to the YARD platform itself follows these steps in order. No step i
 
 ### Stages: dev and production (Platform Crates Only)
 
-- Platform code (`crates/`, `extensions/`, `tooling/`, and `app/yard/`) is in one of two stages: **Production** (reviewed and approved by the user, in `src/`) and **Dev** (everything else, in `src/dev/` declared in `src/dev.rs`).
+- Platform code (`crates/`, `extensions/`, and `app/yard/`) is in one of two stages: **Production** (reviewed and approved by the user, in `src/`) and **Dev** (everything else, in `src/dev/` declared in `src/dev.rs`).
 - Only the user moves code to production, after reviewing it. Production code uses only production code.
 - A part is the unit of review and promotion: one top-level module of a crate, `src/<name>.rs` and `src/<name>/` with everything in it, named `<crate>/<name>`.
 - The root file of a crate and `src/dev.rs` hold no code of their own: only module declarations, re-exports, attributes, and `fn main` in a binary. `feature = "dev"` is written only in these files.
@@ -123,7 +123,7 @@ Every change to the YARD platform itself follows these steps in order. No step i
   YARD_PROMOTE=<crate>/<part>[,<crate>/<part>…] cargo test -p yard --test stages what_is_outside_dev_is_in_production
   ```
 - Integration tests in `tests/` for a dev part start with `#![cfg(feature = "dev")]` and drop that attribute upon promotion, so `cargo test --workspace --no-default-features` runs production tests alone and passes.
-- Test files (`tests.rs`, `*_tests.rs`, `testing.rs`, `tests/`), `examples/`, and developer applications under `app/<name>/` (other than `app/yard/`) have no stage.
+- Test files (`tests.rs`, `*_tests.rs`, `testing.rs`, `tests/`), `examples/`, workspace tooling (`tooling/`, such as `cargo xtask`), and developer applications under `app/<name>/` (other than `app/yard/`) have no stage.
 
 ---
 

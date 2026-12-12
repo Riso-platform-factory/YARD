@@ -4,6 +4,8 @@ YARD is a Rust platform for building desktop applications on [GPUI](https://gpui
 
 The sample application lives in `app/yard`.
 
+**Licence.** YARD is GPL-3.0-or-later, and so is every application built on it: `yard_ui` links Zed's `ui` and `theme` crates, which are GPL-3.0-or-later. An application that ships to users must make its source available under the same licence.
+
 ## Create an Application
 
 Run these commands from the root of a YARD checkout:

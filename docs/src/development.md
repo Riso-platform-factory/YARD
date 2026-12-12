@@ -21,7 +21,7 @@ This section is for contributors working on YARD itself. See `AGENTS.md` at the 
 
 ## Stages and Promotion
 
-Code in `crates/`, `extensions/`, `tooling/`, and `app/yard/` is split into two stages:
+Code in `crates/`, `extensions/`, and `app/yard/` is split into two stages (workspace tooling in `tooling/`, such as `cargo xtask`, has no stage):
 
 - **Dev** (`src/dev/`, declared in `src/dev.rs`): new code under development or review, compiled when the default `dev` feature is active.
 - **Production** (`src/`): reviewed and approved code. Production code may depend only on production code.

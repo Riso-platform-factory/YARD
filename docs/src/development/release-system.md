@@ -237,7 +237,7 @@ Each slice is built and checked on macOS, Windows, and Linux, ships alone, and l
 ## Stages of the code
 
 - `yard_build_config` and `yard_feed` are engines, built in `dev/` as every part.
-- `tooling/xtask` is a workspace member, under the same stage rules.
+- `tooling/xtask` is a workspace member; like all of `tooling/`, it has no stage.
 - `build.rs` reads through `yard_build_config`, and `yard_update` through `yard_feed`, only once the user has approved those parts for production.
 
 ## Not in this design

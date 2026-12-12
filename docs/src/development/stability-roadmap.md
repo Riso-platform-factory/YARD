@@ -26,7 +26,7 @@ Status is one of `planned`, `decision` (waits on the user), or the statuses of t
 
 | # | Slug | What it does | Review | Size | Needs | Status |
 |---|---|---|---|---|---|---|
-| S1 | `gpl-notice` | Says on the first page of the builder's docs, and in the generated application's `README.md`, that an application built on YARD is GPL-3.0-or-later while `yard_ui` links Zed's `ui` and `theme`. Records whether a non-GPL UI kit is a goal. | §5.1 | S | none | decision |
+| S1 | `gpl-notice` | Says on the first page of the builder's docs, and in the generated application's `README.md`, that an application built on YARD is GPL-3.0-or-later while `yard_ui` links Zed's `ui` and `theme`. Records whether a non-GPL UI kit is a goal. | §5.1 | S | none | done: the notice is in Getting Started and the new-app `README.md`; a non-GPL UI kit is not a goal for now (the user, 2026-12-12) |
 | S2 | `shell-split` | Splits the part `yard_shell/shell` (about 13,000 lines) along the seams it already has: registry, window state, layout runtime, containers (split, tabs, drag and drop), item slots, routing (URLs, files), stores (state file, extension store), and the extension handle. Each becomes a part of its own. No behaviour changes. | §1.1 | L | none | planned |
 | S3 | `explicit-window` | Every per-window call takes the window (`&Window`, or a `WindowHandle` in async code): `set_props`, `remove`, `move_node`, `set_hidden`, zoom, `node_bounds`, `is_hidden`, and the rest. The ambient "current window" becomes private to code that runs inside a window callback. | §2.1 | L | S2 | planned |
 | S4 | `api-results` | Layout and registration calls return `Result<_, LayoutError>` and keep their logging. Typed ids at the public surface (`NodeId`, `ComponentId`, `SlotName`). One reserved-name list, checked when an extension is created (adding `update`, `theme`, `accessibility`, `language`). One namespacing rule for components, nodes, items, views, and pages. `yard_settings::try_get` beside `get`. | §2.2, §2.3, §2.6 | M | S3 | planned |
@@ -38,7 +38,7 @@ Status is one of `planned`, `decision` (waits on the user), or the statuses of t
 | S10 | `data-folder-lock` | An advisory lock in the data folder on every system. A second process on the same folder forwards and exits, or runs with saved files read-only. macOS has no single-instance guard today. | §3.3 | M | none | planned |
 | S11 | `settings-lenient` | Parses `settings.json` and `keymap.json` as JSON with comments and trailing commas, as Zed does. Shows a toast when the file cannot be read. Watches the file instead of polling. Plans the layer model (defaults, managed policy, user) that #36 `managed-config` needs. | §3.4 | M | none | planned |
 | S12 | `ledger-coverage` | `production.json` also fingerprints each crate's `Cargo.toml`, `build.rs`, assets, and locales, plus the templates and `Cargo.lock`. A stamp can record "moved, content unchanged". The staging indirections left in production code are removed: the `dead_code` allowances, the type-erased HTTP slot, `run_with_preparation`, and the dev hooks in crate roots. Promotion gains a step that removes them. | §4.3, §4.5, §4.6 | M | none | planned |
-| S13 | `tooling-stage` | Either promotes `new-app`, `update`, and `bundle` (including signing) to production, or states in `AGENTS.md` that `tooling/` has no stage. | §4.4 | S | none | decision |
+| S13 | `tooling-stage` | Either promotes `new-app`, `update`, and `bundle` (including signing) to production, or states in `AGENTS.md` that `tooling/` has no stage. | §4.4 | S | none | decided (the user, 2026-12-12): `tooling/` has no stage; `AGENTS.md` and the docs say so, and the stage check and `xtask`'s `dev/` folder follow |
 | S14 | `zed-pin-procedure` | Writes the procedure for moving the GPUI/Zed pin, and runs it once: move the pin, fix `yard_ui`, walk the "waits on GPUI" list, and run the three systems. The pinned revision goes into the ledger. Theme keys that use Zed's internal names in users' files get a YARD name. | §5.2, §5.3 | L | S12 | planned |
 | S15 | `release-tags` | Tags releases. `cargo xtask update` takes the newest tag by default. A changelog has a "breaking" section per tag. Public APIs of `yard_shell`, `yard_app`, and `yard_ui` are marked stable or unstable in rustdoc, with unstable items behind a feature. A `yard_app::prelude` re-exports the GPUI types an application needs. | §8.1 | M | S3, S4 | planned |
 | S16 | `standalone-app` | A second shape for an application: its own repository, depending on YARD's crates by git tag, beside today's copy of the monorepo. | §8.2 | M | S15 | planned |
@@ -48,9 +48,9 @@ Status is one of `planned`, `decision` (waits on the user), or the statuses of t
 
 ## Decisions the user owns
 
-- **S1:** whether non-GPL applications are a goal, which would need a `yard_ui` back end without Zed's GPL crates. The notice itself does not wait.
+- **S1:** whether non-GPL applications are a goal, which would need a `yard_ui` back end without Zed's GPL crates (decided 2026-12-12: not for now; YARD keeps Zed's GPL UI). The notice itself does not wait.
 - **S7:** whether window kinds are in scope.
-- **S13:** whether tooling has a stage.
+- **S13:** whether tooling has a stage (decided 2026-12-12: no).
 - **S17:** how runner checks come back while the Actions quota is short.
 
 ## Source

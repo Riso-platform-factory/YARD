@@ -641,6 +641,9 @@ fn window_close_vs_publish_barrier_close_first_cancels_and_leaves_no_file() {
 
     let target_in_app = target.clone();
     platform::run_with_real_worker(move |cx, control| {
+        // Match production startup: keep pumping export results after the last
+        // window closes, including on Linux (YARD#40).
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
         yard_ui::init(cx);
         set_pdf_writer(cx, writer);
         let ext = Extension::new(cx, "notes").unwrap();
@@ -719,6 +722,9 @@ fn window_close_vs_publish_barrier_publish_claimed_first_saves() {
 
     let target_in_app = target.clone();
     platform::run_with_real_worker(move |cx, control| {
+        // Match production startup: keep pumping export results after the last
+        // window closes, including on Linux (YARD#40).
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
         yard_ui::init(cx);
         set_pdf_writer(cx, writer);
         let ext = Extension::new(cx, "notes").unwrap();

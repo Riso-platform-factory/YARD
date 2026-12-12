@@ -60,8 +60,7 @@ Layout and pages log at `trace` with counts. No text, file name, path, printer n
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/print_layout` (the snapshot, the pages, and the PDF) and `yard_shell/printing` (export, print, and the adapters).
-- **Production parts changed,** stamped after review: `yard_ui/rich_text` (a read-only span snapshot), `yard_shell/file_dialog` (the save dialog variant that does not log paths), and the `Cargo.toml` files (`krilla`, `rustybuzz`, `objc2-pdf-kit` on macOS, `ashpd`'s `print` feature and the already-locked `wayland-client`, `wayland-backend`, and `wayland-protocols` (to export the parent window through GPUI's Wayland connection with a deadline) on Linux; `lopdf` for tests).
+Done; printing on Windows is unavailable (`TODO(printing-windows)`). `yard_ui/print_layout` and `yard_shell/printing` are production (promoted `16b1202`): the pages and the PDF (part A, `35b628e`), export through the save dialog (part B, `bf00180`), and print on macOS and Linux (part C, `6a0b079`, with the macOS print sheet fix `0d82308`). Production parts changed and stamped after review: `yard_ui/rich_text` (a read-only span snapshot), `yard_shell/file_dialog` (the save dialog variant that does not log paths), and the `Cargo.toml` files (`krilla`, `rustybuzz`, `objc2-pdf-kit` on macOS, `ashpd`'s `print` feature and the already-locked `wayland-client`, `wayland-backend`, and `wayland-protocols` on Linux; `lopdf` for tests). The tour is `dba3fad` and stays in `app/yard/src/dev/review.rs`.
 
 ## Parts
 

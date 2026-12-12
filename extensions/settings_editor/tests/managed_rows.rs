@@ -319,7 +319,7 @@ fn snapshot_is_scoped_to_each_windows_editor() {
     f.visual().dispatch_action(settings_editor::Open);
     f.draw();
     f.click("section:theme");
-    for (window, expected, excluded) in [(first, PROXY, "dark"), (second, "dark", PROXY)] {
+    for (window, expected, excluded) in [(first, PROXY, "Dark"), (second, "Dark", PROXY)] {
         f.window = window;
         f.draw();
         let tree = f
@@ -443,7 +443,7 @@ fn retained_editor_hidden_then_window_closed_does_not_expose_rows_in_other_windo
     f.visual().dispatch_action(settings_editor::Open);
     f.draw();
     f.click("section:theme");
-    assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+    assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
     let snapshot = f
         .visual()
         .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
@@ -463,7 +463,7 @@ fn retained_editor_hidden_then_window_closed_does_not_expose_rows_in_other_windo
     drop(held);
     f.window = others[0];
     f.draw();
-    assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+    assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
 }
 
 #[test]
@@ -527,13 +527,13 @@ fn retained_editor_handle_does_not_make_replaced_rows_current() {
         }
         if replacement == "settings editor" {
             f.click("section:theme");
-            assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+            assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
         }
         // Releasing the old editor must also leave the new registration intact.
         drop(held);
         f.draw();
         if replacement == "settings editor" {
-            assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+            assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
@@ -569,7 +569,7 @@ fn retained_editor_handle_does_not_make_reopened_rows_stale() {
         "reopening must immediately replace the retained editor's rows"
     );
     f.click("section:theme");
-    assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+    assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
     let reopened = f
         .visual()
         .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
@@ -583,7 +583,7 @@ fn retained_editor_handle_does_not_make_reopened_rows_stale() {
     );
     drop(held);
     f.draw();
-    assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+    assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
     assert!(
         dismissed_snapshot.is_none(),
         "dismissed frame before reopening must not expose the retained editor's rows"
@@ -609,7 +609,10 @@ fn locked_rows_show_effective_values_localized_description_and_no_controls() {
     assert_ne!(translated, "Managed by your organization");
     for (locale, message) in [("en", "Managed by your organization"), ("vi", translated)] {
         let mut f = Fixture::new(locale);
-        for (section, field, value) in [("theme", "mode", "dark"), ("network", "proxy", PROXY)] {
+        for (section, field, value) in [
+            ("theme", "mode", if locale == "vi" { "Tối" } else { "Dark" }),
+            ("network", "proxy", PROXY),
+        ] {
             f.click(if section == "theme" {
                 "section:theme"
             } else {
@@ -706,7 +709,7 @@ fn refused_other_caller_and_external_file_reload_keep_policy_values_in_rows() {
     .unwrap();
     f.cx.executor().advance_clock(Duration::from_secs(1));
     f.cx.run_until_parked();
-    for (selector, value) in [("section:theme", "dark"), ("section:network", PROXY)] {
+    for (selector, value) in [("section:theme", "Dark"), ("section:network", PROXY)] {
         f.click(selector);
         assert!(f.lines().contains(value));
     }

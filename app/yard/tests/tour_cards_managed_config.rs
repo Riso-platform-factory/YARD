@@ -428,7 +428,12 @@ fn updates_policy_row_is_off_managed_and_has_no_edit_or_reset() {
         let mut tour = open(Some("updates"));
         let row_title = open_updates_editor(&mut tour, locale, true);
         let lines = tour.shaped_lines();
-        assert!(lines.iter().any(|line| line == "false"), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == if locale == "vi" { "Tắt" } else { "Off" }),
+            "{lines:?}"
+        );
         assert!(lines.iter().any(|line| line == message), "{lines:?}");
         let mut visual = tour.visual();
         assert!(visual.debug_bounds("managed:updates.automatic").is_some());
@@ -442,7 +447,10 @@ fn updates_policy_row_is_off_managed_and_has_no_edit_or_reset() {
             .iter()
             .find(|(_, node)| node.label() == Some(row_title))
             .expect("localized Automatic updates row semantics");
-        assert_eq!(row.1.value(), Some("false"));
+        assert_eq!(
+            row.1.value(),
+            Some(if locale == "vi" { "Tắt" } else { "Off" })
+        );
         assert_eq!(row.1.description(), Some(message));
         quit(&mut tour);
     }
@@ -488,4 +496,249 @@ fn updates_row_without_policy_is_editable_and_resettable() {
         assert!(!value(&tour));
         quit(&mut tour);
     }
+}
+
+// Regression tests from the macOS live tour. Keep the earlier raw-value
+// assertions above unchanged: they document the behavior being replaced.
+fn assert_single_policy_warning(unreadable: bool) {
+    let _lock = lock_tests();
+    let mut env = environment(Some("invalid"));
+    if unreadable {
+        // Reading a directory is an actual file-read failure on every host;
+        // chmod would not reliably fail when tests run as an administrator.
+        env.put(
+            format!(
+                "{}_POLICY_FILE",
+                yard::startup::application().product.environment_prefix()
+            ),
+            Some(fixture("invalid").parent().unwrap().as_os_str()),
+        );
+    }
+    let expected = if unreadable {
+        "managed-config-load outcome=unreadable accepted=0"
+    } else {
+        "managed-config-load outcome=entries-refused accepted=2 refused=2"
+    };
+    let mut failures = Vec::new();
+    for run in 0..20 {
+        capture_logs_on_all_threads(|trace| {
+            let mut tour = open(None);
+            let group = trace
+                .group("managed-config-load")
+                .expect("startup policy load");
+            assert_eq!(group.fields.get("source").map(String::as_str), Some("file"));
+            let warnings: Vec<_> = trace
+                .lines_in(&group)
+                .into_iter()
+                .filter(|line| line.level == tracing::Level::WARN)
+                .collect();
+            let diagnostics: Vec<_> = trace
+                .records()
+                .into_iter()
+                .filter(|line| {
+                    line.target.starts_with("yard_settings") && line.level == log::Level::Warn
+                })
+                .collect();
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert_eq!(diagnostics[0].message, expected);
+            // Include all policy span fields, events and diagnostics in redaction checks.
+            let output = format!("{:?}{:?}{diagnostics:?}", group, trace.lines_in(&group));
+            for secret in [
+                PROXY,
+                "managed-tour-proxy.internal",
+                "8473",
+                "INVALID_TOUR_VALUE",
+                "UNKNOWN_TOUR_NAME_CANARY",
+                "false",
+                "policies/invalid.json",
+            ] {
+                assert!(
+                    !output.contains(secret),
+                    "policy output leaked {secret}: {output}"
+                );
+            }
+            // yard_test captures the two channels separately. The live lifecycle
+            // logger also displays diagnostic WARNs in the entered group, so
+            // count their projection alongside explicit tracing WARNs. Startup
+            // performs exactly one policy load within this capture.
+            let lifecycle_warnings = warnings.len() + diagnostics.len();
+            if lifecycle_warnings != 1 {
+                failures.push(format!(
+                    "run {run}: expected one WARN in managed-config-load, got {lifecycle_warnings}: tracing={warnings:?}, diagnostics={diagnostics:?}"
+                ));
+            }
+            quit(&mut tour);
+        });
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn refused_file_has_one_lifecycle_and_one_diagnostic_warning() {
+    assert_single_policy_warning(false);
+}
+
+#[test]
+fn unreadable_file_has_one_lifecycle_and_one_diagnostic_warning() {
+    assert_single_policy_warning(true);
+}
+
+fn check_readable_managed_value(
+    tour: &mut BootedTour,
+    title: &str,
+    expected: &str,
+    failures: &mut Vec<String>,
+) {
+    let lines = tour.shaped_lines();
+    // Match the value beside this row's title; a sibling (for example the
+    // editable theme.dark row titled "Dark") must not satisfy the assertion.
+    if !lines
+        .windows(2)
+        .any(|pair| pair[0] == title && pair[1] == expected)
+    {
+        failures.push(format!(
+            "{title}: visible value must be {expected:?}, got {lines:?}"
+        ));
+    }
+    let tree = tour
+        .visual()
+        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+        .expect("current managed editor semantics");
+    let row = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(title))
+        .expect("localized managed row");
+    if row.1.value() != Some(expected) {
+        failures.push(format!(
+            "{title}: accessibility value must be {expected:?}, got {:?}",
+            row.1.value()
+        ));
+    }
+}
+
+fn assert_managed_boolean_wording(locale: &str, on: &str, off: &str) {
+    let _lock = lock_tests();
+    let mut env = environment(None);
+    let path = std::env::temp_dir().join(format!(
+        "managed-wording-{}-{locale}.json",
+        std::process::id()
+    ));
+    env.put(
+        format!(
+            "{}_POLICY_FILE",
+            yard::startup::application().product.environment_prefix()
+        ),
+        Some(path.as_os_str()),
+    );
+    let mut failures = Vec::new();
+    // Proposed catalog keys: settings_editor.value.on / settings_editor.value.off.
+    // Switch currently exposes a boolean accessibility state, without wording keys.
+    for (value, expected) in [(true, on), (false, off)] {
+        fs::write(
+            &path,
+            serde_json::json!({"policies":{"AutomaticUpdates":value}}).to_string(),
+        )
+        .unwrap();
+        let mut tour = open(None);
+        let title = open_updates_editor(&mut tour, locale, !value);
+        check_readable_managed_value(&mut tour, title, expected, &mut failures);
+        quit(&mut tour);
+    }
+    fs::remove_file(path).unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn managed_boolean_uses_english_wording_in_text_and_accessibility() {
+    assert_managed_boolean_wording("en", "On", "Off");
+}
+
+#[test]
+fn managed_boolean_uses_vietnamese_wording_in_text_and_accessibility() {
+    assert_managed_boolean_wording("vi", "Bật", "Tắt");
+}
+
+fn assert_managed_choice_wording(locale: &str, mode_title: &str, dark: &str, proxy_title: &str) {
+    let _lock = lock_tests();
+    let _env = environment(Some("locked"));
+    let mut tour = open(Some("locked"));
+    tour.app.write_settings(
+        &mut tour.cx,
+        serde_json::json!({"language":{"locale":locale}}),
+    );
+    tour.visual().dispatch_action(settings_editor::Open);
+    tour.redraw();
+    let mut failures = Vec::new();
+    // Free text retains the exact value, including punctuation and casing.
+    press(&mut tour, "section:network");
+    check_readable_managed_value(&mut tour, proxy_title, PROXY, &mut failures);
+    press(&mut tour, "section:theme");
+    // Proposed option key: settings_editor.option.theme.mode.dark. The editable
+    // dropdown currently uses raw schema options too; it needs the same label.
+    check_readable_managed_value(&mut tour, mode_title, dark, &mut failures);
+    quit(&mut tour);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn managed_choice_uses_english_label_and_preserves_proxy() {
+    assert_managed_choice_wording("en", "Mode", "Dark", "Proxy");
+}
+
+#[test]
+fn managed_choice_uses_vietnamese_label_and_preserves_proxy() {
+    assert_managed_choice_wording("vi", "Chế độ", "Tối", "Máy chủ proxy");
+}
+
+fn assert_editable_mode_labels(locale: &str, labels: [&str; 3]) {
+    let _lock = lock_tests();
+    let _env = environment(None);
+    let mut failures = Vec::new();
+    // Catalog keys: settings_editor.option.theme.mode.{system,dark,light}.
+    // Editable dropdown accessibility is checked through the live platform tree;
+    // debug_a11y_snapshot remains scoped to managed rows.
+    for (value, expected) in ["system", "dark", "light"].into_iter().zip(labels) {
+        let mut tour = open(None);
+        tour.app.write_settings(
+            &mut tour.cx,
+            serde_json::json!({
+                "language":{"locale":locale}, "theme":{"mode":value}
+            }),
+        );
+        tour.visual().dispatch_action(settings_editor::Open);
+        tour.redraw();
+        press(&mut tour, "section:theme");
+        assert!(tour.visual().debug_bounds("field:theme.mode").is_some());
+        assert!(tour.visual().debug_bounds("managed:theme.mode").is_none());
+        let lines = tour.shaped_lines();
+        if !lines.iter().any(|line| line == expected) || lines.iter().any(|line| line == value) {
+            failures.push(format!(
+                "{locale} mode={value}: selected visible label must be {expected:?}, got {lines:?}"
+            ));
+        }
+        press(&mut tour, "field:theme.mode");
+        let selectors = match locale {
+            "en" => ["MENU_ITEM-System", "MENU_ITEM-Dark", "MENU_ITEM-Light"],
+            "vi" => ["MENU_ITEM-Hệ thống", "MENU_ITEM-Tối", "MENU_ITEM-Sáng"],
+            _ => unreachable!(),
+        };
+        for (label, selector) in labels.into_iter().zip(selectors) {
+            if tour.visual().debug_bounds(selector).is_none() {
+                failures.push(format!("{locale}: missing dropdown option {label:?}"));
+            }
+        }
+        quit(&mut tour);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn editable_mode_uses_english_labels_in_text_and_menu_options() {
+    assert_editable_mode_labels("en", ["System", "Dark", "Light"]);
+}
+
+#[test]
+fn editable_mode_uses_vietnamese_labels_in_text_and_menu_options() {
+    assert_editable_mode_labels("vi", ["Hệ thống", "Tối", "Sáng"]);
 }

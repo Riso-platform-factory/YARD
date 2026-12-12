@@ -237,6 +237,18 @@ impl log::Log for Diagnostics {
         let message = record.args().to_string();
         let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
         let group = captured.current_watched_group();
+        // Match yard_log::Logger::write: diagnostic WARNs also appear in
+        // the lifecycle group entered while the record is emitted.
+        if record.level() == log::Level::Warn
+            && let Some(group) = captured.current_watched_group()
+        {
+            captured.events.push(Event {
+                group: Some(group),
+                level: tracing::Level::WARN,
+                message: Some(message.clone()),
+                fields: BTreeMap::new(),
+            });
+        }
         captured.diagnostics.push(Diagnostic {
             level: record.level(),
             group,
@@ -428,7 +440,7 @@ fn contains_number(message: &str, expected: u64) -> bool {
 fn assert_trace_warn_with_counts_and_outcome(
     snap: &Snapshot,
     group_id: u64,
-    expected_counts: &[u64],
+    expected: &str,
     context: &str,
 ) {
     let trace_warns: Vec<_> = snap
@@ -436,24 +448,15 @@ fn assert_trace_warn_with_counts_and_outcome(
         .iter()
         .filter(|e| e.group == Some(group_id) && e.level == tracing::Level::WARN)
         .collect();
-    assert!(
-        !trace_warns.is_empty(),
-        "{context} must log a WARN in the lifecycle trace inside managed-config-load: {:?}",
-        snap.events
+    assert_eq!(
+        trace_warns.len(),
+        1,
+        "{context}: exactly one lifecycle WARN: {trace_warns:?}"
     );
-    assert!(
-        trace_warns.iter().any(|e| {
-            let has_outcome = e
-                .fields
-                .get("outcome")
-                .is_some_and(|value| !text(value).is_empty());
-            let has_counts = expected_counts.iter().all(|count| {
-                let expected = count.to_string();
-                e.fields.values().any(|value| value == &expected)
-            });
-            has_outcome && has_counts
-        }),
-        "{context} lifecycle trace WARN must record counts {expected_counts:?} and a fixed outcome: {trace_warns:?}"
+    assert_eq!(
+        trace_warns[0].message.as_deref(),
+        Some(expected),
+        "{context}: counts and fixed outcome in diagnostic text"
     );
 }
 
@@ -468,9 +471,10 @@ fn assert_diagnostic_warn_with_counts(
         .iter()
         .filter(|d| d.level == log::Level::Warn && (group_id.is_none() || d.group == group_id))
         .collect();
-    assert!(
-        !diag_warns.is_empty(),
-        "{context} must log a warn in the diagnostic log (`log`): diagnostics={:?}, events={:?}",
+    assert_eq!(
+        diag_warns.len(),
+        1,
+        "{context} must log exactly one warn in the diagnostic log (`log`): diagnostics={:?}, events={:?}",
         snap.diagnostics,
         snap.events
     );
@@ -647,7 +651,12 @@ fn managed_config_logging_and_privacy_contract(cx: &mut TestAppContext) {
             });
         });
         let group = find_load_group(&snap, "fake-unreadable");
-        assert_trace_warn_with_counts_and_outcome(&snap, group.id, &[0], "unreadable source");
+        assert_trace_warn_with_counts_and_outcome(
+            &snap,
+            group.id,
+            "managed-config-load outcome=unreadable accepted=0",
+            "unreadable source",
+        );
         assert_diagnostic_warn_with_counts(&snap, Some(group.id), &[0], "unreadable source");
         assert_no_errors(&snap, "unreadable source");
         assert_no_secrets(
@@ -757,7 +766,7 @@ fn managed_config_logging_and_privacy_contract(cx: &mut TestAppContext) {
         assert_trace_warn_with_counts_and_outcome(
             &snap,
             group.id,
-            &[1, 4],
+            "managed-config-load outcome=entries-refused accepted=1 refused=4",
             "invalid and unknown policies",
         );
         assert_diagnostic_warn_with_counts(
@@ -917,7 +926,12 @@ fn unreadable_policy_source_warns_in_trace_and_diagnostic_log(cx: &mut TestAppCo
         });
     });
     let group_a = find_load_group(&snap_a, "fake-unreadable");
-    assert_trace_warn_with_counts_and_outcome(&snap_a, group_a.id, &[0], "unreadable source A");
+    assert_trace_warn_with_counts_and_outcome(
+        &snap_a,
+        group_a.id,
+        "managed-config-load outcome=unreadable accepted=0",
+        "unreadable source A",
+    );
     let diag_a =
         assert_diagnostic_warn_with_counts(&snap_a, Some(group_a.id), &[0], "unreadable source A");
     assert_no_errors(&snap_a, "unreadable source A");
@@ -938,7 +952,12 @@ fn unreadable_policy_source_warns_in_trace_and_diagnostic_log(cx: &mut TestAppCo
         });
     });
     let group_b = find_load_group(&snap_b, "fake-unreadable");
-    assert_trace_warn_with_counts_and_outcome(&snap_b, group_b.id, &[0], "unreadable source B");
+    assert_trace_warn_with_counts_and_outcome(
+        &snap_b,
+        group_b.id,
+        "managed-config-load outcome=unreadable accepted=0",
+        "unreadable source B",
+    );
     let diag_b =
         assert_diagnostic_warn_with_counts(&snap_b, Some(group_b.id), &[0], "unreadable source B");
     assert_eq!(
@@ -1034,7 +1053,12 @@ fn refused_policy_entries_warn_in_trace_and_diagnostic_log(cx: &mut TestAppConte
         });
     });
     let group_a = find_load_group(&snap_a, "fake-refused");
-    assert_trace_warn_with_counts_and_outcome(&snap_a, group_a.id, &[1, 2], "refused entries A");
+    assert_trace_warn_with_counts_and_outcome(
+        &snap_a,
+        group_a.id,
+        "managed-config-load outcome=entries-refused accepted=1 refused=2",
+        "refused entries A",
+    );
     let diag_a =
         assert_diagnostic_warn_with_counts(&snap_a, Some(group_a.id), &[1, 2], "refused entries A");
     assert_no_errors(&snap_a, "refused entries A");
@@ -1060,7 +1084,12 @@ fn refused_policy_entries_warn_in_trace_and_diagnostic_log(cx: &mut TestAppConte
         });
     });
     let group_b = find_load_group(&snap_b, "fake-refused");
-    assert_trace_warn_with_counts_and_outcome(&snap_b, group_b.id, &[1, 2], "refused entries B");
+    assert_trace_warn_with_counts_and_outcome(
+        &snap_b,
+        group_b.id,
+        "managed-config-load outcome=entries-refused accepted=1 refused=2",
+        "refused entries B",
+    );
     let diag_b =
         assert_diagnostic_warn_with_counts(&snap_b, Some(group_b.id), &[1, 2], "refused entries B");
     assert_eq!(

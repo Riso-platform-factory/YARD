@@ -1,4 +1,9 @@
 {
+  "value.on": "Bật",
+  "value.off": "Tắt",
+  "option.theme.mode.system": "Hệ thống",
+  "option.theme.mode.dark": "Tối",
+  "option.theme.mode.light": "Sáng",
   "managed": "Được quản lý bởi tổ chức của bạn",
   "title": "Cài đặt",
   "sections": "Các mục cài đặt",

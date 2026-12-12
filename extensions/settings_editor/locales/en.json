@@ -1,5 +1,10 @@
 {
   "managed": "Managed by your organization",
+  "value.on": "On",
+  "value.off": "Off",
+  "option.theme.mode.system": "System",
+  "option.theme.mode.dark": "Dark",
+  "option.theme.mode.light": "Light",
   "title": "Settings",
   "sections": "Settings sections",
   "empty": "No settings available.",

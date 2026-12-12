@@ -207,6 +207,18 @@ impl log::Log for Diagnostics {
         }
         let message = record.args().to_string();
         let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
+        // Match yard_log::Logger::write: diagnostic WARNs also appear in
+        // the lifecycle group entered while the record is emitted.
+        if record.level() == log::Level::Warn
+            && let Some(group) = captured.current_watched_group()
+        {
+            captured.events.push(Event {
+                group: Some(group),
+                level: tracing::Level::WARN,
+                message: Some(message.clone()),
+                fields: BTreeMap::new(),
+            });
+        }
         captured.diagnostics.push(Diagnostic {
             level: record.level(),
             message,
@@ -491,22 +503,11 @@ fn assert_missing_logged(snap: &Snapshot, expected_source: &str, context: &str) 
 fn assert_unreadable_warned_in_both_logs(snap: &Snapshot, expected_source: &str, context: &str) {
     let group = find_load_group(snap, expected_source, context);
     assert_no_errors(snap, context);
-    assert!(
-        snap.events.iter().any(|e| {
-            e.group == Some(group.id)
-                && e.level == tracing::Level::WARN
-                && e.fields.get("outcome").map(|v| text(v)) == Some("unreadable")
-                && e.fields.get("accepted").map(|v| text(v)) == Some("0")
-        }),
-        "unreadable source must log WARN in trace inside managed-config-load during {context}: {:?}",
-        snap.events
-    );
-    assert!(
-        snap.diagnostics
-            .iter()
-            .any(|d| { d.level == log::Level::Warn && d.message.contains("unreadable") }),
-        "unreadable source must log WARN in diagnostic log during {context}: {:?}",
-        snap.diagnostics
+    assert_policy_warning_text(
+        snap,
+        group.id,
+        "managed-config-load outcome=unreadable accepted=0",
+        context,
     );
 }
 
@@ -538,24 +539,55 @@ fn assert_entries_refused_warned_in_both_logs(
 ) {
     let group = find_load_group(snap, expected_source, context);
     assert_no_errors(snap, context);
-    assert!(
-        snap.events.iter().any(|e| {
+    let loaded = snap
+        .events
+        .iter()
+        .find(|e| {
             e.group == Some(group.id)
-                && e.level == tracing::Level::WARN
-                && e.fields.get("outcome").map(|v| text(v)) == Some("entries-refused")
-                && e.fields.contains_key("accepted")
-                && e.fields.get("refused").is_some_and(|v| text(v) != "0")
-        }),
-        "refused entries must log WARN in trace inside managed-config-load during {context}: {:?}",
-        snap.events
+                && e.level == tracing::Level::DEBUG
+                && e.fields.get("outcome").map(|v| text(v)) == Some("loaded")
+        })
+        .expect("loaded counts");
+    let accepted = text(loaded.fields.get("accepted").expect("accepted count"));
+    let refused = text(loaded.fields.get("refused").expect("refused count"));
+    assert_ne!(refused, "0", "{context}: at least one refusal");
+    assert_policy_warning_text(
+        snap,
+        group.id,
+        &format!(
+            "managed-config-load outcome=entries-refused accepted={accepted} refused={refused}"
+        ),
+        context,
     );
-    assert!(
-        snap.diagnostics
-            .iter()
-            .any(|d| { d.level == log::Level::Warn && d.message.contains("entries-refused") }),
-        "refused entries must log WARN in diagnostic log during {context}: {:?}",
-        snap.diagnostics
+}
+
+fn assert_policy_warning_text(snap: &Snapshot, group_id: u64, expected: &str, context: &str) {
+    let warnings: Vec<_> = snap
+        .events
+        .iter()
+        .filter(|e| e.group == Some(group_id) && e.level == tracing::Level::WARN)
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "{context}: exactly one lifecycle WARN: {warnings:?}"
     );
+    assert_eq!(
+        warnings[0].message.as_deref(),
+        Some(expected),
+        "{context}: outcome and counts in text"
+    );
+    let diagnostics: Vec<_> = snap
+        .diagnostics
+        .iter()
+        .filter(|d| d.level == log::Level::Warn)
+        .collect();
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "{context}: exactly one diagnostic WARN"
+    );
+    assert_eq!(diagnostics[0].message, expected, "{context}");
 }
 
 fn run_load_captured(

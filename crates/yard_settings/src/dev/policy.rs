@@ -43,7 +43,6 @@ pub fn load_policies(cx: &mut App, source: &dyn PolicySource) {
     match source.read() {
         PolicyRead::Missing => tracing::debug!(accepted = 0, outcome = "missing"),
         PolicyRead::Unreadable(_) => {
-            tracing::warn!(accepted = 0, outcome = "unreadable");
             log::warn!("managed-config-load outcome=unreadable accepted=0");
         }
         PolicyRead::Loaded(entries) => {
@@ -89,7 +88,6 @@ pub fn load_policies(cx: &mut App, source: &dyn PolicySource) {
             }
             tracing::debug!(accepted, refused, outcome = "loaded");
             if refused > 0 {
-                tracing::warn!(accepted, refused, outcome = "entries-refused");
                 log::warn!(
                     "managed-config-load outcome=entries-refused accepted={accepted} refused={refused}"
                 );

@@ -229,6 +229,18 @@ impl log::Log for Diagnostics {
         }
         let message = record.args().to_string();
         let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
+        // Match yard_log::Logger::write: diagnostic WARNs also appear in
+        // the lifecycle group entered while the record is emitted.
+        if record.level() == log::Level::Warn
+            && let Some(group) = captured.current_watched_group()
+        {
+            captured.events.push(Event {
+                group: Some(group),
+                level: tracing::Level::WARN,
+                message: Some(message.clone()),
+                fields: BTreeMap::new(),
+            });
+        }
         captured.diagnostics.push(Diagnostic {
             level: record.level(),
             message,
@@ -710,23 +722,29 @@ fn startup_unreadable_policy_warns_in_both_logs_without_leaking_reason(cx: &mut 
         load_group.fields.get("source").map(|v| text(v)),
         Some("windows")
     );
-    assert!(
-        snap.events.iter().any(|e| {
-            e.group == Some(load_group.id)
-                && e.level == tracing::Level::WARN
-                && e.fields.get("outcome").map(|v| text(v)) == Some("unreadable")
-                && e.fields.get("accepted").map(|v| text(v)) == Some("0")
-        }),
-        "unreadable policy must log WARN in lifecycle trace: {:?}",
-        snap.events
+    let expected = "managed-config-load outcome=unreadable accepted=0";
+    let warnings: Vec<_> = snap
+        .events
+        .iter()
+        .filter(|e| e.group == Some(load_group.id) && e.level == tracing::Level::WARN)
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "exactly one lifecycle WARN: {warnings:?}"
     );
-    assert!(
-        snap.diagnostics
-            .iter()
-            .any(|d| d.level == log::Level::Warn && d.message.contains("unreadable")),
-        "unreadable policy must log WARN in diagnostic log: {:?}",
-        snap.diagnostics
+    assert_eq!(warnings[0].message.as_deref(), Some(expected));
+    let diagnostics: Vec<_> = snap
+        .diagnostics
+        .iter()
+        .filter(|d| d.level == log::Level::Warn)
+        .collect();
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "exactly one diagnostic WARN: {diagnostics:?}"
     );
+    assert_eq!(diagnostics[0].message, expected);
 }
 
 #[gpui::test]

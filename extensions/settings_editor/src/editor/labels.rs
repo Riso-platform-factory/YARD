@@ -5,6 +5,24 @@ use yard_settings::DescribedSection;
 
 use super::field_title;
 
+pub(super) fn option_label(section: &str, field: &str, value: &str, cx: &App) -> SharedString {
+    match (section, field, value) {
+        ("theme", "mode", "system") => t(cx, "settings_editor.option.theme.mode.system"),
+        ("theme", "mode", "dark") => t(cx, "settings_editor.option.theme.mode.dark"),
+        ("theme", "mode", "light") => t(cx, "settings_editor.option.theme.mode.light"),
+        _ => value.to_owned().into(),
+    }
+}
+
+pub(super) fn value_label(section: &str, field: &str, value: &Value, cx: &App) -> SharedString {
+    match value {
+        Value::Bool(true) => t(cx, "settings_editor.value.on"),
+        Value::Bool(false) => t(cx, "settings_editor.value.off"),
+        Value::String(value) => option_label(section, field, value, cx),
+        _ => value.to_string().into(),
+    }
+}
+
 pub(super) fn section_title(section: &DescribedSection, cx: &App) -> SharedString {
     match section.key {
         "language" => t(cx, "settings_editor.section.language"),

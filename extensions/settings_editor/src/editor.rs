@@ -57,7 +57,7 @@ mod fields;
 mod labels;
 use fields::{FieldControl, field_control};
 pub use fields::{FieldKind, NumberError, field_kind, field_title, parse_number};
-use labels::{field_help, localized_field_title, section_title};
+use labels::{field_help, localized_field_title, option_label, section_title, value_label};
 
 enum FieldError {
     Number(NumberError),
@@ -344,10 +344,7 @@ impl SettingsEditor {
         let value = &section.value[name];
         if yard_settings::is_managed(cx, key, name) {
             let message = t(cx, "settings_editor.managed");
-            let value = value
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| value.to_string());
+            let value = value_label(key, name, value, cx).to_string();
             let row = ManagedRow {
                 title: title.clone(),
                 value: value.clone(),
@@ -420,8 +417,7 @@ impl SettingsEditor {
                 } else {
                     options
                         .iter()
-                        .cloned()
-                        .map(SharedString::from)
+                        .map(|option| option_label(key, name, option, cx))
                         .chain(nullable.then(|| default_choice_label(&options, cx)))
                         .collect()
                 };

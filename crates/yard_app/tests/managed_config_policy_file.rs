@@ -176,6 +176,18 @@ impl log::Log for Diagnostics {
         }
         let message = record.args().to_string();
         let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
+        // Match yard_log::Logger::write: diagnostic WARNs also appear in
+        // the lifecycle group entered while the record is emitted.
+        if record.level() == log::Level::Warn
+            && let Some(group) = captured.current_watched_group()
+        {
+            captured.events.push(Event {
+                group: Some(group),
+                level: tracing::Level::WARN,
+                message: Some(message.clone()),
+                fields: BTreeMap::new(),
+            });
+        }
         captured.diagnostics.push(Diagnostic {
             level: record.level(),
             message,
@@ -576,35 +588,39 @@ fn file_refuses_entries_alone_and_reports_missing_and_unreadable(cx: &mut TestAp
             .find(|g| g.name == "managed-config-load")
             .expect("load group");
         assert_eq!(group.fields.get("source").map(|v| text(v)), Some("file"));
-        assert!(
-            snap.events.iter().any(|e| e.group == Some(group.id)
-                && e.level == level
-                && e.fields.get("outcome").map(|v| text(v)) == Some(outcome)),
-            "{case}: {:?}",
-            snap.events
-        );
-        let event = snap
-            .events
-            .iter()
-            .find(|e| {
-                e.group == Some(group.id)
-                    && e.fields.get("outcome").map(|v| text(v)) == Some(outcome)
-            })
-            .unwrap();
-        assert_eq!(
-            event.fields.get("accepted").map(|v| text(v)),
-            Some(if case == "partial" { "2" } else { "0" })
-        );
-        if case == "partial" {
-            assert_eq!(event.fields.get("refused").map(|v| text(v)), Some("2"));
-        }
         if level == tracing::Level::WARN {
-            assert!(
-                snap.diagnostics
-                    .iter()
-                    .any(|d| d.level == log::Level::Warn && d.message.contains(outcome))
+            let expected = if case == "partial" {
+                "managed-config-load outcome=entries-refused accepted=2 refused=2"
+            } else {
+                "managed-config-load outcome=unreadable accepted=0"
+            };
+            let warnings: Vec<_> = snap
+                .events
+                .iter()
+                .filter(|e| e.group == Some(group.id) && e.level == level)
+                .collect();
+            assert_eq!(
+                warnings.len(),
+                1,
+                "{case}: exactly one lifecycle WARN: {warnings:?}"
             );
+            assert_eq!(warnings[0].message.as_deref(), Some(expected));
+            let diagnostics: Vec<_> = snap
+                .diagnostics
+                .iter()
+                .filter(|d| d.level == log::Level::Warn)
+                .collect();
+            assert_eq!(diagnostics.len(), 1, "{case}: exactly one diagnostic WARN");
+            assert_eq!(diagnostics[0].message, expected);
         } else {
+            assert!(
+                snap.events.iter().any(|e| e.group == Some(group.id)
+                    && e.level == level
+                    && e.fields.get("outcome").map(|v| text(v)) == Some(outcome)
+                    && e.fields.get("accepted").map(|v| text(v)) == Some("0")),
+                "{case}: {:?}",
+                snap.events
+            );
             assert!(!snap.diagnostics.iter().any(|d| d.level == log::Level::Warn));
         }
         app.read(|cx| {

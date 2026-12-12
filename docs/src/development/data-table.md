@@ -71,7 +71,7 @@ The application observes a selection change (the selected row ids and the active
 - The table is a `Grid` with its accessible name, its row and column counts (the header row counts as row 0), and the multiple-selection flag.
 - The header is a `Row` of `ColumnHeader`s; the sorted one has its sort direction.
 - Each built row is a `Row` with its index and selected state, holding `GridCell`s with their column index and the formatter's text; a selected row marks its cells selected too.
-- The active cell is the grid's active descendant.
+- The active cell is the grid's active descendant, named only while the table holds keyboard focus: an unfocused table names none, so several tables in one window never claim two active descendants in one frame (GPUI keeps one per window and panics on a second).
 
 The pinned adapters do not pass everything to the systems: macOS and AT-SPI get no row or column indices, counts, or sort direction, and none of the three lists the selected rows. The active cell's description says its position and selection; a header's description says its sort state (the direction on the sorted column, "not sorted" on another sortable column, nothing on a column that cannot sort), so a screen reader still hears them. This is recorded, as in `context-menu`; it does not block the feature.
 

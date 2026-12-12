@@ -91,6 +91,7 @@ Status is one of: planned, deferred (its turn is skipped until the user takes it
 | 78 | `spellcheck` | The system's spell checker in text inputs, with suggestions in the context menu | Electron, WinUI `TextBox`, AppKit | M–L | text-area, context-menu | done on macOS and Windows: [spellcheck](./spellcheck.md); part A (backends and service, `ab6bb92`), part B (underline and startup, `84d6840`), part C (menu, Ignore, Learn, `36546a8`), part D (tour, `ebccfe5`), promoted (`a26aee7`); Linux waits for a licence decision (MPL-2.0 Spellbook or LGPL/GPL Hunspell) |
 | 79 | `printing` | Print and export to PDF for a view | Electron `webContents.print`, Qt `QPrinter`, WinUI | L | rich-text | done (printing on Windows unavailable): contract [printing](./printing.md); part A (pages and PDF, `35b628e`), part B (export, `bf00180`), part C (print on macOS and Linux, `6a0b079`, fix `0d82308`), part D (tour, `dba3fad`); promoted `16b1202` |
 | 80 | `ui-design-rules` | Zed's visual rules for YARD: named spacing and type roles, one raised frame for menus and popovers, one menu row specification, custom controls drawn from the scale, a tour card template, and a source check against raw pixels and colors | Zed `ui` crate (`styles`, components), `settings_ui`, `title_bar`, `welcome` | M | context-menu, form-controls | done: [ui-design-rules](./ui-design-rules.md); part A (the kit and Zed's icons, `2f97e9c`), part B (every tour on the card template, `5cca6dc`, `3460eed`), part C (the source check and the gallery baseline, `d7f8cb6`); asked by the user ahead of the order; hand tests [YARD-testing#57](https://github.com/Riso-platform-factory/YARD-testing/issues/57) (Linux), [#58](https://github.com/Riso-platform-factory/YARD-testing/issues/58) (Windows) |
+| 81 | `prompt-and-close-guard` | Found building Pocket Tasks (#76): the native prompt chooses which button has focus first (so `return` keeps a draft), and the close guard asks again a window it already allowed when its draft changes while quitting several windows (`TODO(prompt-initial-focus)`, `TODO(close-guard-revalidate)`) | AppKit `NSAlert`, GTK, `TaskDialogIndirect` | S | close-guard | planned (the user, 2026-12-12) |
 
 ## The window's regions (rows 41–45, 48, 53, 54)
 
@@ -135,7 +136,7 @@ The order from here:
 1. #54 `window-bars` (done);
 2. #32 `cache-dir`, then #35 `keyboard-layouts`;
 3. #55–#79 in their order;
-4. #36–#40 as before, and #52 `windows-forced-colors` last.
+4. #36 `managed-config`, then #81 `prompt-and-close-guard`, then #37–#40 as before, and #52 `windows-forced-colors` last.
 
 ## Not planned
 

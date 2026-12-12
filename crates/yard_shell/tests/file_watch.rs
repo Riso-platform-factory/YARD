@@ -1491,7 +1491,55 @@ async fn real_ancestor_move_ends_subscription(cx: &mut TestAppContext) {
     wait_until_ready(&mut app, &sub, real_wait);
 
     // Move an ancestor directory; the watched child inode stays intact at a new path.
-    fs::rename(&ancestor, &moved_ancestor).unwrap();
+    let moved = fs::rename(&ancestor, &moved_ancestor);
+    #[cfg(not(windows))]
+    moved.unwrap();
+    #[cfg(windows)]
+    let (sub, batches) = match moved {
+        Ok(()) => (sub, batches),
+        Err(error) => {
+            // YARD#38: ReadDirectoryChangesW holds a handle on `nested`. Windows
+            // refuses an ancestor rename with an open descendant, even with
+            // FILE_SHARE_DELETE. This is an OS refusal, not a lost subscription.
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(error.raw_os_error(), Some(5));
+            assert!(nested.join("doc.note").exists());
+            assert!(!moved_ancestor.exists());
+            assert!(batches.borrow().is_empty());
+            fs::write(nested.join("doc.note"), b"changed-after-refused-move").unwrap();
+            wait_until(&mut app, real_wait, || {
+                batches
+                    .borrow()
+                    .iter()
+                    .any(|(_, events)| events.contains(&FileWatchEvent::Changed))
+            });
+            assert!(
+                batches
+                    .borrow()
+                    .iter()
+                    .all(|(_, events)| !events.contains(&FileWatchEvent::FolderRemoved))
+            );
+
+            // Release the native handle, then use the contract's polling mode,
+            // which holds no directory handle. The same real ancestor move must
+            // now succeed, report FolderRemoved, and terminate delivery below.
+            drop(sub);
+            let deadline = Instant::now() + real_wait;
+            while app.read(shell::file_watch_worker_running_for_tests) {
+                app.run_until_parked();
+                assert!(
+                    Instant::now() < deadline,
+                    "native watch worker must release its handle"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+            let (sub, batches) =
+                app.update(|cx| watch_recording(&ext, cx, nested.join("doc.note"), true));
+            wait_until_ready(&mut app, &sub, real_wait);
+            fs::rename(&ancestor, &moved_ancestor).unwrap();
+            (sub, batches)
+        }
+    };
 
     wait_until(&mut app, real_wait, || {
         batches
@@ -1506,6 +1554,12 @@ async fn real_ancestor_move_ends_subscription(cx: &mut TestAppContext) {
     )
     .unwrap();
     assert_stays(&mut app, Duration::from_millis(300), || {
+        batches.borrow().len() == count_after_end
+    });
+
+    // The Windows fallback polls once a second; observe past a polling tick too.
+    #[cfg(windows)]
+    assert_stays(&mut app, Duration::from_millis(1200), || {
         batches.borrow().len() == count_after_end
     });
 

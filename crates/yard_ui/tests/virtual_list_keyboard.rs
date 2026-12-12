@@ -1120,3 +1120,90 @@ fn following_after_end_tracks_appended_rows_across_tab_until_moved_up(cx: &mut T
         "appending after resuming with End must follow the new last row"
     );
 }
+
+// YARD#37: First in the large tour calls set_active(Some(0)), not a key action.
+#[gpui::test]
+fn first_after_prepend_at_end_reveals_first_row(cx: &mut TestAppContext) {
+    first_after_prepends(cx, 1, false);
+}
+
+#[gpui::test]
+fn first_after_several_prepends_at_end_reveals_first_row(cx: &mut TestAppContext) {
+    first_after_prepends(cx, 3, false);
+}
+
+#[gpui::test]
+fn first_after_prepend_while_following_bottom_reveals_first_row(cx: &mut TestAppContext) {
+    first_after_prepends(cx, 1, true);
+}
+
+fn first_after_prepends(cx: &mut TestAppContext, prepends: usize, keep_bottom: bool) {
+    let fixture = make_list(cx, (0..100_000).map(mixed_height).collect());
+    let mut visual = open_list(cx, fixture.list.clone(), 320., 220.);
+    visual.update(|_, cx| {
+        fixture.list.update(cx, |list, cx| {
+            list.set_keep_at_bottom(keep_bottom, cx);
+            list.set_active(Some(usize::MAX), cx);
+        });
+    });
+    draw(&mut visual);
+    assert_eq!(
+        visual.read(|cx| fixture.list.read(cx).active_index()),
+        Some(99_999)
+    );
+    bounds(&mut visual, "ROW/99999");
+    for step in 1..=prepends {
+        fixture.heights.borrow_mut().splice(0..0, [30.; 5]);
+        visual.update(|_, cx| {
+            fixture
+                .list
+                .update(cx, |list, cx| list.prepend_keeping_position(5, cx));
+        });
+        draw(&mut visual);
+        assert_eq!(
+            visual.read(|cx| fixture.list.read(cx).count()),
+            100_000 + step * 5
+        );
+        assert_eq!(
+            visual.read(|cx| fixture.list.read(cx).active_index()),
+            Some(99_999 + step * 5)
+        );
+        let visible = visual.read(|cx| fixture.list.read(cx).visible_range());
+        assert_eq!(
+            visible.end,
+            100_000 + step * 5,
+            "prepend must retain the end viewport"
+        );
+    }
+    if keep_bottom {
+        assert!(visual.read(|cx| fixture.list.read(cx).is_following_bottom()));
+    }
+    visual.update(|_, cx| {
+        fixture
+            .list
+            .update(cx, |list, cx| list.set_active(Some(0), cx));
+    });
+    draw(&mut visual);
+    assert_eq!(
+        visual.read(|cx| fixture.list.read(cx).active_index()),
+        Some(0)
+    );
+    let area = bounds(&mut visual, "LIST");
+    let first = bounds(&mut visual, "ROW/0");
+    assert!(
+        first.top() >= area.top() - px(1.) && first.bottom() <= area.bottom() + px(1.),
+        "First must reveal row 0: {first:?} vs {area:?}"
+    );
+    draw(&mut visual);
+    assert_eq!(
+        visual.read(|cx| fixture.list.read(cx).active_index()),
+        Some(0)
+    );
+    assert_eq!(
+        visual.read(|cx| fixture.list.read(cx).visible_range().start),
+        0
+    );
+    if keep_bottom {
+        assert!(!visual.read(|cx| fixture.list.read(cx).is_following_bottom()));
+    }
+}

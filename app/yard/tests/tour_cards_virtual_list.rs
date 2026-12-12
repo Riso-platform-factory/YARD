@@ -545,3 +545,36 @@ fn empty_tour_status_lines_format_row_count_consistently_across_both_groups() {
         "after removing the sole row, both groups have 0 rows and must display the same status text ({zero_status:?}): {after_statuses:?}"
     );
 }
+
+#[test]
+fn large_tour_first_after_insert_above_at_end_returns_to_first_row() {
+    let _lock = lock_tests();
+    let mut tour = open(Some("large"));
+    let mut visual = tour.visual();
+    for prepends in [1, 3] {
+        click(&mut visual, JUMP_LAST);
+        tour.redraw();
+        for _ in 0..prepends {
+            click(&mut visual, INSERT_ABOVE);
+            tour.redraw();
+        }
+        let before = tour.shaped_lines();
+        let total = if prepends == 1 { 100005 } else { 100020 };
+        assert!(
+            before
+                .iter()
+                .any(|line| line.contains(&format!("{total} rows"))
+                    && line.contains(&format!("Active {}", total - 1))),
+            "end after prepend: {before:?}"
+        );
+        click(&mut visual, JUMP_FIRST);
+        tour.redraw();
+        let after = tour.shaped_lines();
+        assert!(
+            after
+                .iter()
+                .any(|line| line.contains("Active 0") && line.contains("Built 0..")),
+            "First after prepend must activate and reveal row 0: {after:?}"
+        );
+    }
+}

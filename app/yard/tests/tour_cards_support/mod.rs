@@ -29,6 +29,7 @@ pub const ALL_TOUR_ENV_VARS: &[&str] = &[
     "A11Y_PREFS_TOUR",
     "A11Y_TOUR",
     "AUTOSTART_TOUR",
+    "MANAGED_CONFIG_TOUR",
     "CACHE_TOUR",
     "CLOSE_TOUR",
     "COLORS_TOUR",

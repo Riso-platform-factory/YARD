@@ -4286,6 +4286,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
+name = "managed_config_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "serde_json",
+ "settings_editor",
+ "tracing",
+ "yard_settings",
+ "yard_shell",
+ "yard_ui",
+ "yard_update",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9339,6 +9354,7 @@ dependencies = [
  "locale_formats_tour",
  "log",
  "lopdf",
+ "managed_config_tour",
  "notification_tour",
  "printing_tour",
  "rich_text_tour",

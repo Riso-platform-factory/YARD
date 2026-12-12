@@ -6,6 +6,18 @@ pub use readers::*;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
+/// Privacy-safe startup results for developer diagnostics.
+#[derive(Clone, Default)]
+pub struct PolicyReport {
+    pub accepted: Vec<&'static str>,
+    pub refused: Vec<&'static str>,
+    pub unknown: usize,
+}
+impl gpui::Global for PolicyReport {}
+pub fn policy_report(cx: &App) -> PolicyReport {
+    cx.try_global::<PolicyReport>().cloned().unwrap_or_default()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PolicyRead {
     Missing,
@@ -27,6 +39,7 @@ pub fn load_policies(cx: &mut App, source: &dyn PolicySource) {
     }
     let _group = tracing::info_span!("managed-config-load", source = source.name()).entered();
     let mut policies = Map::new();
+    let mut report = PolicyReport::default();
     match source.read() {
         PolicyRead::Missing => tracing::debug!(accepted = 0, outcome = "missing"),
         PolicyRead::Unreadable(_) => {
@@ -52,6 +65,11 @@ pub fn load_policies(cx: &mut App, source: &dyn PolicySource) {
                     _ => None,
                 };
                 if let Some((section, field)) = target {
+                    report.accepted.push(match name.as_str() {
+                        "ThemeMode" => "ThemeMode",
+                        "ProxyUrl" => "ProxyUrl",
+                        _ => "AutomaticUpdates",
+                    });
                     policies
                         .entry(section)
                         .or_insert_with(|| Value::Object(Map::new()))
@@ -60,6 +78,12 @@ pub fn load_policies(cx: &mut App, source: &dyn PolicySource) {
                         .insert(field.into(), value);
                     accepted += 1;
                 } else {
+                    match name.as_str() {
+                        "ThemeMode" => report.refused.push("ThemeMode"),
+                        "ProxyUrl" => report.refused.push("ProxyUrl"),
+                        "AutomaticUpdates" => report.refused.push("AutomaticUpdates"),
+                        _ => report.unknown += 1,
+                    }
                     refused += 1;
                 }
             }
@@ -73,6 +97,7 @@ pub fn load_policies(cx: &mut App, source: &dyn PolicySource) {
         }
     }
     crate::sections::install_policies(cx, policies);
+    cx.set_global(report);
 }
 
 fn valid_proxy(value: &str) -> bool {

@@ -589,3 +589,56 @@ fn startup_without_override_in_test_context_registers_update_settings_default_on
         assert!(!is_managed(cx, "updates", "automatic"));
     });
 }
+
+#[gpui::test]
+fn startup_describes_updates_automatic_for_the_settings_editor(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let paths = Paths::under(temp.path());
+    cx.update(|cx| {
+        yard_app::init_with_backends(
+            cx,
+            test_app_config(""),
+            &paths,
+            &[],
+            empty_menus,
+            &RefCell::new(OpenUrls::default()),
+            memory_backends(),
+        );
+    });
+    cx.read(|cx| {
+        let updates = described_sections(cx)
+            .into_iter()
+            .find(|section| section.key == "updates")
+            .expect("startup must describe updates for the settings editor");
+        assert_eq!(updates.schema["properties"]["automatic"]["type"], "boolean");
+        assert_eq!(updates.defaults["automatic"], true);
+        assert_eq!(updates.value["automatic"], true);
+    });
+}
+
+#[gpui::test]
+fn startup_writes_updates_automatic_into_settings_schema(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let paths = Paths::under(temp.path());
+    cx.update(|cx| {
+        yard_app::init_with_backends(
+            cx,
+            test_app_config(""),
+            &paths,
+            &[],
+            empty_menus,
+            &RefCell::new(OpenUrls::default()),
+            memory_backends(),
+        );
+    });
+    cx.run_until_parked();
+    let schema: Value = serde_json::from_slice(
+        &fs::read(paths.settings_file().with_file_name("settings.schema.json"))
+            .expect("startup must write settings.schema.json"),
+    )
+    .unwrap();
+    assert_eq!(
+        schema["properties"]["updates"]["properties"]["automatic"]["type"], "boolean",
+        "startup schema must include updates.automatic"
+    );
+}

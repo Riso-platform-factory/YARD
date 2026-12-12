@@ -104,8 +104,8 @@ impl FieldError {
                 number_error_message(*reason, input.map(|input| &input.control.kind), cx)
             }
             Self::Write(reason) => match reason {
-                WriteRefusal::Managed
-                | WriteRefusal::UnknownSection
+                WriteRefusal::Managed => t(cx, "settings_editor.managed"),
+                WriteRefusal::UnknownSection
                 | WriteRefusal::UnknownField
                 | WriteRefusal::TypeMismatch => t(cx, "settings_editor.error.unavailable"),
                 WriteRefusal::NonObjectSection => t(cx, "settings_editor.error.non_object"),
@@ -148,6 +148,7 @@ pub struct SettingsEditor {
     selected: Option<&'static str>,
     inputs: HashMap<Rc<str>, FieldInput>,
     errors: HashMap<Rc<str>, FieldError>,
+    rendered_rows: Vec<ManagedRow>,
     _locale_subscription: Subscription,
     _theme_subscription: Subscription,
     _observe: Vec<Subscription>,
@@ -155,7 +156,7 @@ pub struct SettingsEditor {
 
 impl SettingsEditor {
     /// Creates the view for use with [`Extension::toggle_modal`].
-    pub fn new(ext: Extension, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(ext: Extension, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let _group = tracing::info_span!("settings-editor-open").entered();
         let sections = yard_settings::described_sections(cx);
         let view = cx.weak_entity();
@@ -165,6 +166,18 @@ impl SettingsEditor {
         let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
         let theme_subscription =
             cx.observe_global::<yard_ui::ThemeListChanged>(|_, cx| cx.notify());
+        let window_id = window.window_handle().window_id();
+        let owner = cx.weak_entity();
+        cx.on_release(move |_: &mut Self, cx| {
+            if cx
+                .try_global::<RenderedEditors>()
+                .and_then(|editors| editors.0.get(&window_id))
+                == Some(&owner)
+            {
+                cx.global_mut::<RenderedEditors>().0.remove(&window_id);
+            }
+        })
+        .detach();
         tracing::debug!(sections = sections.len(), "opened");
         Self {
             ext,
@@ -174,6 +187,7 @@ impl SettingsEditor {
             selected: sections.first().map(|section| section.key),
             inputs: HashMap::new(),
             errors: HashMap::new(),
+            rendered_rows: Vec::new(),
             _observe: observe,
             _locale_subscription: locale_subscription,
             _theme_subscription: theme_subscription,
@@ -328,6 +342,37 @@ impl SettingsEditor {
         let row_id = format!("field-row:{key}.{name}");
         let focus = scroll_focus(&row_id, index, &self.field_scroll, window, cx);
         let value = &section.value[name];
+        if yard_settings::is_managed(cx, key, name) {
+            let message = t(cx, "settings_editor.managed");
+            let value = value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value.to_string());
+            let row = ManagedRow {
+                title: title.clone(),
+                value: value.clone(),
+                message: message.clone(),
+            };
+            self.rendered_rows.push(row.clone());
+            let id = format!("managed:{key}.{name}");
+            return v_flex()
+                .id(id.clone())
+                .debug_selector(|| id)
+                .role(Role::Group)
+                .a11y_synthetic_children(move |builder| {
+                    managed_row_semantics(&row, builder.parent_node());
+                })
+                .w_full()
+                .gap_1()
+                .child(Label::new(title))
+                .child(Label::new(value))
+                .child(
+                    Label::new(message)
+                        .size(LabelSize::Small)
+                        .color(TextColor::Muted),
+                )
+                .into_any_element();
+        }
         let modified = *value != section.defaults[name];
         let FieldControl { mut kind, nullable } = field_control(&section.schema, schema);
         let language_choice = (key, name) == ("language", "locale") && kind == FieldKind::Text;
@@ -675,10 +720,31 @@ impl Focusable for SettingsEditor {
     }
 }
 
-impl ModalView for SettingsEditor {}
+impl ModalView for SettingsEditor {
+    fn on_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // This cleanup runs exactly once after the current update if the window
+        // stays open. Closing it before the deferred hook runs skips this cleanup;
+        // window-close cleanup must not rely on it. Registry cleanup also runs
+        // when the editor is released.
+        let window_id = window.window_handle().window_id();
+        if cx
+            .try_global::<RenderedEditors>()
+            .and_then(|editors| editors.0.get(&window_id))
+            == Some(&cx.weak_entity())
+        {
+            cx.global_mut::<RenderedEditors>().0.remove(&window_id);
+        }
+        self.rendered_rows.clear();
+    }
+}
 
 impl Render for SettingsEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.rendered_rows.clear();
+        let owner = cx.weak_entity();
+        cx.default_global::<RenderedEditors>()
+            .0
+            .insert(window.window_handle().window_id(), owner);
         let size = window.viewport_size();
         let modal_width = (size.width - px(32.)).clamp(px(1.), px(800.));
         let width = rems(modal_width / window.rem_size());
@@ -731,7 +797,7 @@ impl Render for SettingsEditor {
                                 if this.selected != Some(key) {
                                     this.commit_focused(window, cx);
                                     if !window.last_input_was_keyboard() {
-                                        this.focus.focus(window, cx);
+                                        focus.focus(window, cx);
                                     }
                                     this.field_scroll.set_offset(gpui::Point::default());
                                     this.selected = Some(key);
@@ -798,4 +864,50 @@ impl Render for SettingsEditor {
                 ),
             )
     }
+}
+
+#[derive(Default)]
+struct RenderedEditors(HashMap<gpui::WindowId, gpui::WeakEntity<SettingsEditor>>);
+impl Global for RenderedEditors {}
+
+#[derive(Clone)]
+struct ManagedRow {
+    title: SharedString,
+    value: String,
+    message: SharedString,
+}
+
+fn managed_row_semantics(row: &ManagedRow, node: &mut gpui::accesskit::Node) {
+    node.set_label(row.title.to_string());
+    node.set_value(row.value.clone());
+    node.set_description(row.message.to_string());
+}
+
+/// Current editor semantics, shared with its accessibility attachments.
+/// This headless seam does not represent the live AccessKit control subtree.
+#[doc(hidden)]
+pub fn debug_a11y_snapshot(window: &Window, cx: &App) -> Option<gpui::accesskit::TreeUpdate> {
+    use gpui::accesskit::{Node, NodeId, Tree, TreeId, TreeUpdate};
+    let editor = cx
+        .try_global::<RenderedEditors>()?
+        .0
+        .get(&window.window_handle().window_id())?
+        .upgrade()?;
+    let rows = &editor.read(cx).rendered_rows;
+    let mut root = Node::new(Role::Dialog);
+    let mut nodes = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let id = NodeId(index as u64 + 2);
+        root.push_child(id);
+        let mut node = Node::new(Role::Group);
+        managed_row_semantics(row, &mut node);
+        nodes.push((id, node));
+    }
+    nodes.push((NodeId(1), root));
+    Some(TreeUpdate {
+        nodes,
+        tree: Some(Tree::new(NodeId(1))),
+        tree_id: TreeId::ROOT,
+        focus: NodeId(1),
+    })
 }

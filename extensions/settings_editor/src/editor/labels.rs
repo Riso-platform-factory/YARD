@@ -9,6 +9,7 @@ pub(super) fn section_title(section: &DescribedSection, cx: &App) -> SharedStrin
     match section.key {
         "language" => t(cx, "settings_editor.section.language"),
         "network" => t(cx, "settings_editor.section.network"),
+        "updates" => t(cx, "settings_editor.section.updates"),
         "theme" => t(cx, "settings_editor.section.theme"),
         _ => section.title.clone(),
     }
@@ -18,6 +19,7 @@ pub(super) fn localized_field_title(section: &str, field: &str, cx: &App) -> Sha
     match (section, field) {
         ("language", "locale") => t(cx, "settings_editor.field.language.locale"),
         ("network", "proxy") => t(cx, "settings_editor.field.network.proxy"),
+        ("updates", "automatic") => t(cx, "settings_editor.field.updates.automatic"),
         ("theme", "mode") => t(cx, "settings_editor.field.theme.mode"),
         ("theme", "dark") => t(cx, "settings_editor.field.theme.dark"),
         ("theme", "light") => t(cx, "settings_editor.field.theme.light"),
@@ -37,6 +39,7 @@ pub(super) fn field_help(
     Some(match (section, field) {
         ("language", "locale") => t(cx, "settings_editor.help.language.locale"),
         ("network", "proxy") => t(cx, "settings_editor.help.network.proxy"),
+        ("updates", "automatic") => t(cx, "settings_editor.help.updates.automatic"),
         ("theme", "mode") => t(cx, "settings_editor.help.theme.mode"),
         ("theme", "dark") => t(cx, "settings_editor.help.theme.dark"),
         ("theme", "light") => t(cx, "settings_editor.help.theme.light"),

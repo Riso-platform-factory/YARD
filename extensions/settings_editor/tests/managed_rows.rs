@@ -1,0 +1,1126 @@
+#![cfg(feature = "dev")]
+
+//! Expected seam: `settings_editor::debug_a11y_snapshot(window, cx)` returns
+//! `Option<gpui::accesskit::TreeUpdate>` from the active editor entity's current-frame
+//! semantics, built by the same function used in the real accessibility attachment.
+//! Managed value selectors are `managed:<section>.<field>`; `field:` remains an edit control.
+//! Fixture sections deliberately put an ordinary editable sibling beside each policy field.
+
+use gpui::{AppContext, IntoElement, Styled, TestAppContext, VisualTestContext};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use yard_settings::{PolicyRead, PolicySource, Settings, WriteOutcome, WriteRefusal};
+use yard_shell::Extension;
+
+const PROXY: &str = "http://managed-editor-canary.internal:8437";
+static LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+struct Theme {
+    mode: String,
+    enabled: bool,
+}
+impl Settings for Theme {
+    const KEY: &'static str = "theme";
+}
+#[derive(Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+struct Network {
+    proxy: String,
+    enabled: bool,
+}
+impl Settings for Network {
+    const KEY: &'static str = "network";
+}
+struct Source;
+impl PolicySource for Source {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+    fn read(&self) -> PolicyRead {
+        PolicyRead::Loaded(BTreeMap::from([
+            ("ThemeMode".into(), json!("dark")),
+            ("ProxyUrl".into(), json!(PROXY)),
+            (
+                "UNKNOWN_EDITOR_CANARY".into(),
+                json!("UNKNOWN_VALUE_CANARY"),
+            ),
+        ]))
+    }
+}
+struct Card;
+impl gpui::Render for Card {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        gpui::div().size_full()
+    }
+}
+
+struct Fixture {
+    cx: TestAppContext,
+    window: gpui::WindowHandle<yard_shell::Shell>,
+    path: PathBuf,
+    text: RecordingTextSystem,
+    ext: Extension,
+}
+impl Fixture {
+    fn new(locale: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "managed-editor-canary-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, json!({"language":{"locale":locale}, "theme":{"mode":"light","enabled":true},"network":{"proxy":"user-choice","enabled":true}}).to_string()).unwrap();
+        let text = RecordingTextSystem::default();
+        let cx = TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            Arc::new(text.clone()),
+        );
+        let ext = cx.update(|cx| {
+            yard_settings::init(cx);
+            yard_settings::load_policies(cx, &Source);
+            yard_settings::load(cx, path.clone());
+            yard_settings::watch(cx);
+            yard_i18n::init(cx);
+            yard_i18n::set_system_locale_for_tests(cx, None);
+            yard_ui::init(cx);
+            yard_shell::bind_default_keys(cx);
+            yard_ui::bind_text_input_keys(cx);
+            let editor = Extension::new(cx, "settings_editor").unwrap();
+            settings_editor::init(cx, &editor);
+            let fixture = Extension::new(cx, "managed_fixture").unwrap();
+            yard_settings::register_described::<Theme>(cx);
+            yard_settings::register_described::<Network>(cx);
+            fixture.register(cx, "managed_fixture.card", &[], |_, _, _, cx| {
+                cx.new(|_| Card).into()
+            });
+            fixture.place_root(cx, "root", "managed_fixture.card");
+            fixture
+        });
+        let window = cx.update(|cx| {
+            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+                .unwrap()
+        });
+        cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
+        let mut result = Self {
+            cx,
+            window,
+            path,
+            text,
+            ext,
+        };
+        result.draw();
+        result.visual().dispatch_action(settings_editor::Open);
+        result.draw();
+        result
+    }
+    fn visual(&self) -> VisualTestContext {
+        VisualTestContext::from_window(self.window.into(), &self.cx)
+    }
+    fn draw(&mut self) {
+        for _ in 0..2 {
+            gpui::AnyWindowHandle::from(self.window)
+                .update(&mut self.cx, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.refresh();
+                    let _ = window.draw(cx);
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+        }
+    }
+    fn click(&mut self, selector: &'static str) {
+        let mut visual = self.visual();
+        let bounds = visual.debug_bounds(selector).expect(selector);
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+        self.draw();
+    }
+    fn lines(&mut self) -> String {
+        self.text.clear(&self.cx);
+        self.draw();
+        self.text.snapshot().join("\n")
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.cx.quit();
+        self.cx.run_until_parked();
+        let _ = fs::remove_dir_all(self.path.parent().unwrap());
+    }
+}
+
+// YARD-owned seam: managed_row_semantics constructs a managed row Node from
+// this SettingsEditor entity's current-frame data. Both the real
+// a11y_synthetic_children attachment and debug_a11y_snapshot must call it.
+// Retain records on that entity (or through a weak owner), never on an unowned
+// per-window cache; dismissal, replacement and window closure discard them.
+// TODO(a11y-test-activation): Check the live AccessKit subtree and remove the
+// attachment as a runtime negative control once GPUI TestPlatform can activate
+// accessibility. The pinned upstream code cannot activate it; see
+// crates/yard_ui/tests/card_scroll_a11y_reveal.rs. These headless assertions
+// check shared semantics and the actual rendered element selectors instead.
+fn assert_managed_row_semantics(visual: &mut VisualTestContext, value: &str, message: &str) {
+    let tree = visual
+        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+        .expect("current editor semantics");
+    let managed_values: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.description() == Some(message))
+        .map(|(_, node)| node.value())
+        .collect();
+    assert_eq!(
+        managed_values,
+        vec![Some(value)],
+        "no managed rows left from another frame or editor"
+    );
+    let rows: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.value() == Some(value))
+        .collect();
+    assert_eq!(rows.len(), 1, "one managed row from this frame");
+    let row = &rows[0].1;
+    assert_eq!(row.role(), gpui::accesskit::Role::Group);
+    assert_eq!(row.description(), Some(message));
+    assert!(row.label().is_some_and(|label| !label.is_empty()));
+    // Do not infer the absence of controls from this semantic-only snapshot.
+    // That is checked against GPUI's rendered elements in the caller.
+}
+
+// This deliberately guards the shared-builder wiring, not AccessKit delivery.
+// A helper that constructs a second set of managed Nodes would restore the
+// false positive from the original review, even if their text matched today.
+#[test]
+fn attachment_and_snapshot_use_one_managed_semantics_builder() {
+    let source = include_str!("../src/editor.rs");
+    let source: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+    assert_eq!(
+        source.matches("fnmanaged_row_semantics(").count(),
+        1,
+        "one shared builder"
+    );
+    let builder = source_body(&source, "fnmanaged_row_semantics(");
+    assert!(builder.contains("set_label("));
+    assert!(builder.contains("set_value("));
+    assert!(builder.contains("set_description("));
+    let render = source_body(&source, "fnrender_field(");
+    let attachment = source_body(render, ".a11y_synthetic_children(");
+    assert!(
+        attachment.contains("managed_row_semantics("),
+        "real attachment must use the shared semantics builder"
+    );
+    assert!(
+        attachment.contains("parent_node("),
+        "shared semantics must reach the attached parent"
+    );
+    let snapshot = source_body(&source, "fndebug_a11y_snapshot(");
+    assert!(
+        snapshot.contains("managed_row_semantics("),
+        "snapshot must use the same builder, not construct separate managed Nodes"
+    );
+}
+
+fn source_body<'a>(source: &'a str, marker: &str) -> &'a str {
+    let after = source
+        .split_once(marker)
+        .unwrap_or_else(|| panic!("missing required shared-semantics wiring: {marker}"))
+        .1;
+    let body = &after[after.find('{').expect("function or closure body") + 1..];
+    let mut depth = 1;
+    for (index, c) in body.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return &body[..index];
+        }
+    }
+    panic!("unclosed function or closure body: {marker}")
+}
+
+struct OtherModal(gpui::FocusHandle);
+impl gpui::EventEmitter<gpui::DismissEvent> for OtherModal {}
+impl gpui::Focusable for OtherModal {
+    fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+        self.0.clone()
+    }
+}
+impl yard_ui::ModalView for OtherModal {}
+impl gpui::Render for OtherModal {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        gpui::div().size_full()
+    }
+}
+
+#[test]
+fn snapshot_does_not_reuse_settings_rows_for_another_modal() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = Fixture::new("en");
+    f.click("section:network");
+    assert!(
+        f.visual()
+            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+            .is_some()
+    );
+    f.visual().update(|window, cx| f.ext.hide_modal(window, cx));
+    f.draw();
+    assert!(
+        f.visual()
+            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+            .is_none()
+    );
+    f.visual().update(|window, cx| {
+        f.ext
+            .toggle_modal(window, cx, |_, cx| OtherModal(cx.focus_handle()));
+        assert!(yard_shell::has_modal(window, cx));
+    });
+    f.draw();
+    let snapshot = f
+        .visual()
+        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx));
+    assert!(
+        snapshot.is_none_or(|tree| tree
+            .nodes
+            .iter()
+            .all(|(_, node)| node.value() != Some(PROXY)
+                && node.description() != Some("Managed by your organization"))),
+        "another modal must not inherit settings rows"
+    );
+}
+
+#[test]
+fn snapshot_is_scoped_to_each_windows_editor() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = Fixture::new("en");
+    f.click("section:network");
+    let first = f.window;
+    let second = f.cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    f.cx.simulate_window_resize(second.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
+    f.window = second;
+    f.draw();
+    f.visual().dispatch_action(settings_editor::Open);
+    f.draw();
+    f.click("section:theme");
+    for (window, expected, excluded) in [(first, PROXY, "dark"), (second, "dark", PROXY)] {
+        f.window = window;
+        f.draw();
+        let tree = f
+            .visual()
+            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+            .expect("this window's editor");
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some(expected))
+        );
+        assert!(
+            tree.nodes
+                .iter()
+                .all(|(_, node)| node.value() != Some(excluded))
+        );
+    }
+}
+
+#[test]
+fn rendered_editor_owner_is_released_on_dismiss_replace_and_window_close() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    for ending in ["dismiss", "replace", "window-close"] {
+        let mut f = Fixture::new("en");
+        f.visual().update(|window, cx| f.ext.hide_modal(window, cx));
+        f.draw();
+        let owner = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let recorded = owner.clone();
+        let ext = f.ext.clone();
+        f.visual().update(|window, cx| {
+            f.ext.toggle_modal(window, cx, move |window, cx| {
+                *recorded.borrow_mut() = Some(cx.weak_entity());
+                settings_editor::SettingsEditor::new(ext, window, cx)
+            });
+        });
+        f.draw();
+        f.click("section:network");
+        assert!(owner.borrow().as_ref().unwrap().upgrade().is_some());
+        assert_managed_row_semantics(&mut f.visual(), PROXY, "Managed by your organization");
+        f.visual().update(|window, cx| match ending {
+            "dismiss" => f.ext.hide_modal(window, cx),
+            "replace" => f
+                .ext
+                .toggle_modal(window, cx, |_, cx| OtherModal(cx.focus_handle())),
+            "window-close" => window.remove_window(),
+            _ => unreachable!(),
+        });
+        f.cx.run_until_parked();
+        if ending != "window-close" {
+            f.draw();
+            if f.visual()
+                .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+                .is_some()
+            {
+                failures.push(format!("{ending} must discard the editor snapshot"));
+            }
+        }
+        if owner.borrow().as_ref().unwrap().upgrade().is_some() {
+            failures.push(format!(
+                "{ending} must not retain the rendered editor owner"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
+// Capture a caller-owned strong handle independently of the modal layer's owner.
+fn retain_network_editor(f: &mut Fixture) -> gpui::Entity<settings_editor::SettingsEditor> {
+    f.visual().update(|window, cx| f.ext.hide_modal(window, cx));
+    f.draw();
+    let owner = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let recorded = owner.clone();
+    let ext = f.ext.clone();
+    f.visual().update(|window, cx| {
+        f.ext.toggle_modal(window, cx, move |window, cx| {
+            *recorded.borrow_mut() = Some(cx.weak_entity());
+            settings_editor::SettingsEditor::new(ext, window, cx)
+        });
+    });
+    f.draw();
+    f.click("section:network");
+    assert_managed_row_semantics(&mut f.visual(), PROXY, "Managed by your organization");
+    owner.borrow().as_ref().unwrap().upgrade().unwrap()
+}
+
+#[test]
+fn retained_editor_hidden_then_window_closed_does_not_expose_rows_in_other_windows() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = Fixture::new("en");
+    let held = retain_network_editor(&mut f);
+    let closed_window = f.window;
+    let others: Vec<_> = (0..2)
+        .map(|_| {
+            f.cx.update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+                    .unwrap()
+            })
+        })
+        .collect();
+    f.visual().update(|window, cx| {
+        f.ext.hide_modal(window, cx);
+        window.remove_window();
+    });
+    f.cx.run_until_parked();
+    assert!(!f.cx.windows().contains(&closed_window.into()));
+    // Keep the old entity alive throughout the other windows' snapshots.
+    assert!(held.downgrade().upgrade().is_some());
+    for &window in &others {
+        f.window = window;
+        f.cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
+        f.draw();
+        assert!(
+            f.visual()
+                .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+                .is_none(),
+            "a window without an editor must not return the closed window's rows"
+        );
+    }
+    f.window = others[0];
+    f.visual().dispatch_action(settings_editor::Open);
+    f.draw();
+    f.click("section:theme");
+    assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+    let snapshot = f
+        .visual()
+        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+        .expect("the surviving window's editor");
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .all(|(_, node)| node.value() != Some(PROXY))
+    );
+    f.window = others[1];
+    assert!(
+        f.visual()
+            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+            .is_none()
+    );
+    drop(held);
+    f.window = others[0];
+    f.draw();
+    assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+}
+
+#[test]
+fn retained_editor_handle_does_not_make_dismissed_rows_current() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = Fixture::new("en");
+    let held = retain_network_editor(&mut f);
+    f.visual().update(|window, cx| f.ext.hide_modal(window, cx));
+    f.draw();
+    assert!(
+        !f.visual()
+            .update(|window, cx| yard_shell::has_modal(window, cx))
+    );
+    let snapshot = f
+        .visual()
+        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx));
+    assert!(
+        snapshot.is_none(),
+        "dismissed editor must not have a current snapshot while its Entity is retained"
+    );
+    drop(held);
+}
+
+#[test]
+fn retained_editor_handle_does_not_make_replaced_rows_current() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    for replacement in ["other modal", "settings editor"] {
+        let mut f = Fixture::new("en");
+        let held = retain_network_editor(&mut f);
+        let ext = f.ext.clone();
+        f.visual().update(|window, cx| {
+            if replacement == "other modal" {
+                f.ext
+                    .toggle_modal(window, cx, |_, cx| OtherModal(cx.focus_handle()));
+            } else {
+                // Toggling the same type only closes it. Hide and open within
+                // one update so the next drawn frame contains the new editor.
+                f.ext.hide_modal(window, cx);
+                f.ext.toggle_modal(window, cx, move |window, cx| {
+                    settings_editor::SettingsEditor::new(ext, window, cx)
+                });
+            }
+            assert!(yard_shell::has_modal(window, cx));
+        });
+        f.draw();
+        let snapshot = f
+            .visual()
+            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx));
+        if snapshot.as_ref().is_some_and(|tree| {
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some(PROXY))
+        }) {
+            failures.push(format!(
+                "{replacement} must not return the retained editor's proxy row"
+            ));
+        }
+        if replacement == "other modal" && snapshot.is_some() {
+            failures.push("non-settings replacement must have no settings snapshot".into());
+        }
+        if replacement == "settings editor" {
+            f.click("section:theme");
+            assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+        }
+        // Releasing the old editor must also leave the new registration intact.
+        drop(held);
+        f.draw();
+        if replacement == "settings editor" {
+            assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
+#[test]
+fn retained_editor_handle_does_not_make_reopened_rows_stale() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = Fixture::new("en");
+    let held = retain_network_editor(&mut f);
+    f.visual().update(|window, cx| f.ext.hide_modal(window, cx));
+    f.draw();
+    assert!(
+        !f.visual()
+            .update(|window, cx| yard_shell::has_modal(window, cx))
+    );
+    // Check the closed frame too, but finish exercising reopening even when
+    // this frame exposes the old rows. No sleeps or watcher timing is involved.
+    let dismissed_snapshot = f
+        .visual()
+        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx));
+    f.visual().dispatch_action(settings_editor::Open);
+    f.draw();
+    let initial = f
+        .visual()
+        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+        .expect("new editor's first drawn frame");
+    assert!(
+        initial
+            .nodes
+            .iter()
+            .all(|(_, node)| node.value() != Some(PROXY)),
+        "reopening must immediately replace the retained editor's rows"
+    );
+    f.click("section:theme");
+    assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+    let reopened = f
+        .visual()
+        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+        .expect("reopened editor's current rows");
+    assert!(
+        reopened
+            .nodes
+            .iter()
+            .all(|(_, node)| node.value() != Some(PROXY)),
+        "reopened editor must exclude the retained editor's proxy row"
+    );
+    drop(held);
+    f.draw();
+    assert_managed_row_semantics(&mut f.visual(), "dark", "Managed by your organization");
+    assert!(
+        dismissed_snapshot.is_none(),
+        "dismissed frame before reopening must not expose the retained editor's rows"
+    );
+}
+
+#[test]
+fn locked_rows_show_effective_values_localized_description_and_no_controls() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locales");
+    let en: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("en.json")).unwrap()).unwrap();
+    let key = en
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, v)| v.as_str() == Some("Managed by your organization"))
+        .map(|(k, _)| k)
+        .expect("English managed message in catalog");
+    let vi: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("vi.json")).unwrap()).unwrap();
+    let translated = vi[key].as_str().expect("Vietnamese managed message");
+    assert_ne!(translated, "Managed by your organization");
+    for (locale, message) in [("en", "Managed by your organization"), ("vi", translated)] {
+        let mut f = Fixture::new(locale);
+        for (section, field, value) in [("theme", "mode", "dark"), ("network", "proxy", PROXY)] {
+            f.click(if section == "theme" {
+                "section:theme"
+            } else {
+                "section:network"
+            });
+            let lines = f.lines();
+            assert!(lines.contains(value) && lines.contains(message), "{lines}");
+            let mut visual = f.visual();
+            assert!(
+                visual
+                    .debug_bounds(Box::leak(
+                        format!("managed:{section}.{field}").into_boxed_str()
+                    ))
+                    .is_some()
+            );
+            // These selectors come from GPUI's rendered_frame.debug_bounds,
+            // populated by the elements actually prepainted in this window.
+            // Check deployed edit/reset elements here, never by filtering the
+            // semantic snapshot down to managed nodes. Editable siblings below
+            // are positive controls for the same selectors and render frame.
+            assert!(
+                visual
+                    .debug_bounds(Box::leak(
+                        format!("field:{section}.{field}").into_boxed_str()
+                    ))
+                    .is_none()
+            );
+            assert!(
+                visual
+                    .debug_bounds(Box::leak(
+                        format!("reset:{section}.{field}").into_boxed_str()
+                    ))
+                    .is_none()
+            );
+            assert_managed_row_semantics(&mut visual, value, message);
+            let sibling = if section == "theme" {
+                "field:theme.enabled"
+            } else {
+                "field:network.enabled"
+            };
+            let reset = if section == "theme" {
+                "reset:theme.enabled"
+            } else {
+                "reset:network.enabled"
+            };
+            assert!(visual.debug_bounds(sibling).is_some());
+            assert!(visual.debug_bounds(reset).is_some());
+            f.click(sibling);
+            f.cx.read(|cx| {
+                assert_eq!(
+                    yard_settings::described_sections(cx)
+                        .into_iter()
+                        .find(|s| s.key == section)
+                        .unwrap()
+                        .value["enabled"],
+                    json!(false)
+                )
+            });
+            f.cx.update(|cx| {
+                yard_settings::write_value(cx, section, "enabled", json!(true));
+            });
+            f.draw();
+            f.click(reset);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&f.path).unwrap()).unwrap();
+            assert!(saved[section].get("enabled").is_none());
+        }
+    }
+}
+
+#[test]
+fn refused_other_caller_and_external_file_reload_keep_policy_values_in_rows() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = Fixture::new("en");
+    let before = fs::read(&f.path).unwrap();
+    for (section, field) in [("theme", "mode"), ("network", "proxy")] {
+        f.cx.update(|cx| {
+            assert!(yard_settings::is_managed(cx, section, field));
+            assert_eq!(
+                yard_settings::write_value(cx, section, field, json!("light")),
+                WriteOutcome::Refused(WriteRefusal::Managed)
+            );
+            assert_eq!(
+                yard_settings::reset_value(cx, section, field),
+                WriteOutcome::Refused(WriteRefusal::Managed)
+            );
+        });
+    }
+    assert_eq!(fs::read(&f.path).unwrap(), before);
+    fs::write(
+        &f.path,
+        r#"{"theme":{"mode":"system"},"network":{"proxy":"outside-edit"}}"#,
+    )
+    .unwrap();
+    f.cx.executor().advance_clock(Duration::from_secs(1));
+    f.cx.run_until_parked();
+    for (selector, value) in [("section:theme", "dark"), ("section:network", PROXY)] {
+        f.click(selector);
+        assert!(f.lines().contains(value));
+    }
+}
+
+use gpui::{
+    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout, NoopTextSystem,
+    Pixels, PlatformTextSystem, RenderGlyphParams, Result, Size, TextRenderingMode,
+};
+use std::borrow::Cow;
+#[derive(Clone, Default)]
+struct RecordingTextSystem {
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl RecordingTextSystem {
+    fn clear(&self, cx: &TestAppContext) {
+        self.lines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        cx.read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
+    }
+
+    fn snapshot(&self) -> Vec<String> {
+        self.lines.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl PlatformTextSystem for RecordingTextSystem {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        NoopTextSystem.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        NoopTextSystem.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &Font) -> Result<FontId> {
+        NoopTextSystem.font_id(descriptor)
+    }
+
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+        NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+        NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+        NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+        NoopTextSystem.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        raster_bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        NoopTextSystem.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.lines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(text.to_owned());
+        NoopTextSystem.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
+        NoopTextSystem.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+use gpui::{Hsla, Quad, px};
+fn has_border(quad: &Quad) -> bool {
+    quad.border_widths.top.as_f32() > 0.
+        || quad.border_widths.right.as_f32() > 0.
+        || quad.border_widths.bottom.as_f32() > 0.
+        || quad.border_widths.left.as_f32() > 0.
+}
+
+fn has_focus_ring_in(
+    quads: &[Quad],
+    bounds: Bounds<Pixels>,
+    scale_factor: f32,
+    border_focused: Hsla,
+) -> bool {
+    const TOLERANCE: f32 = 4.0;
+    quads.iter().any(|quad| {
+        if quad.border_color != border_focused || !has_border(quad) {
+            return false;
+        }
+        let in_pixels = quad.bounds.map(|edge| px(edge.as_f32() / scale_factor));
+        f32::from(in_pixels.left()) >= f32::from(bounds.left()) - TOLERANCE
+            && f32::from(in_pixels.top()) >= f32::from(bounds.top()) - TOLERANCE
+            && f32::from(in_pixels.right()) <= f32::from(bounds.right()) + TOLERANCE
+            && f32::from(in_pixels.bottom()) <= f32::from(bounds.bottom()) + TOLERANCE
+    })
+}
+
+fn ring_visible_on(visual: &mut VisualTestContext, selector: &'static str) -> bool {
+    let Some(bounds) = visual.debug_bounds(selector) else {
+        return false;
+    };
+    let (quads, scale, border_focused) = visual.update(|window, cx| {
+        (
+            window.painted_quads(),
+            window.scale_factor(),
+            yard_ui::palette(cx).border_focused,
+        )
+    });
+    has_focus_ring_in(&quads, bounds, scale, border_focused)
+}
+
+fn focused_selector(
+    visual: &mut VisualTestContext,
+    candidates: &[&'static str],
+) -> Option<&'static str> {
+    candidates
+        .iter()
+        .copied()
+        .find(|selector| ring_visible_on(visual, selector))
+}
+
+#[allow(dead_code)] // Debug formatting checks every captured field for leaks.
+#[derive(Clone, Debug)]
+struct SpanRecord {
+    target: &'static str,
+    id: u64,
+    parent: Option<u64>,
+    entered: bool,
+    level: tracing::Level,
+    name: &'static str,
+    fields: BTreeMap<&'static str, String>,
+}
+
+#[allow(dead_code)] // Debug formatting checks every captured field for leaks.
+#[derive(Clone, Debug)]
+struct EventRecord {
+    stack: Vec<u64>,
+    level: tracing::Level,
+    target: &'static str,
+    message: Option<String>,
+    fields: BTreeMap<&'static str, String>,
+}
+
+#[derive(Default)]
+struct Captured {
+    spans: BTreeMap<u64, SpanRecord>,
+    entered: Vec<u64>,
+    events: Vec<EventRecord>,
+}
+
+#[derive(Clone, Default)]
+struct Trace(Arc<Mutex<Captured>>);
+
+#[derive(Default)]
+struct Fields {
+    message: Option<String>,
+    values: BTreeMap<&'static str, String>,
+}
+
+impl Fields {
+    fn insert(&mut self, field: &tracing::field::Field, value: String) {
+        if field.name() == "message" {
+            self.message = Some(value);
+        } else {
+            self.values.insert(field.name(), value);
+        }
+    }
+}
+
+impl tracing::field::Visit for Fields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.insert(field, value.to_owned());
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.insert(field, value.to_string());
+    }
+
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.insert(field, value.to_string());
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.insert(field, value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.insert(field, format!("{value:?}"));
+    }
+}
+
+impl tracing::Subscriber for Trace {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        let mut fields = Fields::default();
+        attributes.record(&mut fields);
+        let mut captured = self.0.lock().unwrap();
+        let id = captured.spans.len() as u64 + 1;
+        let parent = captured.entered.last().copied();
+        captured.spans.insert(
+            id,
+            SpanRecord {
+                target: attributes.metadata().target(),
+                id,
+                parent,
+                entered: false,
+                level: *attributes.metadata().level(),
+                name: attributes.metadata().name(),
+                fields: fields.values,
+            },
+        );
+        tracing::span::Id::from_u64(id)
+    }
+
+    fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        let mut fields = Fields::default();
+        values.record(&mut fields);
+        if let Some(record) = self.0.lock().unwrap().spans.get_mut(&span.into_u64()) {
+            record.fields.extend(fields.values);
+        }
+    }
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        let mut captured = self.0.lock().unwrap();
+        let stack = captured.entered.clone();
+        captured.events.push(EventRecord {
+            stack,
+            level: *event.metadata().level(),
+            target: event.metadata().target(),
+            message: fields.message,
+            fields: fields.values,
+        });
+    }
+
+    fn enter(&self, id: &tracing::span::Id) {
+        let id = id.into_u64();
+        let mut captured = self.0.lock().unwrap();
+        if let Some(span) = captured.spans.get_mut(&id) {
+            span.entered = true;
+        }
+        captured.entered.push(id);
+    }
+
+    fn exit(&self, id: &tracing::span::Id) {
+        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
+    }
+}
+
+static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+
+struct Diagnostics;
+
+impl log::Log for Diagnostics {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("settings_editor")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            DIAGNOSTICS
+                .lock()
+                .unwrap()
+                .push((record.level(), record.args().to_string()));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+#[test]
+fn tab_reaches_editable_sibling_and_reset_but_never_a_managed_edit_control() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = Fixture::new("en");
+    for (section, sibling, reset, locked) in [
+        (
+            "section:theme",
+            "field:theme.enabled",
+            "reset:theme.enabled",
+            "field:theme.mode",
+        ),
+        (
+            "section:network",
+            "field:network.enabled",
+            "reset:network.enabled",
+            "field:network.proxy",
+        ),
+    ] {
+        f.click(section);
+        let mut visual = f.visual();
+        assert!(
+            visual.debug_bounds(locked).is_none(),
+            "managed rows contain no edit control"
+        );
+        let mut visited = Vec::new();
+        let mut first = None;
+        for _ in 0..40 {
+            visual.simulate_keystrokes("tab");
+            f.draw();
+            let focused = visual.update(|window, cx| window.focused(cx));
+            if first.is_none() {
+                first = focused.clone();
+            } else if first == focused {
+                break;
+            }
+            if let Some(selector) =
+                focused_selector(&mut visual, &[section, sibling, reset, locked])
+            {
+                visited.push(selector);
+            }
+        }
+        assert_eq!(
+            visited.iter().filter(|&&s| s == sibling).count(),
+            1,
+            "{visited:?}"
+        );
+        assert_eq!(
+            visited.iter().filter(|&&s| s == reset).count(),
+            1,
+            "{visited:?}"
+        );
+        assert_eq!(
+            visited.iter().filter(|&&s| s == section).count(),
+            1,
+            "active section stays reachable: {visited:?}"
+        );
+        assert!(!visited.contains(&locked));
+    }
+}
+
+#[test]
+fn editor_logging_redacts_policy_inputs_over_twenty_runs() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        log::set_logger(&Diagnostics).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+    });
+    for _ in 0..20 {
+        DIAGNOSTICS.lock().unwrap().clear();
+        let trace = Trace::default();
+        let trace_for_capture = trace.clone();
+        tracing::subscriber::with_default(trace_for_capture, || {
+            tracing::callsite::rebuild_interest_cache();
+            let mut f = Fixture::new("en");
+            for section in ["section:theme", "section:network"] {
+                f.click(section);
+                f.lines();
+            }
+            f.cx.update(|cx| {
+                assert_eq!(
+                    yard_settings::write_value(
+                        cx,
+                        "network",
+                        "proxy",
+                        json!("outside-value-canary")
+                    ),
+                    WriteOutcome::Refused(WriteRefusal::Managed)
+                );
+            });
+            fs::write(&f.path, r#"{"network":{"proxy":"outside-value-canary"}}"#).unwrap();
+            f.cx.executor().advance_clock(Duration::from_secs(1));
+            f.cx.run_until_parked();
+            f.draw();
+            let captured = trace.0.lock().unwrap();
+            let output = format!(
+                "{:?}{:?}{:?}",
+                captured
+                    .spans
+                    .values()
+                    .filter(|span| span.target.starts_with("settings_editor"))
+                    .collect::<Vec<_>>(),
+                captured
+                    .events
+                    .iter()
+                    .filter(|event| event.target.starts_with("settings_editor"))
+                    .collect::<Vec<_>>(),
+                *DIAGNOSTICS.lock().unwrap()
+            );
+            for secret in [
+                PROXY,
+                "dark",
+                "managed-editor-canary.internal",
+                "8437",
+                "UNKNOWN_EDITOR_CANARY",
+                "UNKNOWN_VALUE_CANARY",
+                "outside-value-canary",
+                f.path.to_str().unwrap(),
+            ] {
+                assert!(!output.contains(secret), "editor log leaked {secret}");
+            }
+        });
+    }
+}

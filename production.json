@@ -8,11 +8,11 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "c8f0277716f7bc43",
+      "extensions/settings_editor/src/editor.rs": "60481fa37dc1612e",
       "extensions/settings_editor/src/editor/fields.rs": "8478785272dbd83d",
-      "extensions/settings_editor/src/editor/labels.rs": "76f8a8f8aa4969f6"
+      "extensions/settings_editor/src/editor/labels.rs": "c6bf8f4ac81ed680"
     },
-    "promoted": "2026-12-12"
+    "promoted": "2026-12-13"
   },
   "yard/menus": {
     "files": {
@@ -28,14 +28,14 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "ddc5c3d79a02d8b3",
+      "crates/yard_app/src/startup.rs": "c661cc03bdbf77b1",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "7f20fe2dee4fa16e",
       "crates/yard_app/src/startup/managed_config_disabled.rs": "c3d4f39612e62bfc",
       "crates/yard_app/src/startup/spellcheck.rs": "f9edf93323a7f9f9",
       "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
     },
-    "promoted": "2026-12-12"
+    "promoted": "2026-12-13"
   },
   "yard_app/window_creation": {
     "files": {
@@ -693,9 +693,9 @@
   },
   "yard_ui/modal_layer": {
     "files": {
-      "crates/yard_ui/src/modal_layer.rs": "d706f2587b3bc5d8"
+      "crates/yard_ui/src/modal_layer.rs": "593dbeeaadc545c6"
     },
-    "promoted": "2026-12-03"
+    "promoted": "2026-12-13"
   },
   "yard_ui/modal_surface": {
     "files": {

@@ -36,12 +36,19 @@ impl ModalHideReason {
 
 /// A view that can be shown inside [`ModalLayer`].
 pub trait ModalView: ManagedView {
+    /// Called exactly once, after the current update, when this view is removed
+    /// from the active modal layer in a window that stays open. If the window
+    /// closes before the deferred call runs, this hook is skipped; views must
+    /// not rely on it for window-close cleanup.
+    fn on_hide(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
     fn dims_background(&self) -> bool {
         false
     }
 }
 
 trait ModalViewHandle {
+    fn on_hide(&self, window: &mut Window, cx: &mut App);
     fn view(&self) -> AnyView;
     fn focus_handle(&self, cx: &App) -> FocusHandle;
     fn subscribe_dismiss(&self, window: &mut Window, cx: &mut Context<ModalLayer>) -> Subscription;
@@ -49,6 +56,19 @@ trait ModalViewHandle {
 }
 
 impl<V: ModalView> ModalViewHandle for Entity<V> {
+    fn on_hide(&self, window: &mut Window, cx: &mut App) {
+        // A modal can hide itself from inside its own update. Keep the outgoing
+        // entity alive until its lease is returned after the current update.
+        // The hook runs exactly once if the window stays open; closing it before
+        // the deferred call runs skips the hook, so it cannot do window-close cleanup.
+        let modal = self.clone();
+        let span = tracing::Span::current();
+        window.defer(cx, move |window, cx| {
+            let _group = span.entered();
+            modal.update(cx, |modal, cx| modal.on_hide(window, cx));
+        });
+    }
+
     fn view(&self) -> AnyView {
         self.clone().into()
     }
@@ -179,6 +199,7 @@ impl ModalLayer {
             reason = reason.as_str(),
         )
         .entered();
+        active_modal.modal.on_hide(window, cx);
         let had_overlay = cx.try_global::<WindowOverlays>().is_some_and(|overlays| {
             overlays
                 .active

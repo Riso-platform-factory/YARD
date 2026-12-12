@@ -600,6 +600,7 @@ fn init_app(
     yard_ui::finish_theme_startup(cx);
     yard_ui::watch_user_themes(cx, paths.themes_dir());
     yard_settings::describe::<NetworkSettings>(cx);
+    yard_settings::describe::<yard_update::UpdateSettings>(cx);
     if let Some(path) = yard_settings::settings_path(cx) {
         let writer =
             yard_settings::SchemaFileWriter::new(path.with_file_name("settings.schema.json"));

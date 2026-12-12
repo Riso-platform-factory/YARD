@@ -4,14 +4,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     cell::Cell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Mutex, MutexGuard, OnceLock,
+        LazyLock, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    thread::{self, ThreadId},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_settings::{
@@ -22,7 +23,7 @@ use yard_settings::{
 // global diagnostic logger never race with uncaptured callsites.
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 static LOGGER_INIT: OnceLock<()> = OnceLock::new();
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
+static CAPTURED: LazyLock<Mutex<Captured>> = LazyLock::new(|| Mutex::new(Captured::new()));
 
 fn test_lock() -> MutexGuard<'static, ()> {
     TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -90,7 +91,7 @@ struct Captured {
     next_id: u64,
     span_targets: BTreeMap<u64, &'static str>,
     span_records: BTreeMap<u64, SpanRecord>,
-    entered: Vec<u64>,
+    entered: HashMap<ThreadId, Vec<u64>>,
     entered_groups: BTreeSet<u64>,
     groups: Vec<Group>,
     events: Vec<EventRecord>,
@@ -98,12 +99,12 @@ struct Captured {
 }
 
 impl Captured {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             next_id: 1,
             span_targets: BTreeMap::new(),
             span_records: BTreeMap::new(),
-            entered: Vec::new(),
+            entered: HashMap::new(),
             entered_groups: BTreeSet::new(),
             groups: Vec::new(),
             events: Vec::new(),
@@ -113,6 +114,7 @@ impl Captured {
 
     fn current_settings_group(&self) -> Option<u64> {
         self.entered
+            .get(&thread::current().id())?
             .iter()
             .rev()
             .copied()
@@ -266,12 +268,19 @@ impl tracing::Subscriber for Trace {
         {
             captured.entered_groups.insert(id);
         }
-        captured.entered.push(id);
+        captured
+            .entered
+            .entry(thread::current().id())
+            .or_default()
+            .push(id);
     }
 
     fn exit(&self, id: &tracing::span::Id) {
-        let popped = lock_captured().entered.pop();
-        if !std::thread::panicking() {
+        let popped = lock_captured()
+            .entered
+            .get_mut(&thread::current().id())
+            .and_then(Vec::pop);
+        if !thread::panicking() {
             assert_eq!(popped, Some(id.into_u64()));
         }
     }
@@ -643,7 +652,7 @@ fn external_restore_logs_one_reload_without_leaking_values(cx: &mut TestAppConte
             "expected tracing events to be captured"
         );
         assert!(
-            captured.entered.is_empty(),
+            captured.entered.values().all(Vec::is_empty),
             "spans still entered: {:?}",
             captured.entered
         );

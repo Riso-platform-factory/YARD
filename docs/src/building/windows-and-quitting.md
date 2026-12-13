@@ -29,6 +29,37 @@ fn init(cx: &mut App, ext: &Extension) {
 - Guards run in registration order, one per extension; the first `Cancel` stops the close. Quit asks every window, the active one first.
 - The window's close button, `yard_shell::CloseWindow`, and `yard_shell::Quit` go through the guards. Quitting from the Dock, logging out, a forced quit, or calling `cx.quit()` directly do not.
 
+## The Prompt's Default Answer
+
+`return` takes the prompt's first answer unless you name another:
+
+```rust
+Prompt::new(PromptLevel::Warning, "Discard the unsaved task?", &["Discard", "Keep Draft"])
+    .default_answer(1)
+```
+
+- YARD shows the default where each system puts it, and your callback still gets the index you wrote (here `Some(1)` for "Keep Draft").
+- Make the safe answer the default. It cannot be a cancel-role answer, and an index out of range is refused: the prompt is not shown, an `ERROR` is logged, and the callback gets `None`.
+
+## Asking Again When the Work Changes
+
+While quitting several windows, a window your guard allowed can change while another window's prompt is open. Give the guard a revision, any `u64` that changes whenever the work it protects changes, and YARD asks that window again:
+
+```rust
+ext.on_close_request_with_revision(
+    cx,
+    |window, cx| draft_revision(window, cx),
+    |intent, window, cx| { /* as on_close_request */ },
+);
+```
+
+- An allowance stands for the revision read before the guard ran. After every prompt or wait, and before quitting, a window whose revision changed is asked again; an unchanged one is not, so a Discard is not asked twice.
+- After 8 rounds of changes the quit (or the close) is cancelled with an `info` "windows keep changing".
+
+## Exports at Quit
+
+A PDF export is a background job ("Export PDF" in the jobs list) from when its destination is known until its result is delivered. Quitting during one asks **Keep Open**, **Cancel Jobs and Quit**, or **Wait and Quit**; a cancelled export leaves no file and no staging folder. See [Background jobs](../development/background-jobs.md).
+
 ## After the Last Window
 
 By default an application stays running on macOS and quits on Windows and Linux when its last window closes. Change it at startup:
@@ -48,4 +79,4 @@ fn init(cx: &mut App, _: &Extension) {
 
 ## Logging
 
-`close-guard-register{extension}`, `window-edited{window, extension, edited}`, `window-close-request{window, intent}`, `app-quit{windows}`, `last-window-policy-set{policy}`, `keep-alive-set{extension, keep_alive}`, `last-window-closed`, and `app-reopen`. The contracts are [`close-guard.md`](../development/close-guard.md) and [`app-lifecycle.md`](../development/app-lifecycle.md).
+`close-guard-register{extension}`, `window-edited{window, extension, edited}`, `window-close-request{window, intent}` (with a `debug` `revision changed` when a window is asked again), `app-quit{windows}`, `last-window-policy-set{policy}`, `keep-alive-set{extension, keep_alive}`, `last-window-closed`, and `app-reopen`. The contracts are [`close-guard.md`](../development/close-guard.md), [`prompt-and-close-guard.md`](../development/prompt-and-close-guard.md), and [`app-lifecycle.md`](../development/app-lifecycle.md).

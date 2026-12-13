@@ -85,14 +85,13 @@ Status is one of: done, in progress, planned (with a contract ready when one is 
 | 78 | `spellcheck` | The system's spell checker in text inputs, with suggestions in the context menu | Electron, WinUI `TextBox`, AppKit | M–L | text-area, context-menu | done on macOS and Windows; Linux (Spellbook) to come: [spellcheck](./spellcheck.md) |
 | 79 | `printing` | Print and export to PDF for a view | Electron `webContents.print`, Qt `QPrinter`, WinUI | L | rich-text | done: printing on Windows unavailable ([printing](./printing.md)) |
 | 80 | `ui-design-rules` | Zed's visual rules for YARD: named spacing and type roles, one raised frame for menus and popovers, one menu row specification, custom controls drawn from the scale, a tour card template, and a source check against raw pixels and colors | Zed `ui` crate (`styles`, components), `settings_ui`, `title_bar`, `welcome` | M | context-menu, form-controls | done: [ui-design-rules](./ui-design-rules.md) |
-| 81 | `prompt-and-close-guard` | Found building Pocket Tasks (#76): the native prompt chooses which button has focus first (so `return` keeps a draft), and the close guard asks again a window it already allowed when its draft changes while quitting several windows (`TODO(close-guard-revalidate)`) | AppKit `NSAlert`, GTK, `TaskDialogIndirect` | M | close-guard, background-jobs, printing | in progress: the prompt's default answer; guards that see changes and exports at quit to come ([prompt-and-close-guard](./prompt-and-close-guard.md)) |
+| 81 | `prompt-and-close-guard` | Found building Pocket Tasks (#76): the native prompt chooses which button has focus first (so `return` keeps a draft), and the close guard asks again a window it already allowed when its draft changes while quitting several windows (`TODO(close-guard-revalidate)`) | AppKit `NSAlert`, GTK, `TaskDialogIndirect` | M | close-guard, background-jobs, printing | done: a cancel-role default answer on macOS waits for GPUI ([prompt-and-close-guard](./prompt-and-close-guard.md)) |
 
 ## Next
 
-1. #81 `prompt-and-close-guard`;
-2. #78 `spellcheck` on Linux (Spellbook);
-3. #37 `os-permissions`, #38 `windows-msix`, #39 `linux-flatpak`;
-4. #52 `windows-forced-colors`.
+1. #78 `spellcheck` on Linux (Spellbook);
+2. #37 `os-permissions`, #38 `windows-msix`, #39 `linux-flatpak`;
+3. #52 `windows-forced-colors`.
 
 #40 `bidi-rtl` waits for GPUI. The release slices (#2–#7) and #23 are deferred; #12, #13, and #16 wait until they are taken up.
 

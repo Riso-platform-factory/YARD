@@ -36,7 +36,7 @@ With `yard_test`'s `TestApp` and a fresh home: adding (button and `enter`), empt
 
 ### Platform gaps it shows
 
-The draft prompt makes "Keep Draft" its default answer (`Prompt::default_answer`), so `return` keeps the draft on every system. With several windows, a window the close guard already allowed while quitting is not asked again if a draft is typed into it while another window's prompt is open. That is the close guard's (`yard_shell`), to be fixed there (`TODO(close-guard-revalidate)`); the example does not work around it.
+Both gaps it found are closed in the platform ([prompt-and-close-guard](./prompt-and-close-guard.md)): the draft prompt makes "Keep Draft" its default answer (`Prompt::default_answer`), so `return` keeps the draft on every system; and its guard gives the draft's revision (`on_close_request_with_revision`), so a draft typed into a window already allowed while another window's prompt is open is asked about again before quitting.
 
 ### Running it
 

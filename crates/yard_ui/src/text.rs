@@ -3,12 +3,17 @@
 //! Copyright Zed Industries, Inc.
 
 use gpui::{
-    App, HighlightStyle, Hsla, IntoElement, ParentElement, Pixels, Rems, RenderOnce, SharedString,
-    Styled, StyledText, UnderlineStyle, Window, px, rems,
+    App, Element, HighlightStyle, Hsla, IntoElement, ParentElement, Pixels, Rems, RenderOnce,
+    SharedString, Styled, StyledText, UnderlineStyle, Window, px, rems,
 };
 use std::ops::Range;
 use theme::ActiveTheme;
 use ui::LabelCommon;
+
+#[cfg(any(debug_assertions, feature = "test-support"))]
+mod debug;
+#[cfg(any(debug_assertions, feature = "test-support"))]
+pub use debug::{DebugTextA11yNode, debug_text_a11y_nodes};
 
 /// Insertion caret stroke width, shared by both editors at every UI font size.
 pub(crate) const CARET_WIDTH: Pixels = px(2.); // ui-rules: text caret, 2 px as Zed's editor
@@ -216,14 +221,27 @@ impl RenderOnce for Label {
 pub struct Headline {
     inner: ui::Headline,
     size: HeadlineSize,
+    text: SharedString,
+    id: gpui::ElementId,
 }
 
 impl Headline {
+    /// Identity defaults to the constructor call site, independently of the visible text.
+    #[track_caller]
     pub fn new(text: impl Into<SharedString>) -> Self {
+        let text = text.into();
         Self {
-            inner: ui::Headline::new(text),
+            inner: ui::Headline::new(text.clone()),
             size: HeadlineSize::default(),
+            text,
+            id: SharedString::from(format!("headline:{}", std::panic::Location::caller())).into(),
         }
+    }
+
+    /// Give repeated headings at one call site distinct, stable identities.
+    pub fn id(mut self, id: impl Into<gpui::ElementId>) -> Self {
+        self.id = id.into();
+        self
     }
 
     pub fn size(mut self, size: HeadlineSize) -> Self {
@@ -234,9 +252,110 @@ impl Headline {
 }
 
 impl RenderOnce for Headline {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!(size = ?self.size, "rendering headline");
-        self.inner
+        TextAccessibility {
+            element: self.inner.render(window, cx).into_element(),
+            id: self.id,
+            text: self.text,
+            role: gpui::accesskit::Role::Heading,
+        }
+    }
+}
+
+// Keep the visual element unchanged while publishing native live-region properties.
+pub(crate) struct TextAccessibility<E> {
+    pub(crate) element: E,
+    pub(crate) text: SharedString,
+    pub(crate) id: gpui::ElementId,
+    pub(crate) role: gpui::accesskit::Role,
+}
+
+impl<E: Element> Element for TextAccessibility<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.element.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        self.element.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.element
+            .prepaint(id, inspector_id, bounds, layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
+        #[cfg(any(debug_assertions, feature = "test-support"))]
+        if let Some(id) = id {
+            let mut node = gpui::accesskit::Node::new(self.role);
+            self.write_a11y_info(&mut node);
+            debug::record(id.clone(), self.text.clone(), &node, window);
+        }
+    }
+
+    fn a11y_role(&self) -> Option<gpui::accesskit::Role> {
+        Some(self.role)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        self.element.write_a11y_info(node);
+        node.set_label(self.text.as_str());
+        if self.role == gpui::accesskit::Role::Heading {
+            node.set_level(1);
+        } else if self.role == gpui::accesskit::Role::Status {
+            node.set_value(self.text.as_str());
+            node.set_live(gpui::accesskit::Live::Polite);
+            node.set_live_atomic();
+        }
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut gpui::A11ySubtreeBuilder,
+    ) {
+        self.element.a11y_synthetic_children(prepaint, builder);
+    }
+}
+
+impl<E: Element> IntoElement for TextAccessibility<E> {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
     }
 }
 

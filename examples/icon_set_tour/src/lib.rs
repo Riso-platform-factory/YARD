@@ -44,11 +44,13 @@ pub fn init(cx: &mut App, extension: &Extension) {
     extension.register(cx, "icon_set_tour.card", &[], move |_, _, window, cx| {
         let scroll = if gallery {
             CardScroll::new(cx.new(|cx| Gallery::new(window, cx)))
+                .with_title(|_| "Built-in icons".into())
         } else {
-            CardScroll::new(cx.new(|_| Compare))
+            CardScroll::new(cx.new(|_| Compare)).with_title(|_| "Built-in icons".into())
         };
         cx.new(|_| scroll).into()
     });
+    extension.register_title::<CardScroll>(cx, "icon_set_tour.card");
     extension.place_root(cx, "icon-set-tour", "icon_set_tour.card");
     tracing::debug!("placed the icon set tour card");
 }

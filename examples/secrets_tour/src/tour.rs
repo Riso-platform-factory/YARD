@@ -46,8 +46,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
     });
     let view = card.downgrade();
     ext.register(cx, "secrets_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|_| CardScroll::new(card.clone())).into()
+        cx.new(|_| CardScroll::new(card.clone()).with_title(|_| "Secrets".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "secrets_tour.card");
     ext.place_root(cx, "secrets-tour-card", "secrets_tour.card");
     tracing::debug!("placed the secrets tour card");
 

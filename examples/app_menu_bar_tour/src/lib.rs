@@ -49,8 +49,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
                 }),
             }
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|cx| t(cx, "app_menu_bar_tour.title")))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "app_menu_bar_tour.card");
     extension.place_root(cx, "app-menu-bar-tour", "app_menu_bar_tour.card");
     tracing::debug!("placed the app menu bar tour card");
 }

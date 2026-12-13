@@ -48,8 +48,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             case,
             state: state.clone(),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Notifications".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "notification_tour.card");
     ext.place_root(cx, "root", "notification_tour.card");
 }
 

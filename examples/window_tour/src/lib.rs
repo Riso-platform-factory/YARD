@@ -45,6 +45,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                 });
                 CardRegion::wrap(card, cx)
             });
+            ext.register_title::<CardRegion>(cx, "window_tour.card");
             if case != "status-items" {
                 ext.place_root(cx, "root", "window_tour.card");
             }
@@ -78,6 +79,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                 });
                 CardRegion::wrap(card, cx)
             });
+            ext.register_title::<CardRegion>(cx, "window_tour.card");
             ext.place_root(cx, "root", "window_tour.card");
         }
         "prompts" => {
@@ -94,6 +96,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                 });
                 CardRegion::wrap(card, cx)
             });
+            ext.register_title::<CardRegion>(cx, "window_tour.card");
             ext.place_root(cx, "root", "window_tour.card");
         }
         _ => log::warn!(
@@ -525,5 +528,11 @@ impl Render for CardRegion {
                 .left_0()
                 .size_full(),
             )
+    }
+}
+
+impl yard_shell::Titled for CardRegion {
+    fn title(&self, _: &App) -> gpui::SharedString {
+        "Window".into()
     }
 }

@@ -16,8 +16,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let _span = tracing::info_span!("form-controls-tour-init").entered();
     extension.register(cx, "form_controls_tour.card", &[], |_, _, window, cx| {
         let card = cx.new(|cx| Tour::new(window, cx));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Form controls".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "form_controls_tour.card");
     extension.place_root(cx, "form-controls-tour-card", "form_controls_tour.card");
     tracing::debug!("placed the form controls tour card");
 }
@@ -355,7 +357,7 @@ impl Tour {
     fn group_status(&self, index: usize) -> impl IntoElement {
         div()
             .debug_selector(|| format!("form-controls-tour-group-{index}-status"))
-            .child(StatusLine::new(self.status[index].clone()))
+            .child(StatusLine::new(self.status[index].clone()).id(("form-controls-status", index)))
     }
 }
 

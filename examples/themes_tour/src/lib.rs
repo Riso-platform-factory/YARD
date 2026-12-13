@@ -34,8 +34,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
     ext.register_theme(cx, ThemeAsset::zed(include_bytes!("../themes/zed.json")));
     ext.register(cx, "themes_tour.page", &[], |_, _, _, cx| {
         let card = cx.new(|_| TourPage);
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Registered themes".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "themes_tour.page");
     ext.place_root(cx, "themes-tour", "themes_tour.page");
     tracing::debug!("registered the themes and swatch");
 }

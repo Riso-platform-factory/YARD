@@ -69,8 +69,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
             Case::Drag => cx.new(Board::new).into(),
         };
         let card = cx.new(|_| Tour(content));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Clipboard and drag".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "clipboard_dnd_tour.card");
     extension.place_root(cx, "clipboard-tour", "clipboard_dnd_tour.card");
     tracing::debug!("placed the clipboard and drag tour card");
 }
@@ -115,7 +117,7 @@ fn group(
 fn status(index: usize, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .debug_selector(move || format!("clipboard-tour-group-{index}-status"))
-        .child(StatusLine::new(text))
+        .child(StatusLine::new(text).id(("clipboard-status", index)))
 }
 
 fn selected(id: &'static str, content: impl IntoElement) -> gpui::Div {

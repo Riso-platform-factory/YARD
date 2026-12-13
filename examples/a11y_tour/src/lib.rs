@@ -37,8 +37,10 @@ pub fn init(cx: &mut App, extension: &Extension, product: Product) {
             details_open: true,
             row: 0,
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Accessibility".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "a11y_tour.card");
     extension.place_root(cx, "a11y-tour-card", "a11y_tour.card");
     tracing::debug!("placed the accessibility tour card");
     extension.register_item(

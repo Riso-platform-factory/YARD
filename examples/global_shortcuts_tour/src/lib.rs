@@ -57,9 +57,11 @@ pub fn init(cx: &mut App, extension: &Extension) {
                     _on_close: on_close,
                 }
             });
-            cx.new(|_| CardScroll::new(card)).into()
+            cx.new(|_| CardScroll::new(card).with_title(|_| "Global shortcuts".into()))
+                .into()
         },
     );
+    extension.register_title::<CardScroll>(cx, "global_shortcuts_tour.card");
     extension.place_root(cx, PREFIX, "global_shortcuts_tour.card");
     tracing::debug!("placed the tour card");
 }

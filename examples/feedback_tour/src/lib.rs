@@ -52,8 +52,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
             warning_dismissed: false,
             first_use_started: false,
         });
-        cx.new(|_| CardScroll::new(tour)).into()
+        cx.new(|_| CardScroll::new(tour).with_title(|_| "Feedback".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "feedback_tour.card");
     extension.place_root(cx, "feedback-tour", "feedback_tour.card");
     tracing::debug!("placed the feedback tour card");
 }
@@ -94,7 +96,7 @@ fn control(id: &'static str, button: Button) -> impl IntoElement {
 fn status(index: usize, text: impl Into<gpui::SharedString>) -> impl IntoElement {
     div()
         .debug_selector(move || format!("feedback-tour-group-{index}-status"))
-        .child(StatusLine::new(text))
+        .child(StatusLine::new(text).id(("feedback-status", index)))
 }
 
 impl Tour {

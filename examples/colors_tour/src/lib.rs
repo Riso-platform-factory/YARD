@@ -29,8 +29,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
     );
     ext.register(cx, "colors_tour.page", &[], |_, _, _, cx| {
         let card = cx.new(|_| ColorsPage);
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Colors".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "colors_tour.page");
     ext.place_root(cx, "colors-tour", "colors_tour.page");
     tracing::debug!("registered the color swatches");
 }

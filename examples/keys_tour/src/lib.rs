@@ -31,8 +31,12 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                     count: 0,
                     _pings: cx.observe_global::<Pings>(|_, cx| cx.notify()),
                 });
-                cx.new(|_| CardScroll::new(card)).into()
+                let title: gpui::SharedString =
+                    format!("Key bindings: {}", card.read(cx).node).into();
+                cx.new(|_| CardScroll::new(card).with_title(move |_| title.clone()))
+                    .into()
             });
+            ext.register_title::<CardScroll>(cx, "keys_tour.card");
             ext.bind_keys(
                 cx,
                 &[

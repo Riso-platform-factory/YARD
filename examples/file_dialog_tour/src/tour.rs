@@ -36,8 +36,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             options,
             result: Vec::new(),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "File dialogs".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "file_dialog_tour.card");
     ext.place_root(cx, "root", "file_dialog_tour.card");
 }
 
@@ -122,7 +124,11 @@ impl Render for Card {
                                     .is_empty()
                                     .then(|| StatusLine::new("No paths chosen yet")),
                             )
-                            .children(self.result.iter().cloned().map(StatusLine::new)),
+                            .children(self.result.iter().cloned().enumerate().map(
+                                |(index, path)| {
+                                    StatusLine::new(path).id(("file-dialog-result", index))
+                                },
+                            )),
                     ),
             ))
     }

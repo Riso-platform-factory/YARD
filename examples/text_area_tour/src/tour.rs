@@ -33,8 +33,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
     let _group = tracing::info_span!("text-area-tour-init").entered();
     ext.register(cx, "text_area_tour.card", &[], |_, _, window, cx| {
         let card = cx.new(|cx| Card::new(window, cx));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Text area".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "text_area_tour.card");
     ext.place_root(cx, "text-area-tour-card", "text_area_tour.card");
     tracing::debug!("placed the text area tour card");
 }

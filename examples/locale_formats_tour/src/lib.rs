@@ -47,8 +47,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let _group = tracing::info_span!("locale-formats-tour-init").entered();
     extension.register(cx, "locale_formats_tour.card", &[], move |_, _, _, cx| {
         let card = cx.new(|_| case);
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Locale formats".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "locale_formats_tour.card");
     extension.place_root(cx, "locale-formats-tour", "locale_formats_tour.card");
     tracing::debug!("placed the locale formats tour card");
 }

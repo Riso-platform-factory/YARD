@@ -93,8 +93,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
             reload: 0,
             show_uncached: false,
         });
-        cx.new(|_| CardScroll::new(tour)).into()
+        cx.new(|_| CardScroll::new(tour).with_title(|_| "Images".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "images_tour.card");
     extension.place_root(cx, "images-tour", "images_tour.card");
     tracing::debug!("placed the images tour card");
 }

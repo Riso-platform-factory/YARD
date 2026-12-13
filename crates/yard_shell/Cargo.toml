@@ -10,6 +10,7 @@ path = "src/yard_shell.rs"
 
 [features]
 default = ["dev"]
+test-support = []
 dev = [
     "yard_data/dev",
     "yard_http/dev",

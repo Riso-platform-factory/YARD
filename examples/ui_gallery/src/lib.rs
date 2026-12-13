@@ -190,7 +190,7 @@ impl Render for TextPage {
                 v_flex().gap(rems(0.25)).children(
                     HEADLINE_SIZES
                         .into_iter()
-                        .map(|(name, size)| Headline::new(name).size(size)),
+                        .map(|(name, size)| Headline::new(name).id(name).size(size)),
                 ),
             ))
             .child(group(

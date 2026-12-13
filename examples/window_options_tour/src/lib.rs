@@ -39,8 +39,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
             titled_window: titled_window.clone(),
             open_status: "No tour window opened",
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Window options".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "window_options_tour.card");
     extension.place_root(cx, "window-options-tour", "window_options_tour.card");
     tracing::debug!("placed the window options tour card");
 }

@@ -106,8 +106,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let owner = extension.clone();
     extension.register(cx, "dock_taskbar_tour.card", &[], move |_, _, _, cx| {
         let card = cx.new(|cx| Tour::new(case, owner.clone(), cx));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Dock and taskbar".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "dock_taskbar_tour.card");
     extension.place_root(cx, "dock-taskbar-tour", "dock_taskbar_tour.card");
     tracing::debug!("placed the Dock and taskbar tour card");
 }

@@ -41,8 +41,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             show_tab: true,
             selected: 0,
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Product icons".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "icons_tour.panel");
     ext.place_root(cx, "icons-tour", "icons_tour.panel");
     tracing::debug!("registered the tour");
 }

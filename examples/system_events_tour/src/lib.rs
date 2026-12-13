@@ -40,8 +40,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let owner = extension.clone();
     extension.register(cx, "system_events_tour.card", &[], move |_, _, _, cx| {
         let card = cx.new(|cx| Tour::new(case, owner.clone(), cx));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "System events".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "system_events_tour.card");
     extension.place_root(cx, "system-events-tour", "system_events_tour.card");
     tracing::debug!("placed the system events tour card");
 }
@@ -180,13 +182,13 @@ impl Tour {
             .children(readings.map(|(field, label, value)| {
                 div()
                     .debug_selector(move || format!("system-events-tour-{field}"))
-                    .child(StatusLine::new(format!("{label}: {value}")))
+                    .child(StatusLine::new(format!("{label}: {value}")).id(field))
             }));
         let events = group(1, "Recent events", cx).children(
             recent.iter().copied().enumerate().map(|(index, event)| {
                 div()
                     .debug_selector(move || format!("system-events-tour-event-{index}"))
-                    .child(StatusLine::new(event_text(event)))
+                    .child(StatusLine::new(event_text(event)).id(("system-event", index)))
             }),
         );
         let events = if recent.is_empty() {
@@ -264,7 +266,7 @@ fn group(index: usize, heading: &'static str, cx: &App) -> Div {
 fn group_status(index: usize, status: &'static str) -> Div {
     div()
         .debug_selector(move || format!("system-events-tour-group-{index}-status"))
-        .child(StatusLine::new(status))
+        .child(StatusLine::new(status).id(("system-events-status", index)))
 }
 
 fn reading<T>(reading: SystemReading<T>, value: impl FnOnce(T) -> &'static str) -> &'static str {

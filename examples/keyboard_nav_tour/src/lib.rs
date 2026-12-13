@@ -32,9 +32,11 @@ pub fn init(cx: &mut App, ext: &Extension) {
                     .into(),
                 _ => cx.new(|_| ModalLaunchers(tour.clone())).into(),
             };
-            cx.new(|_| CardScroll::new(card)).into()
+            cx.new(|_| CardScroll::new(card).with_title(|_| "Keyboard navigation".into()))
+                .into()
         },
     );
+    ext.register_title::<CardScroll>(cx, "keyboard_nav_tour.page");
     ext.place_root(cx, "keyboard-nav-tour-page", "keyboard_nav_tour.page");
     tracing::debug!("placed the keyboard navigation tour page");
 }

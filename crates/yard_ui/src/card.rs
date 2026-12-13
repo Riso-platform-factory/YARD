@@ -53,9 +53,12 @@ impl RenderOnce for Card {
     }
 }
 
+type CardTitle = Rc<dyn Fn(&App) -> SharedString>;
+
 /// The scrollable region for a card with keyboard focus targets.
 pub struct CardScroll {
     card: AnyView,
+    title: Option<CardTitle>,
     scroll: ScrollHandle,
     previous_focus: Option<FocusHandle>,
     previous_viewport: Size<Pixels>,
@@ -67,12 +70,26 @@ impl CardScroll {
     pub fn new(card: impl Into<AnyView>) -> Self {
         Self {
             card: card.into(),
+            title: None,
             scroll: ScrollHandle::new(),
             previous_focus: None,
             previous_viewport: Size::default(),
             pending_reveal: Rc::default(),
             wheel_focus: None,
         }
+    }
+
+    /// Supply the title of the card for its shell landmark and tabs.
+    pub fn with_title(mut self, title: impl Fn(&App) -> SharedString + 'static) -> Self {
+        self.title = Some(Rc::new(title));
+        self
+    }
+
+    pub fn title(&self, cx: &App) -> SharedString {
+        self.title
+            .as_ref()
+            .map(|title| title(cx))
+            .unwrap_or_default()
     }
 
     /// Mark the bounds to reveal when keyboard focus enters this control.
@@ -544,22 +561,45 @@ impl Element for ActionLayout {
 
 /// Inline feedback with quiet text by default and an optional semantic color.
 #[derive(IntoElement)]
-pub struct StatusLine(Label);
+pub struct StatusLine {
+    label: Label,
+    text: SharedString,
+    id: ElementId,
+}
 
 impl StatusLine {
+    // Keep a live region at the same call site stable when its text changes.
+    #[track_caller]
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self(Label::caption(text))
+        let text = text.into();
+        Self {
+            label: Label::caption(text.clone()),
+            text,
+            id: SharedString::from(format!("status-line:{}", std::panic::Location::caller()))
+                .into(),
+        }
+    }
+
+    /// Give repeated status lines at one call site distinct, stable identities.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
     }
 
     pub fn color(mut self, color: TextColor) -> Self {
-        self.0 = self.0.color(color);
+        self.label = self.label.color(color);
         self
     }
 }
 
 impl RenderOnce for StatusLine {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!("rendering status line");
-        self.0
+        crate::text::TextAccessibility {
+            element: self.label.render(window, cx).into_element(),
+            text: self.text,
+            id: self.id,
+            role: gpui::accesskit::Role::Status,
+        }
     }
 }

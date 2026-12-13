@@ -19,8 +19,10 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
         "card" => {
             ext.register(cx, "theme_tour.card", &[], |_, _, _, cx| {
                 let card = cx.new(|_| Card);
-                cx.new(|_| CardScroll::new(card)).into()
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Theme".into()))
+                    .into()
             });
+            ext.register_title::<CardScroll>(cx, "theme_tour.card");
             ext.place_root(cx, "root", "theme_tour.card");
         }
         _ => log::warn!("unknown THEME_TOUR case {case:?}; known cases: card"),

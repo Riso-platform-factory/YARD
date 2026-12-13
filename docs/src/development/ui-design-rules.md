@@ -162,6 +162,8 @@ Every tour in `examples/` draws its card the same way:
 
 `yard_ui` provides the pieces for this: a card, a section header, a form row, an action row, and a status line. They are built on `Headline`, `Label`, and the spacing steps, so a tour composes them instead of styling `div`s.
 
+A screen reader reads the card as it is seen: the title (`Headline`) is a heading, a status line is text that announces its changes politely, and the window's main landmark is named by the card's title (a tour registers it with `register_title`), never by a node id. Headlines and status lines built in a loop or a shared helper take an `.id(...)` from their data, since two accessibility nodes cannot share an id. A status that a parent already announces (the file drop zone) is plain text inside it.
+
 ## Review checklist
 
 A reviewer of any YARD screen answers these questions:

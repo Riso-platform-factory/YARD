@@ -26,8 +26,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
             field: cx.new(|cx| TextField::new(window, cx).placeholder("Single-line text")),
             area: cx.new(|cx| TextArea::new(window, cx).placeholder("Multi-line text")),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Context menu".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "context_menu_tour.card");
     extension.place_root(cx, "context-menu-tour", "context_menu_tour.card");
     tracing::debug!("placed the context menu tour card");
 }

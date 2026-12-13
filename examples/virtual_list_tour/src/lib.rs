@@ -35,8 +35,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let _span = tracing::info_span!("virtual-list-tour-init").entered();
     extension.register(cx, "virtual_list_tour.card", &[], move |_, _, _, cx| {
         let tour = cx.new(create);
-        cx.new(|_| CardScroll::new(tour)).into()
+        cx.new(|_| CardScroll::new(tour).with_title(|_| "Virtual list".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "virtual_list_tour.card");
     extension.place_root(cx, "virtual-list-tour", "virtual_list_tour.card");
     tracing::debug!("placed the virtual list tour card");
 }
@@ -456,7 +458,7 @@ fn group(
             .child(
                 div()
                     .debug_selector(move || status_id)
-                    .child(StatusLine::new(status)),
+                    .child(StatusLine::new(status).id(("virtual-list-status", index))),
             ),
     )
     .into_any_element()

@@ -50,8 +50,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let owner = extension.clone();
     extension.register(cx, "websocket_tour.card", &[], move |_, _, _, cx| {
         let card = cx.new(|_| Tour::new(owner.clone(), case));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "WebSocket".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "websocket_tour.card");
     extension.place_root(cx, "websocket-tour", "websocket_tour.card");
     tracing::debug!("placed the WebSocket tour card");
 }

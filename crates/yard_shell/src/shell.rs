@@ -3,6 +3,11 @@
 use super::session::SessionWindow;
 use super::window_bounds::WindowPlacement;
 
+#[cfg(any(debug_assertions, feature = "test-support"))]
+mod debug;
+#[cfg(any(debug_assertions, feature = "test-support"))]
+pub use debug::debug_main_landmark_label;
+
 pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
 pub(super) mod pages;
@@ -515,6 +520,12 @@ pub trait Titled: Render {
     }
 }
 
+impl Titled for yard_ui::CardScroll {
+    fn title(&self, cx: &App) -> SharedString {
+        self.title(cx)
+    }
+}
+
 /// The state a node gives to the shell when quitting and receives on creation.
 pub trait NodeState: Render {
     fn save_state(&self, cx: &App) -> serde_json::Value;
@@ -693,9 +704,35 @@ impl Render for WindowFrame {
                 .and_then(|_| pages::title(cx, window.window_handle().window_id()));
             match (page, window_state(cx).borrow().extension_root.clone()) {
                 (Some(title), _) => body.aria_label(title),
+                // A single main landmark needs no name when its content has no title.
+                (None, Some(root))
+                    if node_title(&root, cx).is_none_or(|(title, _)| title.is_empty()) =>
+                {
+                    body
+                }
                 (None, Some(root)) => body.aria_label(tab_title(&root, cx).0),
                 (None, None) => body,
             }
+        })
+        .map(|body| {
+            #[cfg(any(debug_assertions, feature = "test-support"))]
+            let body = {
+                // Read the actual label assigned above, rather than resolving a second title.
+                let mut node = gpui::accesskit::Node::new(Role::Main);
+                body.write_a11y_info(&mut node);
+                let label = node.label().map(SharedString::from);
+                body.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            debug::record(label.clone(), window);
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            };
+            body
         })
         .children(self.slots.views("body"));
         let title = region(0, yard_ui::v_flex().w_full().flex_none())
@@ -3247,37 +3284,34 @@ impl Render for TabsView {
 }
 
 fn tab_title(node: &NodeId, cx: &App) -> (SharedString, Option<yard_ui::IconName>) {
-    let fallback = || (SharedString::from(node.to_string()), None);
+    node_title(node, cx).unwrap_or_else(|| (SharedString::from(node.to_string()), None))
+}
+
+fn node_title(node: &NodeId, cx: &App) -> Option<(SharedString, Option<yard_ui::IconName>)> {
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
     let registry = cx.global::<Registry>();
     let tree_handle = layout_state.tree.clone();
     let layers = tree_handle.borrow();
-    let Some(component) = node_of(layers.current(), node).map(|node| &node.component) else {
-        return fallback();
-    };
-    let Some(reader) = registry.titles.get(component) else {
-        return fallback();
-    };
+    let component = node_of(layers.current(), node).map(|node| &node.component)?;
+    let reader = registry.titles.get(component)?;
     let views = layout_state.views.borrow();
-    let Some(view) = views.get(node) else {
-        return fallback();
-    };
+    let view = views.get(node)?;
     let wrapped = view
         .clone()
         .downcast::<NodeView>()
         .expect("the registry stores node views");
     match reader(&wrapped.read(cx).view, cx) {
         Some((title, icon)) => {
-            tracing::trace!(node = %node, title = %title, "tab title");
-            (title, icon)
+            tracing::trace!(node = %node, found = true, "tab title");
+            Some((title, icon))
         }
         None => {
             if layout_state.title_errors.borrow_mut().insert(node.clone()) {
                 log::error!("view of node {node} is not the type that gives its title");
             }
-            tracing::trace!("view of node {node} is not the type that gives its title");
-            fallback()
+            tracing::trace!(node = %node, found = false, "view of node {node} is not the type that gives its title");
+            None
         }
     }
 }

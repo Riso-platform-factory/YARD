@@ -49,8 +49,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
                 Tour::Menu(new_field("Spelling menu", MENU_SAMPLE, ENGLISH, window, cx))
             }
         });
-        cx.new(|_| CardScroll::new(tour)).into()
+        cx.new(|_| CardScroll::new(tour).with_title(|_| "Spellcheck".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "spellcheck_tour.card");
     extension.place_root(cx, PREFIX, "spellcheck_tour.card");
     tracing::debug!("placed the tour card");
 }
@@ -276,8 +278,8 @@ fn status(
     let line = match field {
         Some((name, title)) => div()
             .debug_selector(move || format!("{PREFIX}-status-{name}"))
-            .child(StatusLine::new(format!("{title} · {label}"))),
-        None => div().child(StatusLine::new(label)),
+            .child(StatusLine::new(format!("{title} · {label}")).id(("spellcheck-status", index))),
+        None => div().child(StatusLine::new(label).id(("spellcheck-status", index))),
     };
     div()
         .debug_selector(move || format!("{PREFIX}-group-{index}-status"))

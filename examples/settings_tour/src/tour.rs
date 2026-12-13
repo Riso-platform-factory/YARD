@@ -53,8 +53,10 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                         _subscription: subscription,
                     }
                 });
-                cx.new(|_| CardScroll::new(card)).into()
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Settings".into()))
+                    .into()
             });
+            ext.register_title::<CardScroll>(cx, "settings_tour.card");
             if case == "twice" {
                 ext.register_settings::<TourSettings>(cx);
             }

@@ -42,8 +42,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
         cards_on_open
             .borrow_mut()
             .insert(window.window_handle().window_id(), card.downgrade());
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Close protection".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "close_tour.card");
     ext.place_root(cx, "close-tour-card", "close_tour.card");
     ext.on_close_request(cx, move |intent, window, cx| {
         let _group = guard_group(intent, window).entered();

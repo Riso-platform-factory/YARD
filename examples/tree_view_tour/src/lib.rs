@@ -37,8 +37,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let _span = tracing::info_span!("tree-view-tour-init").entered();
     extension.register(cx, "tree_view_tour.card", &[], move |_, _, _, cx| {
         let tour = cx.new(create);
-        cx.new(|_| CardScroll::new(tour)).into()
+        cx.new(|_| CardScroll::new(tour).with_title(|_| "Tree view".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "tree_view_tour.card");
     extension.place_root(cx, "tree-view-tour", "tree_view_tour.card");
     tracing::debug!("placed the tree view tour card");
 }
@@ -490,7 +492,7 @@ fn group(
             .child(
                 div()
                     .debug_selector(move || status_id)
-                    .child(StatusLine::new(status)),
+                    .child(StatusLine::new(status).id(("tree-view-status", index))),
             ),
     )
     .into_any_element()

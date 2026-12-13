@@ -78,8 +78,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             slots,
             state: state.clone(),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Extension toggle".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "toggle_tour.card");
     ext.place(
         cx,
         "toggle-card",

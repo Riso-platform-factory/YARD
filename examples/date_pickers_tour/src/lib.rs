@@ -56,8 +56,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
             time: Some(civil_time(9, 30)),
             range: Some(DateRange::new(february(14), february(16))),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Date pickers".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "date_pickers_tour.card");
     extension.place_root(cx, PREFIX, "date_pickers_tour.card");
     tracing::debug!("placed the tour card");
 }
@@ -211,9 +213,10 @@ fn picker_group(
             .child(
                 div()
                     .debug_selector(move || format!("{PREFIX}-group-{index}-status"))
-                    .child(StatusLine::new(
-                        value.unwrap_or_else(|| "No selection".into()),
-                    )),
+                    .child(
+                        StatusLine::new(value.unwrap_or_else(|| "No selection".into()))
+                            .id(("date-pickers-status", index)),
+                    ),
             ),
     )
 }

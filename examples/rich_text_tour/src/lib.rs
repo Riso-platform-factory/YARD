@@ -44,8 +44,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let owner = extension.clone();
     extension.register(cx, "rich_text_tour.card", &[], move |_, _, window, cx| {
         let card = cx.new(|cx| Tour::new(case, owner.clone(), window, cx));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Rich text".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "rich_text_tour.card");
     extension.place_root(cx, "rich-text-tour", "rich_text_tour.card");
     tracing::debug!("placed the rich text tour card");
 }
@@ -131,7 +133,7 @@ impl Tour {
                 .child(
                     div()
                         .debug_selector(move || status_selector)
-                        .child(StatusLine::new(status)),
+                        .child(StatusLine::new(status).id(("rich-text-status", index))),
                 ),
         )
     }

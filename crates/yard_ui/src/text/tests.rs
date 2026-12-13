@@ -113,8 +113,13 @@ impl gpui::Render for Text {
                 );
             }
         }
-        for size in HEADLINE_SIZES {
-            children.push(Headline::new("headline").size(size).into_any_element());
+        for (index, size) in HEADLINE_SIZES.into_iter().enumerate() {
+            children.push(
+                Headline::new("headline")
+                    .id(("headline", index))
+                    .size(size)
+                    .into_any_element(),
+            );
         }
         v_flex().children(children)
     }

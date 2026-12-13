@@ -50,8 +50,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let owner = extension.clone();
     extension.register(cx, "undo_stack_tour.card", &[], move |_, _, window, cx| {
         let card = cx.new(|cx| Tour::new(case, owner.clone(), window, cx));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Undo stack".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "undo_stack_tour.card");
     extension.place_root(cx, "undo-stack-tour", "undo_stack_tour.card");
     tracing::debug!("placed the tour card");
 }

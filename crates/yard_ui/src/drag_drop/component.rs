@@ -741,7 +741,7 @@ impl Render for ComponentDropTarget {
                 .inset_0(),
             )
             .child(Label::new(self.label.clone()))
-            .child(polite_status(status, revision))
+            .child(polite_status(status, revision, window, cx))
             .children(self.content.clone());
         let element = self
             .accepted

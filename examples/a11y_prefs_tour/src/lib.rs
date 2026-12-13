@@ -22,8 +22,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             ext: ext_for_view.clone(),
             input: cx.new(|cx| TextField::new(window, cx).placeholder("Placeholder text")),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Accessibility preferences".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "a11y_prefs_tour.page");
     ext.place_root(cx, "a11y-prefs-tour", "a11y_prefs_tour.page");
     tracing::debug!("registered the accessibility preferences panel");
 }

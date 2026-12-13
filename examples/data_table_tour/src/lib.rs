@@ -41,8 +41,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let _group = tracing::info_span!("data-table-tour-init").entered();
     extension.register(cx, "data_table_tour.card", &[], move |_, _, _, cx| {
         let card = cx.new(|cx| Tour::new(case, cx));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Data table".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "data_table_tour.card");
     extension.place_root(cx, "data-table-tour", "data_table_tour.card");
     tracing::debug!("placed the data table tour card");
 }
@@ -289,7 +291,7 @@ impl Tour {
                 .child(
                     div()
                         .debug_selector(move || status_selector)
-                        .child(StatusLine::new(status)),
+                        .child(StatusLine::new(status).id(("data-table-status", index))),
                 ),
         )
     }

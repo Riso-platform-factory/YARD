@@ -78,8 +78,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             png: png.clone(),
             state: state.clone(),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "System tray".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "tray_tour.card");
     ext.place_root(cx, "tray-tour-card", "tray_tour.card");
     tracing::debug!("placed the tray tour card");
 }

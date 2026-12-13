@@ -41,8 +41,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             extension: extension.clone(),
             state: state.clone(),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Autostart".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "autostart_tour.card");
     ext.place_root(cx, "autostart-tour-card", "autostart_tour.card");
     tracing::debug!("placed the autostart tour card");
 }

@@ -27,8 +27,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
     let extension = ext.clone();
     ext.register(cx, "i18n_tour.card", &[], move |_, _, _, cx| {
         let card = cx.new(|_| Card(extension.clone()));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|cx| t(cx, "i18n_tour.title")))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "i18n_tour.card");
     ext.place_root(cx, "i18n-tour", "i18n_tour.card");
     tracing::debug!("registered the tour");
 }

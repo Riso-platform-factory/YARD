@@ -6,13 +6,13 @@ pub use component::{
     ComponentDragSource, ComponentDropTarget, ComponentDropped, ComponentPayload, DragPayload,
 };
 
-use crate::{ActionRow, Button, Label, Space, StatusLine, color, v_flex};
+use crate::{ActionRow, Button, Label, Space, color, v_flex};
 use gpui::{
     A11ySubtreeBuilder, AnyView, App, Bounds, Context, Corners, Div, Edges, Element, ElementId,
     EntityId, EventEmitter, ExternalPaths, Global, GlobalElementId, Hitbox, HitboxId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
-    PathPromptOptions, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, WindowId,
+    PathPromptOptions, Pixels, Render, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, WindowId,
     accesskit::{Action, Live, Node, NodeId, Role, Tree, TreeId, TreeUpdate},
     canvas, div, px, quad,
 };
@@ -390,7 +390,7 @@ impl Render for FileDropTarget {
             )
             .child(Label::new(self.label.clone()))
             .child(buttons)
-            .child(polite_status(status, revision))
+            .child(polite_status(status, revision, window, cx))
             .children(self.content.iter().cloned());
         route.wrap(element, [file_type].into())
     }
@@ -570,13 +570,25 @@ impl<T: Clone> DropStatus<T> {
     }
 }
 
-fn polite_status(text: SharedString, revision: u64) -> Stateful<Div> {
+fn polite_status(
+    text: SharedString,
+    revision: u64,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
     let label = text.clone();
     div()
         .id(("status", revision))
         .role(Role::Status)
         .a11y_synthetic_children(move |builder| write_status(builder.parent_node(), &label))
-        .child(StatusLine::new(text))
+        .child(crate::text::TextAccessibility {
+            element: Label::caption(text.clone())
+                .render(window, cx)
+                .into_element(),
+            text,
+            id: "status-text".into(),
+            role: Role::Label,
+        })
 }
 
 fn log_result(span: &Span, result: &str) {

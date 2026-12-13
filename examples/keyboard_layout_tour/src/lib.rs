@@ -51,8 +51,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
     ext.on_action(cx, |action: &Backtick, _, cx| fired(action, cx));
     ext.register(cx, "keyboard_layout_tour.card", &[], |_, _, _, cx| {
         let card = cx.new(Card::new);
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Keyboard layout".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "keyboard_layout_tour.card");
     ext.place_root(cx, "keyboard-layout-tour-card", "keyboard_layout_tour.card");
     tracing::debug!("placed the keyboard layout tour card");
 }

@@ -338,7 +338,11 @@ impl RenderOnce for EmptyState {
             .children(self.icon.map(|id| {
                 part(&self.id, "icon").child(Icon::new(id).tint(cx.theme().colors().icon_muted))
             }))
-            .child(Headline::new(self.title).size(HeadlineSize::Small))
+            .child(
+                Headline::new(self.title)
+                    .id(self.id.clone())
+                    .size(HeadlineSize::Small),
+            )
             .children(self.body.map(|body| {
                 part(&self.id, "body")
                     .w_full()

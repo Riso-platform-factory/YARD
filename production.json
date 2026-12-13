@@ -466,12 +466,13 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "806a4dc72a534559",
+      "crates/yard_shell/src/shell.rs": "4de55057c1ad4ee2",
+      "crates/yard_shell/src/shell/debug.rs": "597e8410078afb09",
       "crates/yard_shell/src/shell/items.rs": "688f799932af9729",
       "crates/yard_shell/src/shell/pages.rs": "c66fc2805479fd95",
       "crates/yard_shell/src/shell/side_bars.rs": "800439aba386bfdc"
     },
-    "promoted": "2026-12-10"
+    "promoted": "2026-12-13"
   },
   "yard_shell/spellcheck": {
     "files": {
@@ -580,9 +581,9 @@
   },
   "yard_ui/card": {
     "files": {
-      "crates/yard_ui/src/card.rs": "b8e470970e4d7002"
+      "crates/yard_ui/src/card.rs": "cc124c430a0c7d19"
     },
-    "promoted": "2026-12-12"
+    "promoted": "2026-12-13"
   },
   "yard_ui/checkbox": {
     "files": {
@@ -631,10 +632,10 @@
   },
   "yard_ui/drag_drop": {
     "files": {
-      "crates/yard_ui/src/drag_drop.rs": "3f35136324844182",
-      "crates/yard_ui/src/drag_drop/component.rs": "f1bb7ecd03a57295"
+      "crates/yard_ui/src/drag_drop.rs": "4afb14436c1b03bc",
+      "crates/yard_ui/src/drag_drop/component.rs": "3c1c77544b9f8e06"
     },
-    "promoted": "2026-12-05"
+    "promoted": "2026-12-13"
   },
   "yard_ui/dropdown": {
     "files": {
@@ -646,10 +647,10 @@
     "files": {
       "crates/yard_ui/src/feedback.rs": "169e489028780b39",
       "crates/yard_ui/src/feedback/debug.rs": "fb5759d754cae813",
-      "crates/yard_ui/src/feedback/messages.rs": "085f6b3705ba66c8",
+      "crates/yard_ui/src/feedback/messages.rs": "756f859e614ba6c5",
       "crates/yard_ui/src/feedback/progress.rs": "dc9811f1d09482a2"
     },
-    "promoted": "2026-12-05"
+    "promoted": "2026-12-13"
   },
   "yard_ui/icon": {
     "files": {
@@ -800,9 +801,10 @@
   },
   "yard_ui/text": {
     "files": {
-      "crates/yard_ui/src/text.rs": "e3c3049371b2eace"
+      "crates/yard_ui/src/text.rs": "32749772e4ab5f16",
+      "crates/yard_ui/src/text/debug.rs": "5fb014c908d04c3f"
     },
-    "promoted": "2026-12-03"
+    "promoted": "2026-12-13"
   },
   "yard_ui/text_area": {
     "files": {

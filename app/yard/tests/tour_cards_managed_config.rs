@@ -249,6 +249,42 @@ fn each_case_uses_the_shared_card_template() {
 }
 
 #[test]
+fn placed_card_main_landmark_uses_the_card_title() {
+    let _lock = lock_tests();
+    let _env = environment(Some("locked"));
+    // TODO(a11y-test-activation): Inspect yard-body's live AccessKit label once
+    // GPUI TestPlatform can activate accessibility. Until then inspect the
+    // real render snapshot; this does not verify native accessibility delivery.
+    let shell: String = include_str!("../../../crates/yard_shell/src/shell.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert!(shell.contains(".role(Role::Main)"));
+    assert!(shell.contains("(None,Some(root))=>body.aria_label(tab_title(&root,cx).0)"));
+    capture_logs_on_all_threads(|trace| {
+        let mut tour = open(Some("locked"));
+        assert!(
+            tour.shaped_lines()
+                .iter()
+                .any(|line| line == "Managed configuration")
+        );
+        let label = tour
+            .visual()
+            .update(|window, _| yard_shell::debug_main_landmark_label(window));
+        quit(&mut tour);
+        assert_eq!(
+            label.as_deref(),
+            Some("Managed configuration"),
+            "the real Main builder must receive the card title"
+        );
+        assert!(
+            !format!("{:?}{:?}", trace.lines(), trace.groups()).contains("Managed configuration"),
+            "the lifecycle trace must not expose the card title"
+        );
+    });
+}
+
+#[test]
 fn locked_opens_editor_and_shows_real_refused_change() {
     let _lock = lock_tests();
     extensions();

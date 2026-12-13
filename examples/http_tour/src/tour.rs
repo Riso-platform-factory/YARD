@@ -32,8 +32,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             status: String::new(),
             pending: false,
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "HTTP".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "http_tour.card");
     ext.place_root(cx, "http-tour-card", "http_tour.card");
     tracing::debug!("placed the HTTP tour card");
 }

@@ -90,8 +90,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
             busy: false,
             status: "Ready".into(),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Printing".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "printing_tour.card");
     extension.place_root(cx, PREFIX, "printing_tour.card");
     tracing::debug!("placed the tour card");
 }

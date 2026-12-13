@@ -370,3 +370,40 @@ fn identical_file_chooser_successes_each_update_polite_status(cx: &mut TestAppCo
 fn identical_file_refusals_each_update_polite_status(cx: &mut TestAppContext) {
     repeated_file_results(cx, "artwork.txt", SUFFIX_REASON, false);
 }
+
+#[gpui::test]
+fn file_drop_feedback_has_exactly_one_live_region_and_readable_text(cx: &mut TestAppContext) {
+    init(cx);
+    let target = Target::new(cx, artwork());
+    let mut visual = target.show(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("picture.png");
+    fs::write(&path, []).unwrap();
+    enter(&mut visual, &[path]);
+    submit(&mut visual);
+
+    let (parent_snapshot, text_nodes) = visual.update(|window, cx| {
+        (
+            target.entity.read(cx).debug_a11y_snapshot(window, cx),
+            yard_ui::debug_text_a11y_nodes(window),
+        )
+    });
+    // TestPlatform cannot activate AccessKit. The existing target snapshot covers
+    // the parent status writer; the paint seam additionally captures real child
+    // text nodes, which the target snapshot does not include.
+    let parent_live: Vec<_> = parent_snapshot
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.live().is_some())
+        .collect();
+    assert_eq!(parent_live.len(), 1);
+    let parent = &parent_live[0].1;
+    assert_eq!(parent.live(), Some(Live::Polite));
+    assert_eq!(parent.label(), Some("Files accepted"));
+    assert_eq!(parent.value(), Some("Files accepted"));
+    assert_eq!(
+        parent_live.len() + text_nodes.iter().filter(|node| node.live.is_some()).count(),
+        1,
+        "the parent owns the announcement; readable child text must not add a live region: {text_nodes:?}",
+    );
+}

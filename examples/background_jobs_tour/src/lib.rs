@@ -61,8 +61,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
                 })
                 .collect(),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Background jobs".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "background_jobs_tour.card");
     extension.place_root(cx, "background-jobs-tour", "background_jobs_tour.card");
     tracing::debug!("placed the background jobs tour card");
 }
@@ -117,7 +119,10 @@ impl Render for Tour {
                                 .debug_selector(move || {
                                     format!("background-jobs-tour-group-{index}-status")
                                 })
-                                .child(StatusLine::new(group.status.clone())),
+                                .child(
+                                    StatusLine::new(group.status.clone())
+                                        .id(("background-jobs-status", index)),
+                                ),
                         ),
                 )
             }))

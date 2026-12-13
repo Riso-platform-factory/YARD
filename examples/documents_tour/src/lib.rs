@@ -56,8 +56,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     let owner = extension.clone();
     extension.register(cx, "documents_tour.card", &[], move |_, _, window, cx| {
         let card = cx.new(|cx| Tour::new(&case, owner.clone(), home.clone(), window, cx));
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Documents".into()))
+            .into()
     });
+    extension.register_title::<CardScroll>(cx, "documents_tour.card");
     extension.place_root(cx, "documents-tour", "documents_tour.card");
     tracing::debug!("placed the documents tour card");
 }

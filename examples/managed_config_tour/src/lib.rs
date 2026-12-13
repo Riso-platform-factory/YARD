@@ -27,8 +27,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
     let _group = tracing::info_span!("managed-config-tour-init", case).entered();
     ext.register(cx, "managed_config_tour.card", &[], move |_, _, _, cx| {
         let card = cx.new(|_| Card { case, status: None });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Managed configuration".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "managed_config_tour.card");
     ext.place_root(cx, "managed-config-tour-card", "managed_config_tour.card");
     tracing::debug!("placed tour card");
 }

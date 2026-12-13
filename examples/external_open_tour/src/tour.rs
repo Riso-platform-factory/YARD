@@ -74,8 +74,10 @@ pub fn init(cx: &mut App, ext: &Extension, scheme: &str) {
                 })
                 .collect(),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Open externally".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "external_open_tour.card");
     ext.place_root(cx, "external-open-tour-card", "external_open_tour.card");
     tracing::debug!("placed the external open tour card");
 }
@@ -214,8 +216,10 @@ impl Render for Card {
                                         )),
                                     )
                                     .children((!case.result.is_empty()).then(|| {
-                                        let line =
-                                            div().child(StatusLine::new(case.result.clone()));
+                                        let line = div().child(
+                                            StatusLine::new(case.result.clone())
+                                                .id(("external-open-result", index)),
+                                        );
                                         if Some(index) == first_result {
                                             line.debug_selector(status_selector)
                                         } else {
@@ -224,9 +228,10 @@ impl Render for Card {
                                     }))
                             }))
                             .children(first_result.is_none().then(|| {
-                                div()
-                                    .debug_selector(status_selector)
-                                    .child(StatusLine::new("No requests yet"))
+                                div().debug_selector(status_selector).child(
+                                    StatusLine::new("No requests yet")
+                                        .id(("external-open-empty", group)),
+                                )
                             })),
                     )
                 }),

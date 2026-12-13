@@ -47,8 +47,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             written: written.clone(),
             result: String::new(),
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Cache folder".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "cache_tour.card");
     ext.place_root(cx, "cache-tour-card", "cache_tour.card");
     tracing::debug!("placed the cache tour card");
 }

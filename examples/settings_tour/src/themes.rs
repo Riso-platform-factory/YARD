@@ -16,8 +16,10 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
     let _group = tracing::info_span!("settings-tour", case).entered();
     ext.register(cx, "settings_tour.themes", &[], |_, _, _, cx| {
         let card = cx.new(|_| Themes);
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Settings".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "settings_tour.themes");
     ext.place_root(cx, "root", "settings_tour.themes");
 }
 

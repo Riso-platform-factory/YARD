@@ -32,10 +32,14 @@ pub(super) fn register(
                 alerts: true,
                 status: "Status line",
             });
-            cx.new(|_| CardScroll::new(card)).into()
+            cx.new(|_| CardScroll::new(card).with_title(|_| "Card".into()))
+                .into()
         }
         _ => unreachable!("unregistered gallery page: {page}"),
     });
+    if page == "card" {
+        ext.register_title::<CardScroll>(cx, component);
+    }
 }
 
 fn page(
@@ -56,7 +60,7 @@ fn page(
                 .w_full()
                 .p(Space::S16.rems(cx))
                 .gap(Space::S24.rems(cx))
-                .child(Headline::new(title).size(HeadlineSize::Small))
+                .child(Headline::new(title).id(name).size(HeadlineSize::Small))
                 .child(groups),
         )
 }

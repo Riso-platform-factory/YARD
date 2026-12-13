@@ -69,8 +69,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
             card.request(Action::Load, cx);
             card
         });
-        cx.new(|_| CardScroll::new(card)).into()
+        cx.new(|_| CardScroll::new(card).with_title(|_| "Data store".into()))
+            .into()
     });
+    ext.register_title::<CardScroll>(cx, "data_tour.card");
     ext.place_root(cx, "data-tour-card", "data_tour.card");
     tracing::debug!("placed the data tour card");
 }

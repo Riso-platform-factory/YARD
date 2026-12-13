@@ -28,10 +28,10 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "c661cc03bdbf77b1",
+      "crates/yard_app/src/startup.rs": "d589ca98247fd9d3",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "7f20fe2dee4fa16e",
-      "crates/yard_app/src/startup/managed_config_disabled.rs": "c3d4f39612e62bfc",
+      "crates/yard_app/src/startup/managed_config.rs": "69f56a00334719a3",
       "crates/yard_app/src/startup/spellcheck.rs": "f9edf93323a7f9f9",
       "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
     },
@@ -240,6 +240,16 @@
       "crates/yard_product/src/product.rs": "1ce17873d6430532"
     },
     "promoted": "2026-11-21"
+  },
+  "yard_settings/policy": {
+    "files": {
+      "crates/yard_settings/src/policy.rs": "124d22f5cd7812c6",
+      "crates/yard_settings/src/policy/readers.rs": "58b0a41e383ee403",
+      "crates/yard_settings/src/policy/readers/linux.rs": "6a6dfc17b19c81cc",
+      "crates/yard_settings/src/policy/readers/native_macos.rs": "3d38da31c692c271",
+      "crates/yard_settings/src/policy/readers/native_windows.rs": "05c503d3d068a4fe"
+    },
+    "promoted": "2026-12-13"
   },
   "yard_settings/schema": {
     "files": {

@@ -523,13 +523,42 @@ fn product_named_policy_file_is_a_dev_only_startup_source(cx: &mut TestAppContex
             {
                 assert!(!yard_settings::is_managed(cx, "theme", "mode"));
                 assert!(!yard_settings::is_managed(cx, "network", "proxy"));
+                assert!(!yard_settings::is_managed(cx, "updates", "automatic"));
+                assert!(yard_settings::get::<yard_update::UpdateSettings>(cx).automatic);
+                assert!(
+                    yard_settings::get::<yard_shell::yard_http::NetworkSettings>(cx)
+                        .proxy
+                        .is_none()
+                );
+                let theme = yard_settings::described_sections(cx)
+                    .into_iter()
+                    .find(|section| section.key == "theme")
+                    .expect("theme section");
+                assert_eq!(theme.value["mode"], theme.defaults["mode"]);
             }
         });
         #[cfg(feature = "dev")]
         assert!(snap.groups.iter().any(|g| g.name == "managed-config-load"
             && g.fields.get("source").map(|v| text(v)) == Some("file")));
         #[cfg(not(feature = "dev"))]
-        assert!(!snap.groups.iter().any(|g| g.name == "managed-config-load"));
+        {
+            // GPUI test contexts use the absent NoPolicySource instead of native policy locations.
+            let groups: Vec<_> = snap
+                .groups
+                .iter()
+                .filter(|g| g.name == "managed-config-load")
+                .collect();
+            assert_eq!(groups.len(), 1, "one system-source load: {groups:?}");
+            assert_eq!(
+                groups[0].fields.get("source").map(|v| text(v)),
+                Some("none")
+            );
+            assert!(
+                !groups
+                    .iter()
+                    .any(|g| g.fields.get("source").map(|v| text(v)) == Some("file"))
+            );
+        }
         app.quit();
         app.run_until_parked();
     }

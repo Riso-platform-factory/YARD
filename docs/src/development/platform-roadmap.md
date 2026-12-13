@@ -49,7 +49,7 @@ Status is one of: done, in progress, planned (with a contract ready when one is 
 | 33 | `keyboard-navigation` | Adds `Tab`/`Shift+Tab` focus traversal, visible focus rings, `Space`/`Enter` control activation, and modal focus trapping across `yard_ui` controls and `yard_shell` overlays | Electron, Tauri, Flutter desktop, Qt, .NET MAUI / WinUI, Compose Multiplatform | M | none | done: a toolbar is not yet one tab stop (waits on GPUI) ([keyboard-navigation](./keyboard-navigation.md)) |
 | 34 | `a11y-preferences` | Detects and respects OS High Contrast modes (bundling WCAG AA high-contrast light/dark themes), OS Reduced Motion, and OS text-scaling factors, and syncs native chrome via `App::set_window_appearance` | Electron `nativeTheme`, Flutter `MediaQuery`, WinUI High Contrast, Qt | M | accessibility | done: Windows forced colors are #52 ([a11y-preferences](./a11y-preferences.md)) |
 | 35 | `keyboard-layouts` | Wires GPUI's keyboard mapper (`use_key_equivalents` and `on_keyboard_layout_change`) so default and user key bindings work reliably on non-US keyboard layouts | Electron, Qt, Flutter desktop, WinUI, Zed | S | none | done: [keyboard-layouts](./keyboard-layouts.md) |
-| 36 | `managed-config` | Loads a read-only IT policy layer (macOS MDM managed preferences, Windows `HKLM\SOFTWARE\Policies`, Linux `/etc/<name>/policies.json`) that overrides and locks `yard_settings` keys such as updates, telemetry, and proxy | Chrome/VS Code enterprise policies, Qt `QSettings::SystemScope`, Windows GPO/ADMX, macOS MDM | M | http-client, telemetry-consent | in progress: the policy layer and the readers for macOS, Windows, and Linux; the settings editor's locked rows and the tour to come ([managed-config](./managed-config.md)) |
+| 36 | `managed-config` | Loads a read-only IT policy layer (macOS MDM managed preferences, Windows `HKLM\SOFTWARE\Policies`, Linux `/etc/<name>/policies.json`) that overrides and locks `yard_settings` keys such as updates, telemetry, and proxy | Chrome/VS Code enterprise policies, Qt `QSettings::SystemScope`, Windows GPO/ADMX, macOS MDM | M | http-client, telemetry-consent | done: the policy layer, the readers for macOS, Windows, and Linux, and the settings editor's locked rows ([managed-config](./managed-config.md)) |
 | 37 | `os-permissions` | Lets `product.toml` declare macOS `Info.plist` privacy usage descriptions (`NS*UsageDescription`) and platform capability metadata validated at build time | Tauri bundle config, Electron `extendInfo`, Flutter desktop, .NET MAUI / WinUI | S | packaging | planned, contract ready: [os-permissions](./os-permissions.md) |
 | 38 | `windows-msix` | Adds MSIX packaging (`AppxManifest.xml`, Store-compliant build without self-updater, plus optional per-machine enterprise silent install support) to `cargo xtask bundle windows` | Electron `electron-builder`, Flutter `msix`, .NET MAUI / WinUI, Tauri MSI | L | packaging, os-permissions | planned, contract ready: [windows-msix](./windows-msix.md) |
 | 39 | `linux-flatpak` | Adds `.desktop` `Categories`/`Comment`/`StartupWMClass`, AppStream `.metainfo.xml`, and Flatpak manifest generation (with XDG Desktop Portals and no self-updater) for Flathub, plus `.deb`/`.rpm` packaging hooks | Electron `electron-builder`, Tauri deb/rpm/AppImage, Flutter Flatpak/Snap, Compose Multiplatform deb/rpm | M | packaging, os-permissions, cache-dir | planned, contract ready: [linux-flatpak](./linux-flatpak.md) |
@@ -89,11 +89,10 @@ Status is one of: done, in progress, planned (with a contract ready when one is 
 
 ## Next
 
-1. #36 `managed-config`;
-2. #81 `prompt-and-close-guard`;
-3. #78 `spellcheck` on Linux (Spellbook);
-4. #37 `os-permissions`, #38 `windows-msix`, #39 `linux-flatpak`;
-5. #52 `windows-forced-colors`.
+1. #81 `prompt-and-close-guard`;
+2. #78 `spellcheck` on Linux (Spellbook);
+3. #37 `os-permissions`, #38 `windows-msix`, #39 `linux-flatpak`;
+4. #52 `windows-forced-colors`.
 
 #40 `bidi-rtl` waits for GPUI. The release slices (#2–#7) and #23 are deferred; #12, #13, and #16 wait until they are taken up.
 

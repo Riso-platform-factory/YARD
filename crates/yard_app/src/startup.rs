@@ -12,6 +12,7 @@ pub use yard_shell::{
 
 mod dock_taskbar;
 mod global_shortcuts;
+pub(crate) mod managed_config;
 mod spellcheck;
 mod system_events;
 use global_shortcuts::install_global_shortcuts;

@@ -17,8 +17,6 @@
 //!   managed proxy flag, and runs `start_update_check` when `!app.update_url.is_empty()`
 //!   (skipping the updater when `!UpdateSettings::automatic`).
 
-#![cfg(feature = "dev")]
-
 use gpui::{App, Global, Menu, TestAppContext};
 use serde_json::{Value, json};
 use std::{

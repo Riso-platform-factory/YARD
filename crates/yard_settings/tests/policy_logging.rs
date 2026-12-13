@@ -5,8 +5,6 @@
 //! and uses a scoped tracing subscriber (`tracing::subscriber::with_default`), never a
 //! process-wide subscriber, so it can be run repeatedly without flakiness.
 
-#![cfg(feature = "dev")]
-
 use gpui::TestAppContext;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -12,8 +12,6 @@
 //! and uses a scoped tracing subscriber (`tracing::subscriber::with_default`), never a
 //! process-wide subscriber, so the binary can be run 20 times without flakiness.
 
-#![cfg(feature = "dev")]
-
 use gpui::{App, Menu, TestAppContext};
 use serde_json::{Value, json};
 use std::{

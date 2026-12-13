@@ -7,8 +7,6 @@
 //! and uses a scoped tracing subscriber (`tracing::subscriber::with_default`), never a
 //! process-wide subscriber, so the binary can be run 20 times without flakiness.
 
-#![cfg(feature = "dev")]
-
 use gpui::TestAppContext;
 use serde::{Deserialize, Serialize};
 use std::{

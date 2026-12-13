@@ -37,13 +37,13 @@ The locations come from the product's identifier and file name, never from a har
 
 - `yard_settings::is_managed(cx, section, field)`; the settings editor's sections carry the lock.
 - Writes and resets of a locked field are refused (`WriteRefusal::Managed`) before the file is touched, from the editor, theme pickers, and any caller. An outside edit of the user's file changes the saved choice, not the value in effect.
-- The editor shows the value in effect, read-only, with "Managed by your organization" (localized and read by screen readers), and no edit or reset for that row; the rest stay editable.
+- The editor shows the value in effect, read-only, with "Managed by your organization" (localized and read by screen readers), and no edit or reset for that row; the rest stay editable. The value reads as the editor's own words for it (a switch as On or Off, a choice as its option label), not as stored text.
 
 ## Logging
 
 | Group | When |
 |---|---|
-| `managed-config-load{source}` | the policies are read at start; counts and fixed outcomes; a missing source at `debug`; an unreadable source or refused entries a `WARN` in both the lifecycle trace and the diagnostic log, with counts and fixed outcomes only |
+| `managed-config-load{source}` | the policies are read at start; counts and fixed outcomes; a missing source at `debug`; an unreadable source or refused entries one `WARN` line, logged once to the diagnostic log and shown in the lifecycle group, with counts and fixed outcomes only |
 
 A refused write is an `info`. Known policy names may appear; values, unknown names, paths, user and machine names, proxy hosts, and raw errors never do. `http-configure` and `theme-apply` stop logging values that come from a policy.
 
@@ -68,8 +68,8 @@ Policies are read at start, before any extension runs, so the tour's policies co
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_settings/policy` (the list, the layer, the readers).
-- **Production parts changed,** stamped after review: `yard_settings/sections` and `yard_settings/write` (the overlay and the refusal), `yard_settings/schema` (a refused reset of a locked field logs at `info`), `settings_editor/editor` (the managed row), `yard_update/check` (`updates.automatic`), `yard_http/client` and `yard_ui/theme_setting` (not logging policy values), `yard_app/startup` (reading at start), and the locales.
+- **New part,** in production: `yard_settings/policy` (the list, the layer, the readers). The `<NAME>_POLICY_FILE` source stays in `yard_app`'s `dev/`.
+- **Production parts changed:** `yard_settings/sections` and `yard_settings/write` (the overlay and the refusal), `yard_settings/schema` (a refused reset of a locked field logs at `info`), `settings_editor/editor` (the managed row, values read as the editor's words), `yard_ui/modal_layer` (`ModalView::on_hide`), `yard_update/check` (`updates.automatic`), `yard_http/client` and `yard_ui/theme_setting` (not logging policy values), `yard_app/startup` (reading at start), and the locales.
 
 ## Parts
 

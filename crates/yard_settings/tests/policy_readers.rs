@@ -19,8 +19,6 @@
 //! - `#[cfg(unix)] LinuxPolicyTarget { EtcDir, ProductDir, PolicyFile }`
 //! - `#[cfg(unix)] LinuxPolicySource::with_root_and_owner_check(product: Product, root: PathBuf, owner_uid: impl Fn(LinuxPolicyTarget, u32) -> u32 + 'static) -> Self`
 
-#![cfg(feature = "dev")]
-
 use gpui::TestAppContext;
 use serde::{Deserialize, Serialize};
 use std::{

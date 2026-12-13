@@ -140,6 +140,15 @@ pub struct FakeRunner {
     /// What `signtool` prints, on stdout when it succeeds and on stderr when
     /// it fails.
     pub signtool_output: String,
+    /// Optional output for `signtool verify` (falls back to `signtool_output`).
+    pub signtool_verify_output: Option<String>,
+    /// What `MakeAppx` prints, on stdout when it succeeds and on stderr when
+    /// it fails.
+    pub makeappx_output: String,
+    /// Whether `MakeAppx pack` writes the `/p <file>.msix` output file.
+    pub makeappx_writes_file: bool,
+    /// The bytes `MakeAppx pack` writes to `/p <file>.msix`.
+    pub msix_bytes: Vec<u8>,
     /// The `.pfx` as Windows PowerShell read it.
     pub pfx_seen: Option<Vec<u8>>,
     /// Makes a command fail when one of its arguments holds this text, such
@@ -193,6 +202,11 @@ impl FakeRunner {
             signature_reports: Default::default(),
             signer: None,
             signtool_output: "Done Adding Additional Store\r\nSuccessfully signed\r\n".into(),
+            signtool_verify_output: None,
+            makeappx_output: "Microsoft (R) MakeAppx Tool\r\nPackage creation succeeded.\r\n"
+                .into(),
+            makeappx_writes_file: true,
+            msix_bytes: b"fake msix package".to_vec(),
             pfx_seen: None,
             fail_containing: None,
             notarization: "Accepted",
@@ -221,7 +235,10 @@ impl FakeRunner {
                     .unwrap()
                     .to_string_lossy()
                     .into_owned();
-                match name.strip_suffix(".exe") {
+                match name
+                    .strip_suffix(".exe")
+                    .or_else(|| name.strip_suffix(".EXE"))
+                {
                     Some(stem) => stem.to_owned(),
                     None => name,
                 }
@@ -256,7 +273,10 @@ impl FakeRunner {
             || [self.fail, self.also_fail]
                 .into_iter()
                 .flatten()
-                .any(|fail| fail == recorded.program || fail == with_first)
+                .any(|fail| {
+                    fail.eq_ignore_ascii_case(&recorded.program)
+                        || fail.eq_ignore_ascii_case(&with_first)
+                })
         {
             if let Some(hook) = &mut self.on_fail {
                 hook();
@@ -283,6 +303,28 @@ fn write_setup(script: &Path) {
         .join(value("OutputDir"))
         .join(format!("{}.exe", value("OutputBaseFilename")));
     std::fs::write(setup, b"setup").unwrap();
+}
+
+/// Writes `/p <path>` for `MakeAppx pack`, checking that `/d <folder>` exists.
+fn write_msix_output(args: &[String], bytes: &[u8]) {
+    let dir = args
+        .iter()
+        .position(|arg| arg.eq_ignore_ascii_case("/d"))
+        .and_then(|index| args.get(index + 1))
+        .map(Path::new)
+        .expect("MakeAppx pack needs /d <folder>");
+    assert!(
+        dir.is_dir(),
+        "MakeAppx pack /d folder must exist: {}",
+        dir.display()
+    );
+    let output = args
+        .iter()
+        .position(|arg| arg.eq_ignore_ascii_case("/p"))
+        .and_then(|index| args.get(index + 1))
+        .map(Path::new)
+        .expect("MakeAppx pack needs /p <file>.msix");
+    std::fs::write(output, bytes).unwrap();
 }
 
 /// Writes `-output <path>` for `lipo -create`, after checking its inputs exist.
@@ -327,6 +369,11 @@ impl xtask::Runner for FakeRunner {
                 std::fs::write(&recorded.args[file + 1], b"made").unwrap()
             }
             "ISCC" => write_setup(&last.unwrap()),
+            program if program.eq_ignore_ascii_case("makeappx") => {
+                if self.makeappx_writes_file {
+                    write_msix_output(&recorded.args, &self.msix_bytes);
+                }
+            }
             "codesign" if recorded.args[0] == "--verify" => {
                 if let Some(hook) = &mut self.on_verify {
                     hook(&last.unwrap());
@@ -386,7 +433,22 @@ impl xtask::Runner for FakeRunner {
                     .to_string_lossy()
                     .into_owned();
                 self.captured.push(program.clone());
-                return Ok(if program == "signtool" || program == "ISCC" {
+                return Ok(if program.eq_ignore_ascii_case("makeappx") {
+                    failed(self.makeappx_output.clone())
+                } else if program.eq_ignore_ascii_case("signtool") {
+                    let is_verify = command
+                        .get_args()
+                        .next()
+                        .is_some_and(|arg| arg.eq_ignore_ascii_case("verify"));
+                    let output = if is_verify {
+                        self.signtool_verify_output
+                            .clone()
+                            .unwrap_or_else(|| self.signtool_output.clone())
+                    } else {
+                        self.signtool_output.clone()
+                    };
+                    failed(output)
+                } else if program == "ISCC" {
                     failed(self.signtool_output.clone())
                 } else {
                     // As the script prints a failed import, with PowerShell's
@@ -408,7 +470,25 @@ impl xtask::Runner for FakeRunner {
                 write_setup(Path::new(recorded.args.last().unwrap()));
                 String::new()
             }
-            "signtool" => self.signtool_output.clone(),
+            program if program.eq_ignore_ascii_case("makeappx") => {
+                if self.makeappx_writes_file {
+                    write_msix_output(&recorded.args, &self.msix_bytes);
+                }
+                self.makeappx_output.clone()
+            }
+            program if program.eq_ignore_ascii_case("signtool") => {
+                let is_verify = recorded
+                    .args
+                    .first()
+                    .is_some_and(|arg| arg.eq_ignore_ascii_case("verify"));
+                if is_verify {
+                    self.signtool_verify_output
+                        .clone()
+                        .unwrap_or_else(|| self.signtool_output.clone())
+                } else {
+                    self.signtool_output.clone()
+                }
+            }
             "powershell" => {
                 let file = recorded
                     .envs
@@ -564,20 +644,35 @@ impl xtask::Runner for FakeRunner {
                     .windows(2)
                     .find(|pair| pair[0] == "--target")
                     .map(|pair| pair[1].as_str())
-                {
+                    .or_else(|| {
+                        recorded
+                            .args
+                            .iter()
+                            .find_map(|arg| arg.strip_prefix("--target="))
+                    }) {
                     Some(triple) => match self.target_binaries.get(triple) {
                         Some(executable) => {
                             if let Some(parent) = executable.parent() {
                                 std::fs::create_dir_all(parent).unwrap();
                             }
-                            std::fs::write(executable, format!("the {triple} binary")).unwrap();
+                            if !executable.exists() {
+                                std::fs::write(executable, format!("the {triple} binary")).unwrap();
+                            }
                             executable.clone()
                         }
                         None => {
                             let folder = self.target_dir.join(triple).join("release");
                             std::fs::create_dir_all(&folder).unwrap();
-                            let executable = folder.join(binary);
-                            std::fs::write(&executable, format!("the {triple} binary")).unwrap();
+                            let file_name = if triple.contains("windows") {
+                                format!("{binary}.exe")
+                            } else {
+                                binary.to_owned()
+                            };
+                            let executable = folder.join(file_name);
+                            if !executable.exists() {
+                                std::fs::write(&executable, format!("the {triple} binary"))
+                                    .unwrap();
+                            }
                             executable
                         }
                     },
@@ -603,6 +698,26 @@ impl xtask::Runner for FakeRunner {
                     serde_json::json!({"reason": "build-finished", "success": true}),
                 )
                 .into_bytes()
+            }
+            program if program.eq_ignore_ascii_case("makeappx") => {
+                if self.makeappx_writes_file {
+                    write_msix_output(&recorded.args, &self.msix_bytes);
+                }
+                self.makeappx_output.as_bytes().to_vec()
+            }
+            program if program.eq_ignore_ascii_case("signtool") => {
+                let is_verify = recorded
+                    .args
+                    .first()
+                    .is_some_and(|arg| arg.eq_ignore_ascii_case("verify"));
+                if is_verify {
+                    self.signtool_verify_output
+                        .clone()
+                        .unwrap_or_else(|| self.signtool_output.clone())
+                        .into_bytes()
+                } else {
+                    self.signtool_output.as_bytes().to_vec()
+                }
             }
             _ => Vec::new(),
         })

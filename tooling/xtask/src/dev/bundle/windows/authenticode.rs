@@ -57,9 +57,9 @@ impl fmt::Debug for WindowsSecrets {
 
 /// The certificate and its password, checked before anything is built.
 pub(super) struct Certificate {
-    pfx: Vec<u8>,
-    password: String,
-    timestamp_url: String,
+    pub(super) pfx: Vec<u8>,
+    pub(super) password: String,
+    pub(super) timestamp_url: String,
 }
 
 /// Checks the secrets that `[release.windows.signing]` needs; `None` without
@@ -132,11 +132,15 @@ impl SignTools {
 /// `%ProgramFiles(x86)%\Windows Kits\10\bin\<version>\x64`, made absolute
 /// once, so xtask and Inno Setup run the same file whatever their folder.
 fn signtool(host: &WindowsHost) -> Result<PathBuf, String> {
+    sdk_tool(host, "signtool.exe")
+}
+
+pub(super) fn sdk_tool(host: &WindowsHost, name: &str) -> Result<PathBuf, String> {
     let on_path = host
         .path
         .iter()
         .flat_map(std::env::split_paths)
-        .map(|folder| folder.join("signtool.exe"))
+        .map(|folder| folder.join(name))
         .find(|path| path.is_file());
     let found = match on_path {
         Some(found) => Some(found),
@@ -153,12 +157,12 @@ fn signtool(host: &WindowsHost) -> Result<PathBuf, String> {
                 .flatten()
                 .filter_map(|entry| {
                     let entry = entry.ok()?;
-                    let name = entry.file_name().into_string().ok()?;
-                    let version = name
+                    let version_name = entry.file_name().into_string().ok()?;
+                    let version = version_name
                         .split('.')
                         .map(|part| part.parse::<u32>().ok())
                         .collect::<Option<Vec<u32>>>()?;
-                    let tool = entry.path().join("x64").join("signtool.exe");
+                    let tool = entry.path().join("x64").join(name);
                     tool.is_file().then_some((version, tool))
                 })
                 .collect();
@@ -166,9 +170,7 @@ fn signtool(host: &WindowsHost) -> Result<PathBuf, String> {
             versions.pop().map(|(_, tool)| tool)
         }
     };
-    let found = found.ok_or(
-        "signtool.exe was not found: it is neither on PATH nor in %ProgramFiles(x86)%\\Windows Kits\\10\\bin\\<version>\\x64",
-    )?;
+    let found = found.ok_or_else(|| format!("{name} was not found: it is neither on PATH nor in %ProgramFiles(x86)%\\Windows Kits\\10\\bin\\<version>\\x64"))?;
     std::path::absolute(&found)
         .map_err(|error| format!("could not make {} absolute: {error}", found.display()))
 }
@@ -549,12 +551,20 @@ fn is_thumbprint(value: &str) -> bool {
 pub(super) struct PfxFolder {
     path: PathBuf,
     removed: bool,
+    redact_paths: bool,
 }
 
 impl PfxFolder {
     /// Makes the folder and writes `certificate`'s `.pfx` in it, as a new
     /// file, once the temporary folder's volume keeps access lists.
     pub(super) fn new(certificate: &Certificate) -> Result<(Self, PathBuf), String> {
+        Self::create(certificate, false)
+    }
+
+    pub(super) fn create(
+        certificate: &Certificate,
+        redact_paths: bool,
+    ) -> Result<(Self, PathBuf), String> {
         let temp = std::env::temp_dir();
         keeps_access_lists(&temp, &persistent_acls)?;
         let folder = loop {
@@ -571,6 +581,7 @@ impl PfxFolder {
                     break Self {
                         path,
                         removed: false,
+                        redact_paths,
                     };
                 }
             }
@@ -582,7 +593,9 @@ impl PfxFolder {
             .open(&pfx)
             .and_then(|mut file| file.write_all(&certificate.pfx))
             .map_err(|error| format!("could not write the certificate's file: {error}"))?;
-        tracing::debug!(folder = %folder.path.display(), "certificate file written");
+        if !redact_paths {
+            tracing::debug!(folder = %folder.path.display(), "certificate file written");
+        }
         Ok((folder, pfx))
     }
 
@@ -601,7 +614,9 @@ impl PfxFolder {
             _ => {}
         }
         self.removed = true;
-        tracing::debug!(folder = %self.path.display(), "certificate file removed");
+        if !self.redact_paths {
+            tracing::debug!(folder = %self.path.display(), "certificate file removed");
+        }
         Ok(())
     }
 }
@@ -611,7 +626,11 @@ impl PfxFolder {
 impl Drop for PfxFolder {
     fn drop(&mut self) {
         if let Err(reason) = self.remove() {
-            log::warn!("{reason}");
+            if self.redact_paths {
+                log::warn!("could not remove private certificate folder");
+            } else {
+                log::warn!("{reason}");
+            }
         }
     }
 }

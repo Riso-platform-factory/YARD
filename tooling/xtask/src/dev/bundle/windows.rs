@@ -5,7 +5,10 @@
 //! documentation (https://jrsoftware.org/ishelp/).
 
 mod msix;
-pub use msix::{MsixPreview, MsixProfile, WindowsFormat, msix_manifest, preview_msix};
+pub use msix::{
+    MsixBundled, MsixPreview, MsixProfile, WindowsFormat, bundle_windows_msix, msix_manifest,
+    preview_msix,
+};
 
 mod authenticode;
 pub use authenticode::{WindowsSecrets, check_authenticode, sign_windows_file};
@@ -210,10 +213,9 @@ fn bundle(
                 "MSIX on this host requires --manifest-only via preview_msix",
             ));
         }
-        // TODO(windows-msix): packing and signing. Part B.
         return Err(Failure::new(
             "arguments",
-            "MSIX packing and signing are not implemented; use --manifest-only via preview_msix",
+            "MSIX output uses bundle_windows_msix; manifest-only output uses preview_msix",
         ));
     }
     if options.msix_profile.is_some() || options.manifest_only || options.arch.is_some() {

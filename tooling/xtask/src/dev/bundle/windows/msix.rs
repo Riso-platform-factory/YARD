@@ -1,11 +1,250 @@
-//! MSIX manifest preview, available on every host.
+//! MSIX manifest preview on every host, and packing and signing on Windows.
 
-use std::{fmt::Write as _, fs, path::PathBuf};
+use sha2::{Digest as _, Sha256};
+use std::{fmt::Write as _, fs, path::PathBuf, process::Command};
 use yard_build_config::{BuildConfig, is_xml_text, valid_msix_version};
 
 use super::super::{arguments, not_interrupted, resolve_package, staged, step};
-use super::{WindowsArgs, WindowsHost};
+use super::{WindowsArgs, WindowsHost, WindowsSecrets};
 use crate::{Failure, Interrupt, Runner};
+
+/// The published package and its SHA-256 digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MsixBundled {
+    pub msix: (PathBuf, String),
+}
+
+/// Builds and packs an x64 MSIX, signing and verifying sideload packages.
+pub fn bundle_windows_msix(
+    options: &WindowsArgs,
+    host: &WindowsHost,
+    secrets: &WindowsSecrets,
+    interrupt: &Interrupt,
+    runner: &mut dyn Runner,
+) -> Result<MsixBundled, Failure> {
+    let _group = tracing::info_span!(
+        "bundle-windows",
+        config = options
+            .config
+            .as_deref()
+            .map(|path| tracing::field::display(path.display())),
+        dev = options.dev,
+        format = options.format.name()
+    )
+    .entered();
+    let result = pack(options, host, secrets, interrupt, runner).map_err(|failure| {
+        if interrupt.is_set() {
+            Failure::new(failure.step, "interrupted")
+        } else {
+            failure
+        }
+    });
+    log_msix_outcome(&result, interrupt);
+    result
+}
+
+// Tool errors and output can contain the entire manifest and signing context.
+// Keep only the failing operation, including errors raised by Runner itself.
+fn captured(
+    command: &mut Command,
+    runner: &mut dyn Runner,
+    step: &'static str,
+) -> Result<(), Failure> {
+    match runner.capture(command) {
+        Ok(output) if output.success => Ok(()),
+        _ => Err(Failure::new(step, "MSIX tool failed")),
+    }
+}
+
+fn pack(
+    options: &WindowsArgs,
+    host: &WindowsHost,
+    secrets: &WindowsSecrets,
+    interrupt: &Interrupt,
+    runner: &mut dyn Runner,
+) -> Result<MsixBundled, Failure> {
+    use super::super::{Build, check_stages, signing::base64_decode};
+    use super::authenticode::{Certificate, PfxFolder, command, sdk_tool, sign_variables};
+    let refuse = |reason| Failure::new("arguments", reason);
+    if options.format != WindowsFormat::Msix || options.manifest_only {
+        return Err(refuse(
+            "full MSIX output requires --format msix; preview uses preview_msix",
+        ));
+    }
+    if host.system != "windows" {
+        return Err(refuse(
+            "MSIX on this host requires --manifest-only via preview_msix",
+        ));
+    }
+    if options.dev || !options.env.is_empty() || options.arch.as_deref() != Some("x64") {
+        return Err(refuse(
+            "MSIX requires --arch x64 and does not support --dev or --env",
+        ));
+    }
+    let profile = options
+        .msix_profile
+        .ok_or_else(|| refuse("MSIX requires --msix-profile store or sideload"))?;
+    not_interrupted("arguments", interrupt)?;
+    let (config, out) = arguments(
+        options.config.as_deref(),
+        options.out.as_deref(),
+        false,
+        &[],
+    )?;
+    let removed = sign_variables();
+    let (target, config, _) = resolve_package(
+        options.package.as_deref(),
+        false,
+        config,
+        &removed,
+        interrupt,
+        runner,
+    )
+    .map_err(|failure| Failure::new(failure.step, "could not resolve MSIX package"))?;
+    let product =
+        yard_build_config::read(&config).map_err(|reason| Failure::new("config", reason))?;
+    super::super::package_checks(
+        &config,
+        &product,
+        super::super::PackageSystem::Windows,
+        super::super::Arch::X86_64,
+    )
+    .map_err(|_| Failure::new("config", "invalid Windows package config"))?;
+    let manifest =
+        msix_manifest(&product, profile).map_err(|reason| Failure::new("config", reason))?;
+    let certificate = if profile == MsixProfile::Sideload {
+        let timestamp_url = product
+            .windows
+            .signing
+            .as_ref()
+            .map(|s| s.timestamp_url.clone())
+            .unwrap_or_default();
+        if timestamp_url.contains('"') {
+            return Err(Failure::new("config", "invalid signing timestamp URL"));
+        }
+        let encoded = secrets
+            .certificate
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Failure::new("secrets", "WINDOWS_CERTIFICATE is required"))?;
+        let password = secrets
+            .certificate_password
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Failure::new("secrets", "WINDOWS_CERTIFICATE_PASSWORD is required"))?;
+        let pfx = base64_decode(encoded)
+            .ok_or_else(|| Failure::new("secrets", "WINDOWS_CERTIFICATE is not valid base64"))?;
+        Some(Certificate {
+            pfx,
+            password: password.to_owned(),
+            timestamp_url,
+        })
+    } else {
+        None
+    };
+    let makeappx = sdk_tool(host, "MakeAppx.exe")
+        .map_err(|_| Failure::new("tools", "MakeAppx is required from PATH or Windows SDK"))?;
+    let signtool = certificate
+        .as_ref()
+        .map(|_| sdk_tool(host, "signtool.exe"))
+        .transpose()
+        .map_err(|_| Failure::new("tools", "signtool is required from PATH or Windows SDK"))?;
+    check_stages(&removed, interrupt, runner)
+        .map_err(|f| Failure::new(f.step, "MSIX stage check failed"))?;
+    // TODO(windows-msix): packaged run-time checks. Part C supplies the build marker and startup checks.
+    let binary = Build {
+        target: &target,
+        config: &config,
+        dev: false,
+        envs: &[],
+        removed: &removed,
+    }
+    .compile_with_paths(Some("x86_64-pc-windows-msvc"), false, interrupt, runner)
+    .map_err(|f| Failure::new(f.step, "MSIX build failed"))?;
+    let out_existed = out.exists();
+    let result = staged(&out, "manifest", "msix", |staging| {
+        let io_failure = |step| move |_| Failure::new(step, "MSIX filesystem operation failed");
+        step("manifest", interrupt)?;
+        let layout = staging.path.join("msix");
+        fs::create_dir(&layout).map_err(io_failure("manifest"))?;
+        fs::copy(&binary, layout.join(format!("{}.exe", product.name)))
+            .map_err(io_failure("manifest"))?;
+        super::super::write_notices(&layout).map_err(io_failure("manifest"))?;
+        fs::write(layout.join("AppxManifest.xml"), &manifest).map_err(io_failure("manifest"))?;
+        step("assets", interrupt)?;
+        let assets = layout.join("Assets");
+        fs::create_dir(&assets).map_err(io_failure("assets"))?;
+        super::super::linux::make_icons(&assets, &product.icon, &[50, 150, 44])
+            .map_err(|_| Failure::new("assets", "could not generate MSIX logos"))?;
+        let name = format!("{}-{}-x64.msix", product.name, product.version);
+        let package = staging.path.join(&name);
+        step("pack", interrupt)?;
+        captured(
+            command(&makeappx)
+                .arg("pack")
+                .arg("/d")
+                .arg(&layout)
+                .arg("/p")
+                .arg(&package)
+                .arg("/o"),
+            runner,
+            "pack",
+        )?;
+        if !package.is_file() {
+            return Err(Failure::new("pack", "MSIX pack produced no package"));
+        }
+        if let (Some(certificate), Some(signtool)) = (&certificate, &signtool) {
+            step("sign", interrupt)?;
+            let (mut folder, pfx) = PfxFolder::create(certificate, true).map_err(|_| {
+                Failure::new("sign", "could not prepare private signing certificate")
+            })?;
+            let mut sign = command(signtool);
+            sign.args(["sign", "/fd", "SHA256", "/f"])
+                .arg(pfx)
+                .arg("/p")
+                .arg(&certificate.password);
+            if !certificate.timestamp_url.is_empty() {
+                sign.arg("/tr")
+                    .arg(&certificate.timestamp_url)
+                    .args(["/td", "SHA256"]);
+            }
+            captured(sign.arg(&package), runner, "sign")?;
+            step("verify", interrupt)?;
+            captured(
+                command(signtool).args(["verify", "/pa"]).arg(&package),
+                runner,
+                "verify",
+            )?;
+            folder.remove().map_err(|_| {
+                Failure::new("sign", "could not remove private signing certificate")
+            })?;
+        }
+        let bytes = fs::read(&package).map_err(io_failure("pack"))?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        step("publish", interrupt)?;
+        let published = out.join(name);
+        staging
+            .publish(&package, &published)
+            .map_err(|_| Failure::new("publish", "could not publish MSIX package"))?;
+        Ok(MsixBundled {
+            msix: (published, digest),
+        })
+    })
+    .map_err(|f| {
+        Failure::new(
+            f.step,
+            if interrupt.is_set() {
+                "interrupted"
+            } else {
+                "MSIX packaging failed"
+            },
+        )
+    });
+    if result.is_err() && !out_existed {
+        let _ = fs::remove_dir(&out);
+    }
+    result
+}
 
 fn xml_escape(value: &str) -> String {
     super::super::xml_escape(value)
@@ -163,7 +402,7 @@ pub(super) fn log_msix_outcome<T>(result: &Result<T, Failure>, interrupt: &Inter
                 "refused: invalid MSIX request; manifest-only output uses preview_msix"
             );
         } else {
-            log::error!("MSIX preview failed");
+            log::error!("MSIX operation failed at {}.", failure.step);
         }
     }
 }

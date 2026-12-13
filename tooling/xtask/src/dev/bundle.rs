@@ -37,9 +37,9 @@ mod windows;
 pub use linux::{LinuxArgs, LinuxBundled, bundle_linux};
 pub use signing::{HELPER_VARIABLES, Secrets};
 pub use windows::{
-    MsixPreview, MsixProfile, WindowsArgs, WindowsBundled, WindowsFormat, WindowsHost,
-    WindowsSecrets, bundle_windows, check_authenticode, inno_script, msix_manifest, preview_msix,
-    sign_windows_file,
+    MsixBundled, MsixPreview, MsixProfile, WindowsArgs, WindowsBundled, WindowsFormat, WindowsHost,
+    WindowsSecrets, bundle_windows, bundle_windows_msix, check_authenticode, inno_script,
+    msix_manifest, preview_msix, sign_windows_file,
 };
 
 use std::ffi::OsString;
@@ -522,6 +522,27 @@ pub fn main() -> ExitCode {
                     }
                 };
             }
+            if options.format == WindowsFormat::Msix {
+                return match bundle_windows_msix(
+                    &options,
+                    &WindowsHost::from_env(),
+                    &WindowsSecrets::from_env(),
+                    &interrupt,
+                    &mut SystemRunner {
+                        interrupt: interrupt.clone(),
+                    },
+                ) {
+                    Ok(bundled) => {
+                        println!("sha256 {}", bundled.msix.1);
+                        println!("{}", bundled.msix.0.display());
+                        ExitCode::SUCCESS
+                    }
+                    Err(failure) => {
+                        eprintln!("{failure}");
+                        ExitCode::from(interrupt.exit_code())
+                    }
+                };
+            }
             match bundle_windows(
                 &options,
                 &WindowsHost::from_env(),
@@ -793,6 +814,16 @@ impl Build<'_> {
         interrupt: &Interrupt,
         runner: &mut dyn Runner,
     ) -> Result<PathBuf, Failure> {
+        self.compile_with_paths(triple, true, interrupt, runner)
+    }
+
+    fn compile_with_paths(
+        &self,
+        triple: Option<&str>,
+        log_paths: bool,
+        interrupt: &Interrupt,
+        runner: &mut dyn Runner,
+    ) -> Result<PathBuf, Failure> {
         let _group = triple.map(|target| tracing::info_span!("build", target).entered());
         step("build", interrupt)?;
         let mut build = cargo(self.removed);
@@ -819,7 +850,9 @@ impl Build<'_> {
             .map_err(|reason| Failure::new("build", reason))?;
         let binary = reported_executable(&report, &self.target.binary)
             .map_err(|reason| Failure::new("build", reason))?;
-        tracing::debug!(binary = %binary.display(), "built");
+        if log_paths {
+            tracing::debug!(binary = %binary.display(), "built");
+        }
         Ok(binary)
     }
 }

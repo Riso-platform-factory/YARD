@@ -73,7 +73,7 @@ A group opens only for work that runs: a request dropped before the worker reach
 
 ## Stages
 
-Done on macOS and Windows. `yard_ui/spellcheck` and `yard_shell/spellcheck` are production (promoted `a26aee7`): the backends and the service (part A, `ab6bb92`), the underline in fields with startup (part B, `84d6840`), and the menu, Ignore, and Learn (part C, `36546a8`). Production parts changed and stamped after review: `yard_ui/text_input`, `text_area`, `text_field`, `number_field`, `menu`, `text_menu`, `yard_app/startup`, `yard_test/harness`, `yard_ui`'s `Cargo.toml` features, and the `yard_ui` locales. The tour is `ebccfe5` and stays in `app/yard/src/dev/review.rs`. Linux (part E): in progress.
+Done on macOS, Windows, and Linux. `yard_ui/spellcheck` and `yard_shell/spellcheck` are production (promoted `a26aee7`): the backends and the service (part A, `ab6bb92`), the underline in fields with startup (part B, `84d6840`), and the menu, Ignore, and Learn (part C, `36546a8`). Production parts changed and stamped after review: `yard_ui/text_input`, `text_area`, `text_field`, `number_field`, `menu`, `text_menu`, `yard_app/startup`, `yard_test/harness`, `yard_ui`'s `Cargo.toml` features, and the `yard_ui` locales. The tour is `ebccfe5` and stays in `app/yard/src/dev/review.rs`. Linux (part E, `d6f85ef`): `yard_ui/spellcheck` changed and stamped after review; checked on Ubuntu 24.04 by YARD-testing with `hunspell-en-us` and `hunspell-vi` (fields, menu, and no dictionary).
 
 ## Parts
 

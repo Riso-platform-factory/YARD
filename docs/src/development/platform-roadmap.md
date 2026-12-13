@@ -82,16 +82,15 @@ Status is one of: done, in progress, planned (with a contract ready when one is 
 | 75 | `date-pickers` | Date, time, and range pickers in `yard_ui` | Qt, WinUI, Flutter, Compose, HTML | M | form-controls, locale-formats | done: [date-pickers](./date-pickers.md) |
 | 76 | `builder-guides` | A guide page under "Building an Application" for each handle API that has only a contract today (data, secrets, tray, notifications, autostart, i18n, close guard, lifecycle, colors, themes, cache, the test kit), UI kit pages for `Switch`, `Dropdown`, and `Toolbar`, and one worked example application in `examples/` | Tauri guides, Flutter cookbook, Qt examples | M | none | done: [builder-guides](./builder-guides.md) |
 | 77 | `global-shortcuts` | System-wide shortcuts registered through the handle | Electron `globalShortcut`, Tauri global-shortcut plugin, Qt | M | none | done: unavailable on Wayland ([global-shortcuts](./global-shortcuts.md)) |
-| 78 | `spellcheck` | The system's spell checker in text inputs, with suggestions in the context menu | Electron, WinUI `TextBox`, AppKit | M–L | text-area, context-menu | done on macOS and Windows; Linux (Spellbook) to come: [spellcheck](./spellcheck.md) |
+| 78 | `spellcheck` | The system's spell checker in text inputs, with suggestions in the context menu | Electron, WinUI `TextBox`, AppKit | M–L | text-area, context-menu | done: macOS and Windows use the system's checker, Linux the installed Hunspell dictionaries through Spellbook ([spellcheck](./spellcheck.md)) |
 | 79 | `printing` | Print and export to PDF for a view | Electron `webContents.print`, Qt `QPrinter`, WinUI | L | rich-text | done: printing on Windows unavailable ([printing](./printing.md)) |
 | 80 | `ui-design-rules` | Zed's visual rules for YARD: named spacing and type roles, one raised frame for menus and popovers, one menu row specification, custom controls drawn from the scale, a tour card template, and a source check against raw pixels and colors | Zed `ui` crate (`styles`, components), `settings_ui`, `title_bar`, `welcome` | M | context-menu, form-controls | done: [ui-design-rules](./ui-design-rules.md) |
 | 81 | `prompt-and-close-guard` | Found building Pocket Tasks (#76): the native prompt chooses which button has focus first (so `return` keeps a draft), and the close guard asks again a window it already allowed when its draft changes while quitting several windows (`TODO(close-guard-revalidate)`) | AppKit `NSAlert`, GTK, `TaskDialogIndirect` | M | close-guard, background-jobs, printing | done: a cancel-role default answer on macOS waits for GPUI ([prompt-and-close-guard](./prompt-and-close-guard.md)) |
 
 ## Next
 
-1. #78 `spellcheck` on Linux (Spellbook);
-2. #37 `os-permissions`, #38 `windows-msix`, #39 `linux-flatpak`;
-3. #52 `windows-forced-colors`.
+1. #37 `os-permissions`, #38 `windows-msix`, #39 `linux-flatpak`;
+2. #52 `windows-forced-colors`.
 
 #40 `bidi-rtl` waits for GPUI. The release slices (#2–#7) and #23 are deferred; #12, #13, and #16 wait until they are taken up.
 

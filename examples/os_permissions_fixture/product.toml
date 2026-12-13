@@ -1,0 +1,23 @@
+# The yard application's identity, used to package the permissions fixture.
+name = "yard"
+version = "0.1.0"
+# The reverse-domain bundle identifier and the application's URL scheme.
+identifier = "vn.risotech.yard"
+url_scheme = "yard"
+# Reuse the application's square PNG, relative to this file.
+icon = "../../app/yard/icon.png"
+
+# English fallback language and the matching Hardened Runtime resources.
+[permissions.macos]
+development_region = "en"
+resource_access = ["camera", "audio_input"]
+
+# Explain why the application would request camera and microphone access.
+[permissions.macos.usage_descriptions]
+NSCameraUsageDescription = "Capture photos to attach to your notes."
+NSMicrophoneUsageDescription = "Record audio to attach voice notes to your notes."
+
+# Vietnamese descriptions for the same protected resources.
+[permissions.macos.localizations.vi]
+NSCameraUsageDescription = "Chụp ảnh để đính kèm vào ghi chú của bạn."
+NSMicrophoneUsageDescription = "Ghi âm để đính kèm lời nhắn thoại vào ghi chú của bạn."

@@ -561,6 +561,12 @@ pub fn bundle_macos(
         universal
     )
     .entered();
+    tracing::debug!(
+        descriptions = input.product.permissions.usage_descriptions.len(),
+        localizations = input.product.permissions.localizations.len(),
+        entitlements = input.product.permissions.resource_access.len(),
+        "permissions"
+    );
     let result = bundle(input, options, universal, secrets, interrupt, runner);
     log_outcome(&result, interrupt);
     result
@@ -1545,6 +1551,29 @@ fn in_temp(
         )
         .map_err(|reason| Failure::new("bundle", reason))?;
 
+    for language in product.permissions.localizations.keys() {
+        runner
+            .run(
+                Command::new("plutil").arg("-lint").arg(
+                    bundle
+                        .join("Contents/Resources")
+                        .join(format!("{language}.lproj/InfoPlist.strings")),
+                ),
+            )
+            .map_err(|reason| Failure::new("bundle", reason))?;
+    }
+    let generated_entitlements = write_entitlements(product, temp).map_err(|error| {
+        Failure::new("bundle", format!("could not write entitlements: {error}"))
+    })?;
+    if let Some(file) = &generated_entitlements {
+        runner
+            .run(Command::new("plutil").arg("-lint").arg(file))
+            .map_err(|reason| Failure::new("bundle", reason))?;
+    }
+    let entitlements = generated_entitlements
+        .as_deref()
+        .or(product.macos.entitlements.as_deref());
+
     step("sign", interrupt)?;
     let sign = |reason| Failure::new("sign", reason);
     let suffix = if options.dev { "-bin" } else { "" };
@@ -1559,7 +1588,7 @@ fn in_temp(
             if let Some(identifier) = identifier {
                 let mut codesign = Command::new("codesign");
                 codesign.args(["--force", "--identifier", identifier]);
-                if let Some(file) = &product.macos.entitlements {
+                if let Some(file) = entitlements {
                     codesign.arg("--entitlements").arg(file);
                 }
                 runner
@@ -1571,7 +1600,7 @@ fn in_temp(
             if !options.dev {
                 codesign.arg("--deep");
             }
-            if let Some(file) = &product.macos.entitlements {
+            if let Some(file) = entitlements {
                 codesign.arg("--entitlements").arg(file);
             }
             runner
@@ -1581,10 +1610,10 @@ fn in_temp(
         Some(identity) => {
             // The binary, then the app, as Zed's `script/bundle-mac` does.
             runner
-                .run(&mut identity.codesign(&binary, true, identifier))
+                .run(&mut identity.codesign_with_entitlements(&binary, entitlements, identifier))
                 .map_err(sign)?;
             runner
-                .run(&mut identity.codesign(&bundle, true, None))
+                .run(&mut identity.codesign_with_entitlements(&bundle, entitlements, None))
                 .map_err(sign)?;
         }
     }
@@ -1818,7 +1847,56 @@ pub fn lay_out(
     }
     let env = env_pairs(&options.env).map_err(io::Error::other)?;
     fs::write(contents.join("Info.plist"), info_plist(product, &env))?;
+    for (language, descriptions) in &product.permissions.localizations {
+        let folder = resources.join(format!("{language}.lproj"));
+        fs::create_dir_all(&folder)?;
+        let mut text = String::new();
+        for (key, value) in descriptions {
+            writeln!(
+                text,
+                "\"{}\" = \"{}\";",
+                strings_escape(key),
+                strings_escape(value)
+            )
+            .unwrap();
+        }
+        fs::write(folder.join("InfoPlist.strings"), text)?;
+    }
     Ok(bundle)
+}
+
+/// Writes only the declared resource entitlements, outside the app in staging.
+fn write_entitlements(product: &BuildConfig, folder: &Path) -> io::Result<Option<PathBuf>> {
+    if product.permissions.resource_access.is_empty() {
+        return Ok(None);
+    }
+    let mut text = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n<dict>\n",
+    );
+    for resource in &product.permissions.resource_access {
+        writeln!(
+            text,
+            "    <key>{}</key><true/>",
+            xml_escape(resource.entitlement())
+        )
+        .unwrap();
+    }
+    text.push_str("</dict>\n</plist>\n");
+    let file = folder.join("entitlements.plist");
+    fs::write(&file, text)?;
+    Ok(Some(file))
+}
+
+/// A quoted InfoPlist.strings token, preserving line breaks and punctuation.
+fn strings_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
 }
 
 /// The executable of a review bundle: it runs the binary beside it with
@@ -1870,6 +1948,23 @@ pub fn info_plist(product: &BuildConfig, env: &[(&str, &str)]) -> String {
     <key>NSHighResolutionCapable</key><true/>
 "#
     );
+    if let Some(region) = &product.permissions.development_region {
+        writeln!(
+            text,
+            "    <key>CFBundleDevelopmentRegion</key><string>{}</string>",
+            xml_escape(region)
+        )
+        .unwrap();
+    }
+    for (key, value) in &product.permissions.usage_descriptions {
+        writeln!(
+            text,
+            "    <key>{}</key><string>{}</string>",
+            xml_escape(key),
+            xml_escape(value)
+        )
+        .unwrap();
+    }
     if !env.is_empty() {
         text.push_str("    <key>LSEnvironment</key>\n    <dict>\n");
         for (key, value) in env {

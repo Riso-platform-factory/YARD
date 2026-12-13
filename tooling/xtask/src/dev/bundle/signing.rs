@@ -191,9 +191,25 @@ impl Identity {
     /// entitlements when `entitlements`, and the signature's identifier when
     /// one is given.
     pub fn codesign(&self, path: &Path, entitlements: bool, identifier: Option<&str>) -> Command {
+        self.codesign_with_entitlements(
+            path,
+            entitlements
+                .then_some(self.entitlements.as_deref())
+                .flatten(),
+            identifier,
+        )
+    }
+
+    /// Signs with the effective custom or generated resource entitlements.
+    pub(super) fn codesign_with_entitlements(
+        &self,
+        path: &Path,
+        entitlements: Option<&Path>,
+        identifier: Option<&str>,
+    ) -> Command {
         let mut command = Command::new("codesign");
         command.args(["--force", "--options", "runtime", "--timestamp"]);
-        if entitlements && let Some(file) = &self.entitlements {
+        if let Some(file) = entitlements {
             command.arg("--entitlements").arg(file);
         }
         if let Some(identifier) = identifier {

@@ -45,6 +45,18 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
         reason: "Both platforms run GPUI's active-status callback (gpui/src/window.rs:2181-2207) in a task, so a change reported before the window is removed can run after it, and the callback finds no window. GPUI's close callback only queues the removal (gpui/src/window.rs:1861-1881). On macOS, window_did_change_key_status queues the activate callback (gpui_macos/src/window.rs:3217 and 3287-3301). When AppKit closes the window, close_window runs the close callback and then [super close] (gpui_macos/src/window.rs:3317-3338), and the resign-key it causes queues the callback after the queued removal. When GPUI removes the window first, MacWindow::drop clears the delegate before it schedules the native close (gpui_macos/src/window.rs:1400-1436), so that close sends nothing, but a key change queued earlier still runs after the removal; the drop clears the visibility callback and not the activate one. On Windows, handle_activate_msg queues the callback for every WM_ACTIVATE (gpui_windows/src/events.rs:798-845). Drop for WindowsWindow hides the removed window, which sends WM_ACTIVATE, and drops only the visibility callback (gpui_windows/src/window.rs:613-634); a WM_ACTIVATE queued before the removal gives the same line. Zed closes its windows the same way and gets the same line. Fixed upstream by dropping the active-status callback with the window, or by skipping it for a closed window.",
         tracking: None,
     },
+    // TODO(gpui-hover-status-after-close): This entry tolerates GPUI's hover-status callback for an already closed window on Windows. Remove it when GPUI clears the hover-status callback with the window.
+    KnownError {
+        slug: "gpui-hover-status-after-close",
+        target: "gpui::window",
+        message_contains: &[
+            "handling hover status change for window",
+            "window not found",
+        ],
+        sources: &[],
+        reason: "This close-time race is Windows only. GPUI's hover-status callback updates the window synchronously and logs when it is missing (gpui/src/window.rs:2224-2240; gpui/src/app.rs:2353-2368). After GPUI removes the window (gpui/src/app.rs:3272-3275), Drop for WindowsWindow hides it, clears only the visibility callback, and keeps the native window alive in a task until DestroyWindow runs (gpui_windows/src/window.rs:613-634). A WM_MOUSELEAVE or WM_MOUSEMOVE delivered in that gap still invokes the hover-status callback synchronously (gpui_windows/src/events.rs:395-409 and 1447-1467), which finds no window. On macOS, on_hover_status_change is a no-op (gpui_macos/src/window.rs:2061). Linux removes the window and its pointer focus synchronously during drop (gpui_linux/src/linux/wayland/window.rs:819; wayland/client.rs:805-824; x11/window.rs:908; x11/client.rs:252-275), so normal close does not leave this gap. Fixed upstream by clearing the hover-status callback with the window, or by skipping it for a closed window.",
+        tracking: Some("Riso-platform-factory/YARD#2"),
+    },
     // TODO(gpui-windows-redraw-after-destroy): This entry tolerates GPUI's vsync thread redrawing a window that was just destroyed. Remove it when gpui_windows stops tracking a window once it destroys it.
     KnownError {
         slug: "gpui-windows-redraw-after-destroy",
@@ -166,6 +178,34 @@ mod tests {
             "window not found",
         ] {
             assert!(find(KNOWN_ERRORS, "gpui::window", None, message).is_none());
+        }
+    }
+
+    #[test]
+    fn matches_gpui_hover_status_change_after_close() {
+        let target = "gpui::window";
+        let message = "handling hover status change for window WindowId(1v1): window not found";
+        for line in [None, Some(2238)] {
+            assert_eq!(
+                find(KNOWN_ERRORS, target, line, message).map(|error| error.slug),
+                Some("gpui-hover-status-after-close"),
+                "{line:?}"
+            );
+        }
+        for other_target in ["other", "gpui_windows::window"] {
+            assert!(
+                find(KNOWN_ERRORS, other_target, None, message).is_none(),
+                "{other_target}"
+            );
+        }
+        for message in [
+            "handling hover status change for window",
+            "window not found",
+        ] {
+            assert!(
+                find(KNOWN_ERRORS, target, None, message).is_none(),
+                "{message}"
+            );
         }
     }
 

@@ -762,18 +762,19 @@
   },
   "yard_ui/spellcheck": {
     "files": {
-      "crates/yard_ui/src/spellcheck.rs": "a0e2d965afb552fd",
-      "crates/yard_ui/src/spellcheck/backend.rs": "6b30a3d3e58e03f9",
+      "crates/yard_ui/src/spellcheck.rs": "84d6f7c614de6822",
+      "crates/yard_ui/src/spellcheck/backend.rs": "7372562733993ee6",
       "crates/yard_ui/src/spellcheck/editor.rs": "f3084397cf5bac8f",
+      "crates/yard_ui/src/spellcheck/hunspell.rs": "4f283d13d968ab47",
       "crates/yard_ui/src/spellcheck/languages.rs": "787ea5e80e2deccf",
-      "crates/yard_ui/src/spellcheck/native.rs": "70df097b54e7d752",
+      "crates/yard_ui/src/spellcheck/native.rs": "4899792c83e65689",
       "crates/yard_ui/src/spellcheck/native/macos.rs": "aefb3e0ff3777d06",
       "crates/yard_ui/src/spellcheck/native/windows.rs": "e3c76157b059ed57",
       "crates/yard_ui/src/spellcheck/native/windows_errors.rs": "8735860162029c09",
       "crates/yard_ui/src/spellcheck/ranges.rs": "4d7bda35ccbf4ee5",
       "crates/yard_ui/src/spellcheck/words.rs": "ba6c891beeed4878"
     },
-    "promoted": "2026-12-12"
+    "promoted": "2026-12-13"
   },
   "yard_ui/stack": {
     "files": {

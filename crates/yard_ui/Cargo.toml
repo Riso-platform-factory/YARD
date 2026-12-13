@@ -10,7 +10,7 @@ path = "src/yard_ui.rs"
 
 [features]
 default = ["dev"]
-test-support = []
+test-support = ["dep:spellbook", "dep:encoding_rs", "dep:icu_normalizer"]
 # Compiles the parts that are not in production.
 dev = [
     "yard_http/dev",
@@ -20,6 +20,9 @@ dev = [
 ]
 
 [dependencies]
+spellbook = { workspace = true, optional = true }
+encoding_rs = { workspace = true, optional = true }
+icu_normalizer = { workspace = true, optional = true }
 krilla = { version = "0.8", default-features = false }
 rustybuzz = { version = "0.20", default-features = false, features = ["std"] }
 unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
@@ -52,6 +55,9 @@ objc2-app-kit = { workspace = true, features = ["NSAccessibility", "NSSpellCheck
 objc2-foundation = { workspace = true, features = ["NSNotification"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+spellbook.workspace = true
+encoding_rs.workspace = true
+icu_normalizer.workspace = true
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

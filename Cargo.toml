@@ -10,6 +10,9 @@ publish = false
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+spellbook = "0.4.2"
+encoding_rs = "0.8"
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37", default-features = false }
 sum_tree = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37" }
 gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37", default-features = false, features = ["font-kit"] }

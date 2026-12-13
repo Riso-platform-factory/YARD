@@ -168,22 +168,6 @@ fn an_unsupported_system_is_reported(cx: &mut TestAppContext) {
     assert_eq!(languages(cx), Err(SpellcheckUnavailable::UnsupportedSystem));
 }
 
-/// Linux has no system checker until the licence decision (`TODO(spellcheck-linux)`).
-#[cfg(target_os = "linux")]
-#[gpui::test]
-fn linux_reports_an_unsupported_system_today(cx: &mut TestAppContext) {
-    let _data = setup(cx, &SpellcheckBackend::system());
-
-    let english = field(cx, language("en-US"));
-
-    wait_for_status(
-        cx,
-        &english,
-        unavailable(SpellcheckUnavailable::UnsupportedSystem),
-    );
-    assert_eq!(languages(cx), Err(SpellcheckUnavailable::UnsupportedSystem));
-}
-
 #[gpui::test]
 fn a_failing_backend_is_reported_when_listing(cx: &mut TestAppContext) {
     let backend = memory(&["en-US"]);

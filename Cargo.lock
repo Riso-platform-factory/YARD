@@ -6845,6 +6845,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash",
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "spellcheck_tour"
 version = "0.1.0"
 dependencies = [
@@ -9656,9 +9666,11 @@ dependencies = [
  "accesskit_consumer",
  "ashpd",
  "chrono",
+ "encoding_rs",
  "futures",
  "gpui",
  "gpui_apple",
+ "icu_normalizer",
  "image",
  "krilla",
  "log",
@@ -9673,6 +9685,7 @@ dependencies = [
  "serde_json",
  "serde_json_lenient",
  "sha2 0.10.9",
+ "spellbook",
  "sum_tree",
  "tempfile",
  "theme",

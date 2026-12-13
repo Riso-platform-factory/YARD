@@ -13,12 +13,11 @@ pub(super) fn init() -> Result<(), super::SpellcheckUnavailable> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod unsupported {
     use super::super::{SpellcheckUnavailable, languages::Languages};
     use std::ops::Range;
 
-    // TODO(spellcheck-linux): Read installed Hunspell dictionaries once a licence is chosen.
     pub(crate) enum Native {}
 
     impl Native {
@@ -55,7 +54,10 @@ mod unsupported {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub(super) use unsupported::Native;
 mod windows_errors;
 pub use windows_errors::collect_windows_spelling_errors;
+
+#[cfg(target_os = "linux")]
+pub(super) use super::hunspell::Native;

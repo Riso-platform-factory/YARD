@@ -2,6 +2,10 @@
 
 mod backend;
 pub(crate) mod editor;
+#[cfg(any(target_os = "linux", feature = "test-support"))]
+mod hunspell;
+#[cfg(any(target_os = "linux", feature = "test-support"))]
+pub use hunspell::{hunspell_preferred_languages, hunspell_search_folders};
 mod languages;
 mod native;
 mod ranges;

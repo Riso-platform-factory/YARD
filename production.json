@@ -8,7 +8,7 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "a816f3481d2ac64d",
+      "extensions/settings_editor/src/editor.rs": "fbc2b425ca9aca09",
       "extensions/settings_editor/src/editor/fields.rs": "8478785272dbd83d",
       "extensions/settings_editor/src/editor/labels.rs": "3e345f2b7b02f95c"
     },

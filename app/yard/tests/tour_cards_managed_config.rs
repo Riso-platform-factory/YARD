@@ -463,13 +463,9 @@ fn updates_policy_row_is_off_managed_and_has_no_edit_or_reset() {
     ] {
         let mut tour = open(Some("updates"));
         let row_title = open_updates_editor(&mut tour, locale, true);
+        let expected_value = if locale == "vi" { "Tắt" } else { "Off" };
         let lines = tour.shaped_lines();
-        assert!(
-            lines
-                .iter()
-                .any(|line| line == if locale == "vi" { "Tắt" } else { "Off" }),
-            "{lines:?}"
-        );
+        assert!(lines.iter().any(|line| line == expected_value), "{lines:?}");
         assert!(lines.iter().any(|line| line == message), "{lines:?}");
         let mut visual = tour.visual();
         assert!(visual.debug_bounds("managed:updates.automatic").is_some());
@@ -478,16 +474,42 @@ fn updates_policy_row_is_off_managed_and_has_no_edit_or_reset() {
         let tree = visual
             .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
             .expect("current editor semantics");
-        let row = tree
+        let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
+        for (id, node) in &tree.nodes {
+            assert!(
+                by_id.insert(*id, node).is_none(),
+                "duplicate node id {id:?} in debug_a11y_snapshot"
+            );
+        }
+        let (row_id, row) = tree
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(row_title))
+            .find(|(_, node)| {
+                node.role() == gpui::accesskit::Role::Group && node.label() == Some(row_title)
+            })
             .expect("localized Automatic updates row semantics");
+        assert_eq!(row.description(), Some(message));
         assert_eq!(
-            row.1.value(),
-            Some(if locale == "vi" { "Tắt" } else { "Off" })
+            row.value(),
+            None,
+            "managed Group row must have no value (the value belongs on its Label child)"
         );
-        assert_eq!(row.1.description(), Some(message));
+        assert_eq!(
+            row.children().len(),
+            1,
+            "managed Group row must own one Label child"
+        );
+        let child_id = row.children()[0];
+        assert_ne!(child_id, *row_id, "managed Group row must not own itself");
+        let child = by_id
+            .get(&child_id)
+            .expect("managed row Label child in snapshot");
+        assert_eq!(child.role(), gpui::accesskit::Role::Label);
+        assert_eq!(child.value(), Some(expected_value));
+        assert!(
+            child.children().is_empty(),
+            "managed Label child must carry its value directly without children"
+        );
         quit(&mut tour);
     }
 }
@@ -640,15 +662,49 @@ fn check_readable_managed_value(
         .visual()
         .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
         .expect("current managed editor semantics");
-    let row = tree
+    let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
+    for (id, node) in &tree.nodes {
+        assert!(
+            by_id.insert(*id, node).is_none(),
+            "duplicate node id {id:?} in debug_a11y_snapshot"
+        );
+    }
+    let (row_id, row) = tree
         .nodes
         .iter()
-        .find(|(_, node)| node.label() == Some(title))
+        .find(|(_, node)| {
+            node.role() == gpui::accesskit::Role::Group && node.label() == Some(title)
+        })
         .expect("localized managed row");
-    if row.1.value() != Some(expected) {
+    if row.value().is_some() {
         failures.push(format!(
-            "{title}: accessibility value must be {expected:?}, got {:?}",
-            row.1.value()
+            "{title}: managed Group row must have no value, got {:?}",
+            row.value()
+        ));
+    }
+    let children = row.children();
+    if children.len() != 1 {
+        failures.push(format!(
+            "{title}: managed Group row must own 1 Label child with value {expected:?}, got {} children: {:?}",
+            children.len(),
+            children
+        ));
+        return;
+    }
+    let child_id = children[0];
+    assert_ne!(child_id, *row_id, "{title}: cycle at {child_id:?}");
+    let child = by_id
+        .get(&child_id)
+        .unwrap_or_else(|| panic!("{title}: missing child node {child_id:?} in snapshot"));
+    if child.role() != gpui::accesskit::Role::Label
+        || child.value() != Some(expected)
+        || !child.children().is_empty()
+    {
+        failures.push(format!(
+            "{title}: managed child must be Role::Label with value {expected:?} and no children, got role={:?}, value={:?}, children={:?}",
+            child.role(),
+            child.value(),
+            child.children()
         ));
     }
 }
@@ -777,4 +833,295 @@ fn editable_mode_uses_english_labels_in_text_and_menu_options() {
 #[test]
 fn editable_mode_uses_vietnamese_labels_in_text_and_menu_options() {
     assert_editable_mode_labels("vi", ["Hệ thống", "Tối", "Sáng"]);
+}
+
+struct CrossPlatformManagedRow {
+    managed_selector: &'static str,
+    field_selector: &'static str,
+    reset_selector: &'static str,
+    title: &'static str,
+    value: &'static str,
+}
+
+// YARD#43: on Linux, AccessKit's AT-SPI adapter drops string Node::value on Role::Group.
+// Contract form: the managed row is a Role::Group with the field's localized label, the
+// localized "Managed by your organization" description, and no value; it owns one
+// Role::Label child whose Node::value is the value in effect in the editor's words.
+fn check_managed_row_readable_on_every_system(
+    tour: &mut BootedTour,
+    locale: &str,
+    managed_message: &str,
+    expected: &CrossPlatformManagedRow,
+    failures: &mut Vec<String>,
+) {
+    let lines = tour.shaped_lines();
+    if !lines
+        .windows(2)
+        .any(|pair| pair[0] == expected.title && pair[1] == expected.value)
+        || !lines.iter().any(|line| line == managed_message)
+    {
+        failures.push(format!(
+            "{locale} {}: visible text must still show {:?}, {:?}, and {:?}; got {lines:?}",
+            expected.managed_selector, expected.title, expected.value, managed_message
+        ));
+    }
+
+    let mut visual = tour.visual();
+    if visual.debug_bounds(expected.managed_selector).is_none() {
+        failures.push(format!(
+            "{locale} {}: missing managed row element",
+            expected.managed_selector
+        ));
+    }
+    if visual.debug_bounds(expected.field_selector).is_some() {
+        failures.push(format!(
+            "{locale} {}: managed row must have no edit control ({})",
+            expected.managed_selector, expected.field_selector
+        ));
+    }
+    if visual.debug_bounds(expected.reset_selector).is_some() {
+        failures.push(format!(
+            "{locale} {}: managed row must have no reset control ({})",
+            expected.managed_selector, expected.reset_selector
+        ));
+    }
+
+    let tree = visual
+        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+        .expect("current managed editor semantics");
+    let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
+    for (id, node) in &tree.nodes {
+        assert!(
+            by_id.insert(*id, node).is_none(),
+            "duplicate node id {id:?} in debug_a11y_snapshot"
+        );
+    }
+
+    let matching: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.role() == gpui::accesskit::Role::Group && node.label() == Some(expected.title)
+        })
+        .collect();
+    if matching.len() != 1 {
+        failures.push(format!(
+            "{locale} {}: expected 1 Group row labeled {:?}, found {}: {:?}",
+            expected.managed_selector,
+            expected.title,
+            matching.len(),
+            tree.nodes
+        ));
+        return;
+    }
+    let (row_id, row) = matching[0];
+
+    if row.description() != Some(managed_message) {
+        failures.push(format!(
+            "{locale} {}: Group description must be {:?}, got {:?}",
+            expected.managed_selector,
+            managed_message,
+            row.description()
+        ));
+    }
+    if row.value().is_some() {
+        failures.push(format!(
+            "{locale} {}: managed Group row must have no value, got {:?}",
+            expected.managed_selector,
+            row.value()
+        ));
+    }
+
+    let mut descendants = Vec::new();
+    let mut stack: Vec<_> = row.children().iter().rev().copied().collect();
+    let mut visited = std::collections::HashSet::from([*row_id]);
+    while let Some(id) = stack.pop() {
+        assert!(
+            visited.insert(id),
+            "{locale} {}: cycle in accessibility children at {id:?}",
+            expected.managed_selector
+        );
+        let child = *by_id.get(&id).unwrap_or_else(|| {
+            panic!(
+                "{locale} {}: missing child node {id:?} in debug_a11y_snapshot",
+                expected.managed_selector
+            )
+        });
+        descendants.push(child);
+        if child.role() != gpui::accesskit::Role::Group {
+            stack.extend(child.children().iter().rev().copied());
+        }
+    }
+
+    let forbidden_actions = [
+        gpui::accesskit::Action::Click,
+        gpui::accesskit::Action::SetValue,
+        gpui::accesskit::Action::ReplaceSelectedText,
+        gpui::accesskit::Action::Increment,
+        gpui::accesskit::Action::Decrement,
+        gpui::accesskit::Action::Expand,
+        gpui::accesskit::Action::Collapse,
+        gpui::accesskit::Action::CustomAction,
+    ];
+    let forbidden_roles = [
+        gpui::accesskit::Role::Button,
+        gpui::accesskit::Role::CheckBox,
+        gpui::accesskit::Role::Switch,
+        gpui::accesskit::Role::ComboBox,
+        gpui::accesskit::Role::EditableComboBox,
+        gpui::accesskit::Role::TextInput,
+        gpui::accesskit::Role::MultilineTextInput,
+        gpui::accesskit::Role::SearchInput,
+        gpui::accesskit::Role::NumberInput,
+        gpui::accesskit::Role::Slider,
+        gpui::accesskit::Role::SpinButton,
+        gpui::accesskit::Role::RadioButton,
+        gpui::accesskit::Role::MenuItem,
+    ];
+    for node in std::iter::once(row).chain(descendants.iter().copied()) {
+        for action in forbidden_actions {
+            if node.supports_action(action) {
+                failures.push(format!(
+                    "{locale} {}: managed row must not expose action {action:?}: {node:?}",
+                    expected.managed_selector
+                ));
+            }
+        }
+        if forbidden_roles.contains(&node.role()) {
+            failures.push(format!(
+                "{locale} {}: managed row must not expose interactive role {:?}: {node:?}",
+                expected.managed_selector,
+                node.role()
+            ));
+        }
+    }
+
+    let direct_children = row.children();
+    if direct_children.len() != 1 {
+        failures.push(format!(
+            "{locale} {} ({:?}): Group row must own 1 Label child with value {:?}, got {} children (value={:?}, description={:?}, descendants={:?})",
+            expected.managed_selector,
+            expected.title,
+            expected.value,
+            direct_children.len(),
+            row.value(),
+            row.description(),
+            descendants
+        ));
+        return;
+    }
+    let child = by_id[&direct_children[0]];
+    if child.role() != gpui::accesskit::Role::Label
+        || child.value() != Some(expected.value)
+        || !child.children().is_empty()
+    {
+        failures.push(format!(
+            "{locale} {} ({:?}): child must be Role::Label with value {:?} and no children; got role={:?}, value={:?}, children={:?}",
+            expected.managed_selector,
+            expected.title,
+            expected.value,
+            child.role(),
+            child.value(),
+            child.children()
+        ));
+    }
+}
+
+fn assert_all_managed_rows_readable_on_every_system(
+    locale: &str,
+    managed_message: &str,
+    mode_title: &'static str,
+    dark: &'static str,
+    proxy_title: &'static str,
+    updates_title: &'static str,
+    off: &'static str,
+) {
+    let _lock = lock_tests();
+    let mut failures = Vec::new();
+    {
+        let _env = environment(Some("locked"));
+        let mut tour = open(Some("locked"));
+        tour.app.write_settings(
+            &mut tour.cx,
+            serde_json::json!({"language": {"locale": locale}}),
+        );
+        tour.visual().dispatch_action(settings_editor::Open);
+        tour.redraw();
+        press(&mut tour, "section:theme");
+        check_managed_row_readable_on_every_system(
+            &mut tour,
+            locale,
+            managed_message,
+            &CrossPlatformManagedRow {
+                managed_selector: "managed:theme.mode",
+                field_selector: "field:theme.mode",
+                reset_selector: "reset:theme.mode",
+                title: mode_title,
+                value: dark,
+            },
+            &mut failures,
+        );
+        press(&mut tour, "section:network");
+        check_managed_row_readable_on_every_system(
+            &mut tour,
+            locale,
+            managed_message,
+            &CrossPlatformManagedRow {
+                managed_selector: "managed:network.proxy",
+                field_selector: "field:network.proxy",
+                reset_selector: "reset:network.proxy",
+                title: proxy_title,
+                value: PROXY,
+            },
+            &mut failures,
+        );
+        quit(&mut tour);
+    }
+    {
+        let _env = environment(Some("updates"));
+        let mut tour = open(Some("updates"));
+        let title = open_updates_editor(&mut tour, locale, true);
+        assert_eq!(title, updates_title);
+        check_managed_row_readable_on_every_system(
+            &mut tour,
+            locale,
+            managed_message,
+            &CrossPlatformManagedRow {
+                managed_selector: "managed:updates.automatic",
+                field_selector: "field:updates.automatic",
+                reset_selector: "reset:updates.automatic",
+                title: updates_title,
+                value: off,
+            },
+            &mut failures,
+        );
+        quit(&mut tour);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn managed_rows_expose_readable_values_on_every_system_in_english() {
+    assert_all_managed_rows_readable_on_every_system(
+        "en",
+        "Managed by your organization",
+        "Mode",
+        "Dark",
+        "Proxy",
+        "Automatic updates",
+        "Off",
+    );
+}
+
+#[test]
+fn managed_rows_expose_readable_values_on_every_system_in_vietnamese() {
+    assert_all_managed_rows_readable_on_every_system(
+        "vi",
+        "Được quản lý bởi tổ chức của bạn",
+        "Chế độ",
+        "Tối",
+        "Máy chủ proxy",
+        "Tự động cập nhật",
+        "Tắt",
+    );
 }

@@ -357,7 +357,9 @@ impl SettingsEditor {
                 .debug_selector(|| id)
                 .role(Role::Group)
                 .a11y_synthetic_children(move |builder| {
-                    managed_row_semantics(&row, builder.parent_node());
+                    let value = managed_row_semantics(&row, builder.parent_node());
+                    let id = builder.synthetic_node_id("value");
+                    builder.push_child(id, value);
                 })
                 .w_full()
                 .gap_1()
@@ -873,10 +875,15 @@ struct ManagedRow {
     message: SharedString,
 }
 
-fn managed_row_semantics(row: &ManagedRow, node: &mut gpui::accesskit::Node) {
+fn managed_row_semantics(
+    row: &ManagedRow,
+    node: &mut gpui::accesskit::Node,
+) -> gpui::accesskit::Node {
     node.set_label(row.title.to_string());
-    node.set_value(row.value.clone());
     node.set_description(row.message.to_string());
+    let mut value = gpui::accesskit::Node::new(Role::Label);
+    value.set_value(row.value.clone());
+    value
 }
 
 /// Current editor semantics, shared with its accessibility attachments.
@@ -893,11 +900,14 @@ pub fn debug_a11y_snapshot(window: &Window, cx: &App) -> Option<gpui::accesskit:
     let mut root = Node::new(Role::Dialog);
     let mut nodes = Vec::new();
     for (index, row) in rows.iter().enumerate() {
-        let id = NodeId(index as u64 + 2);
+        let id = NodeId(index as u64 * 2 + 2);
+        let value_id = NodeId(id.0 + 1);
         root.push_child(id);
         let mut node = Node::new(Role::Group);
-        managed_row_semantics(row, &mut node);
+        let value = managed_row_semantics(row, &mut node);
+        node.push_child(value_id);
         nodes.push((id, node));
+        nodes.push((value_id, value));
     }
     nodes.push((NodeId(1), root));
     Some(TreeUpdate {

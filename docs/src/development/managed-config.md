@@ -37,7 +37,7 @@ The locations come from the product's identifier and file name, never from a har
 
 - `yard_settings::is_managed(cx, section, field)`; the settings editor's sections carry the lock.
 - Writes and resets of a locked field are refused (`WriteRefusal::Managed`) before the file is touched, from the editor, theme pickers, and any caller. An outside edit of the user's file changes the saved choice, not the value in effect.
-- The editor shows the value in effect, read-only, with "Managed by your organization" (localized and read by screen readers), and no edit or reset for that row; the rest stay editable. The value reads as the editor's own words for it (a switch as On or Off, a choice as its option label), not as stored text.
+- The editor shows the value in effect, read-only, with "Managed by your organization" (localized and read by screen readers), and no edit or reset for that row; the rest stay editable. The value reads as the editor's own words for it (a switch as On or Off, a choice as its option label), not as stored text. For assistive technology the row is a group named by the field, described "Managed by your organization", holding one text node with the value, so every system reads the value (a group's own value is not read on Linux).
 
 ## Logging
 

@@ -26,6 +26,31 @@ All top-level keys are validated strictly; unknown keys fail the build.
 | `update_url` | no | `https://` URL (or `http://` only for `127.0.0.1` or `localhost`) pointing to a release JSON file (see [Updates](./updates.md)) |
 | `[release]` | no | Optional packaging and signing configuration (see [Bundling](./bundling.md#signing-and-notarization)) |
 | `[[file_types]]` | no | File types the application opens: `name`, `extensions`, `mime_type`, and optional `role` and `rank` (see [Opening Files](./opening-files.md)) |
+| `[permissions.macos]` | no | Privacy usage descriptions, their translations, and resource access for macOS (see [macOS Privacy Permissions](#macos-privacy-permissions)) |
+
+### macOS Privacy Permissions
+
+An application that uses the camera, microphone, location, contacts, calendars, photos, or Apple Events on macOS must say why in its `Info.plist`, and a signed application must also carry the matching entitlement. Declare both in `product.toml`:
+
+```toml
+[permissions.macos]
+development_region = "en"
+resource_access = ["camera", "audio_input"]
+
+[permissions.macos.usage_descriptions]
+NSCameraUsageDescription = "Capture photos to attach to your notes."
+NSMicrophoneUsageDescription = "Record audio to attach voice notes to your notes."
+
+[permissions.macos.localizations.vi]
+NSCameraUsageDescription = "Chụp ảnh để đính kèm vào ghi chú của bạn."
+NSMicrophoneUsageDescription = "Ghi âm để đính kèm lời nhắn thoại vào ghi chú của bạn."
+```
+
+- **`usage_descriptions`:** the `NS*UsageDescription` keys Apple defines for camera, microphone, location, contacts, calendars, photos, Bluetooth, local network, screen and system audio capture, Apple Events, speech recognition, and motion. Unknown keys, empty text, and characters XML cannot hold fail the build, naming the field.
+- **`localizations.<language>`:** translations of keys declared in `usage_descriptions`, with `development_region` set. The base text is the fallback.
+- **`resource_access`:** `camera`, `audio_input`, `location`, `contacts`, `calendars`, `photos_library`, `apple_events`, each needing its usage description. They become the Hardened Runtime entitlements; together with a custom `[release.macos].entitlements` file they are refused.
+
+The section is checked on every system, so a bad one fails the build on Linux and Windows too, but only the macOS bundle uses it (see [Bundling](./bundling.md#macos)). Without it, the bundle is unchanged. `examples/os_permissions_fixture/` is a complete example with the commands that read the values back.
 
 ## Build Script (`yard_build_config`)
 

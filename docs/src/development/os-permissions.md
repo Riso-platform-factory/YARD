@@ -62,6 +62,8 @@ For a packaging feature, the test extension is a fixture: `examples/os_permissio
 - **B:** writing the bundle files and the entitlements.
 - **C:** the fixture.
 
+Done on macOS. The fixture is `examples/os_permissions_fixture/` (a folder, not a crate; the workspace excludes it). On Linux and Windows, YARD-testing's `os-permissions` cases check that a bad section stops `cargo xtask bundle` before compiling and that a valid one leaves the package as it was.
+
 ## Not in this slice
 
 - Windows and Linux permissions (#38, #39), App Sandbox, provisioning profiles, and merging custom `Info.plist` content.

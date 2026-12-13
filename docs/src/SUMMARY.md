@@ -98,6 +98,7 @@
   - [Spellcheck](./development/spellcheck.md)
   - [Printing](./development/printing.md)
   - [Managed Config](./development/managed-config.md)
+  - [Prompt and Close Guard](./development/prompt-and-close-guard.md)
   - [OS Permissions](./development/os-permissions.md)
   - [Windows MSIX](./development/windows-msix.md)
   - [Linux Flatpak](./development/linux-flatpak.md)

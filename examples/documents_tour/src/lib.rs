@@ -730,7 +730,7 @@ fn group(
             .child(
                 div()
                     .debug_selector(move || status_id.into())
-                    .child(StatusLine::new(status.to_owned())),
+                    .child(StatusLine::new(status.to_owned()).id(status_id)),
             ),
     )
     .into_any_element()

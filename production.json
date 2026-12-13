@@ -430,9 +430,9 @@
       "crates/yard_shell/src/printing/print/portal.rs": "5ad57d01212ea157",
       "crates/yard_shell/src/printing/writer.rs": "a0c3b87be6fb24ac",
       "crates/yard_shell/src/printing/writer/unix.rs": "8c4b3de05c075142",
-      "crates/yard_shell/src/printing/writer/windows.rs": "474baebb5803a832"
+      "crates/yard_shell/src/printing/writer/windows.rs": "bfd415c6702729bb"
     },
-    "promoted": "2026-12-12"
+    "promoted": "2026-12-13"
   },
   "yard_shell/prompt": {
     "files": {

@@ -17,11 +17,11 @@ use windows::Win32::{
         SECURITY_ATTRIBUTES,
     },
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
-        GetFinalPathNameByHandleW, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
-        VOLUME_NAME_DOS,
+        BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
+        FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FileRenameInfoEx, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+        MOVE_FILE_FLAGS, MoveFileExW, SetFileInformationByHandle, VOLUME_NAME_DOS,
     },
 };
 use windows_core::{PCWSTR, w};
@@ -142,6 +142,7 @@ impl Staging {
             };
             let file = OpenOptions::new()
                 .write(true)
+                .access_mode((FILE_GENERIC_WRITE | DELETE).0)
                 .create_new(true)
                 .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
                 .open(path)?;
@@ -173,14 +174,20 @@ impl Staging {
         }
         let from = wide_path(&source)?;
         let to = wide_path(&final_path(&self.directory.file)?.join(name))?;
-        let flags = if let Some(approval) = approval {
+        if let Some(approval) = approval {
             super::verify_approval(&self.directory, target, approval)?;
-            MOVEFILE_REPLACE_EXISTING
+            replace_open_file(file, &to)
         } else {
-            MOVE_FILE_FLAGS(0)
-        };
-        // Paths stay live during the call. Zero flags preserve an existing target.
-        unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), flags) }.map_err(win_error)
+            // Paths stay live during the call. Zero flags preserve an existing target.
+            unsafe {
+                MoveFileExW(
+                    PCWSTR(from.as_ptr()),
+                    PCWSTR(to.as_ptr()),
+                    MOVE_FILE_FLAGS(0),
+                )
+            }
+            .map_err(win_error)
+        }
     }
 
     pub(super) fn cleanup(&self) -> io::Result<()> {
@@ -207,6 +214,41 @@ impl Staging {
         }
         absent_ok(fs::remove_dir(parent))
     }
+}
+
+fn replace_open_file(file: &File, target: &[u16]) -> io::Result<()> {
+    // Approval retains an open handle to the old file to prevent identity reuse.
+    // POSIX semantics let that handle survive an atomic replacement:
+    // https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
+    const REPLACE_IF_EXISTS: u32 = 0x1;
+    const POSIX_SEMANTICS: u32 = 0x2;
+    let name_bytes = std::mem::size_of_val(target);
+    let size = std::mem::size_of::<FILE_RENAME_INFO>() + name_bytes;
+    let size_u32 = u32::try_from(size).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // Allocate whole structures to provide the alignment required by the header,
+    // with room for the variable-length, NUL-terminated UTF-16 name.
+    let mut buffer =
+        vec![FILE_RENAME_INFO::default(); size.div_ceil(std::mem::size_of::<FILE_RENAME_INFO>())];
+    buffer[0].Anonymous.Flags = REPLACE_IF_EXISTS | POSIX_SEMANTICS;
+    buffer[0].FileNameLength = (name_bytes - std::mem::size_of::<u16>()) as u32;
+    // The aligned allocation contains the header and the complete target name;
+    // FileNameLength excludes the terminator. The borrowed file owns the handle
+    // (opened with DELETE access) throughout the rename.
+    unsafe {
+        let name = buffer
+            .as_mut_ptr()
+            .cast::<u8>()
+            .add(std::mem::offset_of!(FILE_RENAME_INFO, FileName))
+            .cast::<u16>();
+        std::ptr::copy_nonoverlapping(target.as_ptr(), name, target.len());
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileRenameInfoEx,
+            buffer.as_ptr().cast(),
+            size_u32,
+        )
+    }
+    .map_err(win_error)
 }
 
 fn final_path(file: &File) -> io::Result<PathBuf> {

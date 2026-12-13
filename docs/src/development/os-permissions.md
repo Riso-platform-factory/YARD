@@ -39,7 +39,7 @@ NSCameraUsageDescription = "Chụp ảnh để đính kèm vào ghi chú."
 
 ## Logging
 
-The existing `build-config-read` and macOS bundle groups log counts (descriptions, localizations, entitlements). A refusal is an `info` with a fixed reason and the field name. No description text, path, or line of the file appears in any line; errors from the TOML parser are reported without source text.
+The existing `build-config-read` and macOS bundle groups log counts (descriptions, localizations, entitlements). A refusal is an `info` with a fixed reason and the field name. No description text or line of the file appears in any line, and no path other than the product config's own, which the group already carries; errors from the TOML parser are reported without source text.
 
 ## Tests
 

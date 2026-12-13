@@ -426,6 +426,7 @@ fn the_configs_under_test_read_to_their_apps() {
                 macos: Default::default(),
                 windows: Default::default(),
                 file_types: Vec::new(),
+                permissions: Default::default(),
             },
             "{name}"
         );

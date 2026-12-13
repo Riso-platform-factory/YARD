@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 mod file_types;
 pub use file_types::{FileRank, FileRole, FileType};
+mod permissions;
+pub use permissions::{MacosPermissions, MacosResource};
 mod release;
 pub use release::*;
 
@@ -27,6 +29,8 @@ pub struct BuildConfig {
     pub macos: MacosRelease,
     /// How the Windows package is signed: `[release.windows]`.
     pub windows: WindowsRelease,
+    /// Privacy descriptions and Hardened Runtime resources: `[permissions.macos]`.
+    pub permissions: MacosPermissions,
 }
 
 /// The keys a product config may hold. Any other key is refused; with
@@ -41,6 +45,7 @@ const KEYS: &[&str] = &[
     "icon",
     "update_url",
     "release",
+    "permissions",
 ];
 
 /// Reads the product config at `path`, inside the group
@@ -49,15 +54,33 @@ const KEYS: &[&str] = &[
 /// because a config that breaks a rule is expected.
 pub fn read(path: &Path) -> Result<BuildConfig, String> {
     let _group = tracing::info_span!("build-config-read", file = %path.display()).entered();
-    check(path).inspect_err(|reason| tracing::info!("refused: {reason}"))
+    check(path).inspect_err(|reason| {
+        // Errors returned to the caller name the file; event lines must not.
+        let detail = reason
+            .strip_prefix(&format!("product config {}: ", path.display()))
+            .unwrap_or("");
+        let field = detail.split('`').nth(1).unwrap_or("config");
+        tracing::info!(
+            "refused: invalid product config field `{}`",
+            field.escape_debug()
+        );
+    })
 }
 
 fn check(path: &Path) -> Result<BuildConfig, String> {
     let file = path.display();
     let text = std::fs::read_to_string(path)
         .map_err(|error| format!("could not read product config {file}: {error}"))?;
-    let config: toml::Table =
-        toml::from_str(&text).map_err(|error| format!("invalid product config {file}: {error}"))?;
+    let config: toml::Table = toml::from_str(&text).map_err(|error: toml::de::Error| {
+        let offset = error.span().map_or(0, |span| span.start).min(text.len());
+        let prefix = &text.as_bytes()[..offset];
+        let line = prefix.iter().filter(|&&byte| byte == b'\n').count() + 1;
+        let column = prefix
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(offset + 1, |at| offset - at);
+        format!("invalid product config {file}: TOML syntax at line {line}, column {column}")
+    })?;
     if let Some(key) = config
         .keys()
         .filter(|key| !KEYS.contains(&key.as_str()))
@@ -146,7 +169,7 @@ fn check(path: &Path) -> Result<BuildConfig, String> {
             icon.display()
         ));
     }
-    tracing::debug!(icon = %icon.display(), width, height, "icon");
+    tracing::debug!(width, height, "icon");
     let update_url = match config.get("update_url") {
         None => None,
         Some(_) => {
@@ -167,6 +190,19 @@ fn check(path: &Path) -> Result<BuildConfig, String> {
     };
     tracing::debug!(present = update_url.is_some(), "update url");
     let (macos, windows) = release::read(path, config.get("release"))?;
+    let permissions = permissions::read(
+        path,
+        config.get("permissions"),
+        macos.entitlements.is_some(),
+    )?;
+    if config.contains_key("permissions") {
+        tracing::debug!(
+            descriptions = permissions.usage_descriptions.len(),
+            localizations = permissions.localizations.len(),
+            resources = permissions.resource_access.len(),
+            "permissions"
+        );
+    }
     tracing::debug!(
         dmg = macos.dmg,
         macos_signed = macos.signing.is_some(),
@@ -183,6 +219,7 @@ fn check(path: &Path) -> Result<BuildConfig, String> {
         update_url,
         macos,
         windows,
+        permissions,
     })
 }
 

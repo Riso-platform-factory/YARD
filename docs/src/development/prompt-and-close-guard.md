@@ -52,7 +52,7 @@ ext.on_close_request_with_revision(
 ## Exports at quit
 
 - **A PDF export is a background job** ([background-jobs](./background-jobs.md)) from the moment its destination is known (after the save dialog, or at once for a path the caller gives) until its result is delivered; the check that refuses text before the dialog opens stays outside the job: it shows in the jobs list as "Export PDF" with no progress fraction, and quitting with an export running asks the jobs prompt (**Keep Open**, **Cancel Jobs and Quit**, **Wait and Quit**).
-- **Cancel** before the file is published ends the export as `Cancelled`, with its staging files removed and no file at the destination. Once publishing has begun, cancel waits for it, and the real result (`Saved` or `Failed`) is delivered.
+- **Cancel** before the file is published ends the export as `Cancelled`, with its staging files removed and no file at the destination. The export checks for cancel between paragraphs while it lays out the pages, and again before it publishes, so a cancel ends it within one paragraph's layout ([YARD#45](https://github.com/Riso-platform-factory/YARD/issues/45)). The checks that refuse a document before layout (scripts, control characters, emoji) still come first; a glyph missing from the fonts is found only when layout reaches its paragraph, so a cancel before that ends the export as `Cancelled`. Once publishing has begun, cancel waits for it, and the real result (`Saved` or `Failed`) is delivered.
 - While a quit asks about jobs, a new export is refused as `Unavailable` (the jobs' `Quitting`), as other new jobs are.
 - The save dialog is not part of the job: an export still waiting for the user to choose a path is not counted, and closing its window cancels it as today.
 - A failed export ends its job as failed in the jobs list, and the failure is logged once, as printing logs it today; the job adds no second `ERROR`.
@@ -70,12 +70,12 @@ Written first by a worker that does not write the code, with GPUI's test platfor
 
 - **Prompt:** the default shown first and the original index returned for each answer; the cancel-role default and an out-of-range index refused with no prompt; no default keeps today's order; Linux's drawn prompt focuses the default; the native adapters' button order (recording seam).
 - **Revision:** a window allowed, its revision changed while another window's prompt is open, asked again; an unchanged window not asked again after Discard; a change during its own prompt asked again; a guard without a revision as today; a window closed during the pass; the 8-round limit; closing a single window.
-- **Export at quit:** an export running shows as a job; quit asks; Cancel Jobs and Quit before publication leaves no file and no staging folder; after publication starts, the file is saved and `Saved` delivered; Wait and Quit; a new export refused while asking; the save dialog not counted.
+- **Export at quit:** an export running shows as a job; quit asks; Cancel Jobs and Quit before publication leaves no file and no staging folder; a cancel while laying out a long document stops the layout before its end and ends as `Cancelled`; after publication starts, the file is saved and `Saved` delivered; Wait and Quit; a new export refused while asking; the save dialog not counted.
 - **Logging,** in files of their own, run 20 times.
 
 ## Stages
 
-- **Production parts changed,** stamped after review: `yard_shell/prompt` (the default answer), `yard_shell/close_guard` (revisions), `yard_shell/printing` (exports as jobs), `yard_shell/background_jobs` only if the export's job needs a change there, and Pocket Tasks (no stage).
+- **Production parts changed,** stamped after review: `yard_shell/prompt` (the default answer), `yard_shell/close_guard` (revisions), `yard_shell/printing` (exports as jobs), `yard_shell/background_jobs` only if the export's job needs a change there, `yard_ui/print_layout` (a layout that stops when asked, YARD#45), and Pocket Tasks (no stage).
 
 ## Parts
 

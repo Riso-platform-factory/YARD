@@ -10,12 +10,14 @@
 #[path = "support/print_layout.rs"]
 mod support;
 
+use std::cell::Cell;
 use support::*;
 use unicode_segmentation::UnicodeSegmentation;
 use yard_ui::{
     RichText, Span, TextColor,
     print_layout::{
-        Paper, PrintDocument, PrintOptions, Refused, layout, layout_with_geometry, write_pdf,
+        Paper, PrintDocument, PrintOptions, Refused, layout, layout_until, layout_with_geometry,
+        write_pdf,
     },
 };
 
@@ -934,4 +936,415 @@ fn extreme_and_subnormal_geometries_are_refused_and_write_pdf_never_panics() {
             }
         }
     }
+}
+
+#[test]
+fn layout_until_never_stopping_matches_layout_for_multi_paragraph_document() {
+    let mut rich = RichText::new();
+    let paragraph_count = 80usize;
+    for idx in 1..=paragraph_count {
+        if idx > 1 {
+            rich = rich.text("\n");
+        }
+        match idx % 5 {
+            0 => {
+                // Blank paragraph.
+            }
+            1 => {
+                rich = rich
+                    .bold(format!("Section {idx:03}: "))
+                    .text("Cooperative pagination checks cancellation between paragraphs while preserving every line and style across page breaks.");
+            }
+            2 => {
+                rich = rich
+                    .italic(format!("Note {idx:03}: "))
+                    .text("Tiếng Việt phở bò Hà Nội and regular Latin text.");
+            }
+            3 => {
+                rich = rich.code(format!("paragraph_{idx:03}(a -> b != c)"));
+            }
+            _ => {
+                rich = rich.text(format!("Paragraph-{idx:03} short line"));
+            }
+        }
+    }
+    let doc = PrintDocument::from_rich_text(&rich);
+
+    for options in [
+        PrintOptions {
+            paper: Paper::A4,
+            page_numbers: true,
+        },
+        PrintOptions {
+            paper: Paper::Letter,
+            page_numbers: false,
+        },
+    ] {
+        let expected = layout(&doc, options).expect("multi-paragraph document must lay out");
+        assert!(
+            expected.page_count() >= 2,
+            "fixture must span multiple pages for {options:?}"
+        );
+
+        let calls = Cell::new(0usize);
+        let actual = layout_until(&doc, options, &|| {
+            calls.set(calls.get() + 1);
+            false
+        })
+        .expect("layout_until must not refuse a valid document")
+        .expect("layout_until with a never-stopping predicate must return Some(Pages)");
+
+        assert_eq!(actual.paper(), expected.paper());
+        assert_eq!(actual.page_count(), expected.page_count());
+        assert_eq!(all_line_texts(&actual), all_line_texts(&expected));
+        for (page_idx, (actual_page, expected_page)) in
+            actual.pages().iter().zip(expected.pages()).enumerate()
+        {
+            assert_eq!(
+                actual_page.page_number(),
+                expected_page.page_number(),
+                "page {page_idx} number mismatch for {options:?}"
+            );
+            let actual_lines: Vec<&str> = actual_page.lines().iter().map(|l| l.text()).collect();
+            let expected_lines: Vec<&str> =
+                expected_page.lines().iter().map(|l| l.text()).collect();
+            assert_eq!(
+                actual_lines, expected_lines,
+                "page {page_idx} line text mismatch for {options:?}"
+            );
+        }
+        assert!(
+            calls.get() >= paragraph_count,
+            "should_stop must be checked at least once per paragraph ({paragraph_count}), got {} calls",
+            calls.get()
+        );
+    }
+}
+
+#[test]
+fn layout_until_stops_at_once_when_should_stop_returns_true() {
+    let doc = numbered_lines_document(40);
+    let calls = Cell::new(0usize);
+    let result = layout_until(&doc, PrintOptions::default(), &|| {
+        calls.set(calls.get() + 1);
+        true
+    })
+    .expect("stopping immediately must return Ok(None), not Err");
+
+    assert!(
+        result.is_none(),
+        "layout_until must return Ok(None) when should_stop returns true on the first call"
+    );
+    assert_eq!(
+        calls.get(),
+        1,
+        "layout_until must stop immediately and not call should_stop again after true"
+    );
+}
+
+#[test]
+fn layout_until_stops_after_n_calls_once_per_paragraph() {
+    for (paragraphs, stop_after) in [(40usize, 5usize), (120usize, 12usize)] {
+        let doc = numbered_lines_document(paragraphs);
+        let calls = Cell::new(0usize);
+        let result = layout_until(&doc, PrintOptions::default(), &|| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            n > stop_after
+        })
+        .expect("stopping mid-document must return Ok(None), not Err");
+
+        assert!(
+            result.is_none(),
+            "layout_until must return Ok(None) when should_stop returns true after {stop_after} calls"
+        );
+        assert!(
+            calls.get() > stop_after,
+            "should_stop must be called at least {} times before stopping, got {}",
+            stop_after + 1,
+            calls.get()
+        );
+        assert_eq!(
+            calls.get(),
+            stop_after + 1,
+            "layout_until must stop immediately once should_stop returns true on call {}, without further calls",
+            stop_after + 1
+        );
+    }
+
+    // Verify per-paragraph (not per-wrapped-line) check cadence on wrapped paragraphs.
+    let wrapped_paragraphs = 20usize;
+    let body = (1..=wrapped_paragraphs)
+        .map(|idx| format!("Para-{idx:02} {}", "wrapping-word ".repeat(35)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let wrapped_doc = PrintDocument::from_rich_text(&RichText::new().text(body));
+    let full = layout(&wrapped_doc, PrintOptions::default()).unwrap();
+    let total_lines = all_line_texts(&full).len();
+    assert!(
+        total_lines >= wrapped_paragraphs * 3,
+        "each paragraph should wrap across at least 3 lines (got {total_lines} lines)"
+    );
+
+    let never_stop_calls = Cell::new(0usize);
+    let completed = layout_until(&wrapped_doc, PrintOptions::default(), &|| {
+        never_stop_calls.set(never_stop_calls.get() + 1);
+        false
+    })
+    .unwrap()
+    .expect("must lay out when never stopping");
+    assert_eq!(completed.page_count(), full.page_count());
+    assert!(
+        never_stop_calls.get() >= wrapped_paragraphs && never_stop_calls.get() < total_lines,
+        "should_stop should be called about once per paragraph ({wrapped_paragraphs}), not per line ({total_lines}); got {}",
+        never_stop_calls.get()
+    );
+
+    let stop_after = 4usize;
+    let stop_calls = Cell::new(0usize);
+    let stopped = layout_until(&wrapped_doc, PrintOptions::default(), &|| {
+        let n = stop_calls.get() + 1;
+        stop_calls.set(n);
+        n > stop_after
+    })
+    .unwrap();
+    assert!(stopped.is_none());
+    assert_eq!(stop_calls.get(), stop_after + 1);
+}
+
+#[test]
+fn layout_until_refuses_documents_the_same_way_as_layout() {
+    let cases = [
+        ("arabic", "Prefix مرحبا suffix"),
+        ("bidi-rlo", "normal \u{202E}reversed"),
+        ("cjk", "Release notes 漢字 summary"),
+        ("emoji", "Deployment 🚀 complete"),
+        ("covered-emoji", "Build ❌"),
+    ];
+
+    for (label, text) in cases {
+        let doc = PrintDocument::from_rich_text(&RichText::new().text(text));
+        let expected = layout(&doc, PrintOptions::default())
+            .expect_err(&format!("{label}: layout must refuse"));
+        let actual = layout_until(&doc, PrintOptions::default(), &|| false)
+            .expect_err(&format!("{label}: layout_until must refuse like layout"));
+        assert_eq!(
+            actual, expected,
+            "{label}: layout_until refusal must match layout refusal"
+        );
+    }
+}
+
+#[test]
+fn layout_until_refuses_pre_layout_errors_before_stopping() {
+    let cases = [
+        (
+            "emoji",
+            "Paragraph 1\nParagraph 2\nDeployment 🚀 complete",
+            Refused::UnsupportedGlyph,
+        ),
+        (
+            "covered-emoji",
+            "Paragraph 1\nParagraph 2\nBuild ❌",
+            Refused::UnsupportedGlyph,
+        ),
+        (
+            "control-bel",
+            "Paragraph 1\nParagraph 2\nAlert \u{0007} bell",
+            Refused::UnsupportedGlyph,
+        ),
+        (
+            "control-tab",
+            "Paragraph 1\nTabbed\ttext",
+            Refused::UnsupportedGlyph,
+        ),
+        (
+            "control-nul",
+            "Paragraph 1\nNull \u{0000} byte",
+            Refused::UnsupportedGlyph,
+        ),
+        (
+            "arabic",
+            "Paragraph 1\nParagraph 2\nPrefix مرحبا suffix",
+            Refused::UnsupportedScript,
+        ),
+        (
+            "hebrew",
+            "Paragraph 1\nשלום עולם",
+            Refused::UnsupportedScript,
+        ),
+        (
+            "bidi-rlo",
+            "Paragraph 1\nnormal \u{202E}reversed",
+            Refused::UnsupportedScript,
+        ),
+    ];
+
+    let options = PrintOptions::default();
+    for (label, text, expected_kind) in cases {
+        let doc = PrintDocument::from_rich_text(&RichText::new().text(text));
+        let expected = layout(&doc, options).expect_err(&format!("{label}: layout must refuse"));
+        assert_eq!(
+            expected, expected_kind,
+            "{label}: unexpected refusal kind from layout"
+        );
+
+        let calls = Cell::new(0usize);
+        let actual = layout_until(&doc, options, &|| {
+            calls.set(calls.get() + 1);
+            true
+        })
+        .expect_err(&format!(
+            "{label}: pre-layout refusal must still return Err even when should_stop stops at once"
+        ));
+        assert_eq!(
+            actual, expected,
+            "{label}: layout_until must return the same pre-layout refusal as layout"
+        );
+        assert_eq!(
+            calls.get(),
+            0,
+            "{label}: pre-layout validation must run before paragraph stop checks"
+        );
+    }
+}
+
+#[test]
+fn layout_until_interleaves_paragraph_work_with_stop_checks_and_missing_glyph_refusal() {
+    fn document_with_missing_glyph_at(
+        total_paragraphs: usize,
+        bad_paragraph_1based: usize,
+    ) -> PrintDocument {
+        assert!((1..=total_paragraphs).contains(&bad_paragraph_1based));
+        let body = (1..=total_paragraphs)
+            .map(|idx| {
+                if idx == bad_paragraph_1based {
+                    format!("Paragraph {idx:02} missing glyph 漢字 here")
+                } else {
+                    format!(
+                        "Paragraph {idx:02} valid Latin text that wraps cleanly across lines {}",
+                        "word ".repeat(20)
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        PrintDocument::from_rich_text(&RichText::new().text(body))
+    }
+
+    let options = PrintOptions::default();
+
+    // Paragraph N = 5 is the only paragraph with a glyph missing from the bundled fonts.
+    let doc_at_5 = document_with_missing_glyph_at(10, 5);
+    assert_eq!(
+        layout(&doc_at_5, options).expect_err("layout must refuse missing CJK glyph"),
+        Refused::UnsupportedGlyph
+    );
+
+    // Stopping at once returns Ok(None) on call 1 (missing glyph is found only during layout).
+    let calls = Cell::new(0usize);
+    let stopped_immediate = layout_until(&doc_at_5, options, &|| {
+        calls.set(calls.get() + 1);
+        true
+    })
+    .expect("stopping before missing glyph must return Ok(None)");
+    assert!(stopped_immediate.is_none());
+    assert_eq!(calls.get(), 1);
+
+    // Stopping at N - 1 (call 4, after laying out paragraphs 1..=3) returns Ok(None).
+    let calls = Cell::new(0usize);
+    let stopped_before_prev = layout_until(&doc_at_5, options, &|| {
+        let n = calls.get() + 1;
+        calls.set(n);
+        n >= 4
+    })
+    .expect("stopping at N-1 must return Ok(None)");
+    assert!(stopped_before_prev.is_none());
+    assert_eq!(calls.get(), 4);
+
+    // Stopping right before paragraph N (call 5, after laying out paragraphs 1..=4) returns Ok(None).
+    let calls = Cell::new(0usize);
+    let stopped_before_n = layout_until(&doc_at_5, options, &|| {
+        let n = calls.get() + 1;
+        calls.set(n);
+        n >= 5
+    })
+    .expect("stopping right before paragraph N must return Ok(None)");
+    assert!(stopped_before_n.is_none());
+    assert_eq!(calls.get(), 5);
+
+    // Allowing paragraph N to run and stopping at N + 1 (call 6) hits paragraph 5's refusal
+    // before call 6 is ever reached, proving paragraph 5 ran strictly between call 5 and call 6.
+    let calls = Cell::new(0usize);
+    let err_at_n_plus_1 = layout_until(&doc_at_5, options, &|| {
+        let n = calls.get() + 1;
+        calls.set(n);
+        n >= 6
+    })
+    .expect_err("allowing paragraph N to run must return UnsupportedGlyph before call N+1");
+    assert_eq!(err_at_n_plus_1, Refused::UnsupportedGlyph);
+    assert_eq!(
+        calls.get(),
+        5,
+        "paragraph 5 must be shaped and refused immediately after call 5, before call 6"
+    );
+
+    // Never stopping returns the same refusal after 5 checks, skipping paragraphs 6..=10.
+    let calls = Cell::new(0usize);
+    let err_never_stop = layout_until(&doc_at_5, options, &|| {
+        calls.set(calls.get() + 1);
+        false
+    })
+    .expect_err("never stopping must return UnsupportedGlyph");
+    assert_eq!(err_never_stop, Refused::UnsupportedGlyph);
+    assert_eq!(calls.get(), 5);
+
+    // Moving the missing glyph to paragraph 2 proves paragraphs before a stop at call 4
+    // were genuinely processed before reaching call 4.
+    let doc_at_2 = document_with_missing_glyph_at(10, 2);
+    let calls = Cell::new(0usize);
+    assert!(
+        layout_until(&doc_at_2, options, &|| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            n >= 2
+        })
+        .expect("stopping right before paragraph 2 must return Ok(None)")
+        .is_none()
+    );
+    assert_eq!(calls.get(), 2);
+
+    let calls = Cell::new(0usize);
+    let err_at_2 = layout_until(&doc_at_2, options, &|| {
+        let n = calls.get() + 1;
+        calls.set(n);
+        n >= 4
+    })
+    .expect_err("paragraph 2 must be laid out and refused before a stop planned for call 4");
+    assert_eq!(err_at_2, Refused::UnsupportedGlyph);
+    assert_eq!(calls.get(), 2);
+
+    // Missing glyph in paragraph 1: stopping on call 1 returns Ok(None), while stopping on call 2
+    // lays out paragraph 1 and returns UnsupportedGlyph.
+    let doc_at_1 = document_with_missing_glyph_at(6, 1);
+    let calls = Cell::new(0usize);
+    assert!(
+        layout_until(&doc_at_1, options, &|| {
+            calls.set(calls.get() + 1);
+            true
+        })
+        .expect("stopping before paragraph 1 must return Ok(None)")
+        .is_none()
+    );
+    assert_eq!(calls.get(), 1);
+
+    let calls = Cell::new(0usize);
+    let err_at_1 = layout_until(&doc_at_1, options, &|| {
+        let n = calls.get() + 1;
+        calls.set(n);
+        n >= 2
+    })
+    .expect_err("allowing paragraph 1 must return UnsupportedGlyph before call 2");
+    assert_eq!(err_at_1, Refused::UnsupportedGlyph);
+    assert_eq!(calls.get(), 1);
 }

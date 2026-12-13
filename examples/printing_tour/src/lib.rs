@@ -386,8 +386,8 @@ fn sample_body(text: RichText, case: Case) -> RichText {
 // Repeat the real styled sample; layout and PDF writing supply all of the work.
 fn long_document() -> PrintDocument {
     let mut text = RichText::new();
-    // About eight seconds of real layout and PDF writing in the dev build.
-    for _ in 0..60 {
+    // Nine pages of real work, sized to finish within the quit wait limit.
+    for _ in 0..30 {
         text = sample_body(sample_intro_into(text).text("\n\n"), Case::Export).text("\n\n");
     }
     PrintDocument::from_rich_text(&text)

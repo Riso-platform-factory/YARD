@@ -254,8 +254,19 @@ impl PageRun {
 }
 
 pub fn layout(document: &PrintDocument, options: PrintOptions) -> Result<Pages, Refused> {
+    layout_until(document, options, &|| false)
+        .map(|pages| pages.expect("layout without cancellation completes"))
+}
+
+/// Lay out pages, stopping before a paragraph when requested.
+/// A stopped layout returns `Ok(None)` and discards its partial pages.
+pub fn layout_until(
+    document: &PrintDocument,
+    options: PrintOptions,
+    should_stop: &dyn Fn() -> bool,
+) -> Result<Option<Pages>, Refused> {
     let (width, height) = options.paper.size_pt();
-    layout_with_geometry(document, options, width, height, MARGIN_PT)
+    layout_with_geometry_until(document, options, width, height, MARGIN_PT, should_stop)
 }
 
 #[doc(hidden)]
@@ -266,15 +277,28 @@ pub fn layout_with_geometry(
     height: f32,
     margin: f32,
 ) -> Result<Pages, Refused> {
+    layout_with_geometry_until(document, options, width, height, margin, &|| false)
+        .map(|pages| pages.expect("layout without cancellation completes"))
+}
+
+fn layout_with_geometry_until(
+    document: &PrintDocument,
+    options: PrintOptions,
+    width: f32,
+    height: f32,
+    margin: f32,
+    should_stop: &dyn Fn() -> bool,
+) -> Result<Option<Pages>, Refused> {
     let _span = tracing::trace_span!("print-layout", span_count = document.spans.len()).entered();
     let geometry = Geometry {
         width,
         height,
         margin,
     };
-    let result = paginate(document, options, geometry);
+    let result = paginate(document, options, geometry, should_stop);
     match &result {
-        Ok(pages) => tracing::trace!(page_count = pages.page_count(), "pages laid out"),
+        Ok(Some(pages)) => tracing::trace!(page_count = pages.page_count(), "pages laid out"),
+        Ok(None) => tracing::trace!("layout stopped"),
         Err(_) => tracing::trace!(refusal_count = 1_u64, "layout refused"),
     }
     result
@@ -284,7 +308,8 @@ fn paginate(
     document: &PrintDocument,
     options: PrintOptions,
     geometry: Geometry,
-) -> Result<Pages, Refused> {
+    should_stop: &dyn Fn() -> bool,
+) -> Result<Option<Pages>, Refused> {
     let Geometry {
         width,
         height,
@@ -313,6 +338,10 @@ fn paginate(
     let mut lines = Vec::new();
     let mut offset = 0;
     for paragraph in document.text.split(['\n', '\u{000B}', '\u{000C}']) {
+        if should_stop() {
+            return Ok(None);
+        }
+        // TODO(yard45): a single very long paragraph is wrapped and shaped without a cancel check, so it can still hold a cancel past the jobs' 10 s quit limit. Unblocked by checking cancel inside wrapping and shaping.
         wrap_paragraph(
             document,
             paragraph,
@@ -351,12 +380,12 @@ fn paginate(
         });
     }
     let encodings = pdf::font_encodings(&pages)?;
-    Ok(Pages {
+    Ok(Some(Pages {
         paper: options.paper,
         settings,
         encodings,
         pages,
-    })
+    }))
 }
 
 fn is_soft_space(grapheme: &str) -> bool {

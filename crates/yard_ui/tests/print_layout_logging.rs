@@ -12,6 +12,7 @@
 //! Assumed API and seams are documented in `support/print_layout.rs`.
 
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fmt::Debug,
     sync::{Arc, Mutex, MutexGuard, Once},
@@ -24,7 +25,9 @@ use tracing::{
 };
 use yard_ui::{
     RichText, Span,
-    print_layout::{Paper, PrintDocument, PrintOptions, layout, layout_with_geometry, write_pdf},
+    print_layout::{
+        Paper, PrintDocument, PrintOptions, layout, layout_until, layout_with_geometry, write_pdf,
+    },
 };
 
 const CANARY_BODY: &str = "printcanarybody11a1";
@@ -587,4 +590,142 @@ fn refused_layouts_log_at_trace_with_counts_never_error_and_never_leak_text() {
             captured.events
         );
     }
+}
+
+#[test]
+fn layout_until_logs_at_trace_only_and_never_leaks_text() {
+    let guard = lock_logging();
+
+    let mut rich = RichText::new()
+        .text(CANARY_BODY)
+        .text(" ")
+        .bold(CANARY_BOLD)
+        .text("\n");
+    for i in 1..=80 {
+        rich = rich.text(format!("{CANARY_BODY} paragraph {i:03}\n"));
+    }
+    let doc = PrintDocument::from_rich_text(&rich);
+    let options = PrintOptions::default();
+
+    // 1. Completing layout_until follows the same trace contract as layout.
+    let (completed, completed_logs) = capture_scoped(&guard, || {
+        layout_until(&doc, options, &|| false)
+            .expect("canary document must lay out")
+            .expect("never-stopping layout_until must return Some(Pages)")
+    });
+    assert!(completed.page_count() >= 2);
+    assert_print_trace_contract(&completed_logs, "layout_until_complete");
+
+    // 2. Stopping early emits TRACE-only spans/events, no diagnostic logs, and no canaries.
+    let calls = Cell::new(0usize);
+    let (stopped, stopped_logs) = capture_scoped(&guard, || {
+        layout_until(&doc, options, &|| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            n > 5
+        })
+        .expect("stopped layout_until must return Ok(None)")
+    });
+    assert!(stopped.is_none());
+    assert_eq!(calls.get(), 6);
+
+    for span in stopped_logs
+        .spans
+        .iter()
+        .filter(|span| is_print_layout_target(span.target))
+    {
+        assert_eq!(
+            span.level,
+            Level::TRACE,
+            "print span must be TRACE: {span:#?}"
+        );
+    }
+    for event in stopped_logs
+        .events
+        .iter()
+        .filter(|event| is_print_layout_target(event.target))
+    {
+        assert_eq!(
+            event.level,
+            Level::TRACE,
+            "print event must be TRACE: {event:#?}"
+        );
+    }
+    let print_diagnostics: Vec<&DiagnosticRecord> = stopped_logs
+        .diagnostics
+        .iter()
+        .filter(|diag| is_print_layout_target(&diag.target))
+        .collect();
+    assert!(
+        print_diagnostics.is_empty(),
+        "stopped layout_until must emit no diagnostic logs: {print_diagnostics:#?}"
+    );
+    assert_no_canaries_leaked(&stopped_logs, "layout_until_stopped");
+
+    // 3. Pre-layout refusal with an immediate-stop predicate still records refusal_count == 1
+    //    at TRACE and leaks no canaries.
+    let pre_refused_doc = PrintDocument::from_rich_text(
+        &RichText::new().text(format!("{CANARY_BODY}\n{CANARY_EMOJI} 🚀")),
+    );
+    let (pre_err, pre_logs) = capture_scoped(&guard, || {
+        layout_until(&pre_refused_doc, options, &|| true)
+            .expect_err("pre-layout emoji refusal must precede stopping")
+    });
+    assert!(!pre_err.to_string().contains(CANARY_EMOJI));
+    assert_print_trace_contract(&pre_logs, "layout_until_pre_refused");
+    assert!(
+        pre_logs
+            .events
+            .iter()
+            .filter(|event| is_print_layout_target(event.target))
+            .any(|event| event.fields.numeric.get("refusal_count").copied() == Some(1)),
+        "pre-layout refusal must record refusal_count == 1: {:#?}",
+        pre_logs.events
+    );
+
+    // 4. Stopping before a later-paragraph missing glyph logs `layout stopped` at TRACE,
+    //    not a refusal, with no diagnostic logs and no canaries.
+    let late_missing_doc = PrintDocument::from_rich_text(&RichText::new().text(format!(
+        "{CANARY_BODY} paragraph 1\n{CANARY_BODY} paragraph 2\n{CANARY_CJK} 漢字"
+    )));
+    let late_calls = Cell::new(0usize);
+    let (late_stopped, late_logs) = capture_scoped(&guard, || {
+        layout_until(&late_missing_doc, options, &|| {
+            let n = late_calls.get() + 1;
+            late_calls.set(n);
+            n >= 3
+        })
+        .expect("stopping before paragraph 3 missing glyph must return Ok(None)")
+    });
+    assert!(late_stopped.is_none());
+    assert_eq!(late_calls.get(), 3);
+    let late_print_events: Vec<&EventRecord> = late_logs
+        .events
+        .iter()
+        .filter(|event| is_print_layout_target(event.target))
+        .collect();
+    assert!(
+        late_print_events.iter().any(|event| event
+            .fields
+            .non_numeric
+            .get("message")
+            .map(String::as_str)
+            == Some("layout stopped")),
+        "stopping before missing glyph must emit `layout stopped`: {late_print_events:#?}"
+    );
+    assert!(
+        late_print_events
+            .iter()
+            .all(|event| !event.fields.numeric.contains_key("refusal_count")
+                && !event.fields.numeric.contains_key("page_count")),
+        "stopping before missing glyph must not emit refusal_count or page_count: {late_print_events:#?}"
+    );
+    assert!(
+        late_logs
+            .diagnostics
+            .iter()
+            .all(|diag| !is_print_layout_target(&diag.target)),
+        "stopping before missing glyph must emit no diagnostic logs"
+    );
+    assert_no_canaries_leaked(&late_logs, "layout_until_stopped_before_missing_glyph");
 }

@@ -422,7 +422,7 @@
   },
   "yard_shell/printing": {
     "files": {
-      "crates/yard_shell/src/printing.rs": "f30c7eda82bdf1b2",
+      "crates/yard_shell/src/printing.rs": "c2732cf585c29883",
       "crates/yard_shell/src/printing/print.rs": "c6ff1679ba3230be",
       "crates/yard_shell/src/printing/print/linux.rs": "f41044d6037973e5",
       "crates/yard_shell/src/printing/print/linux/wayland.rs": "3b866fab140ad8ad",
@@ -728,12 +728,12 @@
   },
   "yard_ui/print_layout": {
     "files": {
-      "crates/yard_ui/src/print_layout.rs": "4d5de2008dfbaed6",
+      "crates/yard_ui/src/print_layout.rs": "c61b8dda06630b87",
       "crates/yard_ui/src/print_layout/font_aliases.rs": "2382a9507cde5d24",
       "crates/yard_ui/src/print_layout/pdf.rs": "d046d74501871dfb",
       "crates/yard_ui/src/print_layout/shaping.rs": "c45af05d724cf393"
     },
-    "promoted": "2026-12-12"
+    "promoted": "2026-12-13"
   },
   "yard_ui/radio_group": {
     "files": {

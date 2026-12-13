@@ -1126,6 +1126,18 @@ pub async fn next_prompt_with_timeout(
     }
 }
 
+pub async fn wait_with_timeout<T>(
+    rx: oneshot::Receiver<T>,
+    cx: &AsyncApp,
+    timeout: Duration,
+) -> Option<T> {
+    let timer = cx.background_executor().timer(timeout);
+    futures::select! {
+        value = rx.fuse() => value.ok(),
+        _ = futures::FutureExt::fuse(timer) => None,
+    }
+}
+
 pub fn start_export(
     ext: &Extension,
     window: WindowHandle<Shell>,
@@ -1158,6 +1170,18 @@ pub fn sample_document(marker: &str) -> PrintDocument {
     let rich = RichText::new()
         .bold(marker)
         .text("\nAcceptance fixture text for PDF export at quit.\n");
+    PrintDocument::from_rich_text(&rich)
+}
+
+/// Builds a multi-page document with `paragraphs` distinct paragraphs so layout
+/// exercises per-paragraph cancellation checks.
+pub fn long_document(marker: &str, paragraphs: usize) -> PrintDocument {
+    let mut rich = RichText::new().bold(marker);
+    for idx in 1..=paragraphs {
+        rich = rich.text(format!(
+            "\n{marker} paragraph {idx:04}: cooperative cancellation stops long PDF layout between paragraphs without waiting for the entire document to paginate."
+        ));
+    }
     PrintDocument::from_rich_text(&rich)
 }
 

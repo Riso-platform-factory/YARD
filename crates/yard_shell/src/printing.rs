@@ -21,7 +21,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Global, PromptButton, PromptLevel, Window,
 };
 use tracing::{Instrument as _, instrument::WithSubscriber as _};
-use yard_ui::print_layout::{Pages, PrintDocument, PrintOptions, Refused, layout};
+use yard_ui::print_layout::{Pages, PrintDocument, PrintOptions, Refused, layout_until};
 
 use crate::{
     Extension, Prompt,
@@ -310,18 +310,29 @@ impl Extension {
                 // time the user spends choosing a destination as background work.
                 let preflight = if matches!(destination, PdfDestination::Choose) {
                     let document = document.clone();
+                    let layout_publication = publication.clone();
+                    let layout_token = layout_publication.token.lock().unwrap().clone();
                     let laid_out = cx
                         .background_spawn(
-                            async move { layout(&document, options) }
-                                .instrument(span.clone())
-                                .with_current_subscriber(),
+                            async move {
+                                layout_until(&document, options, &|| {
+                                    layout_token
+                                        .as_ref()
+                                        .is_some_and(CancellationToken::is_cancelled)
+                                        || layout_publication.state.load(Ordering::Acquire)
+                                            == Publication::CANCELLED
+                                })
+                            }
+                            .instrument(span.clone())
+                            .with_current_subscriber(),
                         )
                         .await;
                     if publication.cancelled() {
                         return PdfExportResult::Cancelled;
                     }
                     match laid_out {
-                        Ok(pages) => {
+                        Ok(None) => return PdfExportResult::Cancelled,
+                        Ok(Some(pages)) => {
                             pages_laid_out = pages.page_count();
                             Some(pages)
                         }
@@ -417,17 +428,21 @@ impl ExportWork {
                 .failure_logged()
                 .finish_on_delivery(),
             move |job| async move {
-                *self.publication.token.lock().unwrap() = Some(job.cancellation_token());
+                let layout_token = job.cancellation_token();
+                *self.publication.token.lock().unwrap() = Some(layout_token.clone());
                 let (result, pages) = async {
                     if self.publication.cancelled() {
                         return (PdfExportResult::Cancelled, 0);
                     }
-                    let pages = match self
-                        .pages
-                        .map(Ok)
-                        .unwrap_or_else(|| layout(&self.document, self.options))
-                    {
-                        Ok(pages) => pages,
+                    let pages = match self.pages.map(|pages| Ok(Some(pages))).unwrap_or_else(|| {
+                        layout_until(&self.document, self.options, &|| {
+                            layout_token.is_cancelled()
+                                || self.publication.state.load(Ordering::Acquire)
+                                    == Publication::CANCELLED
+                        })
+                    }) {
+                        Ok(Some(pages)) => pages,
+                        Ok(None) => return (PdfExportResult::Cancelled, 0),
                         Err(reason) => {
                             return (
                                 PdfExportResult::Refused(PdfExportRefused::Layout(reason)),

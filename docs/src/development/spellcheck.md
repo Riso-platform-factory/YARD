@@ -1,6 +1,6 @@
 # spellcheck: the system's spell checker in text inputs
 
-A note or a message is easier to write when misspelled words are underlined and the context menu offers corrections. YARD's text inputs draw their own text, so they get no spelling from the system, and GPUI has none. `spellcheck` adds opt-in spelling to `TextInput`, `TextArea`, and `TextField`, using the system's checker on macOS and Windows.
+A note or a message is easier to write when misspelled words are underlined and the context menu offers corrections. YARD's text inputs draw their own text, so they get no spelling from the system, and GPUI has none. `spellcheck` adds opt-in spelling to `TextInput`, `TextArea`, and `TextField`, using the system's checker on macOS and Windows and the installed Hunspell dictionaries on Linux.
 
 The research behind this contract is kept by the lead. Its sources:
 - GPUI at the pin: no desktop spell checker; `paint_underline` with a wavy style; the input handler and its ranges (Apache-2.0);
@@ -8,9 +8,18 @@ The research behind this contract is kept by the lead. Its sources:
 - YARD's `TextInput`, `TextArea` and its layout, the shared text context menu (`context-menu.md`), `i18n`, and the data store;
 - AppKit `NSSpellChecker`, Win32 `ISpellCheckerFactory` and `ISpellChecker`, Enchant, Hunspell, Spellbook, zspell; Electron's spell checker and context menu, WinUI `IsSpellCheckEnabled`.
 
-## Linux: Spellbook, to come
+## Linux: Spellbook
 
-Linux has no system spell service. The user chose Spellbook (MPL-2.0, compatible with YARD's GPL-3.0-or-later; 2026-12-12) to read the Hunspell dictionaries the distribution installed, with no dictionary bundled. Until that slice is built, spelling on Linux reports `Unavailable` (`TODO(spellcheck-linux)`: a Spellbook reader of installed Hunspell dictionaries).
+Linux has no system spell service. YARD reads the Hunspell dictionaries the distribution installed with Spellbook (`spellbook` 0.4.2, MPL-2.0, compatible with YARD's GPL-3.0-or-later; chosen by the user 2026-12-12) and bundles no dictionary. The research for this slice read Spellbook at 0.4.2, Hunspell, Nuspell, Enchant, Firefox, LibreOffice, Flatpak, and the Debian, Ubuntu, and Fedora packages; the lead keeps it.
+
+- **Where dictionaries are found,** in this order, the first pair of a name winning: each folder in `DICPATH`; `$XDG_DATA_HOME/hunspell` (`~/.local/share/hunspell`); then `hunspell`, `myspell`, and `myspell/dicts` in each folder of `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` when unset). Relative folders are ignored. This also finds a Flatpak's `/app/share` and its runtime, and a Snap's `DICPATH`.
+- **A dictionary** is a `<name>.aff` and a `<name>.dic` in the same folder, following links. Only names that are a plain language tag count: a language of 2 or 3 letters, then an optional 4-letter script, then an optional 2-letter or 3-digit region, joined by `_` (`en_US`, `vi_VN`, `sr_Latn_RS`). Others (`en_US-large`, `de_DE_frami`, `hyph_en_US`) are skipped, so a bare language is never made ambiguous by a variant file.
+- **Listing** reads names only, never a file's contents, sorted by name. Linux lists in no order, so a bare language follows the Windows rule: its only installed region, or the one in the user's preferred languages (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`, without `C` and `POSIX`); with several and none preferred it is unavailable (no language). With no dictionary installed, every language is unavailable (no language).
+- **Loading** happens when a field first needs that language, on the spelling worker, never on the UI thread; the field shows `Checking` meanwhile. A dictionary is read once and kept for the run. The `.aff`'s `SET` names the encoding of both files (UTF-8 when absent), decoded before Spellbook reads them. A dictionary that cannot be used (a file larger than 64 MiB, an encoding YARD does not know, bytes invalid in that encoding, or one Spellbook refuses) makes that language unavailable (failed) for the run, with one `WARN` naming the language and the reason, never a path or a word; other languages are not affected, and YARD does not look for another copy of it.
+- **Checking** splits the text into words (Unicode word boundaries, as the service does), composes each word (NFC) before Spellbook sees it, so decomposed Vietnamese is read like composed, and returns ranges in the text as it was sent. A word longer than Spellbook's limit (360 bytes) is skipped, not marked.
+- **Suggestions** are Spellbook's, in its order, under the service's limit of five.
+- **Ignore and Learn** stay in YARD's service, as on macOS and Windows: Spellbook's dictionary is never changed, so a learned word is accepted and never suggested.
+- **The reader** is compiled on Linux, and on every system with `test-support`, so its tests run on every system with small dictionaries written for the tests (no distribution dictionary is copied into the repository).
 
 ## In a field
 
@@ -37,7 +46,8 @@ Linux has no system spell service. The user chose Spellbook (MPL-2.0, compatible
 
 | Group | When |
 |---|---|
-| `spellcheck-discover{backend}` | the languages are listed |
+| `spellcheck-discover{backend}` | the languages are listed (`backend` is `macos`, `windows`, or `linux`) |
+| `spellcheck-load{backend}` | Linux reads a dictionary; its result and the time it took |
 | `spellcheck-check{backend}` | a check runs; counts only |
 | `spellcheck-suggest{backend}` | suggestions are asked for |
 | `spellcheck-word{action}` | Ignore or Learn |
@@ -50,6 +60,7 @@ A group opens only for work that runs: a request dropped before the worker reach
 - **Fields:** the underline in `TextInput` and `TextArea` (wrapping, clipping, scrolling), the fields never checked, turning it off, an input method composing, late results dropped.
 - **Menu:** suggestions from the pointer and from the keyboard, loading and in-place update, no suggestions, replacing one word as one undo step after the text changed or not, Ignore, Learn writing the app's list (and failing to), focus and selection kept.
 - **Logging,** in a file of its own, run 20 times, with planted text, suggestions, and learned words that must not appear.
+- **Linux reader,** with test dictionaries in temporary folders: the search order and the first pair winning, relative folders ignored, names skipped, a missing `.aff` or `.dic`, sorting, the preferred languages from the environment without `C`/`POSIX`, a bare language with one and with several regions, nothing installed; loading only when needed and once, `SET` UTF-8, ISO-8859-1 and none, an unknown encoding, invalid bytes, a file too large, a dictionary Spellbook refuses (each failing only its language, with one `WARN`); words with apostrophes, numbers, emoji, composed and decomposed Vietnamese, a word over 360 bytes; suggestions; a learned word accepted and not suggested.
 
 ### The test extension
 
@@ -57,12 +68,12 @@ A group opens only for work that runs: a request dropped before the worker reach
 
 | Case | What it shows |
 |---|---|
-| `fields` | A text area with misspelled English and Vietnamese words, an English field and a Vietnamese field, a password field (never checked), and a switch to turn spelling off; on Linux, the unavailable status. |
+| `fields` | A text area with misspelled English and Vietnamese words, an English field and a Vietnamese field, a password field (never checked), and a switch to turn spelling off. On Linux, with `hunspell-en-us` and `hunspell-vi` installed, the same marks; without a dictionary, each field's unavailable status. |
 | `menu` | Right-click and the keyboard menu: suggestions, replace, Ignore, Learn in this app. |
 
 ## Stages
 
-Done on macOS and Windows. `yard_ui/spellcheck` and `yard_shell/spellcheck` are production (promoted `a26aee7`): the backends and the service (part A, `ab6bb92`), the underline in fields with startup (part B, `84d6840`), and the menu, Ignore, and Learn (part C, `36546a8`). Production parts changed and stamped after review: `yard_ui/text_input`, `text_area`, `text_field`, `number_field`, `menu`, `text_menu`, `yard_app/startup`, `yard_test/harness`, `yard_ui`'s `Cargo.toml` features, and the `yard_ui` locales. The tour is `ebccfe5` and stays in `app/yard/src/dev/review.rs`. Linux stays unavailable until the Spellbook slice (`TODO(spellcheck-linux)`).
+Done on macOS and Windows. `yard_ui/spellcheck` and `yard_shell/spellcheck` are production (promoted `a26aee7`): the backends and the service (part A, `ab6bb92`), the underline in fields with startup (part B, `84d6840`), and the menu, Ignore, and Learn (part C, `36546a8`). Production parts changed and stamped after review: `yard_ui/text_input`, `text_area`, `text_field`, `number_field`, `menu`, `text_menu`, `yard_app/startup`, `yard_test/harness`, `yard_ui`'s `Cargo.toml` features, and the `yard_ui` locales. The tour is `ebccfe5` and stays in `app/yard/src/dev/review.rs`. Linux (part E): in progress.
 
 ## Parts
 
@@ -70,9 +81,11 @@ Done on macOS and Windows. `yard_ui/spellcheck` and `yard_shell/spellcheck` are 
 - **B:** the underline in fields.
 - **C:** the menu, Ignore, and Learn.
 - **D:** the tour.
+- **E:** Linux with Spellbook (`yard_ui/spellcheck` changed, stamped after review; the tour's README).
 
 ## Not in this slice
 
-- Linux (until the Spellbook slice), grammar, automatic correction, and spelling while composing.
+- Grammar, automatic correction, and spelling while composing.
+- On Linux: Enchant, other spell engines, Chromium's `.bdic` files, choosing among several copies of one dictionary, and a dictionary that changes while YARD runs.
 - Changing the system's dictionary, downloading dictionaries, and syncing learned words.
 - Spelling in text that is not a YARD input (rich text, labels).

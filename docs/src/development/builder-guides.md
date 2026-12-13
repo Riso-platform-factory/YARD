@@ -36,7 +36,7 @@ With `yard_test`'s `TestApp` and a fresh home: adding (button and `enter`), empt
 
 ### Platform gaps it shows
 
-The native prompt focuses its first non-cancel button, so `return` on the draft prompt discards; the prompt API cannot choose the initial focus (`TODO(prompt-initial-focus)`, in `yard_shell`'s prompt). With several windows, a window the close guard already allowed while quitting is not asked again if a draft is typed into it while another window's prompt is open. That is the close guard's (`yard_shell`), to be fixed there (`TODO(close-guard-revalidate)`); the example does not work around it.
+The draft prompt makes "Keep Draft" its default answer (`Prompt::default_answer`), so `return` keeps the draft on every system. With several windows, a window the close guard already allowed while quitting is not asked again if a draft is typed into it while another window's prompt is open. That is the close guard's (`yard_shell`), to be fixed there (`TODO(close-guard-revalidate)`); the example does not work around it.
 
 ### Running it
 

@@ -230,9 +230,9 @@ impl Render for DimmedTourModal {
     }
 }
 
-fn log_answer(answers: &'static [&'static str], answer: Option<usize>) {
-    match answer.and_then(|ix| answers.get(ix).copied()) {
-        Some(label) => tracing::info!(label, "answered"),
+fn log_answer(answer: Option<usize>) {
+    match answer {
+        Some(index) => tracing::info!(answer = index as u64, "answered"),
         None => tracing::info!("no answer"),
     }
 }
@@ -378,7 +378,7 @@ impl Render for Card {
                             .detail("Your changes will be lost if you don't save them."),
                             window,
                             cx,
-                            |answer, _| log_answer(ANSWERS, answer),
+                            |answer, _| log_answer(answer),
                         );
                     })),
                 div()
@@ -396,7 +396,7 @@ impl Render for Card {
                                 ),
                                 window,
                                 cx,
-                                |answer, _| log_answer(FIRST, answer),
+                                |answer, _| log_answer(answer),
                             );
                             twice_ext.prompt(
                                 yard_shell::Prompt::new(
@@ -406,7 +406,7 @@ impl Render for Card {
                                 ),
                                 window,
                                 cx,
-                                |answer, _| log_answer(SECOND, answer),
+                                |answer, _| log_answer(answer),
                             );
                         }),
                     ),

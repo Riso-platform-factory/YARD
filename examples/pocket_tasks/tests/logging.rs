@@ -316,7 +316,7 @@ fn logging_groups_fields_debug_results_failed_write_warn_and_no_leaked_titles() 
         app.type_input(TITLE_DRAFT);
         app.request_close();
         assert!(app.cx.has_pending_prompt());
-        app.answer_prompt("Cancel");
+        app.answer_prompt("Keep Draft");
         app.request_close();
         app.answer_prompt("Discard");
 

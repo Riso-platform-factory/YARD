@@ -586,11 +586,11 @@ fn prompt(tour: &mut BootedTour) {
 #[test]
 fn quit_case_uses_the_shell_prompt_for_each_answer() {
     let _lock = lock_tests();
-    for (keys, index, label) in [
-        ("enter", "0", "Keep Open"),
-        ("escape", "0", "Keep Open"),
-        ("tab enter", "1", "Cancel Jobs and Quit"),
-        ("tab tab enter", "2", "Wait and Quit"),
+    for (keys, index) in [
+        ("enter", "0"),
+        ("escape", "0"),
+        ("tab enter", "1"),
+        ("tab tab enter", "2"),
     ] {
         let mut tour = open(Some("quit"));
         tour.cx.update(yard_shell::install_prompt_renderer);
@@ -616,10 +616,6 @@ fn quit_case_uses_the_shell_prompt_for_each_answer() {
                         .fields
                         .get("answer")
                         .is_some_and(|answer| answer == index)
-                    && line
-                        .fields
-                        .get("label")
-                        .is_some_and(|answer| answer == label)
             }));
             assert_eq!(committed(trace), 0);
             match index {

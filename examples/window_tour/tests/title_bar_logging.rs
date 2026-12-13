@@ -515,9 +515,9 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 captured.lines
             );
             for span in [
-                "prompt level=\"warning\" buttons=3",
-                "prompt level=\"info\" buttons=1",
-                "prompt level=\"info\" buttons=2",
+                "prompt level=\"warning\" buttons=3 default=0",
+                "prompt level=\"info\" buttons=1 default=0",
+                "prompt level=\"info\" buttons=2 default=0",
             ] {
                 assert!(
                     captured.spans.values().any(|recorded| recorded == span),
@@ -526,12 +526,12 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 );
             }
             for expected in [
-                "prompt level=\"warning\" buttons=3: DEBUG message=answered answer=1 label=\"Don't Save\"",
-                "prompt level=\"warning\" buttons=3: INFO message=answered label=\"Don't Save\"",
-                "prompt level=\"info\" buttons=1: DEBUG message=answered answer=0 label=\"OK\"",
-                "prompt level=\"info\" buttons=1: INFO message=answered label=\"OK\"",
-                "prompt level=\"info\" buttons=2: DEBUG message=answered answer=1 label=\"No\"",
-                "prompt level=\"info\" buttons=2: INFO message=answered label=\"No\"",
+                "prompt level=\"warning\" buttons=3 default=0: DEBUG message=answered answer=1",
+                "prompt level=\"warning\" buttons=3 default=0: INFO message=answered answer=1",
+                "prompt level=\"info\" buttons=1 default=0: DEBUG message=answered answer=0",
+                "prompt level=\"info\" buttons=1 default=0: INFO message=answered answer=0",
+                "prompt level=\"info\" buttons=2 default=0: DEBUG message=answered answer=1",
+                "prompt level=\"info\" buttons=2 default=0: INFO message=answered answer=1",
             ] {
                 assert!(
                     captured.lines.iter().any(|line| line == expected),

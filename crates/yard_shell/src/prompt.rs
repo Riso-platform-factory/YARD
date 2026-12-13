@@ -8,7 +8,7 @@ pub struct Prompt {
     message: SharedString,
     detail: Option<SharedString>,
     answers: Vec<PromptButton>,
-    labels: Vec<SharedString>,
+    default: Option<usize>,
 }
 
 impl Prompt {
@@ -18,11 +18,8 @@ impl Prompt {
             level,
             message: message.into(),
             detail: None,
+            default: None,
             answers: answers.iter().copied().map(PromptButton::from).collect(),
-            labels: answers
-                .iter()
-                .map(|&label| SharedString::from(label.to_owned()))
-                .collect(),
         }
     }
 
@@ -36,12 +33,17 @@ impl Prompt {
             level,
             message: message.into(),
             detail: None,
-            labels: answers
-                .iter()
-                .map(|button| button.label().clone())
-                .collect(),
+            default: None,
             answers,
         }
+    }
+
+    /// Selects the answer initially activated by Return, showing it first.
+    /// Callbacks still receive the original answer index. An out-of-range or
+    /// cancel-role default is refused without showing a prompt.
+    pub fn default_answer(mut self, index: usize) -> Self {
+        self.default = Some(index);
+        self
     }
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
@@ -55,7 +57,7 @@ impl crate::Extension {
     /// button, or `None` if the question went away without an answer.
     pub fn prompt(
         &self,
-        prompt: Prompt,
+        mut prompt: Prompt,
         window: &mut Window,
         cx: &mut App,
         on_answer: impl FnOnce(Option<usize>, &mut App) + 'static,
@@ -66,7 +68,45 @@ impl crate::Extension {
             PromptLevel::Critical => "critical",
         };
         let buttons = prompt.answers.len() as u64;
-        let span = tracing::info_span!("prompt", level, buttons);
+        let default = prompt.default.unwrap_or(0);
+        let span = tracing::info_span!("prompt", level, buttons, default = default as u64);
+        if let Some(index) = prompt.default {
+            let reason = match prompt.answers.get(index) {
+                None => Some("out-of-range"),
+                // TODO(prompt-cancel-default): a cancel-role default answer. Unblocked by a GPUI prompt that takes its default separately from its cancel button.
+                Some(button) if button.is_cancel() => Some("cancel-default"),
+                Some(_) => None,
+            };
+            if let Some(reason) = reason {
+                span.in_scope(|| {
+                    log::error!("prompt default refused: {reason}");
+                    tracing::error!(reason, "prompt default refused");
+                    on_answer(None, cx);
+                });
+                return;
+            }
+        }
+        // Windows uses one native ID per role. Keep the first in caller order
+        // so reordering the default cannot change which answer retains a role.
+        let mut seen_ok = false;
+        let mut seen_cancel = false;
+        for button in &mut prompt.answers {
+            match button {
+                PromptButton::Ok(_) if !seen_ok => seen_ok = true,
+                PromptButton::Cancel(_) if !seen_cancel => seen_cancel = true,
+                PromptButton::Ok(label) | PromptButton::Cancel(label) => {
+                    *button = PromptButton::new(label.clone());
+                }
+                PromptButton::Other(_) => {}
+            }
+        }
+        let mut original_indices: Vec<_> = (0..prompt.answers.len()).collect();
+        if prompt.default.is_some() {
+            let answer = prompt.answers.remove(default);
+            prompt.answers.insert(0, answer);
+            let index = original_indices.remove(default);
+            original_indices.insert(0, index);
+        }
         let receiver = span.in_scope(|| {
             window.prompt(
                 prompt.level,
@@ -76,13 +116,12 @@ impl crate::Extension {
                 cx,
             )
         });
-        let labels = prompt.labels;
         cx.spawn(async move |cx| {
             async move {
                 match receiver.await {
                     Ok(ix) if ix != DISMISSED => {
-                        let label = labels.get(ix).map_or("", SharedString::as_ref);
-                        tracing::debug!(answer = ix as u64, label, "answered");
+                        let ix = original_indices.get(ix).copied().unwrap_or(ix);
+                        tracing::debug!(answer = ix as u64, "answered");
                         cx.update(|cx| on_answer(Some(ix), cx));
                     }
                     _ => {

@@ -436,9 +436,9 @@
   },
   "yard_shell/prompt": {
     "files": {
-      "crates/yard_shell/src/prompt.rs": "43bfabfe7624ebf8"
+      "crates/yard_shell/src/prompt.rs": "0bf5c4c029f47c6d"
     },
-    "promoted": "2026-12-05"
+    "promoted": "2026-12-13"
   },
   "yard_shell/register_strings": {
     "files": {

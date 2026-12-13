@@ -564,10 +564,6 @@ fn yard_prompt_cancel_role_escape_backdrop_button_order_and_dismissal(cx: &mut T
                 trace.lines()[before..].iter().any(|line| {
                     line.message == "answered"
                         && line.fields.get("answer").is_some_and(|ix| ix == "2")
-                        && line
-                            .fields
-                            .get("label")
-                            .is_some_and(|label| label == CANCEL)
                 }),
                 "escape/backdrop must resolve through the typed Cancel button role (index 2)"
             );
@@ -605,7 +601,6 @@ fn yard_prompt_cancel_role_escape_backdrop_button_order_and_dismissal(cx: &mut T
                 trace.lines().iter().any(|line| {
                     line.message == "answered"
                         && line.fields.get("answer").is_some_and(|ix| ix == index)
-                        && line.fields.get("label").is_some_and(|text| text == label)
                 }),
                 "keys {keys:?} must activate button {index} ({label:?})"
             );

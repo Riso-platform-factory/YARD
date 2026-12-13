@@ -595,7 +595,7 @@ fn close_guard_prompts_only_with_unsaved_text_on_close_and_quit() {
             );
             assert_eq!(app.cx.windows().len(), 1);
 
-            app.answer_prompt("Cancel");
+            app.answer_prompt("Keep Draft");
             assert!(!app.cx.has_pending_prompt());
             assert_eq!(
                 app.cx.windows().len(),
@@ -647,7 +647,7 @@ fn close_guard_prompts_only_with_unsaved_text_on_close_and_quit() {
             );
             assert_eq!(app.cx.windows().len(), 1);
 
-            app.answer_prompt("Cancel");
+            app.answer_prompt("Keep Draft");
             assert!(!app.cx.has_pending_prompt());
             assert_eq!(
                 app.cx.windows().len(),
@@ -1358,18 +1358,18 @@ fn close_prompt_wording_and_escape_cancel_work_in_english_and_vietnamese() {
                 "New task",
                 "Discard the unsaved task?",
                 "Discard",
-                "Cancel",
+                "Keep Draft",
             ),
             (
                 "vi",
                 "Công việc mới",
                 "Bỏ bản nháp chưa lưu?",
                 "Bỏ bản nháp",
-                "Hủy",
+                "Giữ bản nháp",
             ),
         ];
 
-        for (locale, expected_input_label, expected_message, expected_discard, expected_cancel) in
+        for (locale, expected_input_label, expected_message, expected_discard, expected_keep) in
             cases
         {
             let mut app = RunningApp::boot_with_settings(json!({
@@ -1386,14 +1386,14 @@ fn close_prompt_wording_and_escape_cancel_work_in_english_and_vietnamese() {
             app.type_input("Draft to keep");
             assert!(app.is_edited());
 
-            // 1. Close prompt renders exact localized wording and Escape resolves the cancel button.
+            // 1. With no cancel-role answer, Escape dismisses the drawn prompt without an answer.
             app.request_close();
             assert!(
                 app.has_active_prompt(),
                 "close with draft must open rendered prompt in locale {locale:?}"
             );
             let prompt_lines = app.rendered_lines();
-            for expected in [expected_message, expected_discard, expected_cancel] {
+            for expected in [expected_message, expected_discard, expected_keep] {
                 assert!(
                     prompt_lines.iter().any(|line| line == expected),
                     "prompt in locale {locale:?} must render {expected:?}; lines={prompt_lines:#?}"
@@ -1414,18 +1414,13 @@ fn close_prompt_wording_and_escape_cancel_work_in_english_and_vietnamese() {
             assert!(app.is_edited(), "escape must preserve the unsaved draft");
             assert!(
                 trace.lines()[before_escape..].iter().any(|line| {
-                    line.level == tracing::Level::DEBUG
-                        && line.message == "answered"
-                        && line
-                            .fields
-                            .get("label")
-                            .is_some_and(|label| label == expected_cancel)
+                    line.level == tracing::Level::INFO && line.message == "no answer"
                 }),
-                "escape in locale {locale:?} must resolve through PromptButton::cancel ({expected_cancel:?}), not fallback dismissal; lines={:#?}",
+                "escape in locale {locale:?} must dismiss the drawn prompt without an answer; lines={:#?}",
                 &trace.lines()[before_escape..]
             );
 
-            // 2. Quit prompt also cancels cleanly on Escape through the typed cancel button.
+            // 2. Dismissing the drawn quit prompt without an answer also cancels quit.
             let previous_quits = completed_quit_count(trace);
             app.dispatch_quit();
             assert!(
@@ -1443,14 +1438,9 @@ fn close_prompt_wording_and_escape_cancel_work_in_english_and_vietnamese() {
             );
             assert!(
                 trace.lines()[before_quit_escape..].iter().any(|line| {
-                    line.level == tracing::Level::DEBUG
-                        && line.message == "answered"
-                        && line
-                            .fields
-                            .get("label")
-                            .is_some_and(|label| label == expected_cancel)
+                    line.level == tracing::Level::INFO && line.message == "no answer"
                 }),
-                "escape on quit prompt in locale {locale:?} must answer with PromptButton::cancel ({expected_cancel:?}); lines={:#?}",
+                "escape on quit prompt in locale {locale:?} must dismiss without an answer; lines={:#?}",
                 &trace.lines()[before_quit_escape..]
             );
 

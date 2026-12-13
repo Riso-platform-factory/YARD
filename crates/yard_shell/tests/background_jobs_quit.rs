@@ -312,7 +312,6 @@ fn yard_prompt_renderer_shows_warning_and_handles_escape_and_backdrop(cx: &mut T
                                 .fields
                                 .get("answer")
                                 .is_some_and(|answer| answer == "0")
-                            && line.fields.get("label").is_some_and(|label| label == KEEP)
                     }));
                     assert_eq!(quit_commits(trace, "app-quit"), 0);
                     released(&app, &ext);
@@ -341,11 +340,7 @@ fn yard_prompt_renderer_shows_warning_and_handles_escape_and_backdrop(cx: &mut T
 
 #[gpui::test]
 fn yard_jobs_prompt_buttons_follow_the_contract_order(cx: &mut TestAppContext) {
-    for (keys, index, label) in [
-        ("enter", "0", KEEP),
-        ("tab enter", "1", CANCEL),
-        ("tab tab enter", "2", WAIT),
-    ] {
+    for (keys, index) in [("enter", "0"), ("tab enter", "1"), ("tab tab enter", "2")] {
         let mut app = cx.new_app();
         capture_trace(|trace| {
             let ext = setup(&app);
@@ -368,10 +363,6 @@ fn yard_jobs_prompt_buttons_follow_the_contract_order(cx: &mut TestAppContext) {
                         .fields
                         .get("answer")
                         .is_some_and(|answer| answer == index)
-                    && line
-                        .fields
-                        .get("label")
-                        .is_some_and(|answer| answer == label)
             }));
             finish.send(()).unwrap();
             app.run_until_parked();

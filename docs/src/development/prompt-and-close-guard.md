@@ -28,6 +28,7 @@ Prompt::new(PromptLevel::Warning, "Keep your draft?", &["Keep Draft", "Discard"]
 - YARD shows the default answer first, where each system puts its default (on macOS the rightmost button), and gives the extension the index it passed, not the position shown.
 - **The default cannot be the cancel-role answer.** That is refused before the prompt is shown, with an `ERROR` (a caller's mistake), and the prompt is not shown: on macOS the cancel role takes `escape` from the button, so `return` would go elsewhere. A prompt whose safe choice is "keep" makes "keep" the default with the `Ok` or `Other` role; `escape` then does nothing on macOS and Windows, and dismisses (no answer) in YARD's Linux prompt. Both keep the work. `// TODO(prompt-cancel-default): a cancel-role default answer. Unblocked by a GPUI prompt that takes its default separately from its cancel button.`
 - An index out of range is refused the same way.
+- **One answer per role.** GPUI gives every `Ok`-role answer the same native id on Windows (and every `Cancel`-role answer another), so two answers of one role cannot be told apart once the order changes. A second `Ok` or `Cancel` answer is shown with the `Other` role; the first of each keeps its role.
 - Pocket Tasks' draft prompt becomes "Keep Draft" (default) and "Discard", and `return` keeps the draft on every system.
 
 ## Guards that see changes
@@ -45,7 +46,7 @@ ext.on_close_request_with_revision(
 - **A Discard does not ask twice:** an answer that allows keeps the revision read when it was given, so an unchanged window is not asked again even if its draft is still there.
 - The pass repeats until no window has a changed revision, within the existing limit of 8 rounds; after that the quit is cancelled with an `info` `windows keep changing`.
 - A guard without a revision behaves as today: once allowed, it is not asked again in that pass.
-- **Closing one window** reads the revision before the window is removed; a change during its prompt asks again.
+- **Closing one window** reads the revision before the window is removed; a change during its prompt asks again, within the same limit of 8 rounds (then the close is cancelled with the same `info`). Its rounds count from 1, as a quit's do.
 - Pocket Tasks gives its draft revision, and its `TODO(close-guard-revalidate)` is removed.
 
 ## Exports at quit
@@ -58,7 +59,7 @@ ext.on_close_request_with_revision(
 
 ## Logging
 
-- Prompts: the existing `prompt` group gains `default` (the index); a refused default logs an `ERROR` with the reason (`cancel-default`, `out-of-range`), never the answers' text.
+- Prompts: the existing `prompt` group gains `default` (the index); a refused default logs an `ERROR` with the reason (`cancel-default`, `out-of-range`). The answer chosen is logged as its index only: no line carries a prompt's message, detail, or answer text, since a caller may put a document name in them.
 - Close guard: a `debug` `revision changed` with the window and extension (never the revision's meaning), and the round; the existing groups otherwise.
 - Export: the job's lines as for every job (`job{kind=export}`), with no path or file name.
 

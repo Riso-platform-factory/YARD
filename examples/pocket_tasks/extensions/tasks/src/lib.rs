@@ -95,10 +95,11 @@ pub fn init(cx: &mut App, ext: &Extension) {
                 PromptLevel::Warning,
                 t(cx, "tasks.close.message"),
                 vec![
-                    PromptButton::cancel(t(cx, "tasks.close.cancel")),
+                    PromptButton::new(t(cx, "tasks.close.keep")),
                     PromptButton::new(t(cx, "tasks.close.discard")),
                 ],
-            ),
+            )
+            .default_answer(0),
             move |answer, _, cx| match answer {
                 Some(1) => wait(cx).map_or(CloseOutcome::Allow, CloseOutcome::Wait),
                 _ => CloseOutcome::Cancel,

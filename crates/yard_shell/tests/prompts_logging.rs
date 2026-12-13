@@ -238,13 +238,13 @@ fn asking_logs_a_prompt_group_that_stays_open_until_the_answer_comes(cx: &mut Te
         .values()
         .map(|span| span.replace('"', ""))
         .collect();
-    // Every ask opens its own `prompt{level, buttons}` group: `level` one of
+    // Every ask opens its own `prompt{level, buttons, default}` group: `level` one of
     // `info`, `warning`, `critical`, `buttons` the number of buttons.
     for group in [
-        "prompt level=warning buttons=3",
-        "prompt level=critical buttons=1",
-        "prompt level=info buttons=1",
-        "prompt level=info buttons=2",
+        "prompt level=warning buttons=3 default=0",
+        "prompt level=critical buttons=1 default=0",
+        "prompt level=info buttons=1 default=0",
+        "prompt level=info buttons=2 default=0",
     ] {
         assert_eq!(
             ordered.iter().filter(|span| span.as_str() == group).count(),
@@ -261,12 +261,12 @@ fn asking_logs_a_prompt_group_that_stays_open_until_the_answer_comes(cx: &mut Te
         "four `prompt` groups in total in {ordered:#?}"
     );
     // Inside its group each question logs `answered` at DEBUG with `answer`
-    // and `label`, then the callback's own line.
-    for (group, answer, label) in [
-        ("prompt level=warning buttons=3", 1, "Don't Save"),
-        ("prompt level=critical buttons=1", 0, "Quit"),
-        ("prompt level=info buttons=1", 0, "OK"),
-        ("prompt level=info buttons=2", 1, "No"),
+    // only, then the callback's own line.
+    for (group, answer) in [
+        ("prompt level=warning buttons=3 default=0", 1),
+        ("prompt level=critical buttons=1 default=0", 0),
+        ("prompt level=info buttons=1 default=0", 0),
+        ("prompt level=info buttons=2 default=0", 1),
     ] {
         let answered_at: Vec<usize> = (0..lines.len())
             .filter(|&position| {
@@ -275,13 +275,13 @@ fn asking_logs_a_prompt_group_that_stays_open_until_the_answer_comes(cx: &mut Te
                     && line.contains(": DEBUG")
                     && line.contains("answered")
                     && field_value(line, "answer") == Some(answer)
-                    && line.contains(&format!("label={label}"))
+                    && !line.contains("label=")
             })
             .collect();
         assert_eq!(
             answered_at.len(),
             1,
-            "one `answered` line with answer={answer} label={label} in `{group}`: {lines:#?}"
+            "one `answered` line with answer={answer} and no label in `{group}`: {lines:#?}"
         );
         assert!(
             (answered_at[0] + 1..lines.len()).any(|position| {

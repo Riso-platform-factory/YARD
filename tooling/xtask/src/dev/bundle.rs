@@ -37,8 +37,9 @@ mod windows;
 pub use linux::{LinuxArgs, LinuxBundled, bundle_linux};
 pub use signing::{HELPER_VARIABLES, Secrets};
 pub use windows::{
-    WindowsArgs, WindowsBundled, WindowsHost, WindowsSecrets, bundle_windows, check_authenticode,
-    inno_script, sign_windows_file,
+    MsixPreview, MsixProfile, WindowsArgs, WindowsBundled, WindowsFormat, WindowsHost,
+    WindowsSecrets, bundle_windows, check_authenticode, inno_script, msix_manifest, preview_msix,
+    sign_windows_file,
 };
 
 use std::ffi::OsString;
@@ -501,6 +502,26 @@ pub fn main() -> ExitCode {
         }
         Task::SignWindowsFile { .. } => unreachable!("signed above"),
         Task::Bundle(System::Windows(options)) => {
+            if options.manifest_only {
+                return match preview_msix(
+                    &options,
+                    &WindowsHost::from_env(),
+                    &interrupt,
+                    &mut SystemRunner {
+                        interrupt: interrupt.clone(),
+                    },
+                ) {
+                    Ok(preview) => {
+                        println!("{}", preview.manifest.display());
+                        println!("{}", preview.assets.display());
+                        ExitCode::SUCCESS
+                    }
+                    Err(failure) => {
+                        eprintln!("{failure}");
+                        ExitCode::from(interrupt.exit_code())
+                    }
+                };
+            }
             match bundle_windows(
                 &options,
                 &WindowsHost::from_env(),
@@ -1399,6 +1420,8 @@ pub(super) struct Staging {
     /// What [`Staging::publish`] replaced in `out`, in order.
     replaced: Vec<Replaced>,
     closed: bool,
+    /// MSIX events must never expose filesystem paths, including rollback.
+    redact_paths: bool,
 }
 
 /// A file of `out` that a publish replaced, so a failure can undo it.
@@ -1421,6 +1444,7 @@ impl Staging {
                         path,
                         replaced: Vec::new(),
                         closed: false,
+                        redact_paths: system == "msix",
                     });
                 }
             }
@@ -1482,17 +1506,29 @@ impl Staging {
                     && let Err(reason) =
                         rename(target, &self.path.join(format!("unpublished-{index}")))
                 {
-                    log::warn!("could not take back {}: {reason}", target.display());
+                    if self.redact_paths {
+                        log::warn!("could not take back published output");
+                    } else {
+                        log::warn!("could not take back {}: {reason}", target.display());
+                    }
                 }
                 if let Some(previous) = replaced.previous {
                     if !exists(target) && rename(&previous, target).is_ok() {
-                        tracing::debug!(target = %target.display(), "previous file put back");
+                        if self.redact_paths {
+                            tracing::debug!("previous output put back");
+                        } else {
+                            tracing::debug!(target = %target.display(), "previous file put back");
+                        }
                     } else {
-                        log::warn!(
-                            "previous {} retained at {}",
-                            target.display(),
-                            previous.display()
-                        );
+                        if self.redact_paths {
+                            log::warn!("previous output retained in staging");
+                        } else {
+                            log::warn!(
+                                "previous {} retained at {}",
+                                target.display(),
+                                previous.display()
+                            );
+                        }
                         retained.push(previous);
                     }
                 }
@@ -1501,7 +1537,11 @@ impl Staging {
         if retained.is_empty()
             && let Err(error) = fs::remove_dir_all(&self.path)
         {
-            log::warn!("could not remove {}: {error}", self.path.display());
+            if self.redact_paths {
+                log::warn!("could not remove staging folder");
+            } else {
+                log::warn!("could not remove {}: {error}", self.path.display());
+            }
         }
         retained
     }

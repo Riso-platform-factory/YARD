@@ -4,6 +4,9 @@
 //! YARD has; its script is YARD's own, written from the Inno Setup
 //! documentation (https://jrsoftware.org/ishelp/).
 
+mod msix;
+pub use msix::{MsixPreview, MsixProfile, WindowsFormat, msix_manifest, preview_msix};
+
 mod authenticode;
 pub use authenticode::{WindowsSecrets, check_authenticode, sign_windows_file};
 
@@ -25,6 +28,18 @@ use super::{
 /// The options of `cargo xtask bundle windows`.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct WindowsArgs {
+    /// The Windows package format.
+    #[arg(long, value_enum, default_value = "inno")]
+    pub format: WindowsFormat,
+    /// MSIX distribution profile.
+    #[arg(long, value_enum)]
+    pub msix_profile: Option<MsixProfile>,
+    /// Preview the MSIX manifest and logos without building.
+    #[arg(long)]
+    pub manifest_only: bool,
+    /// MSIX processor architecture (x64).
+    #[arg(long)]
+    pub arch: Option<String>,
     /// The application package [default: the workspace's one default member].
     #[arg(long, value_name = "NAME")]
     pub package: Option<String>,
@@ -161,11 +176,16 @@ pub fn bundle_windows(
             .config
             .as_deref()
             .map(|path| tracing::field::display(path.display())),
-        dev = options.dev
+        dev = options.dev,
+        format = options.format.name()
     )
     .entered();
     let result = bundle(options, host, secrets, interrupt, runner);
-    log_outcome(&result, interrupt);
+    if options.format == WindowsFormat::Msix {
+        msix::log_msix_outcome(&result, interrupt);
+    } else {
+        log_outcome(&result, interrupt);
+    }
     result
 }
 
@@ -177,6 +197,31 @@ fn bundle(
     runner: &mut dyn Runner,
 ) -> Result<WindowsBundled, Failure> {
     tracing::debug!("arguments");
+    if options.manifest_only {
+        return Err(Failure::new(
+            "arguments",
+            "--manifest-only output uses preview_msix",
+        ));
+    }
+    if options.format == WindowsFormat::Msix {
+        if host.system != "windows" {
+            return Err(Failure::new(
+                "arguments",
+                "MSIX on this host requires --manifest-only via preview_msix",
+            ));
+        }
+        // TODO(windows-msix): packing and signing. Part B.
+        return Err(Failure::new(
+            "arguments",
+            "MSIX packing and signing are not implemented; use --manifest-only via preview_msix",
+        ));
+    }
+    if options.msix_profile.is_some() || options.manifest_only || options.arch.is_some() {
+        return Err(Failure::new(
+            "arguments",
+            "--msix-profile, --manifest-only and --arch require --format msix",
+        ));
+    }
     let arch = Arch::host()?;
     let refuse = |reason: String| Failure::new("arguments", reason);
     if host.system != "windows" {

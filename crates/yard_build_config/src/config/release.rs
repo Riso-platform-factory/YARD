@@ -29,6 +29,8 @@ pub struct MacosSigning {
 /// `[release.windows]`. Absent, nothing is signed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WindowsRelease {
+    /// Optional MSIX package identity.
+    pub msix: Option<MsixConfig>,
     /// `[release.windows.signing]`, `None` when nothing is signed.
     pub signing: Option<WindowsSigning>,
 }
@@ -166,29 +168,57 @@ pub(super) fn read(
     }
 
     let mut windows = WindowsRelease::default();
-    if let Some(table) = release.table("windows", &["signing"])?
-        && let Some(signing) = table.table("signing", &["timestamp_url"])?
-    {
-        let timestamp_url = signing
-            .string("timestamp_url")?
-            .unwrap_or_else(|| DEFAULT_TIMESTAMP_URL.to_owned());
-        match super::split_url(&timestamp_url) {
-            Ok(("http" | "https", _)) => {}
-            Ok(_) => {
-                return Err(format!(
-                    "product config {file}: `{}` {timestamp_url:?} must be an http:// or \
-                     https:// URL",
-                    signing.key("timestamp_url")
-                ));
-            }
-            Err(reason) => {
-                return Err(format!(
-                    "product config {file}: `{}` {timestamp_url:?} {reason}",
-                    signing.key("timestamp_url")
-                ));
-            }
+    if let Some(table) = release.table("windows", &["signing", "msix"])? {
+        if let Some(msix) = table.table(
+            "msix",
+            &[
+                "identity_name",
+                "publisher",
+                "publisher_display_name",
+                "version",
+            ],
+        )? {
+            let required = |key| {
+                msix.string(key)?.ok_or_else(|| {
+                    format!(
+                        "product config {file}: `{}` must be a non-empty string",
+                        msix.key(key)
+                    )
+                })
+            };
+            let config = MsixConfig {
+                identity_name: required("identity_name")?,
+                publisher: required("publisher")?,
+                publisher_display_name: required("publisher_display_name")?,
+                version: msix.string("version")?,
+            };
+            config
+                .validate()
+                .map_err(|reason| format!("product config {file}: {reason}"))?;
+            windows.msix = Some(config);
         }
-        windows.signing = Some(WindowsSigning { timestamp_url });
+        if let Some(signing) = table.table("signing", &["timestamp_url"])? {
+            let timestamp_url = signing
+                .string("timestamp_url")?
+                .unwrap_or_else(|| DEFAULT_TIMESTAMP_URL.to_owned());
+            match super::split_url(&timestamp_url) {
+                Ok(("http" | "https", _)) => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "product config {file}: `{}` {timestamp_url:?} must be an http:// or \
+                     https:// URL",
+                        signing.key("timestamp_url")
+                    ));
+                }
+                Err(reason) => {
+                    return Err(format!(
+                        "product config {file}: `{}` {timestamp_url:?} {reason}",
+                        signing.key("timestamp_url")
+                    ));
+                }
+            }
+            windows.signing = Some(WindowsSigning { timestamp_url });
+        }
     }
     Ok((macos, windows))
 }
@@ -214,4 +244,146 @@ fn entitlements_path(path: &Path, table: &Table, entitlements: &str) -> Result<P
                 joined.display()
             )
         })
+}
+
+/// The identity and display properties of an MSIX package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MsixConfig {
+    pub identity_name: String,
+    pub publisher: String,
+    pub publisher_display_name: String,
+    pub version: Option<String>,
+}
+
+impl MsixConfig {
+    /// Validates values even when constructed directly rather than read from TOML.
+    /// Errors name the field, without echoing its value.
+    pub fn validate(&self) -> Result<(), String> {
+        let invalid = |key| format!("`release.windows.msix.{key}` is invalid");
+        for (key, value) in [
+            ("identity_name", &self.identity_name),
+            ("publisher", &self.publisher),
+            ("publisher_display_name", &self.publisher_display_name),
+        ] {
+            if !is_xml_text(value) {
+                return Err(invalid(key));
+            }
+        }
+        let name = &self.identity_name;
+        let first = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+        let reserved = matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (first.len() == 4
+                && (first.starts_with("COM") || first.starts_with("LPT"))
+                && matches!(first.as_bytes()[3], b'1'..=b'9'));
+        if !(3..=50).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+            || name.ends_with('.')
+            || !name.bytes().any(|c| c.is_ascii_alphanumeric())
+            || reserved
+            || name.to_ascii_lowercase().starts_with("xn--")
+        {
+            return Err(invalid("identity_name"));
+        }
+        if !valid_publisher(&self.publisher) {
+            return Err(invalid("publisher"));
+        }
+        if self.publisher_display_name.trim().is_empty()
+            || self.publisher_display_name.chars().count() > 256
+            || self.publisher_display_name.chars().any(char::is_control)
+        {
+            return Err(invalid("publisher_display_name"));
+        }
+        if self
+            .version
+            .as_deref()
+            .is_some_and(|v| !valid_msix_version(v))
+        {
+            return Err(invalid("version"));
+        }
+        Ok(())
+    }
+}
+
+/// Whether a version has four canonical decimal u16 components.
+pub fn valid_msix_version(version: &str) -> bool {
+    version.split('.').count() == 4
+        && version.split('.').all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|c| c.is_ascii_digit())
+                && (part == "0" || !part.starts_with('0'))
+                && part.parse::<u16>().is_ok()
+        })
+}
+
+fn valid_publisher(value: &str) -> bool {
+    if value.is_empty() || value.chars().count() > 8192 || value.chars().any(char::is_control) {
+        return false;
+    }
+    let mut quoted = false;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (at, c) in value.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if c == ',' && !quoted {
+            parts.push(&value[start..at]);
+            start = at + 1;
+            if !value[start..].starts_with(' ') {
+                return false;
+            }
+            start += 1;
+        }
+    }
+    if quoted {
+        return false;
+    }
+    parts.push(&value[start..]);
+    parts.into_iter().all(|part| {
+        let Some((key, value)) = part.split_once('=') else {
+            return false;
+        };
+        let oid = key.strip_prefix("OID.").is_some_and(|oid| {
+            oid.split('.').count() >= 2
+                && oid.split('.').all(|p| {
+                    !p.is_empty()
+                        && p.bytes().all(|c| c.is_ascii_digit())
+                        && (p == "0" || !p.starts_with('0'))
+                })
+        });
+        let known = [
+            "CN",
+            "L",
+            "O",
+            "OU",
+            "E",
+            "C",
+            "S",
+            "STREET",
+            "T",
+            "G",
+            "I",
+            "SN",
+            "DC",
+            "SERIALNUMBER",
+            "Description",
+            "PostalCode",
+            "POBox",
+            "Phone",
+            "X21Address",
+            "dnQualifier",
+        ]
+        .contains(&key);
+        (known || oid)
+            && !value.trim().is_empty()
+            && ((value.starts_with('"') && value.ends_with('"') && value.len() >= 2)
+                || !value.contains([',', '+', '=', '"', '<', '>', '#', ';']))
+    })
+}
+
+/// Whether text contains only characters permitted by XML 1.0.
+pub fn is_xml_text(value: &str) -> bool {
+    value.chars().all(|c| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'))
 }

@@ -207,6 +207,7 @@ fn check(path: &Path) -> Result<BuildConfig, String> {
         dmg = macos.dmg,
         macos_signed = macos.signing.is_some(),
         windows_signed = windows.signing.is_some(),
+        windows_msix = windows.msix.is_some(),
         "release"
     );
     Ok(BuildConfig {

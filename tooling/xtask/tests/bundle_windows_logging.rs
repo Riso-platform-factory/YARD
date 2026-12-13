@@ -1,5 +1,5 @@
 #![cfg(feature = "dev")]
-//! `bundle_windows` runs inside the group `bundle-windows{config, dev}`: a
+//! `bundle_windows` runs inside the group `bundle-windows{config, dev, format}`: a
 //! `debug` line per step, the signing steps included, a refusal at `info` and
 //! never an `ERROR`, a failed step at `error`, and never a secret.
 //!
@@ -263,13 +263,41 @@ fn bundling_runs_inside_the_bundle_windows_group() {
             .map(|(_, fields)| fields.clone())
             .collect::<Vec<_>>(),
         [
-            vec![field("config", &plain), field("dev", "false")],
-            vec![field("config", &plain), field("dev", "false")],
-            vec![field("config", &plain), field("dev", "false")],
-            vec![field("config", &other), field("dev", "true")],
-            vec![field("config", &plain), field("dev", "false")],
-            vec![field("config", &signed), field("dev", "false")],
-            vec![field("config", &signed), field("dev", "false")],
+            vec![
+                field("config", &plain),
+                field("dev", "false"),
+                field("format", "inno"),
+            ],
+            vec![
+                field("config", &plain),
+                field("dev", "false"),
+                field("format", "inno"),
+            ],
+            vec![
+                field("config", &plain),
+                field("dev", "false"),
+                field("format", "inno"),
+            ],
+            vec![
+                field("config", &other),
+                field("dev", "true"),
+                field("format", "inno"),
+            ],
+            vec![
+                field("config", &plain),
+                field("dev", "false"),
+                field("format", "inno"),
+            ],
+            vec![
+                field("config", &signed),
+                field("dev", "false"),
+                field("format", "inno"),
+            ],
+            vec![
+                field("config", &signed),
+                field("dev", "false"),
+                field("format", "inno"),
+            ],
         ],
         "one group per run, with its fields"
     );

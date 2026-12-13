@@ -24,7 +24,7 @@ An x64 MSIX built on Windows, its manifest previewed and validated on any host, 
 
 ## Logging
 
-`bundle-windows` gains a `format` field and steps for the manifest, assets, packing, signing, verifying, and publishing; at start, the application logs only the update mode and whether it is packaged. No path, publisher subject, certificate thumbprint, manifest content, or raw tool output appears in any line.
+`bundle-windows` gains a `format` field and steps for the manifest, assets, packing, signing, verifying, and publishing; at start, the application logs only the update mode and whether it is packaged. No path other than the product config's own (which `bundle-windows` and `build-config-read` already carry, as every bundle does), publisher subject, certificate thumbprint, manifest content, or raw tool output appears in any line.
 
 ## Tests
 

@@ -144,7 +144,8 @@ fn in_temp(
 ) -> Result<LinuxBundled, Failure> {
     let name = yard_product::file_name(&product.name);
     let temp = staging.path.clone();
-    let icons = make_icons(&temp, &product.icon).map_err(|reason| Failure::new("icon", reason))?;
+    let icons = make_icons(&temp, &product.icon, &ICON_SIZES)
+        .map_err(|reason| Failure::new("icon", reason))?;
 
     step("bundle", interrupt)?;
     let app = lay_out(product, options, binary, &temp, &icons).map_err(|error| {
@@ -188,13 +189,17 @@ fn in_temp(
     })
 }
 
-/// Makes `<temp>/icon-<size>.png` from the PNG for each of [`ICON_SIZES`]
+/// Makes `<temp>/icon-<size>.png` from the PNG for each supplied size
 /// that is not larger than it, never scaling up.
-fn make_icons(temp: &Path, icon: &Path) -> Result<Vec<(u32, PathBuf)>, String> {
+pub(super) fn make_icons(
+    temp: &Path,
+    icon: &Path,
+    sizes: &[u32],
+) -> Result<Vec<(u32, PathBuf)>, String> {
     let source =
         image::open(icon).map_err(|error| format!("could not read {}: {error}", icon.display()))?;
     let mut icons = Vec::new();
-    for size in ICON_SIZES {
+    for &size in sizes {
         if size > source.width() {
             tracing::debug!(size, "the icon is smaller: not made");
             continue;

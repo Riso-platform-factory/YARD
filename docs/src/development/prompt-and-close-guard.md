@@ -51,10 +51,11 @@ ext.on_close_request_with_revision(
 
 ## Exports at quit
 
-- **A PDF export is a background job** ([background-jobs](./background-jobs.md)) from the moment its layout starts until its result is delivered: it shows in the jobs list as "Export PDF" with no progress fraction, and quitting with an export running asks the jobs prompt (**Keep Open**, **Cancel Jobs and Quit**, **Wait and Quit**).
+- **A PDF export is a background job** ([background-jobs](./background-jobs.md)) from the moment its destination is known (after the save dialog, or at once for a path the caller gives) until its result is delivered; the check that refuses text before the dialog opens stays outside the job: it shows in the jobs list as "Export PDF" with no progress fraction, and quitting with an export running asks the jobs prompt (**Keep Open**, **Cancel Jobs and Quit**, **Wait and Quit**).
 - **Cancel** before the file is published ends the export as `Cancelled`, with its staging files removed and no file at the destination. Once publishing has begun, cancel waits for it, and the real result (`Saved` or `Failed`) is delivered.
 - While a quit asks about jobs, a new export is refused as `Unavailable` (the jobs' `Quitting`), as other new jobs are.
 - The save dialog is not part of the job: an export still waiting for the user to choose a path is not counted, and closing its window cancels it as today.
+- A failed export ends its job as failed in the jobs list, and the failure is logged once, as printing logs it today; the job adds no second `ERROR`.
 - Print is unchanged: quitting already settles an open print as `Cancelled`.
 
 ## Logging

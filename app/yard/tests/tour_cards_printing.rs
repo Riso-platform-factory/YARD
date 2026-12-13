@@ -129,7 +129,8 @@ const BTN_A4: &str = "printing-tour-export-a4";
 const BTN_LETTER: &str = "printing-tour-export-letter";
 const BTN_PRINT: &str = "printing-tour-print";
 
-const CASES: [&str; 3] = ["export", "print", "refused"];
+const CASES: [&str; 4] = ["export", "print", "refused", "quit"];
+const BTN_LONG: &str = "printing-tour-export-long";
 
 const CANARY_DIR: &str = "CANARY_PRINTING_TOUR_DIR_5e1c";
 
@@ -382,6 +383,7 @@ fn spec(case: &'static str) -> TourSpec {
     let controls: &'static [&'static str] = match case {
         "export" => &[BTN_A4, BTN_LETTER],
         "print" => &[BTN_PRINT],
+        "quit" => &[BTN_LONG],
         _ => &[BTN_A4, BTN_PRINT],
     };
     let spec = TourSpec::simple(
@@ -394,7 +396,7 @@ fn spec(case: &'static str) -> TourSpec {
     .with_expected_titles(&[TITLE])
     .with_control_selectors(controls)
     .with_extra_children(&[SAMPLE]);
-    if case == "print" {
+    if case == "print" || case == "quit" {
         spec.single_control()
     } else {
         spec
@@ -1376,6 +1378,68 @@ fn refused_case_refuses_export_and_print_with_a_reason_and_writes_nothing() {
             filtered_warnings(trace)
         );
         assert_privacy_clean(trace, &planted, "refused");
+        tour.quit();
+    });
+}
+
+#[test]
+fn quit_case_draws_its_card_and_starts_a_private_export_job() {
+    let _guard = Guard::acquire();
+    capture_logs_on_all_threads(|trace| {
+        let mut tour = LiveTour::open(Some("quit"), PrintSystem::MacOs);
+        assert!(tour.visual().debug_bounds(BTN_LONG).is_some());
+        let lines = tour.shaped_lines();
+        assert!(lines.iter().any(|line| line == TITLE));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("Export a long document"))
+        );
+        assert!(pdf_files(&tour.root.0).is_empty());
+        // Dispatch without draining background work so the real long layout has
+        // not started when we inspect the export's registered job.
+        let mut visual = tour.visual();
+        let position = visual.debug_bounds(BTN_LONG).unwrap().center();
+        visual.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    position,
+                    button: gpui::MouseButton::Left,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    position,
+                    button: gpui::MouseButton::Left,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        });
+        let jobs = tour.cx.read(yard_shell::background_jobs_snapshot);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].title, "Export PDF");
+        assert!(matches!(
+            jobs[0].state,
+            yard_shell::JobState::Queued | yard_shell::JobState::Running
+        ));
+        tour.assert_nothing_native("quit");
+        // Closing the owner cancels before layout; this test exercises the tour's
+        // button and job registration, not the platform's quit protocol.
+        visual.update(|window, _| window.remove_window());
+        tour.cx.run_until_parked();
+        assert!(pdf_files(&tour.root.0).is_empty());
+        assert_privacy_clean(
+            trace,
+            &[tour.root.0.to_string_lossy().to_lowercase()],
+            "quit",
+        );
+        trace.assert_no_errors();
         tour.quit();
     });
 }

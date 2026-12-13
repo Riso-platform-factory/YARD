@@ -36,13 +36,29 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 pub struct JobSpec {
     operation: &'static str,
     title: SharedString,
+    failure_logged: bool,
+    finish_on_delivery: bool,
 }
 
 impl JobSpec {
+    // Subsystems that already report their failures retain ownership of that log.
+    pub(crate) fn failure_logged(mut self) -> Self {
+        self.failure_logged = true;
+        self
+    }
+
+    // Keep the registry active until the foreground owner drops its delivery.
+    pub(crate) fn finish_on_delivery(mut self) -> Self {
+        self.finish_on_delivery = true;
+        self
+    }
+
     pub fn new(operation: &'static str, title: impl Into<SharedString>) -> Self {
         Self {
             operation,
             title: title.into(),
+            failure_logged: false,
+            finish_on_delivery: false,
         }
     }
 }
@@ -171,9 +187,18 @@ impl CancellationToken {
         }
     }
 
+    // Serialize a subsystem's commit claim with cancellation, so exactly one wins.
+    pub(crate) fn run_unless_cancelled<T>(&self, claim: impl FnOnce() -> T) -> Option<T> {
+        let _guard = self.signal.sender.lock().unwrap();
+        (!self.is_cancelled()).then(claim)
+    }
+
     fn request(&self) {
-        self.signal.requested.store(true, Ordering::Release);
-        let sender = self.signal.sender.lock().unwrap().take();
+        let sender = {
+            let mut sender = self.signal.sender.lock().unwrap();
+            self.signal.requested.store(true, Ordering::Release);
+            sender.take()
+        };
         if let Some(sender) = sender {
             let _ = sender.send(());
         }
@@ -239,6 +264,10 @@ impl<T: Send + 'static> Job<T> {
         self.handle.clone()
     }
 
+    pub(crate) async fn delivery(self) -> Option<Delivery<T>> {
+        self.receiver.await.ok()
+    }
+
     /// Consumes the job's only result receiver.
     pub async fn result(self) -> JobResult<T> {
         match self.receiver.await {
@@ -255,6 +284,17 @@ impl<T: Send + 'static> fmt::Debug for Job<T> {
 }
 
 impl Extension {
+    /// Checks the same quit admission gate before opening an export chooser.
+    pub(crate) fn refuse_job_while_quitting(&self, cx: &App, operation: &'static str) -> bool {
+        let quitting = cx
+            .try_global::<AppJobs>()
+            .is_some_and(|jobs| jobs.0.schedule.lock().unwrap().quitting);
+        if quitting {
+            log_refusal(self.name.as_str(), operation, "quitting");
+        }
+        quitting
+    }
+
     /// Offers an application-wide job. Its factory runs on GPUI's background executor.
     pub fn start_job<T, F>(
         &self,
@@ -269,7 +309,12 @@ impl Extension {
         panic_boundary::install_hook();
         let registry = AppJobs::ensure(cx);
         let extension = self.name.as_str();
-        let JobSpec { operation, title } = spec;
+        let JobSpec {
+            operation,
+            title,
+            failure_logged,
+            finish_on_delivery,
+        } = spec;
         let subscriber = tracing::dispatcher::get_default(Clone::clone);
         let (result, receiver) = oneshot::channel();
         let mut schedule = registry.schedule.lock().unwrap();
@@ -287,8 +332,7 @@ impl Extension {
         };
         if let Some((error, reason)) = refusal {
             drop(schedule);
-            let submit = tracing::info_span!("job-submit", extension, operation, result = reason);
-            submit.in_scope(|| tracing::info!("refused"));
+            let submit = log_refusal(extension, operation, reason);
             dispose(
                 &registry.executor,
                 factory,
@@ -316,10 +360,13 @@ impl Extension {
                 extension: self.name.clone(),
                 operation,
                 token: CancellationToken::new(),
+                finish_on_delivery,
                 pending: Some(Box::new(Work {
                     factory,
                     result,
                     subscriber,
+                    failure_logged,
+                    finish_on_delivery,
                 })),
                 latest_progress: None,
             });
@@ -409,6 +456,7 @@ struct Entry {
     extension: String,
     operation: &'static str,
     token: CancellationToken,
+    finish_on_delivery: bool,
     pending: Option<Box<dyn PendingJob>>,
     latest_progress: Option<Progress>,
 }
@@ -479,7 +527,12 @@ impl Schedule {
     fn prepare_cancel(&mut self, id: u64) -> Option<JobCancellation> {
         let entry = self.active.get_mut(&id)?;
         let (state, queued) = match entry.snapshot.state {
-            JobState::Queued => ("queued", true),
+            JobState::Queued => {
+                if entry.finish_on_delivery {
+                    entry.snapshot.state = JobState::Cancelling;
+                }
+                ("queued", true)
+            }
             JobState::Running => {
                 entry.snapshot.state = JobState::Cancelling;
                 ("running", false)
@@ -493,7 +546,9 @@ impl Schedule {
                 title: entry.snapshot.title.clone(),
             });
         }
-        let pending = if queued {
+        let pending = if queued && entry.finish_on_delivery {
+            entry.pending.take()
+        } else if queued {
             self.finish(id, JobState::Cancelled).0.pending
         } else {
             None
@@ -556,7 +611,7 @@ impl Registry {
         self.launch(ready);
     }
 
-    fn cancel(&self, id: u64) {
+    fn cancel(self: &Arc<Self>, id: u64) {
         let mut schedule = self.schedule.lock().unwrap();
         let Some(cancelled) = schedule.prepare_cancel(id) else {
             return;
@@ -573,7 +628,7 @@ impl Registry {
         }
     }
 
-    fn cancel_all(&self) {
+    fn cancel_all(self: &Arc<Self>) {
         let (cancelled, notify, drained) = {
             let mut schedule = self.schedule.lock().unwrap();
             let ids: Vec<_> = schedule.active.keys().copied().collect();
@@ -598,11 +653,19 @@ impl Registry {
         }
     }
 
-    fn signal_cancel(&self, job: JobCancellation, group: Span) {
+    fn signal_cancel(self: &Arc<Self>, job: JobCancellation, group: Span) {
         let _cancel = group.enter();
         job.token.request();
         if let Some(pending) = job.pending {
-            pending.cancel(&self.executor, group.clone());
+            let completion = self
+                .schedule
+                .lock()
+                .unwrap()
+                .active
+                .get(&job.id)
+                .filter(|entry| entry.finish_on_delivery)
+                .map(|_| (Arc::downgrade(self), job.id, JobState::Cancelled));
+            pending.cancel(&self.executor, group.clone(), completion);
         }
         tracing::debug!("cancellation requested");
     }
@@ -660,13 +723,26 @@ trait PendingJob: Send {
         extension: String,
         operation: &'static str,
     );
-    fn cancel(self: Box<Self>, executor: &BackgroundExecutor, group: Span);
+    fn cancel(
+        self: Box<Self>,
+        executor: &BackgroundExecutor,
+        group: Span,
+        completion: Option<(Weak<Registry>, u64, JobState)>,
+    );
+}
+
+fn log_refusal(extension: &str, operation: &'static str, reason: &'static str) -> Span {
+    let span = tracing::info_span!("job-submit", extension, operation, result = reason);
+    span.in_scope(|| tracing::info!("refused"));
+    span
 }
 
 struct Work<T: Send + 'static, Factory> {
     factory: Factory,
     result: oneshot::Sender<Delivery<T>>,
     subscriber: Dispatch,
+    failure_logged: bool,
+    finish_on_delivery: bool,
 }
 
 impl<T, Factory, F> PendingJob for Work<T, Factory>
@@ -686,6 +762,8 @@ where
             factory,
             result,
             subscriber,
+            failure_logged,
+            finish_on_delivery,
         } = *self;
         let job = context.id;
         let registry = context.registry.clone();
@@ -707,16 +785,19 @@ where
                             Err(()) => JobResult::Panicked,
                         };
                         let (state, reason) = outcome.outcome();
-                        if let Some(registry) = registry.upgrade() {
+                        if !finish_on_delivery && let Some(registry) = registry.upgrade() {
                             registry.finish(job, state);
                         }
-                        if state == JobState::Failed {
+                        if state == JobState::Failed
+                            && (!failure_logged || matches!(outcome, JobResult::Panicked))
+                        {
                             log::error!("background job {job} ({extension}/{operation}) {reason}");
                             tracing::error!(reason, "background job failed");
                         }
                         tracing::debug!(result = reason, "finished");
                         let _ = result.send(Delivery {
                             outcome: Some(outcome),
+                            completion: finish_on_delivery.then_some((registry, job, state)),
                             executor: cleanup_executor,
                             trace,
                         });
@@ -729,7 +810,12 @@ where
             .detach();
     }
 
-    fn cancel(self: Box<Self>, executor: &BackgroundExecutor, group: Span) {
+    fn cancel(
+        self: Box<Self>,
+        executor: &BackgroundExecutor,
+        group: Span,
+        completion: Option<(Weak<Registry>, u64, JobState)>,
+    ) {
         let Self {
             factory, result, ..
         } = *self;
@@ -743,6 +829,7 @@ where
         );
         let _ = result.send(Delivery {
             outcome: Some(JobResult::Cancelled),
+            completion,
             executor: executor.clone(),
             trace: Arc::new(JobTrace {
                 span: group,
@@ -765,7 +852,8 @@ impl JobTrace {
 
 // The channel can drop a buffered value on the receiver's thread. Transport it
 // with enough context to move unclaimed output back to the background executor.
-struct Delivery<T: Send + 'static> {
+pub(crate) struct Delivery<T: Send + 'static> {
+    completion: Option<(Weak<Registry>, u64, JobState)>,
     outcome: Option<JobResult<T>>,
     executor: BackgroundExecutor,
     trace: Arc<JobTrace>,
@@ -773,6 +861,11 @@ struct Delivery<T: Send + 'static> {
 
 impl<T: Send + 'static> Drop for Delivery<T> {
     fn drop(&mut self) {
+        if let Some((registry, id, state)) = self.completion.take()
+            && let Some(registry) = registry.upgrade()
+        {
+            registry.finish(id, state);
+        }
         if let Some(outcome @ (JobResult::Ok(_) | JobResult::Failed(_))) = self.outcome.take() {
             dispose(
                 &self.executor,

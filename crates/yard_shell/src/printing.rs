@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU8, Ordering},
     },
 };
@@ -21,9 +21,13 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Global, PromptButton, PromptLevel, Window,
 };
 use tracing::{Instrument as _, instrument::WithSubscriber as _};
-use yard_ui::print_layout::{PrintDocument, PrintOptions, Refused, layout};
+use yard_ui::print_layout::{Pages, PrintDocument, PrintOptions, Refused, layout};
 
-use crate::{Extension, Prompt, file_dialog::PrivateSaveDialogError};
+use crate::{
+    Extension, Prompt,
+    background_jobs::{CancellationToken, Job, JobError, JobResult, JobSpec},
+    file_dialog::PrivateSaveDialogError,
+};
 pub use print::{
     ExportedParent, ParentExporter, PortalError, PortalResponse, PortalTransport, PrintBackend,
     PrintFailure, PrintJob, PrintOutcome, PrintResult, PrintSeam, PrintSystem, set_parent_exporter,
@@ -192,7 +196,10 @@ pub fn set_print_adapter(cx: &mut App, adapter: Arc<dyn PrintAdapter>) {
 }
 
 #[derive(Default)]
-struct Publication(AtomicU8);
+struct Publication {
+    state: AtomicU8,
+    token: Mutex<Option<CancellationToken>>,
+}
 
 impl Publication {
     const PENDING: u8 = 0;
@@ -204,15 +211,33 @@ impl Publication {
     }
 
     fn begin(&self) -> bool {
-        self.transition(Self::PUBLISHING)
+        let token = self.token.lock().unwrap();
+        match token.as_ref() {
+            Some(token) => token
+                .run_unless_cancelled(|| self.transition(Self::PUBLISHING))
+                .unwrap_or_else(|| {
+                    self.cancel();
+                    false
+                }),
+            None => self.transition(Self::PUBLISHING),
+        }
     }
 
     fn cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::CANCELLED
+        if self
+            .token
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            self.cancel();
+        }
+        self.state.load(Ordering::Acquire) == Self::CANCELLED
     }
 
     fn transition(&self, next: u8) -> bool {
-        self.0
+        self.state
             .compare_exchange(Self::PENDING, next, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
@@ -252,30 +277,61 @@ impl Extension {
             }
         });
 
+        let refused = matches!(destination, PdfDestination::Choose)
+            && self.refuse_job_while_quitting(cx, "pdf-export");
+        let started = match &destination {
+            PdfDestination::Path(target) => Some(
+                ExportWork {
+                    document: document.clone(),
+                    options,
+                    pages: None,
+                    target: target.clone(),
+                    approval: None,
+                    chosen: false,
+                    writer: writer.clone(),
+                    publication: publication.clone(),
+                    span: span.clone(),
+                }
+                .start(self, cx),
+            ),
+            PdfDestination::Choose => None,
+        };
         cx.spawn(async move |cx| {
             let mut pages_laid_out = 0;
+            let mut completion = None;
             let result = async {
-                if publication.cancelled() {
+                if started.is_none() && publication.cancelled() {
                     return PdfExportResult::Cancelled;
                 }
-                let laid_out = cx
-                    .background_spawn(
-                        async move { layout(&document, options) }
-                            .instrument(span.clone())
-                            .with_current_subscriber(),
-                    )
-                    .await;
-                if publication.cancelled() {
-                    return PdfExportResult::Cancelled;
+                if refused {
+                    return PdfExportResult::Unavailable;
                 }
-                let pages = match laid_out {
-                    Ok(pages) => pages,
-                    Err(reason) => {
-                        return PdfExportResult::Refused(PdfExportRefused::Layout(reason));
+                // Preserve validation before the save dialog without counting the
+                // time the user spends choosing a destination as background work.
+                let preflight = if matches!(destination, PdfDestination::Choose) {
+                    let document = document.clone();
+                    let laid_out = cx
+                        .background_spawn(
+                            async move { layout(&document, options) }
+                                .instrument(span.clone())
+                                .with_current_subscriber(),
+                        )
+                        .await;
+                    if publication.cancelled() {
+                        return PdfExportResult::Cancelled;
                     }
+                    match laid_out {
+                        Ok(pages) => {
+                            pages_laid_out = pages.page_count();
+                            Some(pages)
+                        }
+                        Err(reason) => {
+                            return PdfExportResult::Refused(PdfExportRefused::Layout(reason));
+                        }
+                    }
+                } else {
+                    None
                 };
-                pages_laid_out = pages.page_count();
-
                 let (target, approval) = match destination {
                     PdfDestination::Choose => {
                         let chooser = choose_target(&extension, window, cx);
@@ -287,22 +343,37 @@ impl Extension {
                     }
                     PdfDestination::Path(target) => (target, None),
                 };
-
-                cx.background_spawn(
-                    async move {
-                        writer::save_pdf(
-                            &*writer,
-                            &pages,
-                            &target,
+                let export = if let Some(started) = started {
+                    started
+                } else {
+                    cx.update(|cx| {
+                        ExportWork {
+                            document,
+                            options,
+                            pages: preflight,
+                            target,
                             approval,
-                            kind == "chosen",
-                            &publication,
-                        )
+                            chosen: true,
+                            writer,
+                            publication,
+                            span: span.clone(),
+                        }
+                        .start(&extension, cx)
+                    })
+                };
+                let Ok(ExportJob { job, receive }) = export else {
+                    return PdfExportResult::Unavailable;
+                };
+                let output = receive.await;
+                completion = job.delivery().await;
+                match output {
+                    Ok((result, pages)) => {
+                        pages_laid_out = pages;
+                        result
                     }
-                    .instrument(span.clone())
-                    .with_current_subscriber(),
-                )
-                .await
+                    // A queued cancellation does not run the factory.
+                    Err(_) => PdfExportResult::Cancelled,
+                }
             }
             .instrument(span.clone())
             .with_subscriber(subscriber.clone())
@@ -312,8 +383,79 @@ impl Extension {
                 span.in_scope(|| result.log(pages_laid_out));
             });
             cx.update(|cx| done(result, cx));
+            drop(completion);
         })
         .detach();
+    }
+}
+
+// Foreground delivery owns the registry slot until the result callback returns.
+struct ExportJob {
+    job: Job<()>,
+    receive: oneshot::Receiver<(PdfExportResult, usize)>,
+}
+
+struct ExportWork {
+    document: PrintDocument,
+    options: PrintOptions,
+    pages: Option<Pages>,
+    target: PathBuf,
+    approval: Option<PdfOverwriteApproval>,
+    chosen: bool,
+    writer: Arc<dyn PdfWriter>,
+    publication: Arc<Publication>,
+    span: tracing::Span,
+}
+
+impl ExportWork {
+    fn start(self, extension: &Extension, cx: &mut App) -> Result<ExportJob, JobError> {
+        let (send, receive) = oneshot::channel();
+        let title = yard_i18n::t(cx, "yard_shell.printing.export_pdf");
+        let job = extension.start_job(
+            cx,
+            JobSpec::new("pdf-export", title)
+                .failure_logged()
+                .finish_on_delivery(),
+            move |job| async move {
+                *self.publication.token.lock().unwrap() = Some(job.cancellation_token());
+                let (result, pages) = async {
+                    if self.publication.cancelled() {
+                        return (PdfExportResult::Cancelled, 0);
+                    }
+                    let pages = match self
+                        .pages
+                        .map(Ok)
+                        .unwrap_or_else(|| layout(&self.document, self.options))
+                    {
+                        Ok(pages) => pages,
+                        Err(reason) => {
+                            return (
+                                PdfExportResult::Refused(PdfExportRefused::Layout(reason)),
+                                0,
+                            );
+                        }
+                    };
+                    let result = writer::save_pdf(
+                        &*self.writer,
+                        &pages,
+                        &self.target,
+                        self.approval,
+                        self.chosen,
+                        &self.publication,
+                    );
+                    (result, pages.page_count())
+                }
+                .instrument(self.span)
+                .await;
+                let _ = send.send((result, pages));
+                match result {
+                    PdfExportResult::Cancelled => JobResult::Cancelled,
+                    PdfExportResult::Failed(error) => JobResult::Failed(Box::new(error)),
+                    _ => JobResult::Ok(()),
+                }
+            },
+        )?;
+        Ok(ExportJob { job, receive })
     }
 }
 

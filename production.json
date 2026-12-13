@@ -280,13 +280,13 @@
   },
   "yard_shell/background_jobs": {
     "files": {
-      "crates/yard_shell/src/background_jobs.rs": "3a5208cc1e486805",
+      "crates/yard_shell/src/background_jobs.rs": "e386d27a454d2165",
       "crates/yard_shell/src/background_jobs/panic_boundary.rs": "c78ee6351cb579d9",
       "crates/yard_shell/src/background_jobs/quit.rs": "11a455a65e18b47f",
       "crates/yard_shell/src/background_jobs/status.rs": "6c225944a7167470",
       "crates/yard_shell/src/background_jobs/status/debug.rs": "9f94c43ffe8b4bda"
     },
-    "promoted": "2026-12-05"
+    "promoted": "2026-12-13"
   },
   "yard_shell/cache": {
     "files": {
@@ -422,7 +422,7 @@
   },
   "yard_shell/printing": {
     "files": {
-      "crates/yard_shell/src/printing.rs": "c5093be759cbb172",
+      "crates/yard_shell/src/printing.rs": "f30c7eda82bdf1b2",
       "crates/yard_shell/src/printing/print.rs": "c6ff1679ba3230be",
       "crates/yard_shell/src/printing/print/linux.rs": "f41044d6037973e5",
       "crates/yard_shell/src/printing/print/linux/wayland.rs": "3b866fab140ad8ad",

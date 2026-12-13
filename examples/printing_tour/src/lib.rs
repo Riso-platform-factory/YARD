@@ -26,6 +26,7 @@ enum Case {
     Export,
     Print,
     Refused,
+    Quit,
 }
 
 struct Tour {
@@ -58,6 +59,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
         Some("export") => Case::Export,
         Some("print") => Case::Print,
         Some("refused") => Case::Refused,
+        Some("quit") => Case::Quit,
         _ => {
             log::warn!("Unknown {VARIABLE} case");
             tracing::warn!("Unknown {VARIABLE} case");
@@ -72,11 +74,15 @@ pub fn init(cx: &mut App, extension: &Extension) {
         Some(root) => builder.tempdir_in(&root.0),
         None => builder.tempdir(),
     };
-    let Ok(folder) = folder else {
+    let Ok(mut folder) = folder else {
         log::error!("Could not create the printing tour's temporary directory");
         tracing::error!("Could not create the printing tour's temporary directory");
         return;
     };
+    // The quit case leaves its output available after the application exits.
+    if matches!(case, Case::Quit) {
+        folder.disable_cleanup(true);
+    }
     let exports = Rc::new(Exports {
         folder,
         number: Cell::new(0),
@@ -116,6 +122,15 @@ impl Render for Tour {
                         Paper::Letter,
                         cx,
                     )),
+            ),
+            Case::Quit => (
+                "Export at quit",
+                ActionRow::new().child(self.export_button(
+                    "printing-tour-export-long",
+                    "Export a long document",
+                    Paper::A4,
+                    cx,
+                )),
             ),
             Case::Print => (
                 "System printing",
@@ -215,8 +230,14 @@ impl Tour {
         };
         let file_name = format!("{size}-{number}.pdf");
         let tour = cx.weak_entity();
+        let quitting = matches!(self.case, Case::Quit);
+        let document = if quitting {
+            long_document()
+        } else {
+            PrintDocument::from_rich_text(&sample(self.case))
+        };
         self.extension.export_pdf(
-            PrintDocument::from_rich_text(&sample(self.case)),
+            document,
             PrintOptions {
                 paper,
                 page_numbers: true,
@@ -228,7 +249,11 @@ impl Tour {
                 let status = match result {
                     PdfExportResult::Saved { pages } => {
                         let unit = if pages == 1 { "page" } else { "pages" };
-                        format!("Saved, {pages} {unit} · {file_name}").into()
+                        if quitting {
+                            format!("Saved, {pages} {unit}").into()
+                        } else {
+                            format!("Saved, {pages} {unit} · {file_name}").into()
+                        }
                     }
                     PdfExportResult::Cancelled => "Cancelled".into(),
                     PdfExportResult::Unavailable => "Unavailable".into(),
@@ -236,7 +261,13 @@ impl Tour {
                         tracing::info!("Export refused");
                         reason.to_string().into()
                     }
-                    PdfExportResult::Failed(reason) => reason.to_string().into(),
+                    PdfExportResult::Failed(reason) => {
+                        if quitting {
+                            "Failed".into()
+                        } else {
+                            reason.to_string().into()
+                        }
+                    }
                 };
                 let _ = tour.update(cx, |tour, cx| tour.set_complete(status, cx));
                 // Keep the destination directory alive until the writer finishes.
@@ -319,9 +350,11 @@ fn sample(case: Case) -> RichText {
 }
 
 fn sample_intro() -> RichText {
-    RichText::new()
-        .id(SAMPLE)
-        .bold("A morning at the market")
+    sample_intro_into(RichText::new().id(SAMPLE))
+}
+
+fn sample_intro_into(text: RichText) -> RichText {
+    text.bold("A morning at the market")
         .text("\n")
         .italic("Một buổi sáng ở chợ")
         .text("\n\n")
@@ -346,6 +379,16 @@ fn sample_body(text: RichText, case: Case) -> RichText {
     );
     match case {
         Case::Refused => text.text(" 🦀"), // ui-rules: inline rich text emoji fixture
-        Case::Export | Case::Print => text,
+        Case::Export | Case::Print | Case::Quit => text,
     }
+}
+
+// Repeat the real styled sample; layout and PDF writing supply all of the work.
+fn long_document() -> PrintDocument {
+    let mut text = RichText::new();
+    // About eight seconds of real layout and PDF writing in the dev build.
+    for _ in 0..60 {
+        text = sample_body(sample_intro_into(text).text("\n\n"), Case::Export).text("\n\n");
+    }
+    PrintDocument::from_rich_text(&text)
 }

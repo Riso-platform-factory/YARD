@@ -100,6 +100,10 @@ impl TaskPanel {
         }
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn draft_revision(&self, cx: &App) -> Option<u64> {
         (!self.input.read(cx).text().is_empty()).then_some(self.revision)
     }

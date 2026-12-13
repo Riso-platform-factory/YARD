@@ -64,48 +64,58 @@ pub fn init(cx: &mut App, ext: &Extension) {
     })
     .detach();
 
-    // TODO(close-guard-revalidate): Recheck an allowed window's draft if it changes during quit. Fixed in yard_shell's close guard.
-    ext.on_close_request(cx, move |intent, window, cx| {
-        let panel = panels
-            .borrow()
-            .get(&window.window_handle().window_id())
-            .cloned();
-        let draft = draft_revision(panel.as_ref(), cx);
-        let failures = (intent == CloseIntent::Quit || cx.windows().len() == 1)
-            .then(|| model.read(cx).failures());
-        let model = model.clone();
-        let wait = move |cx: &mut App| {
-            let failures = failures?;
-            model.update(cx, |model, cx| {
-                model.wait_for_writes(
-                    failures,
-                    move |cx| {
-                        let current = draft_revision(panel.as_ref(), cx);
-                        current.is_none() || current == draft
-                    },
-                    cx,
+    let revision_panels = panels.clone();
+    ext.on_close_request_with_revision(
+        cx,
+        move |window, cx| {
+            revision_panels
+                .borrow()
+                .get(&window.window_handle().window_id())
+                .and_then(|panel| panel.upgrade())
+                .map_or(0, |panel| panel.read(cx).revision())
+        },
+        move |intent, window, cx| {
+            let panel = panels
+                .borrow()
+                .get(&window.window_handle().window_id())
+                .cloned();
+            let draft = draft_revision(panel.as_ref(), cx);
+            let failures = (intent == CloseIntent::Quit || cx.windows().len() == 1)
+                .then(|| model.read(cx).failures());
+            let model = model.clone();
+            let wait = move |cx: &mut App| {
+                let failures = failures?;
+                model.update(cx, |model, cx| {
+                    model.wait_for_writes(
+                        failures,
+                        move |cx| {
+                            let current = draft_revision(panel.as_ref(), cx);
+                            current.is_none() || current == draft
+                        },
+                        cx,
+                    )
+                })
+            };
+            if draft.is_none() {
+                return wait(cx).map_or(CloseDecision::Allow, CloseDecision::Wait);
+            }
+            CloseDecision::prompt(
+                Prompt::with_buttons(
+                    PromptLevel::Warning,
+                    t(cx, "tasks.close.message"),
+                    vec![
+                        PromptButton::new(t(cx, "tasks.close.keep")),
+                        PromptButton::new(t(cx, "tasks.close.discard")),
+                    ],
                 )
-            })
-        };
-        if draft.is_none() {
-            return wait(cx).map_or(CloseDecision::Allow, CloseDecision::Wait);
-        }
-        CloseDecision::prompt(
-            Prompt::with_buttons(
-                PromptLevel::Warning,
-                t(cx, "tasks.close.message"),
-                vec![
-                    PromptButton::new(t(cx, "tasks.close.keep")),
-                    PromptButton::new(t(cx, "tasks.close.discard")),
-                ],
+                .default_answer(0),
+                move |answer, _, cx| match answer {
+                    Some(1) => wait(cx).map_or(CloseOutcome::Allow, CloseOutcome::Wait),
+                    _ => CloseOutcome::Cancel,
+                },
             )
-            .default_answer(0),
-            move |answer, _, cx| match answer {
-                Some(1) => wait(cx).map_or(CloseOutcome::Allow, CloseOutcome::Wait),
-                _ => CloseOutcome::Cancel,
-            },
-        )
-    });
+        },
+    );
 
     yard_shell::set_app_action_handler(cx, |_: &Show, cx| {
         // Tray dispatch may already be updating the target window.

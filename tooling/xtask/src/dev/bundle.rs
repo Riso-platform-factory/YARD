@@ -35,8 +35,8 @@ mod linux;
 mod signing;
 mod windows;
 pub use linux::{
-    FlatpakBundled, LinuxArgs, LinuxBundled, LinuxFormat, LinuxHost, bundle_linux,
-    bundle_linux_flatpak, desktop_entry, flatpak_manifest,
+    FlatpakBundled, LinuxArgs, LinuxBundled, LinuxFormat, LinuxHost, LinuxPackageBundled,
+    bundle_linux, bundle_linux_flatpak, bundle_linux_package, desktop_entry, flatpak_manifest,
 };
 pub use signing::{HELPER_VARIABLES, Secrets};
 pub use windows::{
@@ -176,10 +176,13 @@ impl Failure {
 
     /// Whether this step can refuse input. Check for an interrupt first.
     pub fn is_refusal(&self) -> bool {
-        matches!(
-            self.step,
-            "arguments" | "package" | "config" | "secrets" | "tools" | "lock"
-        )
+        // Package selection refuses input; executing a distribution packager
+        // can fail in the same phase after input has already been validated.
+        !(self.step == "package" && self.reason.starts_with("packaging failed:"))
+            && matches!(
+                self.step,
+                "arguments" | "package" | "config" | "secrets" | "tools" | "lock"
+            )
     }
 }
 
@@ -483,6 +486,26 @@ pub fn main() -> ExitCode {
             }
         }
         Task::Bundle(System::Linux(options)) => {
+            if matches!(options.format, LinuxFormat::Deb | LinuxFormat::Rpm) {
+                return match bundle_linux_package(
+                    &options,
+                    &LinuxHost::from_env(),
+                    &interrupt,
+                    &mut SystemRunner {
+                        interrupt: interrupt.clone(),
+                    },
+                ) {
+                    Ok(bundled) => {
+                        println!("sha256 {}", bundled.package.1);
+                        println!("{}", bundled.package.0.display());
+                        ExitCode::SUCCESS
+                    }
+                    Err(failure) => {
+                        eprintln!("{failure}");
+                        ExitCode::from(interrupt.exit_code())
+                    }
+                };
+            }
             if options.format == LinuxFormat::Flatpak {
                 return match bundle_linux_flatpak(
                     &options,

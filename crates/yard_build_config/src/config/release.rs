@@ -9,6 +9,11 @@ mod linux;
 pub struct LinuxRelease {
     /// Grants network access to the Flatpak sandbox when requested.
     pub network: bool,
+    pub license: Option<String>,
+    /// The product licence's absolute, canonical path.
+    pub license_file: Option<PathBuf>,
+    pub description: Option<String>,
+    pub maintainer: Option<String>,
     pub comment: Option<String>,
     pub categories: Vec<String>,
     /// The template's absolute, canonical path.
@@ -157,8 +162,19 @@ pub(super) fn read(
         release,
         &["macos", "windows", "linux"],
     )?;
-    let linux =
-        linux::read(release.table("linux", &["comment", "categories", "metainfo", "network"])?)?;
+    let linux = linux::read(release.table(
+        "linux",
+        &[
+            "comment",
+            "categories",
+            "metainfo",
+            "network",
+            "license",
+            "license_file",
+            "description",
+            "maintainer",
+        ],
+    )?)?;
 
     let mut macos = MacosRelease::default();
     if let Some(table) = release.table("macos", &["dmg", "universal", "entitlements", "signing"])? {

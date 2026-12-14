@@ -18,6 +18,16 @@ pub(super) fn read(table: Option<Table<'_>>) -> Result<LinuxRelease, String> {
             table.key(key)
         )
     };
+    let single_line = |key| {
+        let value = table.string(key)?;
+        if value
+            .as_ref()
+            .is_some_and(|v| v.trim().is_empty() || v.contains(['\r', '\n']))
+        {
+            return Err(invalid(key, "must be a non-empty single-line string"));
+        }
+        Ok(value)
+    };
     let comment = table.string("comment")?;
     let mut categories = Vec::new();
     if let Some(value) = table.table.get("categories") {
@@ -58,29 +68,35 @@ pub(super) fn read(table: Option<Table<'_>>) -> Result<LinuxRelease, String> {
             ));
         }
     }
-    let metainfo = table
-        .string("metainfo")?
-        .map(|value| {
-            if std::path::Path::new(&value).is_absolute() {
-                return Err(invalid("metainfo", "must be relative to the config file"));
-            }
-            let path = table
-                .file
-                .parent()
-                .unwrap_or(std::path::Path::new(""))
-                .join(value);
-            if !path.is_file() {
-                return Err(invalid("metainfo", "must name an existing readable file"));
-            }
-            std::fs::File::open(&path)
-                .and_then(|_| path.canonicalize())
-                .map_err(|_| invalid("metainfo", "must name an existing readable file"))
-        })
-        .transpose()?;
+    let relative_file = |key| {
+        table
+            .string(key)?
+            .map(|value| {
+                if std::path::Path::new(&value).is_absolute() {
+                    return Err(invalid(key, "must be relative to the config file"));
+                }
+                let path = table
+                    .file
+                    .parent()
+                    .unwrap_or(std::path::Path::new(""))
+                    .join(value);
+                if !path.is_file() {
+                    return Err(invalid(key, "must name an existing readable file"));
+                }
+                std::fs::File::open(&path)
+                    .and_then(|_| path.canonicalize())
+                    .map_err(|_| invalid(key, "must name an existing readable file"))
+            })
+            .transpose()
+    };
     Ok(LinuxRelease {
+        license: single_line("license")?,
+        license_file: relative_file("license_file")?,
+        description: single_line("description")?,
+        maintainer: single_line("maintainer")?,
         network: table.bool("network", false)?,
         comment,
         categories,
-        metainfo,
+        metainfo: relative_file("metainfo")?,
     })
 }

@@ -54,8 +54,8 @@
       "crates/yard_build_config/src/config.rs": "2eabc50539d2e967",
       "crates/yard_build_config/src/config/file_types.rs": "82cabb8e8c5cdf4f",
       "crates/yard_build_config/src/config/permissions.rs": "d9567d060a8a7d4a",
-      "crates/yard_build_config/src/config/release.rs": "0d212ffe2372a0a6",
-      "crates/yard_build_config/src/config/release/linux.rs": "1055aca7d5e2b423"
+      "crates/yard_build_config/src/config/release.rs": "aea4e733b14b0b11",
+      "crates/yard_build_config/src/config/release/linux.rs": "a2f8fcba45a2dc71"
     },
     "promoted": "2026-12-14"
   },

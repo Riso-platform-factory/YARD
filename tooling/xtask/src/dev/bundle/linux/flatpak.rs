@@ -225,10 +225,9 @@ fn generate(
 ) -> Result<FlatpakBundled, Failure> {
     not_interrupted("arguments", interrupt)?;
     if options.format != LinuxFormat::Flatpak {
-        // TODO(linux-flatpak): .deb and .rpm. Part C.
         return Err(Failure::new(
             "arguments",
-            "Flatpak generation requires --format flatpak; .deb and .rpm are deferred to Part C",
+            "Flatpak generation requires --format flatpak",
         ));
     }
     let (config, out) = arguments(

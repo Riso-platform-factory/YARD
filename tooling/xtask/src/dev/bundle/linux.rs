@@ -11,6 +11,8 @@ use std::process::Command;
 
 use yard_build_config::BuildConfig;
 
+mod packages;
+pub use packages::*;
 mod flatpak;
 pub use flatpak::*;
 mod metainfo;
@@ -137,12 +139,11 @@ fn bundle(
 ) -> Result<LinuxBundled, Failure> {
     tracing::debug!("arguments");
     if options.format != LinuxFormat::Tarball || options.manifest_only {
-        // TODO(linux-flatpak): .deb and .rpm. Part C.
         return Err(Failure::new(
             "arguments",
             match options.format {
                 LinuxFormat::Deb | LinuxFormat::Rpm => {
-                    ".deb and .rpm packaging is deferred to Part C"
+                    ".deb and .rpm require the package entry point"
                 }
                 _ => "Flatpak and --manifest-only require the Flatpak generator entry point",
             },
@@ -257,6 +258,10 @@ fn config_refusal_field(reason: &str, config: &Path) -> &'static str {
         "release.linux.categories",
         "release.linux.metainfo",
         "release.linux.network",
+        "release.linux.license",
+        "release.linux.license_file",
+        "release.linux.description",
+        "release.linux.maintainer",
         "release.macos",
         "release.macos.dmg",
         "release.macos.universal",

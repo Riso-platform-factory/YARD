@@ -944,6 +944,10 @@ fn synthetic_product(identifier: &str, network: bool) -> yard_build_config::Buil
             categories: Vec::new(),
             metainfo: None,
             network,
+            license: None,
+            license_file: None,
+            description: None,
+            maintainer: None,
         },
         permissions: Default::default(),
     }

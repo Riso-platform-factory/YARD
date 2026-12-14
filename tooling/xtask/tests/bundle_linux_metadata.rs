@@ -951,6 +951,10 @@ fn desktop_entry_escapes_name_comment_and_list_values_per_spec() {
         windows: Default::default(),
         linux: yard_build_config::LinuxRelease {
             network: false,
+            license: None,
+            license_file: None,
+            description: None,
+            maintainer: None,
             comment: Some(" One\\Two\nThree\rFour\tFive; six ".into()),
             categories: vec!["Utility".into(), "A;B\\C\tD\nE\rF".into()],
             metainfo: None,

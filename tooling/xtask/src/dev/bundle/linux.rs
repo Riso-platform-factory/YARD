@@ -74,12 +74,18 @@ pub fn bundle_linux(
         dev = options.dev
     )
     .entered();
-    let result = bundle(options, system, interrupt, runner);
+    let mut config_field = "config";
+    let result = bundle(options, system, interrupt, runner, &mut config_field);
     // Reasons returned to callers may contain paths or application-authored XML.
-    // The lifecycle trace reports only the phase and result.
+    // The lifecycle trace reports only the phase, result, and checked field name.
     if let Err(failure) = &result {
         if interrupt.is_set() {
             tracing::info!(step = failure.step, "stopped: interrupted");
+        } else if failure.step == "config" {
+            tracing::info!(
+                step = failure.step,
+                "refused: invalid product config field `{config_field}`"
+            );
         } else if failure.is_refusal() {
             let reason = match failure.reason.as_str() {
                 "--env requires --dev" => "--env requires --dev",
@@ -118,6 +124,7 @@ fn bundle(
     system: &str,
     interrupt: &Interrupt,
     runner: &mut dyn Runner,
+    config_field: &mut &'static str,
 ) -> Result<LinuxBundled, Failure> {
     tracing::debug!("arguments");
     let arch = Arch::host()?;
@@ -144,10 +151,17 @@ fn bundle(
     super::log_package(&target, &config);
 
     tracing::debug!("config");
-    let product = read_product(&config, options.dev, true)?;
-    package_checks(&config, &product, PackageSystem::Linux, arch)
-        .map_err(|reason| Failure::new("config", reason))?;
-    let metainfo = render_metainfo(&product).map_err(|reason| Failure::new("config", reason))?;
+    let product = read_product(&config, options.dev, true).inspect_err(|failure| {
+        *config_field = config_refusal_field(&failure.reason, &config);
+    })?;
+    package_checks(&config, &product, PackageSystem::Linux, arch).map_err(|reason| {
+        *config_field = config_refusal_field(&reason, &config);
+        Failure::new("config", reason)
+    })?;
+    let metainfo = render_metainfo(&product).map_err(|reason| {
+        *config_field = "release.linux.metainfo";
+        Failure::new("config", reason)
+    })?;
     tracing::debug!(
         categories = product.linux.categories.len(),
         comment = product.linux.comment.is_some(),
@@ -181,6 +195,95 @@ fn bundle(
         )
     });
     interrupted_at_end(result, interrupt)
+}
+
+// The reader returns text, not a structured error. Strip only an exact known
+// config path, then inspect the leading field slot (never quoted values later
+// in the reason). Return only static schema names: unknown keys, paths, values,
+// and arbitrary text cannot become part of the bundle's refusal event.
+// TODO(structured-config-errors): Have the reader return the field as data so this list goes away;
+// unblocked when yard_build_config/config is next changed.
+fn config_refusal_field(reason: &str, config: &Path) -> &'static str {
+    let production = super::repository().join(super::PRODUCTION_CONFIG);
+    let detail = [config, production.as_path()].into_iter().find_map(|path| {
+        reason
+            .strip_prefix(&format!("product config {}: ", path.display()))
+            .or_else(|| reason.strip_prefix(&format!("{}: ", path.display())))
+    });
+    let Some(detail) = detail else {
+        return "config";
+    };
+    let field = detail
+        .strip_prefix("unknown key ")
+        .or_else(|| detail.strip_prefix("--dev requires a "))
+        .unwrap_or(detail)
+        .strip_prefix('`')
+        .and_then(|detail| detail.split_once('`').map(|(field, _)| field))
+        .unwrap_or_else(|| detail.split_whitespace().next().unwrap_or("config"));
+    // Prefer the most specific known field. Dynamic keys (including language
+    // tags and unknown keys) are represented by their enclosing schema field.
+    const FIELDS: &[&str] = &[
+        "name",
+        "version",
+        "identifier",
+        "url_scheme",
+        "icon",
+        "update_url",
+        "file_types",
+        "release",
+        "release.linux",
+        "release.linux.comment",
+        "release.linux.categories",
+        "release.linux.metainfo",
+        "release.macos",
+        "release.macos.dmg",
+        "release.macos.universal",
+        "release.macos.entitlements",
+        "release.macos.signing",
+        "release.macos.signing.identity",
+        "release.macos.signing.notarize",
+        "release.windows",
+        "release.windows.signing",
+        "release.windows.signing.timestamp_url",
+        "release.windows.msix",
+        "release.windows.msix.identity_name",
+        "release.windows.msix.publisher",
+        "release.windows.msix.publisher_display_name",
+        "release.windows.msix.version",
+        "permissions",
+        "permissions.macos",
+        "permissions.macos.development_region",
+        "permissions.macos.usage_descriptions",
+        "permissions.macos.localizations",
+        "permissions.macos.resource_access",
+        "permissions.macos.usage_descriptions.NSCameraUsageDescription",
+        "permissions.macos.usage_descriptions.NSMicrophoneUsageDescription",
+        "permissions.macos.usage_descriptions.NSLocationUsageDescription",
+        "permissions.macos.usage_descriptions.NSContactsUsageDescription",
+        "permissions.macos.usage_descriptions.NSCalendarsFullAccessUsageDescription",
+        "permissions.macos.usage_descriptions.NSCalendarsWriteOnlyAccessUsageDescription",
+        "permissions.macos.usage_descriptions.NSCalendarsUsageDescription",
+        "permissions.macos.usage_descriptions.NSPhotoLibraryUsageDescription",
+        "permissions.macos.usage_descriptions.NSPhotoLibraryAddUsageDescription",
+        "permissions.macos.usage_descriptions.NSBluetoothAlwaysUsageDescription",
+        "permissions.macos.usage_descriptions.NSLocalNetworkUsageDescription",
+        "permissions.macos.usage_descriptions.NSScreenCaptureUsageDescription",
+        "permissions.macos.usage_descriptions.NSAudioCaptureUsageDescription",
+        "permissions.macos.usage_descriptions.NSAppleEventsUsageDescription",
+        "permissions.macos.usage_descriptions.NSSpeechRecognitionUsageDescription",
+        "permissions.macos.usage_descriptions.NSMotionUsageDescription",
+    ];
+    FIELDS
+        .iter()
+        .copied()
+        .filter(|known| {
+            field == *known
+                || field
+                    .strip_prefix(known)
+                    .is_some_and(|tail| tail.starts_with(['.', '[']))
+        })
+        .max_by_key(|known| known.len())
+        .unwrap_or("config")
 }
 
 /// The steps that work in the staging folder: the icons, the bundle, and the

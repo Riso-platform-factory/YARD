@@ -472,8 +472,16 @@ async fn committed_quit_ends_active_connections_and_waiting_sse_within_shutdown_
         "app-owned SSE must arm its 60 s reconnect timer before quit"
     );
     assert_eq!(reconnect_server.hits(), 2);
-    assert_eq!(ws_server.active(), 2);
-    assert_eq!(sse_server.active(), 2);
+    assert!(
+        ws_server.wait_active(2, WAIT),
+        "expected 2 active WebSocket connections before quit, got {}",
+        ws_server.active()
+    );
+    assert!(
+        sse_server.wait_active(2, WAIT),
+        "expected 2 active SSE connections before quit, got {}",
+        sse_server.active()
+    );
 
     // Commit quit while all 6 handles are still held in local variables.
     let started = Instant::now();
@@ -646,8 +654,16 @@ async fn standing_connections_do_not_hold_quit_and_are_not_background_jobs(
     app.update(|cx| yard_shell::dispatch_action(cx, &Quit));
     app.run_until_parked();
     assert!(!app.has_pending_prompt());
-    assert_eq!(ws_server.active(), 2);
-    assert_eq!(sse_server.active(), 2);
+    assert!(
+        ws_server.wait_active(2, WAIT),
+        "expected 2 active WebSocket connections after cancelled quit, got {}",
+        ws_server.active()
+    );
+    assert!(
+        sse_server.wait_active(2, WAIT),
+        "expected 2 active SSE connections after cancelled quit, got {}",
+        sse_server.active()
+    );
     with_timeout(ws_app.send_text("still-here"), WAIT)
         .await
         .unwrap()
@@ -742,8 +758,16 @@ async fn background_job_using_streams_ends_them_when_cancelled(cx: &mut TestAppC
     });
 
     with_timeout(ready_rx, WAIT).await.unwrap().unwrap();
-    assert_eq!(ws_server.active(), 1);
-    assert_eq!(sse_server.active(), 1);
+    assert!(
+        ws_server.wait_active(1, WAIT),
+        "expected 1 active WebSocket connection before cancel, got {}",
+        ws_server.active()
+    );
+    assert!(
+        sse_server.wait_active(1, WAIT),
+        "expected 1 active SSE connection before cancel, got {}",
+        sse_server.active()
+    );
     assert!(
         app.read(background_jobs_snapshot)
             .iter()

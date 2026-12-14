@@ -397,6 +397,23 @@ impl WsEchoServer {
         self.counts.0.lock().unwrap().closed
     }
 
+    pub fn wait_active(&self, expected: usize, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.counts.0.lock().unwrap();
+        while guard.active != expected {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, result) = self.counts.1.wait_timeout(guard, remaining).unwrap();
+            guard = next;
+            if result.timed_out() && guard.active != expected {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn wait_closed(&self, expected: usize, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut guard = self.counts.0.lock().unwrap();
@@ -563,6 +580,23 @@ impl SsePushServer {
     pub fn broadcast(&self, payload: &[u8]) {
         let mut senders = self.senders.lock().unwrap();
         senders.retain(|tx| tx.send(payload.to_vec()).is_ok());
+    }
+
+    pub fn wait_active(&self, expected: usize, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.counts.0.lock().unwrap();
+        while guard.active != expected {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, result) = self.counts.1.wait_timeout(guard, remaining).unwrap();
+            guard = next;
+            if result.timed_out() && guard.active != expected {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn wait_closed(&self, expected: usize, timeout: Duration) -> bool {

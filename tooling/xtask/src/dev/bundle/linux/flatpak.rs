@@ -457,8 +457,8 @@ fn git_command() -> Command {
     command
 }
 
-// No archive dependency is needed for ustar. Normalize every header rather
-// than copying host metadata; stream file bodies so large vendors stay bounded.
+// No archive dependency is needed for ustar with PAX paths. Normalize every
+// header rather than copying host metadata; stream file bodies to bound memory.
 fn pack_vendor(vendor: &Path, archive: &Path) -> Result<String, Failure> {
     use sha2::{Digest as _, Sha256};
     use std::io::Write as _;
@@ -489,6 +489,26 @@ fn pack_vendor(vendor: &Path, archive: &Path) -> Result<String, Failure> {
         field[field.len() - 1] = 0;
         Ok(())
     }
+    fn header(name: &str, prefix: &str, mode: u64, size: u64, kind: u8) -> io::Result<[u8; 512]> {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+        number(&mut header[100..108], mode)?;
+        number(&mut header[108..116], 0)?;
+        number(&mut header[116..124], 0)?;
+        number(&mut header[124..136], size)?;
+        number(&mut header[136..148], 0)?;
+        header[148..156].fill(b' ');
+        header[156] = kind;
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum: u64 = header.iter().map(|b| u64::from(*b)).sum();
+        number(&mut header[148..155], checksum)?;
+        Ok(header)
+    }
+    fn padding(output: &mut impl io::Write, size: u64) -> io::Result<()> {
+        output.write_all(&[0u8; 512][..((512 - size % 512) % 512) as usize])
+    }
     let write_archive = || -> io::Result<()> {
         if !fs::symlink_metadata(vendor)?.is_dir() {
             return Err(io::Error::other("vendor root must be a directory"));
@@ -518,21 +538,46 @@ fn pack_vendor(vendor: &Path, archive: &Path) -> Result<String, Failure> {
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         let mut output = io::BufWriter::new(fs::File::create(archive)?);
         for (name, path, metadata) in entries {
-            let mut header = [0u8; 512];
-            let (prefix, leaf) = if name.len() <= 100 {
-                ("", name.as_str())
+            let ustar_path = if name.len() <= 100 {
+                Some(("", name.as_str()))
             } else {
-                name.match_indices('/')
-                    .rev()
-                    .find_map(|(index, _)| {
-                        let (prefix, rest) = name.split_at(index);
-                        (prefix.len() <= 155 && rest.len() > 1 && rest.len() <= 101)
-                            .then_some((prefix, &rest[1..]))
-                    })
-                    .ok_or_else(|| io::Error::other("vendor path exceeds ustar name limit"))?
+                name.match_indices('/').rev().find_map(|(index, _)| {
+                    let (prefix, rest) = name.split_at(index);
+                    (prefix.len() <= 155 && rest.len() > 1 && rest.len() <= 101)
+                        .then_some((prefix, &rest[1..]))
+                })
             };
-            header[..leaf.len()].copy_from_slice(leaf.as_bytes());
-            header[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+            let (prefix, leaf) = match ustar_path {
+                Some(path) => path,
+                None => {
+                    // The decimal length includes its own digits, the space,
+                    // key, value (in bytes), and newline. Iterate to a fixed point.
+                    let record_body = format!(" path={name}\n");
+                    let mut length = record_body.len() + 1;
+                    loop {
+                        let next = record_body.len() + length.to_string().len();
+                        if next == length {
+                            break;
+                        }
+                        length = next;
+                    }
+                    let record = format!("{length}{record_body}");
+                    output.write_all(&header(
+                        "PaxHeaders/path",
+                        "",
+                        0o644,
+                        record.len() as u64,
+                        b'x',
+                    )?)?;
+                    output.write_all(record.as_bytes())?;
+                    padding(&mut output, record.len() as u64)?;
+                    let mut end = 100;
+                    while !name.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    ("", &name[..end])
+                }
+            };
             let executable = {
                 #[cfg(unix)]
                 {
@@ -544,30 +589,17 @@ fn pack_vendor(vendor: &Path, archive: &Path) -> Result<String, Failure> {
                     false
                 }
             };
-            number(
-                &mut header[100..108],
-                if metadata.is_dir() || executable {
-                    0o755
-                } else {
-                    0o644
-                },
-            )?;
-            number(&mut header[108..116], 0)?;
-            number(&mut header[116..124], 0)?;
+            let mode = if metadata.is_dir() || executable {
+                0o755
+            } else {
+                0o644
+            };
             let size = if metadata.is_dir() { 0 } else { metadata.len() };
-            number(&mut header[124..136], size)?;
-            number(&mut header[136..148], 0)?;
-            header[148..156].fill(b' ');
-            header[156] = if metadata.is_dir() { b'5' } else { b'0' };
-            header[257..263].copy_from_slice(b"ustar\0");
-            header[263..265].copy_from_slice(b"00");
-            let checksum: u64 = header.iter().map(|b| u64::from(*b)).sum();
-            number(&mut header[148..155], checksum)?;
-            output.write_all(&header)?;
+            let kind = if metadata.is_dir() { b'5' } else { b'0' };
+            output.write_all(&header(leaf, prefix, mode, size, kind)?)?;
             if !metadata.is_dir() {
                 io::copy(&mut fs::File::open(vendor.join(path))?, &mut output)?;
-                let padding = (512 - size % 512) % 512;
-                output.write_all(&[0u8; 512][..padding as usize])?;
+                padding(&mut output, size)?;
             }
         }
         output.write_all(&[0u8; 1024])?;

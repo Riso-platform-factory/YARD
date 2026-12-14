@@ -32,8 +32,9 @@
 //!       `tar`: entries sorted by path, mtime 0, uid/gid 0, empty user/group
 //!       names, mode 0644 for files and 0755 for directories and executable
 //!       files, regular files and directories only (symlinks and other kinds
-//!       fail), long paths through the ustar `prefix` field or failed if they
-//!       do not fit.
+//!       fail), long paths through the ustar `prefix` field or POSIX.1-2001
+//!       PAX extended headers (`typeflag = 'x'` with `path` records) when they
+//!       do not fit ustar.
 //!     - Emits the app module's `type: archive` source (`path: "vendor.tar"`,
 //!       `dest: "vendor"`, `sha256` equal to the archive's digest) and
 //!       `type: file` source for `cargo-config.toml` placed at
@@ -893,6 +894,18 @@ enum UstarKind {
 }
 
 #[derive(Debug, Clone)]
+struct PaxExtendedHeader {
+    name: String,
+    mode: u32,
+    uid: u64,
+    gid: u64,
+    mtime: u64,
+    uname: String,
+    gname: String,
+    path: String,
+}
+
+#[derive(Debug, Clone)]
 struct UstarEntry {
     path: String,
     name_field: String,
@@ -905,6 +918,87 @@ struct UstarEntry {
     gname: String,
     kind: UstarKind,
     contents: Vec<u8>,
+    pax: Option<PaxExtendedHeader>,
+}
+
+fn fits_ustar_name_prefix(path: &str) -> bool {
+    if path.len() <= 100 {
+        return true;
+    }
+    path.match_indices('/').any(|(index, _)| {
+        let (prefix, rest) = path.split_at(index);
+        !prefix.is_empty() && prefix.len() <= 155 && rest.len() > 1 && rest.len() <= 101
+    })
+}
+
+fn parse_pax_records(
+    payload: &[u8],
+    label: &str,
+    header_offset: usize,
+) -> BTreeMap<String, String> {
+    assert!(
+        !payload.is_empty(),
+        "{label}: PAX extended header at offset {header_offset} must not be empty"
+    );
+    let mut records = BTreeMap::new();
+    let mut pos = 0usize;
+    while pos < payload.len() {
+        let rest = &payload[pos..];
+        let space = rest.iter().position(|&b| b == b' ').unwrap_or_else(|| {
+            panic!(
+                "{label}: PAX record at offset {header_offset}+{pos} missing length separator space: {:?}",
+                String::from_utf8_lossy(rest)
+            )
+        });
+        let len_text = std::str::from_utf8(&rest[..space]).unwrap_or_else(|err| {
+            panic!("{label}: PAX record length at offset {header_offset}+{pos} is not UTF-8: {err}")
+        });
+        assert!(
+            !len_text.is_empty()
+                && len_text.bytes().all(|b| b.is_ascii_digit())
+                && !len_text.starts_with('0'),
+            "{label}: invalid PAX record length {len_text:?} at offset {header_offset}+{pos}"
+        );
+        let record_len: usize = len_text.parse().unwrap_or_else(|err| {
+            panic!(
+                "{label}: unparseable PAX record length {len_text:?} at offset {header_offset}+{pos}: {err}"
+            )
+        });
+        assert!(
+            record_len > space + 2 && pos + record_len <= payload.len(),
+            "{label}: PAX record length {record_len} out of bounds at offset {header_offset}+{pos} (payload len {})",
+            payload.len()
+        );
+        let record = &rest[..record_len];
+        assert_eq!(
+            record[record_len - 1],
+            b'\n',
+            "{label}: PAX record at offset {header_offset}+{pos} must end with newline: {:?}",
+            String::from_utf8_lossy(record)
+        );
+        let body = &record[space + 1..record_len - 1];
+        let eq = body.iter().position(|&b| b == b'=').unwrap_or_else(|| {
+            panic!(
+                "{label}: PAX record at offset {header_offset}+{pos} missing '=': {:?}",
+                String::from_utf8_lossy(body)
+            )
+        });
+        let keyword = std::str::from_utf8(&body[..eq]).unwrap_or_else(|err| {
+            panic!("{label}: PAX keyword at offset {header_offset}+{pos} is not UTF-8: {err}")
+        });
+        assert!(
+            !keyword.is_empty(),
+            "{label}: PAX keyword at offset {header_offset}+{pos} must not be empty"
+        );
+        let value = std::str::from_utf8(&body[eq + 1..]).unwrap_or_else(|err| {
+            panic!(
+                "{label}: PAX value for {keyword:?} at offset {header_offset}+{pos} is not UTF-8: {err}"
+            )
+        });
+        records.insert(keyword.to_owned(), value.to_owned());
+        pos += record_len;
+    }
+    records
 }
 
 fn parse_tar_octal_strict(field: &[u8], label: &str, field_name: &str) -> u64 {
@@ -950,12 +1044,18 @@ fn parse_ustar_archive(tar_bytes: &[u8], label: &str) -> Vec<UstarEntry> {
     );
 
     let mut entries = Vec::new();
+    let mut pending_pax: Option<PaxExtendedHeader> = None;
     let mut offset = 0usize;
     let mut saw_eof = false;
     while offset + 512 <= tar_bytes.len() {
+        let header_offset = offset;
         let header = &tar_bytes[offset..offset + 512];
         offset += 512;
         if header.iter().all(|&b| b == 0) {
+            assert!(
+                pending_pax.is_none(),
+                "{label}: dangling PAX extended header before EOF at offset {header_offset}"
+            );
             assert!(
                 offset + 512 <= tar_bytes.len()
                     && tar_bytes[offset..offset + 512].iter().all(|&b| b == 0),
@@ -974,36 +1074,31 @@ fn parse_ustar_archive(tar_bytes: &[u8], label: &str) -> Vec<UstarEntry> {
             + 8 * u64::from(b' ')
             + header[156..].iter().map(|&b| u64::from(b)).sum::<u64>();
         assert_eq!(
-            recorded_chksum,
-            computed_chksum,
-            "{label}: invalid ustar header checksum at offset {}",
-            offset - 512
+            recorded_chksum, computed_chksum,
+            "{label}: invalid ustar header checksum at offset {header_offset}"
         );
 
         assert_eq!(
             &header[257..263],
             b"ustar\0",
-            "{label}: header at offset {} must carry POSIX ustar magic",
-            offset - 512
+            "{label}: header at offset {header_offset} must carry POSIX ustar magic"
         );
         assert_eq!(
             &header[263..265],
             b"00",
-            "{label}: header at offset {} must carry POSIX ustar version \"00\"",
-            offset - 512
+            "{label}: header at offset {header_offset} must carry POSIX ustar version \"00\""
         );
 
         let name_field = parse_tar_cstr(&header[0..100]);
         let prefix_field = parse_tar_cstr(&header[345..500]);
-        let path = if prefix_field.is_empty() {
+        let header_path = if prefix_field.is_empty() {
             name_field.clone()
         } else {
             format!("{prefix_field}/{name_field}")
         };
         assert!(
-            !path.is_empty(),
-            "{label}: ustar entry at offset {} has empty path",
-            offset - 512
+            !header_path.is_empty(),
+            "{label}: ustar entry at offset {header_offset} has empty path"
         );
 
         let mode = parse_tar_octal_strict(&header[100..108], label, "mode") as u32;
@@ -1018,8 +1113,59 @@ fn parse_ustar_archive(tar_bytes: &[u8], label: &str) -> Vec<UstarEntry> {
 
         assert!(
             linkname.is_empty(),
-            "{label}: ustar entry {path:?} must not set linkname ({linkname:?})"
+            "{label}: ustar entry {header_path:?} must not set linkname ({linkname:?})"
         );
+
+        let data_blocks = size.div_ceil(512) * 512;
+        assert!(
+            offset + data_blocks <= tar_bytes.len(),
+            "{label}: truncated ustar data for entry {header_path:?} (need {data_blocks} bytes)"
+        );
+        let contents = tar_bytes[offset..offset + size].to_vec();
+        assert!(
+            tar_bytes[offset + size..offset + data_blocks]
+                .iter()
+                .all(|&b| b == 0),
+            "{label}: non-zero padding bytes after data of ustar entry {header_path:?}"
+        );
+        offset += data_blocks;
+
+        if typeflag == b'x' {
+            assert!(
+                pending_pax.is_none(),
+                "{label}: consecutive PAX extended headers at offset {header_offset} without a regular entry"
+            );
+            assert!(
+                size > 0,
+                "{label}: PAX extended header at offset {header_offset} must have non-empty payload"
+            );
+            let records = parse_pax_records(&contents, label, header_offset);
+            let pax_path = records.get("path").cloned().unwrap_or_else(|| {
+                panic!(
+                    "{label}: PAX extended header at offset {header_offset} must contain a `path` record, got {records:?}"
+                )
+            });
+            assert!(
+                !pax_path.is_empty(),
+                "{label}: PAX `path` record at offset {header_offset} must not be empty"
+            );
+            pending_pax = Some(PaxExtendedHeader {
+                name: header_path,
+                mode,
+                uid,
+                gid,
+                mtime,
+                uname,
+                gname,
+                path: pax_path,
+            });
+            continue;
+        }
+
+        let pax = pending_pax.take();
+        let path = pax
+            .as_ref()
+            .map_or_else(|| header_path.clone(), |header| header.path.clone());
         let kind = match typeflag {
             b'0' | 0 => UstarKind::File,
             b'5' => {
@@ -1032,24 +1178,10 @@ fn parse_ustar_archive(tar_bytes: &[u8], label: &str) -> Vec<UstarEntry> {
             other => {
                 panic!(
                     "{label}: ustar entry {path:?} has disallowed typeflag {other:#x} \
-                     (only regular files and directories are allowed)"
+                     (only regular files, directories, and PAX extended headers are allowed)"
                 );
             }
         };
-
-        let data_blocks = size.div_ceil(512) * 512;
-        assert!(
-            offset + data_blocks <= tar_bytes.len(),
-            "{label}: truncated ustar data for entry {path:?} (need {data_blocks} bytes)"
-        );
-        let contents = tar_bytes[offset..offset + size].to_vec();
-        assert!(
-            tar_bytes[offset + size..offset + data_blocks]
-                .iter()
-                .all(|&b| b == 0),
-            "{label}: non-zero padding bytes after data of ustar entry {path:?}"
-        );
-        offset += data_blocks;
 
         entries.push(UstarEntry {
             path,
@@ -1063,6 +1195,7 @@ fn parse_ustar_archive(tar_bytes: &[u8], label: &str) -> Vec<UstarEntry> {
             gname,
             kind,
             contents,
+            pax,
         });
     }
 
@@ -1135,15 +1268,86 @@ fn assert_vendor_tar_matches_tree(
             "{label}: tar entry path must be clean and relative: {:?}",
             entry.path
         );
-        if entry.path.len() > 100 {
+        if let Some(pax) = &entry.pax {
             assert!(
-                !entry.prefix_field.is_empty()
-                    && entry.prefix_field.len() <= 155
-                    && entry.name_field.len() <= 100,
-                "{label}: long path {:?} must split across ustar prefix/name (prefix={:?}, name={:?})",
+                !pax.name.is_empty()
+                    && !pax.name.starts_with('/')
+                    && !pax.name.contains("..")
+                    && !pax.name.contains(".bundle-")
+                    && !pax.name.contains('\\'),
+                "{label}: PAX header name for {} must be clean and relative: {:?}",
+                entry.path,
+                pax.name
+            );
+            assert_eq!(
+                pax.mode, 0o644,
+                "{label}: PAX header for {} must have mode 0644, got {:04o}",
+                entry.path, pax.mode
+            );
+            assert_eq!(
+                pax.uid, 0,
+                "{label}: PAX header for {} must fix uid = 0",
+                entry.path
+            );
+            assert_eq!(
+                pax.gid, 0,
+                "{label}: PAX header for {} must fix gid = 0",
+                entry.path
+            );
+            assert_eq!(
+                pax.mtime, 0,
+                "{label}: PAX header for {} must fix mtime = 0",
+                entry.path
+            );
+            assert!(
+                pax.uname.is_empty(),
+                "{label}: PAX header for {} must leave uname empty, got {:?}",
+                entry.path,
+                pax.uname
+            );
+            assert!(
+                pax.gname.is_empty(),
+                "{label}: PAX header for {} must leave gname empty, got {:?}",
+                entry.path,
+                pax.gname
+            );
+            assert_eq!(
+                pax.path, entry.path,
+                "{label}: PAX path record must match resolved entry path"
+            );
+        }
+        if !fits_ustar_name_prefix(&entry.path) {
+            assert!(
+                entry.pax.is_some(),
+                "{label}: path {:?} does not fit ustar and must carry a PAX extended header",
+                entry.path
+            );
+            assert!(
+                !entry.name_field.is_empty()
+                    && entry.name_field.len() <= 100
+                    && entry.prefix_field.len() <= 155,
+                "{label}: PAX entry {:?} must carry a valid fallback ustar header (prefix={:?}, name={:?})",
                 entry.path,
                 entry.prefix_field,
                 entry.name_field
+            );
+        } else if entry.path.len() > 100 {
+            assert!(
+                entry.pax.is_none()
+                    && !entry.prefix_field.is_empty()
+                    && entry.prefix_field.len() <= 155
+                    && entry.name_field.len() <= 100,
+                "{label}: long path {:?} must split across ustar prefix/name (prefix={:?}, name={:?}, pax={:?})",
+                entry.path,
+                entry.prefix_field,
+                entry.name_field,
+                entry.pax
+            );
+        } else {
+            assert!(
+                entry.pax.is_none(),
+                "{label}: short path {:?} fits ustar name and should not need a PAX header",
+                entry.path
             );
         }
         if entry.kind == UstarKind::Dir {
@@ -1219,19 +1423,27 @@ fn assert_vendor_tar_matches_tree(
         );
     }
 
-    // 5. Extra sanity check with system `tar -tvf` when installed on PATH.
-    assert_system_tar_lists_archive_if_present(tar_path, &expected_sorted, label);
+    // 5. Extra sanity check with system `tar -tvf` and `tar -tf` when installed on PATH.
+    assert_system_tar_lists_archive_if_present(
+        tar_path,
+        &expected_sorted,
+        &expected_dirs,
+        strip_components,
+        label,
+    );
 }
 
 fn assert_system_tar_lists_archive_if_present(
     tar_path: &Path,
     expected_files: &[&VendorCrateFile],
+    expected_dirs: &[String],
+    strip_components: u64,
     label: &str,
 ) {
     let Some(tar_bin) = find_on_path("tar") else {
         return;
     };
-    let output = Command::new(tar_bin)
+    let output = Command::new(&tar_bin)
         .args(["-tvf"])
         .arg(tar_path)
         .output()
@@ -1248,6 +1460,44 @@ fn assert_system_tar_lists_archive_if_present(
             listing.contains(spec.rel_path),
             "{label}: system `tar -tvf` listing missing {:?}:\n{listing}",
             spec.rel_path
+        );
+    }
+
+    let tf_output = Command::new(&tar_bin)
+        .args(["-tf"])
+        .arg(tar_path)
+        .output()
+        .unwrap_or_else(|err| panic!("{label}: failed to execute system tar -tf: {err}"));
+    assert!(
+        tf_output.status.success(),
+        "{label}: system `tar -tf` rejected vendor.tar:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&tf_output.stdout),
+        String::from_utf8_lossy(&tf_output.stderr),
+    );
+    let tf_listing = String::from_utf8_lossy(&tf_output.stdout);
+    let tf_entries: BTreeSet<String> = tf_listing
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| strip_entry_path(line, strip_components, label))
+        .collect();
+    for spec in expected_files {
+        assert!(
+            tf_entries.contains(spec.rel_path),
+            "{label}: system `tar -tf` listing missing full file path {:?}:\n{tf_listing}",
+            spec.rel_path
+        );
+    }
+    let tf_dirs: BTreeSet<String> = tf_entries
+        .iter()
+        .filter(|entry| entry.ends_with('/'))
+        .map(|entry| entry.trim_end_matches('/').to_owned())
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    for dir in expected_dirs {
+        assert!(
+            tf_dirs.contains(dir),
+            "{label}: system `tar -tf` listing missing full directory path {:?}:\n{tf_listing}",
+            dir
         );
     }
 }
@@ -2748,58 +2998,228 @@ fn symlink_in_vendor_tree_fails_before_writing_anything_to_out() {
 }
 
 #[test]
-fn overlong_vendor_path_fails_before_writing_anything_to_out() {
+fn overlong_vendor_paths_are_accepted_through_pax_extended_headers() {
     let _guard = trace_lock();
     let temp = tempdir();
     let config = under_test("plain");
     let host = host_with_cargo(temp.path(), "macos");
 
-    // 105-byte final path segment cannot fit in POSIX ustar's 100-byte `name` field.
-    const OVERLONG_FILE: &str = "alpha-0.1.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt";
-    assert!(OVERLONG_FILE.rsplit('/').next().unwrap().len() > 100);
+    // 317-byte nested path exceeds ustar's 100+155 byte total limit (and its
+    // deeply nested parent directories also require PAX extended headers).
+    const OVER_300_BYTE_PATH: &str = "deep-crate-1.2.3/\
+        segment_one_0123456789_0123456789_0123456789/\
+        segment_two_0123456789_0123456789_0123456789/\
+        segment_three_0123456789_0123456789_0123456789/\
+        segment_four_0123456789_0123456789_0123456789/\
+        segment_five_0123456789_0123456789_0123456789/\
+        segment_six_0123456789_0123456789_0123456789/\
+        deep_nested_source_file.rs";
+    const OVER_300_CONTENTS: &[u8] = b"\
+// Vendored source file at a 300+ byte path stored via a PAX extended header.\n\
+pub const DEEP_MARKER: &str = \"yard-39-pax-over-300-bytes\";\n\
+";
+    assert!(OVER_300_BYTE_PATH.len() > 300);
+    assert!(!fits_ustar_name_prefix(OVER_300_BYTE_PATH));
 
-    let mut tree = VendorTreeSpec::default_tree();
-    tree.files.push(VendorCrateFile {
-        rel_path: OVERLONG_FILE,
-        contents: b"too long for ustar\n",
-        executable: false,
-    });
+    // 109-byte final path segment cannot be split at a `/` into ustar's
+    // 100-byte `name` field even though the total path is <= 255 bytes.
+    const OVERLONG_LEAF_PATH: &str = "alpha-0.1.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt";
+    const OVERLONG_LEAF_CONTENTS: &[u8] = b"overlong leaf segment stored via pax\n";
+    assert!(OVERLONG_LEAF_PATH.len() <= 255);
+    assert!(OVERLONG_LEAF_PATH.rsplit('/').next().unwrap().len() > 100);
+    assert!(!fits_ustar_name_prefix(OVERLONG_LEAF_PATH));
 
-    // 1. Non-existent --out must not be created.
-    let absent_out = temp.path().join("out-absent");
-    let mut runner = FlatpakRunner::new(temp.path());
-    runner.vendor_tree = tree.clone();
-    let err = bundle_linux_flatpak(
-        &flatpak_args(&config, &absent_out),
+    // 169-byte path whose only `/` leaves a 162-byte prefix (> 155) cannot be
+    // split at a `/` within ustar limits; its parent directory also needs PAX.
+    const UNSPLITTABLE_PREFIX_PATH: &str = "gamma-0.3.0_gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg/run.sh";
+    const UNSPLITTABLE_PREFIX_CONTENTS: &[u8] = b"#!/bin/sh\necho unsplittable-prefix-pax\n";
+    assert!(UNSPLITTABLE_PREFIX_PATH.len() <= 255);
+    assert!(UNSPLITTABLE_PREFIX_PATH.split_once('/').unwrap().0.len() > 155);
+    assert!(!fits_ustar_name_prefix(UNSPLITTABLE_PREFIX_PATH));
+
+    // Path > 100 bytes that still fits ustar prefix/name splitting without PAX.
+    const USTAR_PREFIX_PATH: &str = "zeta-1.0.0/prefix_part_alpha_0123456789/prefix_part_beta_0123456789/prefix_part_gamma_0123456789/ustar_fits.rs";
+    const USTAR_PREFIX_CONTENTS: &[u8] = b"pub fn ustar_prefix_only() {}\n";
+    assert!(USTAR_PREFIX_PATH.len() > 100);
+    assert!(fits_ustar_name_prefix(USTAR_PREFIX_PATH));
+
+    let mut forward_files = VendorTreeSpec::default_tree().files;
+    forward_files.extend([
+        VendorCrateFile {
+            rel_path: OVER_300_BYTE_PATH,
+            contents: OVER_300_CONTENTS,
+            executable: false,
+        },
+        VendorCrateFile {
+            rel_path: OVERLONG_LEAF_PATH,
+            contents: OVERLONG_LEAF_CONTENTS,
+            executable: false,
+        },
+        VendorCrateFile {
+            rel_path: UNSPLITTABLE_PREFIX_PATH,
+            contents: UNSPLITTABLE_PREFIX_CONTENTS,
+            executable: true,
+        },
+        VendorCrateFile {
+            rel_path: USTAR_PREFIX_PATH,
+            contents: USTAR_PREFIX_CONTENTS,
+            executable: false,
+        },
+    ]);
+    let mut reverse_files = forward_files.clone();
+    reverse_files.reverse();
+
+    let out_a = temp.path().join("pax-out-a");
+    let mut runner_a = FlatpakRunner::new(temp.path());
+    runner_a.vendor_tree = VendorTreeSpec {
+        files: forward_files.clone(),
+        #[cfg(unix)]
+        symlinks: Vec::new(),
+        mtime_secs: 1_700_000_000,
+    };
+    let bundled_a = bundle_linux_flatpak(
+        &flatpak_args(&config, &out_a),
         &host,
         &Interrupt::default(),
-        &mut runner,
+        &mut runner_a,
     )
-    .expect_err("path exceeding ustar name/prefix limits must fail");
-    assert_eq!(err.step, "sources", "{err:?}");
-    assert!(!err.is_refusal(), "{err:?}");
+    .expect("overlong vendor paths must be accepted via PAX extended headers");
     assert!(
-        !absent_out.exists(),
-        "overlong ustar path failure must not create --out"
+        !runner_a.programs().contains(&"tar"),
+        "must not invoke system tar: {:?}",
+        runner_a.programs()
     );
 
-    // 2. Pre-existing --out must remain untouched.
-    let existing_out = temp.path().join("out-existing");
-    populate_previous_flatpak_out(&existing_out);
-    let before = dir_snapshot(&existing_out);
-    let mut runner = FlatpakRunner::new(temp.path());
-    runner.vendor_tree = tree;
-    let err = bundle_linux_flatpak(
-        &flatpak_args(&config, &existing_out),
+    let out_b = temp.path().join("pax-out-b");
+    let mut runner_b = FlatpakRunner::new(temp.path());
+    runner_b.vendor_tree = VendorTreeSpec {
+        files: reverse_files,
+        #[cfg(unix)]
+        symlinks: Vec::new(),
+        mtime_secs: 1_800_000_000,
+    };
+    let bundled_b = bundle_linux_flatpak(
+        &flatpak_args(&config, &out_b),
         &host,
         &Interrupt::default(),
-        &mut runner,
+        &mut runner_b,
     )
-    .expect_err("path exceeding ustar name/prefix limits must fail with existing --out");
-    assert_eq!(err.step, "sources", "{err:?}");
-    assert!(!err.is_refusal(), "{err:?}");
-    assert_eq!(dir_snapshot(&existing_out), before);
-    assert_eq!(entries(&existing_out), PREVIOUS_OUT_ENTRIES);
+    .expect("second PAX run in reverse order with different mtimes must succeed");
+    assert!(
+        !runner_b.programs().contains(&"tar"),
+        "must not invoke system tar: {:?}",
+        runner_b.programs()
+    );
+
+    let (archive_a, _) = assert_vendor_archive_name(&bundled_a, &out_a);
+    let (archive_b, _) = assert_vendor_archive_name(&bundled_b, &out_b);
+    let bytes_a = std::fs::read(&archive_a).unwrap();
+    let bytes_b = std::fs::read(&archive_b).unwrap();
+    assert_eq!(
+        bytes_a, bytes_b,
+        "PAX-encoded vendor.tar must remain byte-identical across runs with opposite order and different mtimes"
+    );
+    assert_eq!(
+        dir_snapshot(&out_a),
+        dir_snapshot(&out_b),
+        "all published Flatpak outputs with PAX paths must remain byte-identical across runs"
+    );
+
+    let digest = sha256_hex(&bytes_a);
+    let manifest_raw = std::fs::read_to_string(&bundled_a.manifest).unwrap();
+    let manifest: Value = serde_json::from_str(&manifest_raw).unwrap();
+    let archive_source = manifest["modules"][0]["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|obj| {
+            obj.get("type").and_then(Value::as_str) == Some("archive")
+                && obj.get("dest").and_then(Value::as_str) == Some("vendor")
+        })
+        .expect("manifest must contain vendor archive source");
+    assert_eq!(
+        archive_source.get("sha256").and_then(Value::as_str),
+        Some(digest.as_str())
+    );
+    let strip_components = archive_source
+        .get("strip-components")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+
+    assert_vendor_tar_matches_tree(
+        &archive_a,
+        &bytes_a,
+        &forward_files,
+        strip_components,
+        "pax-long-paths",
+    );
+
+    let parsed = parse_ustar_archive(&bytes_a, "pax-long-paths");
+    for (expected_path, expected_contents) in [
+        (OVER_300_BYTE_PATH, OVER_300_CONTENTS),
+        (OVERLONG_LEAF_PATH, OVERLONG_LEAF_CONTENTS),
+        (UNSPLITTABLE_PREFIX_PATH, UNSPLITTABLE_PREFIX_CONTENTS),
+    ] {
+        let entry = parsed
+            .iter()
+            .find(|e| {
+                e.kind == UstarKind::File
+                    && strip_entry_path(&e.path, strip_components, "pax-long-paths")
+                        == expected_path
+            })
+            .unwrap_or_else(|| panic!("missing PAX file entry {expected_path:?} in vendor.tar"));
+        assert!(
+            entry.pax.is_some(),
+            "file {expected_path:?} must be stored through a PAX extended header"
+        );
+        assert_eq!(
+            entry.contents.as_slice(),
+            expected_contents,
+            "file {expected_path:?} contents must read back identically"
+        );
+    }
+
+    let deep_parent = Path::new(OVER_300_BYTE_PATH)
+        .parent()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let unsplittable_parent = Path::new(UNSPLITTABLE_PREFIX_PATH)
+        .parent()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    for expected_dir in [deep_parent, unsplittable_parent] {
+        let dir_entry = parsed
+            .iter()
+            .find(|e| {
+                e.kind == UstarKind::Dir
+                    && strip_entry_path(&e.path, strip_components, "pax-long-paths")
+                        .trim_end_matches('/')
+                        == expected_dir
+            })
+            .unwrap_or_else(|| {
+                panic!("missing PAX directory entry {expected_dir:?} in vendor.tar")
+            });
+        assert!(
+            dir_entry.pax.is_some(),
+            "overlong directory {expected_dir:?} must be stored through a PAX extended header"
+        );
+    }
+
+    let ustar_only = parsed
+        .iter()
+        .find(|e| {
+            e.kind == UstarKind::File
+                && strip_entry_path(&e.path, strip_components, "pax-long-paths")
+                    == USTAR_PREFIX_PATH
+        })
+        .expect("missing ustar-prefix file entry");
+    assert!(
+        ustar_only.pax.is_none() && !ustar_only.prefix_field.is_empty(),
+        "path fitting ustar prefix/name must keep using ustar prefix without PAX"
+    );
 }
 
 #[test]

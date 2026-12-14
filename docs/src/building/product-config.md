@@ -26,6 +26,7 @@ All top-level keys are validated strictly; unknown keys fail the build.
 | `update_url` | no | `https://` URL (or `http://` only for `127.0.0.1` or `localhost`) pointing to a release JSON file (see [Updates](./updates.md)) |
 | `[release]` | no | Optional packaging and signing configuration (see [Bundling](./bundling.md#signing-and-notarization)) |
 | `[[file_types]]` | no | File types the application opens: `name`, `extensions`, `mime_type`, and optional `role` and `rank` (see [Opening Files](./opening-files.md)) |
+| `[release.windows.msix]` | no | The MSIX package identity: `identity_name`, `publisher`, `publisher_display_name`, optional `version` (see [Bundling](./bundling.md#msix)) |
 | `[permissions.macos]` | no | Privacy usage descriptions, their translations, and resource access for macOS (see [macOS Privacy Permissions](#macos-privacy-permissions)) |
 
 ### macOS Privacy Permissions

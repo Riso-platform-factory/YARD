@@ -66,6 +66,21 @@ Runs on Windows hosts only. Requires Inno Setup 6 (`ISCC.exe` on `PATH` or in `%
 - `<out>/<Name>-<version>-<arch>-setup.exe`: Inno Setup installer registering the Start Menu shortcut (with the product's AppUserModelID) and `url_scheme`.
 - `<out>/<Name>-<version>-windows-<arch>.zip`: portable archive containing `<Name>/<Name>.exe`.
 
+### MSIX
+
+```sh
+cargo xtask bundle windows --format msix --msix-profile store|sideload --arch x64
+```
+
+Builds one x64 `<out>/<Name>-<version>-x64.msix` and prints `sha256 <hex>` and its path. It needs `[release.windows.msix]` in `product.toml` (`identity_name`, `publisher`, `publisher_display_name`, and an optional four-part `version`) and the Windows SDK's `MakeAppx.exe` (and `signtool.exe` for `sideload`), on `PATH` or under `%ProgramFiles(x86)%\Windows Kits\10\bin`.
+
+- The app is built for `x86_64-pc-windows-msvc` with the packaging marker, so its update URL is empty. When packaged, it starts no updater, Windows gives it the package's AppUserModelID, and launch at login reports not supported.
+- `AppxManifest.xml` declares a full-trust packaged desktop app for Windows 10 version 2004 and later, with the URL scheme and file types. The logos at 50, 150, and 44 pixels are made from `icon`. `MakeAppx` packs it with validation.
+- `store` checks the Store's version rules (a non-zero major and a zero revision) and leaves the package unsigned for submission. `sideload` signs it with `WINDOWS_CERTIFICATE` and `WINDOWS_CERTIFICATE_PASSWORD`, whose subject must equal `publisher`, and verifies the signature.
+- `--manifest-only` writes only the manifest and the logos, on any system, without building.
+
+`examples/windows_msix_fixture/` is a complete example, with the install and removal steps. Store submission, production certificates, enterprise provisioning, and `.appinstaller` files are left to the publisher.
+
 ## Signing and Notarization
 
 Signing is configured under `[release]` in `product.toml`. Secrets are read only from environment variables and never written into logs, arguments, or build scripts.

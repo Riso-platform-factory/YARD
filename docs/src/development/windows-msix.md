@@ -47,6 +47,8 @@ A packaging feature has no tour; `examples/windows_msix_fixture/` holds the test
 - **C:** the packaged run-time checks.
 - **D:** the runner checks and the fixture.
 
+Done. The fixture is `examples/windows_msix_fixture/` (a folder, not a crate; the workspace excludes it). YARD-testing's `windows-msix` cases preview the manifest on Linux and Windows, and on Windows pack, sign, install, launch, open the URL scheme and a file cold and warm, and remove the package with a throwaway certificate.
+
 ## Not in this slice
 
 - Store submission and certification, production certificates, enterprise provisioning, `.appinstaller` files, and a packaged startup task.

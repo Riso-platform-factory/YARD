@@ -29,6 +29,8 @@ pub struct BuildConfig {
     pub macos: MacosRelease,
     /// How the Windows package is signed: `[release.windows]`.
     pub windows: WindowsRelease,
+    /// Desktop metadata: `[release.linux]`.
+    pub linux: LinuxRelease,
     /// Privacy descriptions and Hardened Runtime resources: `[permissions.macos]`.
     pub permissions: MacosPermissions,
 }
@@ -189,7 +191,19 @@ fn check(path: &Path) -> Result<BuildConfig, String> {
         }
     };
     tracing::debug!(present = update_url.is_some(), "update url");
-    let (macos, windows) = release::read(path, config.get("release"))?;
+    let (macos, windows, linux) = release::read(path, config.get("release"))?;
+    if config
+        .get("release")
+        .and_then(|release| release.get("linux"))
+        .is_some()
+    {
+        tracing::debug!(
+            categories = linux.categories.len(),
+            comment = linux.comment.is_some(),
+            metainfo = linux.metainfo.is_some(),
+            "linux metadata"
+        );
+    }
     let permissions = permissions::read(
         path,
         config.get("permissions"),
@@ -220,6 +234,7 @@ fn check(path: &Path) -> Result<BuildConfig, String> {
         update_url,
         macos,
         windows,
+        linux,
         permissions,
     })
 }

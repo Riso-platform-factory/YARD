@@ -2,6 +2,17 @@
 
 use std::path::{Path, PathBuf};
 
+mod linux;
+
+/// Desktop metadata supplied by the application in `[release.linux]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LinuxRelease {
+    pub comment: Option<String>,
+    pub categories: Vec<String>,
+    /// The template's absolute, canonical path.
+    pub metainfo: Option<PathBuf>,
+}
+
 /// `[release.macos]`. Absent, the app is signed ad hoc and has no disk
 /// image.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -133,7 +144,7 @@ impl<'a> Table<'a> {
 pub(super) fn read(
     path: &Path,
     release: Option<&toml::Value>,
-) -> Result<(MacosRelease, WindowsRelease), String> {
+) -> Result<(MacosRelease, WindowsRelease, LinuxRelease), String> {
     let file = path.display();
     let Some(release) = release else {
         return Ok(Default::default());
@@ -144,7 +155,7 @@ pub(super) fn read(
         release,
         &["macos", "windows", "linux"],
     )?;
-    release.table("linux", &[])?;
+    let linux = linux::read(release.table("linux", &["comment", "categories", "metainfo"])?)?;
 
     let mut macos = MacosRelease::default();
     if let Some(table) = release.table("macos", &["dmg", "universal", "entitlements", "signing"])? {
@@ -220,7 +231,7 @@ pub(super) fn read(
             windows.signing = Some(WindowsSigning { timestamp_url });
         }
     }
-    Ok((macos, windows))
+    Ok((macos, windows, linux))
 }
 
 /// The entitlements file, relative to the config, made absolute and

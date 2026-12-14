@@ -34,7 +34,7 @@ fn write_notices(folder: &Path) -> io::Result<()> {
 mod linux;
 mod signing;
 mod windows;
-pub use linux::{LinuxArgs, LinuxBundled, bundle_linux};
+pub use linux::{LinuxArgs, LinuxBundled, bundle_linux, desktop_entry};
 pub use signing::{HELPER_VARIABLES, Secrets};
 pub use windows::{
     MsixBundled, MsixPreview, MsixProfile, WindowsArgs, WindowsBundled, WindowsFormat, WindowsHost,
@@ -1453,7 +1453,7 @@ pub(super) struct Staging {
     /// What [`Staging::publish`] replaced in `out`, in order.
     replaced: Vec<Replaced>,
     closed: bool,
-    /// MSIX events must never expose filesystem paths, including rollback.
+    /// Linux and MSIX events must never expose filesystem paths, including rollback.
     redact_paths: bool,
 }
 
@@ -1477,7 +1477,7 @@ impl Staging {
                         path,
                         replaced: Vec::new(),
                         closed: false,
-                        redact_paths: system == "msix",
+                        redact_paths: matches!(system, "msix" | "linux"),
                     });
                 }
             }

@@ -181,7 +181,7 @@ fn each_config_lays_out_its_package() {
             std::fs::read(app.join(format!("share/applications/{identifier}.desktop"))).unwrap();
         let expected_desktop = format!(
             "[Desktop Entry]\nVersion=1.0\nType=Application\nName={product}\n\
-             Exec={name} %U\nTryExec={name}\nIcon={identifier}\nStartupNotify=true\n\
+             Exec={name} %U\nTryExec={name}\nIcon={identifier}\nStartupNotify=true\nStartupWMClass={identifier}\n\
              MimeType=x-scheme-handler/{scheme};\n"
         );
         assert_eq!(

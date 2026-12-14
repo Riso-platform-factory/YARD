@@ -425,6 +425,7 @@ fn the_configs_under_test_read_to_their_apps() {
                 update_url: None,
                 macos: Default::default(),
                 windows: Default::default(),
+                linux: Default::default(),
                 file_types: Vec::new(),
                 permissions: Default::default(),
             },

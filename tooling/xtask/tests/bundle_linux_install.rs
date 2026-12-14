@@ -225,7 +225,7 @@ fn install_puts_the_app_its_command_and_its_menu_entry_in_place() {
         std::fs::read_to_string(applications.join("test.yard.lab.desktop")).unwrap(),
         format!(
             "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Lab\n\
-             Exec=\"{exec}\" %U\nTryExec={binary}\nIcon={}\nStartupNotify=true\n\
+             Exec=\"{exec}\" %U\nTryExec={binary}\nIcon={}\nStartupNotify=true\nStartupWMClass=test.yard.lab\n\
              MimeType=x-scheme-handler/yardlab;\n",
             installed
                 .join("share/icons/hicolor/512x512/apps/test.yard.lab.png")

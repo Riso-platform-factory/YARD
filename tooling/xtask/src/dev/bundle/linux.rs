@@ -11,12 +11,14 @@ use std::process::Command;
 
 use yard_build_config::BuildConfig;
 
+mod metainfo;
+use metainfo::render_metainfo;
+
 use super::signing::shell_quote;
 use super::{
-    Arch, Failure, Interrupt, PackageSystem, Runner, Staging, arguments, build, env_pairs,
-    interrupted_at_end, linux_archive_name, log_outcome, log_package, make_executable,
-    not_interrupted, package_checks, read_product, resolve_package, set_mode, sha256, step,
-    xml_escape,
+    Arch, Failure, Interrupt, PackageSystem, Runner, Staging, arguments, env_pairs,
+    interrupted_at_end, linux_archive_name, make_executable, not_interrupted, package_checks,
+    read_product, resolve_package, set_mode, sha256, step, xml_escape,
 };
 
 /// The options of `cargo xtask bundle linux`.
@@ -73,7 +75,41 @@ pub fn bundle_linux(
     )
     .entered();
     let result = bundle(options, system, interrupt, runner);
-    log_outcome(&result, interrupt);
+    // Reasons returned to callers may contain paths or application-authored XML.
+    // The lifecycle trace reports only the phase and result.
+    if let Err(failure) = &result {
+        if interrupt.is_set() {
+            tracing::info!(step = failure.step, "stopped: interrupted");
+        } else if failure.is_refusal() {
+            let reason = match failure.reason.as_str() {
+                "--env requires --dev" => "--env requires --dev",
+                "bundle linux runs only on Linux, and this system is macos" => {
+                    "bundle linux runs only on Linux, and this system is macos"
+                }
+                "bundle linux runs only on Linux, and this system is windows" => {
+                    "bundle linux runs only on Linux, and this system is windows"
+                }
+                _ => "invalid Linux bundle input",
+            };
+            tracing::info!(step = failure.step, "refused: {reason}");
+        } else {
+            // A tool's numeric exit status is useful and contains no paths or
+            // captured output. Other errors remain available to the caller.
+            let status = failure
+                .reason
+                .split_once(" exited with exit status: ")
+                .filter(|(tool, _)| matches!(*tool, "cargo" | "tar" | "sha256sum"))
+                .and_then(|(tool, status)| status.parse::<i32>().ok().map(|status| (tool, status)));
+            if let Some((tool, status)) = status {
+                log::error!(
+                    "failed at {}: {tool} exited with exit status: {status}",
+                    failure.step
+                );
+            } else {
+                log::error!("failed at {}", failure.step);
+            }
+        }
+    }
     result
 }
 
@@ -105,27 +141,44 @@ fn bundle(
         interrupt,
         runner,
     )?;
-    log_package(&target, &config);
+    super::log_package(&target, &config);
 
     tracing::debug!("config");
     let product = read_product(&config, options.dev, true)?;
     package_checks(&config, &product, PackageSystem::Linux, arch)
         .map_err(|reason| Failure::new("config", reason))?;
+    let metainfo = render_metainfo(&product).map_err(|reason| Failure::new("config", reason))?;
+    tracing::debug!(
+        categories = product.linux.categories.len(),
+        comment = product.linux.comment.is_some(),
+        metainfo = metainfo.is_some(),
+        "metadata"
+    );
 
     // Without debug data, as Zed's is.
-    let binary = build(
-        &target,
-        &config,
-        options.dev,
-        &[("CARGO_PROFILE_RELEASE_STRIP", "debuginfo")],
-        &[],
-        interrupt,
-        runner,
-    )?;
+    super::check_stages(&[], interrupt, runner)?;
+    let binary = super::Build {
+        target: &target,
+        config: &config,
+        dev: options.dev,
+        envs: &[("CARGO_PROFILE_RELEASE_STRIP", "debuginfo")],
+        removed: &[],
+    }
+    .compile_with_paths(None, false, interrupt, runner)?;
+    tracing::debug!("built");
 
     step("icon", interrupt)?;
     let result = super::staged(&out, "icon", "linux", |staging| {
-        in_temp(staging, &product, options, &binary, &out, interrupt, runner)
+        in_temp(
+            staging,
+            &product,
+            options,
+            &binary,
+            &out,
+            metainfo.as_deref(),
+            interrupt,
+            runner,
+        )
     });
     interrupted_at_end(result, interrupt)
 }
@@ -133,12 +186,14 @@ fn bundle(
 /// The steps that work in the staging folder: the icons, the bundle, and the
 /// archive; then, unless the run was interrupted, the app and the archive
 /// are published together.
+#[allow(clippy::too_many_arguments)]
 fn in_temp(
     staging: &mut Staging,
     product: &BuildConfig,
     options: &LinuxArgs,
     binary: &Path,
     out: &Path,
+    metainfo: Option<&str>,
     interrupt: &Interrupt,
     runner: &mut dyn Runner,
 ) -> Result<LinuxBundled, Failure> {
@@ -148,7 +203,7 @@ fn in_temp(
         .map_err(|reason| Failure::new("icon", reason))?;
 
     step("bundle", interrupt)?;
-    let app = lay_out(product, options, binary, &temp, &icons).map_err(|error| {
+    let app = lay_out(product, options, binary, &temp, &icons, metainfo).map_err(|error| {
         Failure::new("bundle", format!("could not lay out the bundle: {error}"))
     })?;
 
@@ -172,7 +227,7 @@ fn in_temp(
     // Both are published together, or neither is.
     not_interrupted("publish", interrupt)?;
     let destination = out.join(format!("{name}.app"));
-    tracing::debug!(destination = %destination.display(), "publish");
+    tracing::debug!("publish");
     staging
         .publish(&app, &destination)
         .map_err(|reason| Failure::new("bundle", reason))?;
@@ -182,7 +237,7 @@ fn in_temp(
         std::env::consts::ARCH,
     ));
     staging.publish(&staged, &published).map_err(archive)?;
-    tracing::debug!(archive = %published.display(), sha256 = digest, "archived");
+    tracing::debug!(sha256 = digest, "archived");
     Ok(LinuxBundled {
         app: destination,
         archive: (published, digest),
@@ -228,6 +283,7 @@ fn lay_out(
     binary: &Path,
     folder: &Path,
     icons: &[(u32, PathBuf)],
+    metainfo: Option<&str>,
 ) -> io::Result<PathBuf> {
     let name = yard_product::file_name(&product.name);
     let app = folder.join(format!("{name}.app"));
@@ -251,6 +307,13 @@ fn lay_out(
     let desktop = applications.join(format!("{}.desktop", product.identifier));
     fs::write(&desktop, desktop_entry(product))?;
     set_mode(&desktop, 0o644)?;
+    if let Some(xml) = metainfo {
+        let directory = app.join("share/metainfo");
+        fs::create_dir_all(&directory)?;
+        let path = directory.join(format!("{}.metainfo.xml", product.identifier));
+        fs::write(&path, xml)?;
+        set_mode(&path, 0o644)?;
+    }
 
     if !product.file_types.is_empty() {
         let packages = app.join("share/mime/packages");
@@ -305,12 +368,13 @@ fn wrapper(name: &str, env: &[(&str, &str)]) -> String {
 /// value escaped.
 fn desktop_fields(product: &BuildConfig) -> Vec<(&'static str, String)> {
     let name = yard_product::file_name(&product.name);
-    let mut mime_types = format!("x-scheme-handler/{};", product.url_scheme);
+    let mut mime_types = desktop_list_escape(&format!("x-scheme-handler/{}", product.url_scheme));
+    mime_types.push(';');
     for file_type in &product.file_types {
-        mime_types.push_str(&file_type.mime_type);
+        mime_types.push_str(&desktop_list_escape(&file_type.mime_type));
         mime_types.push(';');
     }
-    vec![
+    let mut fields = vec![
         ("Version", "1.0".into()),
         ("Type", "Application".into()),
         ("Name", desktop_escape(&product.name)),
@@ -318,12 +382,25 @@ fn desktop_fields(product: &BuildConfig) -> Vec<(&'static str, String)> {
         ("TryExec", name),
         ("Icon", product.identifier.clone()),
         ("StartupNotify", "true".into()),
+        ("StartupWMClass", desktop_escape(&product.identifier)),
         ("MimeType", mime_types),
-    ]
+    ];
+    if let Some(comment) = &product.linux.comment {
+        fields.push(("Comment", desktop_escape(comment)));
+    }
+    if !product.linux.categories.is_empty() {
+        let mut categories = String::new();
+        for category in &product.linux.categories {
+            categories.push_str(&desktop_list_escape(category));
+            categories.push(';');
+        }
+        fields.push(("Categories", categories));
+    }
+    fields
 }
 
 /// The text of `share/applications/<identifier>.desktop`.
-fn desktop_entry(product: &BuildConfig) -> String {
+pub fn desktop_entry(product: &BuildConfig) -> String {
     let mut text = String::from("[Desktop Entry]\n");
     for (key, value) in desktop_fields(product) {
         text.push_str(&format!("{key}={value}\n"));
@@ -367,6 +444,10 @@ fn desktop_escape(value: &str) -> String {
         }
     }
     escaped
+}
+
+fn desktop_list_escape(value: &str) -> String {
+    desktop_escape(value).replace(';', "\\;")
 }
 
 /// The text of `install.sh`, with the config's values in it.

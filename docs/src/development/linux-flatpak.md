@@ -33,7 +33,7 @@ The Flatpak and package builds use tools installed on the build machine, not lin
 
 ## Logging
 
-Metadata rendering, packaging, and the updater's Flatpak check log in lifecycle groups with the format, phase, result, tool name, and exit status. No path, user name, environment value, maintainer address, or raw tool output appears in any line; the existing Linux bundle traces that log paths are cleaned up as part of this.
+Metadata rendering, packaging, and the updater's Flatpak check log in lifecycle groups with the format, phase, result, tool name, and exit status. No path other than the product configs the bundle reads (which `build-config-read` names, as for every bundle, including the production config a review bundle compares against), and no user name, environment value, maintainer address, or raw tool output, appears in any line; the existing Linux bundle traces that log other paths are cleaned up as part of this. The product's own name and version are logged as they are today.
 
 ## Tests
 

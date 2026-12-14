@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>vn.risotech.yard</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <summary>A platform for building desktop applications</summary>
+  <description>
+    <p>YARD is a platform for building desktop applications with Rust and GPUI.
+    It provides engines that applications use to build their own features.</p>
+  </description>
+  <content_rating type="oars-1.1"/>
+  <url type="homepage">https://github.com/Riso-platform-factory/YARD</url>
+  <releases>
+    <release version="0.1.0" date="2026-12-14"/>
+  </releases>
+</component>

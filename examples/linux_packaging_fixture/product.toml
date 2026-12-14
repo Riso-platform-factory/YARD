@@ -1,0 +1,24 @@
+# The yard application's identity, used to package the Linux fixture.
+name = "yard"
+version = "0.1.0"
+# The reverse-domain bundle identifier and the application's URL scheme.
+identifier = "vn.risotech.yard"
+url_scheme = "yard"
+# Reuse the application's square PNG, relative to this file.
+icon = "../../app/yard/icon.png"
+
+# A made-up note format to exercise Linux file associations and MIME data.
+[[file_types]]
+name = "YARD Fixture Note"
+extensions = ["yardnote"]
+mime_type = "application/x-yard-fixture-note"
+
+# Desktop metadata and distribution package details, with a fake maintainer.
+[release.linux]
+comment = "A platform for desktop applications"
+categories = ["Utility", "Development"]
+metainfo = "metainfo.xml"
+license = "GPL-3.0-or-later"
+license_file = "../../LICENSE"
+description = "YARD is a platform for building desktop applications."
+maintainer = "Example Maintainer <maintainer@example.invalid>"

@@ -1,0 +1,23 @@
+# The yard application's identity, used to package the MSIX fixture.
+name = "yard"
+version = "0.1.0"
+# The reverse-domain bundle identifier and the application's URL scheme.
+identifier = "vn.risotech.yard"
+url_scheme = "yard"
+# Reuse the application's square PNG, relative to this file.
+icon = "../../app/yard/icon.png"
+# An example feed to demonstrate that MSIX builds empty the update URL.
+update_url = "https://example.com/yard/updates.json"
+
+# A made-up document type for the package's file association.
+[[file_types]]
+name = "YARD MSIX Fixture Document"
+extensions = ["yardmsixfixture"]
+mime_type = "application/x-yardmsixfixture"
+
+# Test-only package identity; the version is valid for Store and sideload profiles.
+[release.windows.msix]
+identity_name = "Yard.MsixFixture.Test"
+publisher = "CN=YARD MSIX Fixture Test"
+publisher_display_name = "YARD MSIX Fixture Test"
+version = "1.0.0.0"

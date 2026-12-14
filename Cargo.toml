@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*", "app/*", "examples/*", "examples/pocket_tasks/extensions/*", "extensions/*", "tooling/*"]
 default-members = ["app/yard"]
-exclude = ["tooling/runner-checks", "examples/os_permissions_fixture"]
+exclude = ["tooling/runner-checks", "examples/os_permissions_fixture", "examples/windows_msix_fixture"]
 
 [workspace.package]
 edition = "2024"

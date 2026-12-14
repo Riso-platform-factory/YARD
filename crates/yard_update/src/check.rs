@@ -83,10 +83,46 @@ fn init(cx: &mut App) {
     }
 }
 
+/// Starts the updater unless running inside Flatpak.
+pub fn start(
+    cx: &mut App,
+    extension: &Extension,
+    product: Product,
+    url: &str,
+    client: Arc<dyn HttpClient>,
+) {
+    start_with_flatpak_marker(
+        cx,
+        extension,
+        product,
+        url,
+        client,
+        std::path::Path::new("/.flatpak-info"),
+    );
+}
+
+/// Starts the updater with an explicit sandbox marker for host-independent checks.
+pub fn start_with_flatpak_marker(
+    cx: &mut App,
+    extension: &Extension,
+    product: Product,
+    url: &str,
+    client: Arc<dyn HttpClient>,
+    flatpak_marker: &std::path::Path,
+) {
+    if flatpak_marker.exists() {
+        tracing::info_span!("update-check", current = product.version).in_scope(|| {
+            tracing::debug!("skipped update check inside Flatpak");
+        });
+        return;
+    }
+    start_platform(cx, extension, product, url, client);
+}
+
 /// Starts checking `url` for a version newer than `product`'s, installing it
 /// and showing its toast through `extension`.
 #[cfg(target_os = "macos")]
-pub fn start(
+fn start_platform(
     cx: &mut App,
     extension: &Extension,
     product: Product,
@@ -123,7 +159,7 @@ pub fn start(
 
 /// Checks nothing on this system, saying why inside `update-check`.
 #[cfg(not(target_os = "macos"))]
-pub fn start(
+fn start_platform(
     cx: &mut App,
     _extension: &Extension,
     product: Product,

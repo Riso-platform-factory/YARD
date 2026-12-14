@@ -34,7 +34,10 @@ fn write_notices(folder: &Path) -> io::Result<()> {
 mod linux;
 mod signing;
 mod windows;
-pub use linux::{LinuxArgs, LinuxBundled, bundle_linux, desktop_entry};
+pub use linux::{
+    FlatpakBundled, LinuxArgs, LinuxBundled, LinuxFormat, LinuxHost, bundle_linux,
+    bundle_linux_flatpak, desktop_entry, flatpak_manifest,
+};
 pub use signing::{HELPER_VARIABLES, Secrets};
 pub use windows::{
     MsixBundled, MsixPreview, MsixProfile, WindowsArgs, WindowsBundled, WindowsFormat, WindowsHost,
@@ -480,6 +483,25 @@ pub fn main() -> ExitCode {
             }
         }
         Task::Bundle(System::Linux(options)) => {
+            if options.format == LinuxFormat::Flatpak {
+                return match bundle_linux_flatpak(
+                    &options,
+                    &LinuxHost::from_env(),
+                    &interrupt,
+                    &mut SystemRunner {
+                        interrupt: interrupt.clone(),
+                    },
+                ) {
+                    Ok(bundled) => {
+                        println!("{}", bundled.manifest.display());
+                        ExitCode::SUCCESS
+                    }
+                    Err(failure) => {
+                        eprintln!("{failure}");
+                        ExitCode::from(interrupt.exit_code())
+                    }
+                };
+            }
             match bundle_linux(
                 &options,
                 std::env::consts::OS,

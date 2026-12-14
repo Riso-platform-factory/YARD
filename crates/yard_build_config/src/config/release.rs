@@ -7,6 +7,8 @@ mod linux;
 /// Desktop metadata supplied by the application in `[release.linux]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LinuxRelease {
+    /// Grants network access to the Flatpak sandbox when requested.
+    pub network: bool,
     pub comment: Option<String>,
     pub categories: Vec<String>,
     /// The template's absolute, canonical path.
@@ -155,7 +157,8 @@ pub(super) fn read(
         release,
         &["macos", "windows", "linux"],
     )?;
-    let linux = linux::read(release.table("linux", &["comment", "categories", "metainfo"])?)?;
+    let linux =
+        linux::read(release.table("linux", &["comment", "categories", "metainfo", "network"])?)?;
 
     let mut macos = MacosRelease::default();
     if let Some(table) = release.table("macos", &["dmg", "universal", "entitlements", "signing"])? {

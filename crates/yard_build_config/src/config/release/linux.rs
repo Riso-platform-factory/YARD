@@ -78,6 +78,7 @@ pub(super) fn read(table: Option<Table<'_>>) -> Result<LinuxRelease, String> {
         })
         .transpose()?;
     Ok(LinuxRelease {
+        network: table.bool("network", false)?,
         comment,
         categories,
         metainfo,

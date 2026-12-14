@@ -11,6 +11,8 @@ use std::process::Command;
 
 use yard_build_config::BuildConfig;
 
+mod flatpak;
+pub use flatpak::*;
 mod metainfo;
 use metainfo::render_metainfo;
 
@@ -24,6 +26,12 @@ use super::{
 /// The options of `cargo xtask bundle linux`.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct LinuxArgs {
+    /// Package format.
+    #[arg(long, value_enum, default_value = "tarball")]
+    pub format: LinuxFormat,
+    /// Generate the manifest and metadata without the source generator.
+    #[arg(long)]
+    pub manifest_only: bool,
     /// The application package [default: the workspace's one default member].
     #[arg(long, value_name = "NAME")]
     pub package: Option<String>,
@@ -71,7 +79,8 @@ pub fn bundle_linux(
             .config
             .as_deref()
             .map(|path| tracing::field::display(path.display())),
-        dev = options.dev
+        dev = options.dev,
+        format = options.format.as_str()
     )
     .entered();
     let mut config_field = "config";
@@ -127,6 +136,18 @@ fn bundle(
     config_field: &mut &'static str,
 ) -> Result<LinuxBundled, Failure> {
     tracing::debug!("arguments");
+    if options.format != LinuxFormat::Tarball || options.manifest_only {
+        // TODO(linux-flatpak): .deb and .rpm. Part C.
+        return Err(Failure::new(
+            "arguments",
+            match options.format {
+                LinuxFormat::Deb | LinuxFormat::Rpm => {
+                    ".deb and .rpm packaging is deferred to Part C"
+                }
+                _ => "Flatpak and --manifest-only require the Flatpak generator entry point",
+            },
+        ));
+    }
     let arch = Arch::host()?;
     if system != "linux" {
         return Err(Failure::new(
@@ -235,6 +256,7 @@ fn config_refusal_field(reason: &str, config: &Path) -> &'static str {
         "release.linux.comment",
         "release.linux.categories",
         "release.linux.metainfo",
+        "release.linux.network",
         "release.macos",
         "release.macos.dmg",
         "release.macos.universal",

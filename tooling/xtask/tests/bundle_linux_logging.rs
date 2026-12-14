@@ -180,11 +180,31 @@ fn bundling_runs_inside_the_bundle_linux_group() {
             .map(|(_, fields)| fields.clone())
             .collect::<Vec<_>>(),
         [
-            vec![field("config", &plain), field("dev", "false")],
-            vec![field("config", &plain), field("dev", "false")],
-            vec![field("config", &plain), field("dev", "false")],
-            vec![field("config", &other), field("dev", "true")],
-            vec![field("config", &plain), field("dev", "false")],
+            vec![
+                field("config", &plain),
+                field("dev", "false"),
+                field("format", "tarball")
+            ],
+            vec![
+                field("config", &plain),
+                field("dev", "false"),
+                field("format", "tarball")
+            ],
+            vec![
+                field("config", &plain),
+                field("dev", "false"),
+                field("format", "tarball")
+            ],
+            vec![
+                field("config", &other),
+                field("dev", "true"),
+                field("format", "tarball")
+            ],
+            vec![
+                field("config", &plain),
+                field("dev", "false"),
+                field("format", "tarball")
+            ],
         ],
         "one group per run, with its fields"
     );

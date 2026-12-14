@@ -132,6 +132,7 @@ fn absent_or_empty_linux_table_gives_default_and_leaves_existing_configs_valid()
     assert_eq!(
         LinuxRelease::default(),
         LinuxRelease {
+            network: false,
             comment: None,
             categories: Vec::new(),
             metainfo: None,
@@ -169,6 +170,7 @@ fn valid_linux_release_reads_comment_categories_and_canonical_metainfo() {
     assert_eq!(
         config.linux,
         LinuxRelease {
+            network: false,
             comment: Some(raw_comment.into()),
             categories: Vec::new(),
             metainfo: None,
@@ -184,6 +186,7 @@ fn valid_linux_release_reads_comment_categories_and_canonical_metainfo() {
     assert_eq!(
         config.linux,
         LinuxRelease {
+            network: false,
             comment: None,
             categories: vec!["Development".into(), "IDE".into(), "RevisionControl".into(),],
             metainfo: None,
@@ -198,6 +201,7 @@ fn valid_linux_release_reads_comment_categories_and_canonical_metainfo() {
     assert_eq!(
         config.linux,
         LinuxRelease {
+            network: false,
             comment: None,
             categories: Vec::new(),
             metainfo: Some(metainfo.canonicalize().unwrap()),
@@ -222,6 +226,7 @@ fn valid_linux_release_reads_comment_categories_and_canonical_metainfo() {
     assert_eq!(
         config.linux,
         LinuxRelease {
+            network: false,
             comment: Some("Edit and organize notes".into()),
             categories: vec!["Utility".into(), "TextEditor".into()],
             metainfo: Some(nested.canonicalize().unwrap()),

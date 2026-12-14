@@ -561,13 +561,13 @@
   },
   "yard_ui/a11y_preferences": {
     "files": {
-      "crates/yard_ui/src/a11y_preferences.rs": "c2e8fec9e6940656",
+      "crates/yard_ui/src/a11y_preferences.rs": "6c25899f9554db88",
       "crates/yard_ui/src/a11y_preferences/linux.rs": "953dcd1d318e168c",
       "crates/yard_ui/src/a11y_preferences/macos.rs": "ea4a6eacb663f0c7",
       "crates/yard_ui/src/a11y_preferences/signal.rs": "6583f0f56e0dd845",
-      "crates/yard_ui/src/a11y_preferences/windows.rs": "fd4b1218f7905ae9"
+      "crates/yard_ui/src/a11y_preferences/windows.rs": "ad1530a53de6775d"
     },
-    "promoted": "2026-11-30"
+    "promoted": "2026-12-15"
   },
   "yard_ui/axis": {
     "files": {

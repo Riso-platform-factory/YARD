@@ -72,9 +72,14 @@ enum FakeProvider {
     Read(Result<A11yPreferences, &'static str>),
 }
 
+type Palette = [gpui::Rgba; 8];
+type PaletteReader = Box<dyn FnMut(Option<bool>) -> Result<Option<Palette>, &'static str>>;
+
 #[derive(Default)]
 struct Provider {
     started: bool,
+    palette: Option<Palette>,
+    palette_reader: Option<PaletteReader>,
     detected: Option<A11yPreferences>,
     first_read_timeout: Option<Task<()>>,
     applied_text_scale: Option<f32>,
@@ -202,6 +207,25 @@ fn wait_for_first_read(cx: &mut App) {
     cx.global_mut::<Provider>().first_read_timeout = Some(timeout);
 }
 
+// The production part owns only the delivery contract. The dev reader is
+// installed by the dev entry point, so production never depends on dev code.
+#[allow(dead_code)] // Used by the dev reader; absent from production-only builds.
+pub(crate) fn set_palette_reader(
+    cx: &mut App,
+    reader: impl FnMut(Option<bool>) -> Result<Option<Palette>, &'static str> + 'static,
+) {
+    cx.default_global::<Provider>().palette_reader = Some(Box::new(reader));
+}
+
+#[allow(dead_code)] // Consumed by the dev overlay boundary.
+pub(crate) fn active_system_palette(cx: &App) -> Option<Palette> {
+    let provider = cx.try_global::<Provider>()?;
+    if !provider.started || !contrast_requested(cx) {
+        return None;
+    }
+    provider.palette
+}
+
 fn publish(cx: &mut App, mut detected: A11yPreferences) {
     tracing::debug!(?detected, "detected preferences");
     if let Some(scale) = detected.text_scale
@@ -211,6 +235,30 @@ fn publish(cx: &mut App, mut detected: A11yPreferences) {
         detected.text_scale = None;
     }
     let provider = cx.global_mut::<Provider>();
+    let trigger = if provider.detected.is_none() {
+        "startup"
+    } else {
+        "notification"
+    };
+    let palette = match provider.palette_reader.as_mut() {
+        Some(reader) => reader(detected.high_contrast),
+        None => Ok(None),
+    };
+    let palette = match palette {
+        Ok(palette) => palette,
+        Err(cause) => {
+            warn(cx, cause.into());
+            None
+        }
+    };
+    let provider = cx.global_mut::<Provider>();
+    let palette_changed = provider.palette != palette;
+    provider.palette = palette;
+    tracing::debug!(
+        trigger,
+        available = palette.is_some(),
+        changed = palette_changed
+    );
     provider.first_read_timeout.take();
     for (key, available) in [
         ("high_contrast", detected.high_contrast.is_some()),
@@ -222,7 +270,7 @@ fn publish(cx: &mut App, mut detected: A11yPreferences) {
         }
     }
     let previous = provider.detected.replace(detected);
-    if previous != Some(detected) {
+    if previous != Some(detected) || palette_changed {
         crate::theme_setting::accessibility_changed(cx);
     }
     tracing::debug!(

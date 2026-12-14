@@ -10,7 +10,7 @@ use windows::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
-                WM_SETTINGCHANGE, WS_POPUP,
+                WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_POPUP,
             },
         },
     },
@@ -78,7 +78,7 @@ unsafe extern "system" fn setting_changed(
     _: usize,
     data: usize,
 ) -> LRESULT {
-    if message == WM_SETTINGCHANGE {
+    if message == WM_SETTINGCHANGE || message == WM_SYSCOLORCHANGE {
         // SAFETY: SettingsWindow retains the boxed signal through window destruction.
         unsafe { &*(data as *const Signal) }.notify();
     }
@@ -90,6 +90,7 @@ struct WinRtSettings {
     settings: UISettings,
     animations: Option<i64>,
     scale: Option<i64>,
+    colors: Option<i64>,
 }
 
 impl WinRtSettings {
@@ -100,6 +101,11 @@ impl WinRtSettings {
             UISettingsAnimationsEnabledChangedEventArgs,
         >::new(move |_, _| {
             motion_signal.notify();
+            Ok(())
+        });
+        let color_signal = signal.clone();
+        let colors_changed = TypedEventHandler::<UISettings, IInspectable>::new(move |_, _| {
+            color_signal.notify();
             Ok(())
         });
         let scale_changed = TypedEventHandler::<UISettings, IInspectable>::new(move |_, _| {
@@ -116,7 +122,13 @@ impl WinRtSettings {
             "subscribing to text scale preference",
             settings.TextScaleFactorChanged(&scale_changed),
         );
+        let colors = report(
+            cx,
+            "subscribing to system colors",
+            settings.ColorValuesChanged(&colors_changed),
+        );
         Self {
+            colors,
             settings,
             animations,
             scale,
@@ -128,6 +140,9 @@ impl Drop for WinRtSettings {
     fn drop(&mut self) {
         if let Some(token) = self.animations {
             let _ = self.settings.RemoveAnimationsEnabledChanged(token);
+        }
+        if let Some(token) = self.colors {
+            let _ = self.settings.RemoveColorValuesChanged(token);
         }
         if let Some(token) = self.scale {
             let _ = self.settings.RemoveTextScaleFactorChanged(token);

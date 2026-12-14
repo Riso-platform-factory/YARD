@@ -934,9 +934,9 @@
   },
   "yard_update/check": {
     "files": {
-      "crates/yard_update/src/check.rs": "e3308ba43350a115"
+      "crates/yard_update/src/check.rs": "c070397da36c09bc"
     },
-    "promoted": "2026-12-12"
+    "promoted": "2026-12-14"
   },
   "yard_update/install": {
     "files": {

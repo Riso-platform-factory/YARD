@@ -415,3 +415,57 @@ fn no_check_runs_while_one_is_running(cx: &mut TestAppContext) {
     );
     assert!(errors().is_empty(), "{:?}", errors());
 }
+
+#[gpui::test]
+fn quitting_the_app_stops_periodic_checks(cx: &mut TestAppContext) {
+    let _lock = lock();
+
+    // Quitting before the first check prevents any feed request, even after
+    // advancing past the first-check and next-check timers.
+    let mut quit_before_first = cx.new_app();
+    let (extension, _window) = open_app(&mut quit_before_first);
+    let before_first_requests = Requests::default();
+    let client = before_first_requests.client(200, release("0.1.0"));
+    quit_before_first.update(move |cx| yard_update::start(cx, &extension, product(), URL, client));
+    quit_before_first.run_until_parked();
+    quit_before_first.quit();
+    quit_before_first.run_until_parked();
+    advance(&mut quit_before_first, FIRST_CHECK);
+    advance(&mut quit_before_first, NEXT_CHECK);
+    assert_eq!(
+        before_first_requests.count(),
+        0,
+        "quitting before the first check must prevent any feed request"
+    );
+
+    // Without quitting, the first check makes its feed request; quitting after
+    // it prevents subsequent periodic checks.
+    let mut quit_after_first = cx.new_app();
+    let (extension, _window) = open_app(&mut quit_after_first);
+    let after_first_requests = Requests::default();
+    let client = after_first_requests.client(200, release("0.1.0"));
+    quit_after_first.update(move |cx| yard_update::start(cx, &extension, product(), URL, client));
+    advance(&mut quit_after_first, FIRST_CHECK);
+    assert_eq!(
+        after_first_requests.count(),
+        1,
+        "without quitting, the first feed request is made at 5 s"
+    );
+    quit_after_first.quit();
+    quit_after_first.run_until_parked();
+    advance(&mut quit_after_first, NEXT_CHECK);
+    advance(&mut quit_after_first, NEXT_CHECK);
+    assert_eq!(
+        after_first_requests.count(),
+        1,
+        "quitting after the first check must prevent subsequent feed requests"
+    );
+    assert_eq!(
+        before_first_requests.count(),
+        0,
+        "a quit app's updater must not fire when a later app advances the shared executor"
+    );
+
+    assert!(warnings().is_empty(), "{:?}", warnings());
+    assert!(errors().is_empty(), "{:?}", errors());
+}

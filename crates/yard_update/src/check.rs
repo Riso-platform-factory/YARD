@@ -102,7 +102,7 @@ pub fn start(
     init(cx);
     let extension = extension.clone();
     let url = url.to_owned();
-    cx.spawn(async move |cx| {
+    let mut task = Some(cx.spawn(async move |cx| {
         let mut seen = Seen::default();
         cx.background_executor().timer(FIRST_CHECK).await;
         loop {
@@ -112,6 +112,11 @@ pub fn start(
                 .await;
             cx.background_executor().timer(NEXT_CHECK).await;
         }
+    }));
+    // A quit app must not keep checking its feed in the shared executor.
+    cx.on_app_quit(move |_| {
+        drop(task.take());
+        std::future::ready(())
     })
     .detach();
 }

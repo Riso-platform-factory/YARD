@@ -296,6 +296,20 @@ fn icons_are_made_down_to_each_size_and_never_up() {
                 );
             }
         }
+        // Flatpak caps exported hicolor icons at 512px, but the Linux tarball
+        // must continue shipping the 1024x1024 icon when the source is >= 1024px.
+        if source >= 1024 {
+            let icon_1024 = hicolor.join("1024x1024/apps/test.yard.lab.png");
+            assert!(
+                icon_1024.is_file(),
+                "tarball bundle from {source}px source must still ship the 1024x1024 icon"
+            );
+            assert_eq!(
+                icon_size(&icon_1024),
+                (1024, 1024),
+                "tarball 1024x1024 icon dimensions from {source}px source"
+            );
+        }
     }
 }
 

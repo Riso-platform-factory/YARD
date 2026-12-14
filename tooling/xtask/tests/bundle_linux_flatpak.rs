@@ -1931,7 +1931,8 @@ fn assert_manifest_structure(raw: &str, expected: &ExpectedManifest<'_>) {
         expected.binary
     );
 
-    // 5. Installs the staged share/ metadata under /app/share.
+    // 5. Installs the staged share/ metadata under /app/share and never installs
+    //    any icon larger than 512x512 (Flatpak `validate-icon` rejects >512px).
     let copies_share_tree = commands
         .iter()
         .any(|cmd| cmd.contains("/app/share") && cmd.contains("share"));
@@ -1953,6 +1954,7 @@ fn assert_manifest_structure(raw: &str, expected: &ExpectedManifest<'_>) {
         copies_share_tree || installs_individual_share_files,
         "build-commands must install staged share/ files under /app/share:\n{raw}"
     );
+    assert_build_commands_install_no_oversized_icons(raw, None, expected.id, "manifest");
 
     // 6. Sources include the application git source, staged share dir, and (when
     //    vendored) the vendor archive with its SHA-256 + cargo-config.toml file
@@ -2363,18 +2365,7 @@ fn flatpak_generates_manifest_staged_share_and_vendored_sources_on_any_host_with
         let expected_mode = if cfg!(unix) { 0o644 } else { 0 };
         assert_eq!(mode(&desktop_path), expected_mode);
 
-        for size in [512u32, 1024u32] {
-            let icon_path = bundled.share.join(format!(
-                "icons/hicolor/{size}x{size}/apps/org.yardtest.lab.png"
-            ));
-            assert!(
-                icon_path.is_file(),
-                "host {host_os}: missing icon {}",
-                icon_path.display()
-            );
-            assert_eq!(image::image_dimensions(&icon_path).unwrap(), (size, size));
-            assert_eq!(mode(&icon_path), expected_mode);
-        }
+        assert_flatpak_hicolor_icons(&bundled.share, "org.yardtest.lab", host_os);
 
         let mime_path = bundled.share.join("mime/packages/org.yardtest.lab.xml");
         assert!(mime_path.is_file(), "host {host_os}: missing MIME XML");
@@ -5457,4 +5448,283 @@ fn interrupt_after_publish_commit_still_succeeds_with_output_present() {
         "no leftover staging dir in --out after committed publication: {:?}",
         entries(&out)
     );
+}
+
+fn parse_hicolor_size_dir(name: &str) -> Option<(u32, u32)> {
+    let (width, height) = name.split_once('x')?;
+    if width.is_empty() || height.is_empty() {
+        return None;
+    }
+    Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+fn assert_flatpak_hicolor_icons(share: &Path, identifier: &str, label: &str) {
+    let expected_mode = if cfg!(unix) { 0o644 } else { 0 };
+    let hicolor = share.join("icons/hicolor");
+    assert!(
+        hicolor.is_dir(),
+        "{label}: missing staged hicolor icon directory at {}",
+        hicolor.display()
+    );
+
+    let icon_512 = hicolor.join(format!("512x512/apps/{identifier}.png"));
+    assert!(
+        icon_512.is_file(),
+        "{label}: missing 512x512 Flatpak icon at {}",
+        icon_512.display()
+    );
+    assert_eq!(
+        image::image_dimensions(&icon_512).unwrap(),
+        (512, 512),
+        "{label}: 512x512 Flatpak icon must be 512x512 pixels"
+    );
+    assert_eq!(
+        mode(&icon_512),
+        expected_mode,
+        "{label}: 512x512 Flatpak icon mode"
+    );
+
+    let size_dirs = entries(&hicolor);
+    assert!(
+        size_dirs.iter().any(|dir| dir == "512x512"),
+        "{label}: staged hicolor directories must include 512x512: {size_dirs:?}"
+    );
+    assert!(
+        !hicolor.join("1024x1024").exists(),
+        "{label}: Flatpak must not stage icons/hicolor/1024x1024 (flatpak build-export validate-icon rejects icons larger than 512x512): {size_dirs:?}"
+    );
+    for dir in &size_dirs {
+        if let Some((width, height)) = parse_hicolor_size_dir(dir) {
+            assert!(
+                width <= 512 && height <= 512,
+                "{label}: Flatpak hicolor icon directory {dir:?} exceeds 512x512 maximum: {size_dirs:?}"
+            );
+        }
+    }
+
+    let icons_root = share.join("icons");
+    for (rel_path, bytes) in dir_snapshot(&icons_root) {
+        for segment in rel_path.split('/') {
+            if let Some((width, height)) = parse_hicolor_size_dir(segment) {
+                assert!(
+                    width <= 512 && height <= 512,
+                    "{label}: staged Flatpak icon path {rel_path:?} exceeds 512x512 maximum"
+                );
+            }
+        }
+        if Path::new(&rel_path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .unwrap_or_else(|err| {
+                    panic!("{label}: staged icon {rel_path:?} is not a valid PNG: {err}")
+                });
+            assert!(
+                decoded.width() <= 512 && decoded.height() <= 512,
+                "{label}: staged Flatpak PNG {rel_path:?} is {}x{}, exceeding 512x512 maximum",
+                decoded.width(),
+                decoded.height()
+            );
+        }
+    }
+}
+
+fn assert_build_commands_install_no_oversized_icons(
+    manifest_raw: &str,
+    staged_share: Option<&Path>,
+    identifier: &str,
+    label: &str,
+) {
+    let manifest: Value = serde_json::from_str(manifest_raw).unwrap_or_else(|err| {
+        panic!("{label}: manifest must be valid JSON: {err}\n{manifest_raw}")
+    });
+    let app_module = manifest["modules"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label}: manifest missing modules array:\n{manifest_raw}"))
+        .iter()
+        .find(|m| m["buildsystem"].as_str() == Some("simple"))
+        .unwrap_or_else(|| {
+            panic!("{label}: manifest missing buildsystem \"simple\" module:\n{manifest_raw}")
+        });
+    let commands: Vec<&str> = app_module["build-commands"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label}: module missing build-commands:\n{manifest_raw}"))
+        .iter()
+        .map(|v| v.as_str().expect("build command must be a string"))
+        .collect();
+
+    for cmd in &commands {
+        let touches_icons = cmd.contains("/app/share/icons") || cmd.contains("hicolor");
+        if touches_icons {
+            assert!(
+                !(cmd.contains("flatpak-icon.png") && cmd.contains("/app/share/icons")),
+                "{label}: build-command must not copy raw source flatpak-icon.png directly into /app/share/icons: {cmd:?}"
+            );
+            for token in cmd.split(|ch: char| {
+                ch.is_whitespace() || matches!(ch, '\'' | '"' | ';' | '&' | '|' | '=' | '(' | ')')
+            }) {
+                for segment in token.split('/') {
+                    if let Some((width, height)) = parse_hicolor_size_dir(segment) {
+                        assert!(
+                            width <= 512 && height <= 512,
+                            "{label}: build-command installs oversized icon {segment:?} (> 512x512) into /app/share/icons: {cmd:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let copies_share_tree = commands
+        .iter()
+        .any(|cmd| cmd.contains("/app/share") && cmd.contains("share"));
+    let installs_512_icon = commands.iter().any(|cmd| {
+        cmd.contains(&format!(
+            "/app/share/icons/hicolor/512x512/apps/{identifier}.png"
+        ))
+    });
+    assert!(
+        copies_share_tree || installs_512_icon,
+        "{label}: build-commands must install staged icons into /app/share:\n{manifest_raw}"
+    );
+
+    if let Some(share) = staged_share {
+        if copies_share_tree {
+            let sources = app_module["sources"].as_array().unwrap_or_else(|| {
+                panic!("{label}: module missing sources array:\n{manifest_raw}")
+            });
+            let stages_share_source = sources.iter().filter_map(Value::as_object).any(|obj| {
+                obj.get("type").and_then(Value::as_str) == Some("dir")
+                    && obj.get("path").and_then(Value::as_str) == Some("share")
+            });
+            assert!(
+                stages_share_source,
+                "{label}: manifest copying share/ into /app/share must declare the `share` dir source:\n{manifest_raw}"
+            );
+        }
+        assert_flatpak_hicolor_icons(share, identifier, label);
+    }
+}
+
+#[test]
+fn flatpak_stages_512_icon_and_no_icon_larger_than_512_for_full_and_manifest_only() {
+    let _guard = trace_lock();
+    let identifier = "org.yardtest.lab";
+
+    for (mode_label, manifest_only) in [("manifest-only", true), ("full", false)] {
+        for source_size in [512u32, 1024, 1100] {
+            let label = format!("{mode_label}-{source_size}px");
+            let temp = tempdir();
+            let cfg_dir = temp.path().join("product");
+            let config = write_config(
+                &cfg_dir,
+                "Lab Notes",
+                "1.0.0",
+                identifier,
+                "yardlab",
+                Some(source_size),
+                "",
+            );
+            let out = temp.path().join("out");
+            let args = LinuxArgs {
+                manifest_only,
+                ..flatpak_args(&config, &out)
+            };
+            let host = if manifest_only {
+                host_without_cargo("linux", None)
+            } else {
+                host_with_cargo(temp.path(), "linux")
+            };
+            let mut runner = FlatpakRunner::new(temp.path());
+
+            let bundled = bundle_linux_flatpak(&args, &host, &Interrupt::default(), &mut runner)
+                .unwrap_or_else(|err| {
+                    panic!("{label}: bundle_linux_flatpak should succeed: {err}")
+                });
+
+            assert_flatpak_hicolor_icons(&bundled.share, identifier, &label);
+
+            let icon_512 = bundled
+                .share
+                .join(format!("icons/hicolor/512x512/apps/{identifier}.png"));
+            let staged_bytes = std::fs::read(&icon_512).unwrap();
+            let source_bytes = std::fs::read(cfg_dir.join("icon.png")).unwrap();
+            if source_size == 512 {
+                assert_eq!(
+                    staged_bytes, source_bytes,
+                    "{label}: 512px source icon should be copied directly"
+                );
+            } else {
+                assert_ne!(
+                    staged_bytes, source_bytes,
+                    "{label}: {source_size}px source icon must be downscaled to 512x512"
+                );
+            }
+
+            let manifest_raw = std::fs::read_to_string(&bundled.manifest).unwrap();
+            assert_build_commands_install_no_oversized_icons(
+                &manifest_raw,
+                Some(&bundled.share),
+                identifier,
+                &label,
+            );
+        }
+    }
+}
+
+#[test]
+fn flatpak_manifest_build_commands_install_no_icon_larger_than_512() {
+    let _guard = trace_lock();
+    let identifier = "org.yardtest.lab";
+    let temp = tempdir();
+    let cfg_dir = temp.path().join("product");
+    let config = write_config(
+        &cfg_dir,
+        "Lab Notes",
+        "1.0.0",
+        identifier,
+        "yardlab",
+        Some(1024),
+        "",
+    );
+
+    // Pure `flatpak_manifest` seam with a 1024px source icon.
+    let product = yard_build_config::read(&config).unwrap();
+    let direct_manifest = flatpak_manifest(&product, &yard_target()).unwrap();
+    assert_build_commands_install_no_oversized_icons(
+        &direct_manifest,
+        None,
+        identifier,
+        "pure-flatpak-manifest-1024px",
+    );
+
+    // Both `--manifest-only` and full generation copy or install into `/app/share/icons`
+    // without installing any icon directory or PNG larger than 512x512.
+    for (mode_label, manifest_only) in [("manifest-only", true), ("full", false)] {
+        let out = temp.path().join(format!("out-{mode_label}"));
+        let args = LinuxArgs {
+            manifest_only,
+            ..flatpak_args(&config, &out)
+        };
+        let host = if manifest_only {
+            host_without_cargo("macos", None)
+        } else {
+            host_with_cargo(temp.path(), "macos")
+        };
+        let mut runner = FlatpakRunner::new(temp.path());
+
+        let bundled = bundle_linux_flatpak(&args, &host, &Interrupt::default(), &mut runner)
+            .unwrap_or_else(|err| {
+                panic!("{mode_label}: bundle_linux_flatpak should succeed: {err}")
+            });
+
+        let manifest_raw = std::fs::read_to_string(&bundled.manifest).unwrap();
+        assert_build_commands_install_no_oversized_icons(
+            &manifest_raw,
+            Some(&bundled.share),
+            identifier,
+            mode_label,
+        );
+    }
 }

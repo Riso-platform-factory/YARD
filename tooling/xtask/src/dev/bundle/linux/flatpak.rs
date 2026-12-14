@@ -289,8 +289,9 @@ fn generate(
             desktop_entry(&product),
         )
         .map_err(io_error)?;
-        let icons = make_icons(&temp, &product.icon, &ICON_SIZES)
-            .map_err(|e| Failure::new("metadata", e))?;
+        // Flatpak build-export rejects icons larger than 512 pixels.
+        let icons =
+            make_icons(&temp, &product.icon, &[512]).map_err(|e| Failure::new("metadata", e))?;
         for (size, icon) in icons {
             let folder = share.join(format!("icons/hicolor/{size}x{size}/apps"));
             fs::create_dir_all(&folder).map_err(io_error)?;

@@ -3010,12 +3010,17 @@ fn deb_builds_once_stages_fhs_tree_invokes_cargo_deb_and_publishes_with_sha256()
         .unwrap(),
         desktop_entry(&product)
     );
+    // Flatpak caps exported hicolor icons at 512px; `.deb` must still ship both 512 and 1024.
     for size in [512u32, 1024] {
         let icon_bytes = asset_bytes(&format!(
             "usr/share/icons/hicolor/{size}x{size}/apps/org.yardtest.lab.png"
         ));
         let img = image::load_from_memory_with_format(icon_bytes, image::ImageFormat::Png).unwrap();
-        assert_eq!((img.width(), img.height()), (size, size));
+        assert_eq!(
+            (img.width(), img.height()),
+            (size, size),
+            ".deb must keep the {size}x{size} hicolor icon"
+        );
     }
     let mime_xml =
         std::str::from_utf8(asset_bytes("usr/share/mime/packages/org.yardtest.lab.xml")).unwrap();
@@ -3327,6 +3332,18 @@ fn rpm_builds_once_stages_fhs_tree_invokes_cargo_generate_rpm_and_publishes_with
         .unwrap(),
         desktop_entry(&product)
     );
+    // Flatpak caps exported hicolor icons at 512px; `.rpm` must still ship both 512 and 1024.
+    for size in [512u32, 1024] {
+        let icon_bytes = asset_bytes(&format!(
+            "usr/share/icons/hicolor/{size}x{size}/apps/org.yardtest.lab.png"
+        ));
+        let img = image::load_from_memory_with_format(icon_bytes, image::ImageFormat::Png).unwrap();
+        assert_eq!(
+            (img.width(), img.height()),
+            (size, size),
+            ".rpm must keep the {size}x{size} hicolor icon"
+        );
+    }
 }
 
 #[test]

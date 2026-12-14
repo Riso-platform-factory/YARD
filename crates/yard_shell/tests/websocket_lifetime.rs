@@ -1122,8 +1122,20 @@ async fn without_install_http_client_for_window_refuses_as_unavailable_and_insta
         "http_client_for_window must not create a window scope entry when uninstalled"
     );
 
+    assert!(
+        ws_server.wait_active(1, WAIT),
+        "expected 1 active WebSocket connection before unavailable window open, got {}",
+        ws_server.active()
+    );
+    assert!(
+        sse_server.wait_active(1, WAIT),
+        "expected 1 active SSE connection before unavailable window open, got {}",
+        sse_server.active()
+    );
     let ws_accepted_before = ws_server.accepted();
     let sse_accepted_before = sse_server.accepted();
+    assert_eq!(ws_accepted_before, 1);
+    assert_eq!(sse_accepted_before, 1);
     assert_eq!(
         with_timeout(
             http_win.connect_websocket(
@@ -1149,6 +1161,17 @@ async fn without_install_http_client_for_window_refuses_as_unavailable_and_insta
         .err(),
         Some(EventStreamError::Unavailable),
         "window SSE open without install_http_streams must refuse as Unavailable"
+    );
+    assert_eq!(ws_server.accepted(), ws_accepted_before);
+    assert_eq!(sse_server.accepted(), sse_accepted_before);
+    app.run_until_parked();
+    assert!(
+        !ws_server.wait_active(ws_accepted_before + 1, Duration::from_millis(50)),
+        "refused window WS open must not connect to the server"
+    );
+    assert!(
+        !sse_server.wait_active(sse_accepted_before + 1, Duration::from_millis(50)),
+        "refused window SSE open must not connect to the server"
     );
     assert_eq!(ws_server.accepted(), ws_accepted_before);
     assert_eq!(sse_server.accepted(), sse_accepted_before);

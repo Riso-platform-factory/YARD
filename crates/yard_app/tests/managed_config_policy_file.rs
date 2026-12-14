@@ -503,7 +503,11 @@ fn product_named_policy_file_is_a_dev_only_startup_source(cx: &mut TestAppContex
         assert_no_errors(&snap, "file startup");
         assert_no_secrets(
             &snap,
-            &["PRIVATE_POLICY_PATH", "file-canary-proxy", "8467"],
+            &[
+                "PRIVATE_POLICY_PATH",
+                "file-canary-proxy",
+                "file-canary-proxy.internal:8467",
+            ],
             "file startup",
         );
         app.read(|cx| {
@@ -608,7 +612,7 @@ fn file_refuses_entries_alone_and_reports_missing_and_unreadable(cx: &mut TestAp
                 "INVALID_VALUE_CANARY",
                 "UNKNOWN_NAME_CANARY",
                 "valid-file-proxy",
-                "8459",
+                "valid-file-proxy.internal:8459",
             ],
             case,
         );

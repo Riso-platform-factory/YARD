@@ -154,13 +154,19 @@ fn with_product_config(
     {
         release.remove("macos");
         release.remove("windows");
-        if let Some(linux) = release.get_mut("linux").and_then(toml::Value::as_table_mut)
-            && product.linux.metainfo.is_some()
-        {
-            linux.insert(
-                "metainfo".into(),
-                toml::Value::String("flatpak-metainfo.xml".into()),
-            );
+        if let Some(linux) = release.get_mut("linux").and_then(toml::Value::as_table_mut) {
+            if product.linux.metainfo.is_some() {
+                linux.insert(
+                    "metainfo".into(),
+                    toml::Value::String("flatpak-metainfo.xml".into()),
+                );
+            }
+            if product.linux.license_file.is_some() {
+                linux.insert(
+                    "license_file".into(),
+                    toml::Value::String("flatpak-license.txt".into()),
+                );
+            }
         }
     }
     let sources = document["modules"][0]["sources"]
@@ -171,6 +177,9 @@ fn with_product_config(
     sources.push(serde_json::json!({"type": "file", "path": product.icon, "dest-filename": "flatpak-icon.png"}));
     if let Some(path) = &product.linux.metainfo {
         sources.push(serde_json::json!({"type": "file", "path": path, "dest-filename": "flatpak-metainfo.xml"}));
+    }
+    if let Some(path) = &product.linux.license_file {
+        sources.push(serde_json::json!({"type": "file", "path": path, "dest-filename": "flatpak-license.txt"}));
     }
     // Keep the original config as a file input, then normalize its asset paths
     // inside the sandbox before Cargo reads it.

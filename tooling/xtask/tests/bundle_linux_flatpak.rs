@@ -4430,6 +4430,793 @@ fn external_product_config_and_icon_appear_as_file_sources_with_product_config_e
     );
 }
 
+struct SandboxFileSource {
+    path: PathBuf,
+    dest: Option<String>,
+    dest_filename: String,
+}
+
+struct SandboxInlineSource {
+    dest: Option<String>,
+    dest_filename: String,
+    contents: String,
+}
+
+struct SandboxManifestInputs {
+    product_config_filename: String,
+    inline_config_contents: String,
+    inline_sources: Vec<SandboxInlineSource>,
+    file_sources: Vec<SandboxFileSource>,
+}
+
+struct RelativePathsFixture {
+    root: support::TempDir,
+    config: PathBuf,
+    icon: PathBuf,
+    metainfo: Option<PathBuf>,
+    license_file: Option<PathBuf>,
+    entitlements: PathBuf,
+}
+
+impl RelativePathsFixture {
+    fn host_dir_markers() -> &'static [&'static str] {
+        &[
+            "host-secret-assets-dir",
+            "host-secret-meta-dir",
+            "host-secret-legal-dir",
+            "host-secret-macos-dir",
+            "nested-host-cfg-dir",
+        ]
+    }
+}
+
+struct PathKeyExpectation<'a> {
+    key: &'a str,
+    value: Option<&'a toml::Value>,
+    expected_real_file: Option<&'a Path>,
+    required: bool,
+}
+
+fn write_relative_paths_fixture(
+    include_metainfo: bool,
+    include_license_file: bool,
+) -> RelativePathsFixture {
+    let root = tempdir();
+    let assets_dir = root.path().join("host-secret-assets-dir");
+    let meta_dir = root.path().join("host-secret-meta-dir");
+    let legal_dir = root.path().join("host-secret-legal-dir");
+    let macos_dir = root.path().join("host-secret-macos-dir");
+    let cfg_dir = root.path().join("nested-host-cfg-dir/sub");
+    for dir in [&assets_dir, &meta_dir, &legal_dir, &macos_dir, &cfg_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let icon = assets_dir.join("icon.png");
+    write_icon(&icon, 512);
+
+    let metainfo = if include_metainfo {
+        let path = meta_dir.join("metainfo.xml");
+        std::fs::write(&path, TEMPLATE_METAINFO).unwrap();
+        Some(path)
+    } else {
+        None
+    };
+
+    let license_file = if include_license_file {
+        let path = legal_dir.join("LICENSE");
+        std::fs::write(
+            &path,
+            "Fixture license text for Flatpak sandbox build-config verification.\n",
+        )
+        .unwrap();
+        Some(path)
+    } else {
+        None
+    };
+
+    let entitlements = macos_dir.join("entitlements.plist");
+    std::fs::write(
+        &entitlements,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict/></plist>\n",
+    )
+    .unwrap();
+
+    let mut linux_section = String::from(
+        "[release.linux]\n\
+         comment = \"Sandbox path resolution fixture\"\n\
+         categories = [\"Utility\", \"Development\"]\n\
+         license = \"MIT\"\n\
+         description = \"Verifies relative paths resolve inside the Flatpak sandbox.\"\n\
+         maintainer = \"Fixture Maintainer <maintainer@example.invalid>\"\n",
+    );
+    if include_metainfo {
+        linux_section.push_str("metainfo = \"../../host-secret-meta-dir/metainfo.xml\"\n");
+    }
+    if include_license_file {
+        linux_section.push_str("license_file = \"../../host-secret-legal-dir/LICENSE\"\n");
+    }
+
+    let config = cfg_dir.join("product.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "name = \"Lab\"\n\
+             version = \"1.2.3\"\n\
+             identifier = \"org.yardtest.lab\"\n\
+             url_scheme = \"yardlab\"\n\
+             icon = \"../../host-secret-assets-dir/icon.png\"\n\
+             \n\
+             {linux_section}\n\
+             [release.macos]\n\
+             entitlements = \"../../host-secret-macos-dir/entitlements.plist\"\n"
+        ),
+    )
+    .unwrap();
+
+    yard_build_config::read(&config)
+        .unwrap_or_else(|err| panic!("test fixture product.toml must be valid: {err}"));
+
+    RelativePathsFixture {
+        root,
+        config,
+        icon,
+        metainfo,
+        license_file,
+        entitlements,
+    }
+}
+
+fn extract_sandbox_manifest_inputs(raw: &str, manifest_dir: &Path) -> SandboxManifestInputs {
+    let manifest: Value = serde_json::from_str(raw)
+        .unwrap_or_else(|err| panic!("manifest must be valid JSON: {err}\n{raw}"));
+    let app_module = manifest["modules"]
+        .as_array()
+        .expect("manifest modules array")
+        .iter()
+        .find(|m| m["buildsystem"].as_str() == Some("simple"))
+        .expect("simple application module");
+
+    let product_config_env = [&manifest["build-options"], &app_module["build-options"]]
+        .iter()
+        .find_map(|opts| opts["env"]["PRODUCT_CONFIG"].as_str())
+        .unwrap_or_else(|| panic!("manifest must set PRODUCT_CONFIG in build-options.env:\n{raw}"));
+    let product_config_filename = product_config_env
+        .strip_prefix("/run/build/application/")
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .unwrap_or_else(|| {
+            panic!(
+                "PRODUCT_CONFIG must point directly under /run/build/application/, got {product_config_env:?}:\n{raw}"
+            )
+        })
+        .to_owned();
+
+    let sources = app_module["sources"]
+        .as_array()
+        .expect("module sources array");
+    let mut inline_sources = Vec::new();
+    let mut file_sources = Vec::new();
+    for src in sources {
+        let Some(obj) = src.as_object() else {
+            continue;
+        };
+        let kind = obj.get("type").and_then(Value::as_str);
+        let dest = obj.get("dest").and_then(Value::as_str).map(str::to_owned);
+        match kind {
+            Some("inline") => {
+                let dest_filename = obj
+                    .get("dest-filename")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("inline source missing dest-filename:\n{raw}"))
+                    .to_owned();
+                let contents = obj
+                    .get("contents")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("inline source missing contents:\n{raw}"))
+                    .to_owned();
+                inline_sources.push(SandboxInlineSource {
+                    dest,
+                    dest_filename,
+                    contents,
+                });
+            }
+            Some("file") => {
+                let path_str = obj
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("file source missing path:\n{raw}"));
+                let resolved = {
+                    let candidate = Path::new(path_str);
+                    if candidate.is_absolute() {
+                        candidate.to_path_buf()
+                    } else {
+                        manifest_dir.join(candidate)
+                    }
+                };
+                let dest_filename = obj
+                    .get("dest-filename")
+                    .and_then(Value::as_str)
+                    .or_else(|| Path::new(path_str).file_name().and_then(|n| n.to_str()))
+                    .unwrap_or_else(|| panic!("file source missing dest-filename:\n{raw}"))
+                    .to_owned();
+                file_sources.push(SandboxFileSource {
+                    path: resolved,
+                    dest,
+                    dest_filename,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let matching_inline: Vec<&SandboxInlineSource> = inline_sources
+        .iter()
+        .filter(|src| {
+            src.dest.as_deref().is_none_or(|d| d == ".")
+                && src.dest_filename == "flatpak-build-product.toml"
+        })
+        .collect();
+    assert_eq!(
+        matching_inline.len(),
+        1,
+        "manifest must include exactly one inline `flatpak-build-product.toml` source:\n{raw}"
+    );
+    let inline_config_contents = matching_inline[0].contents.clone();
+
+    if product_config_filename != "flatpak-build-product.toml" {
+        let commands: Vec<&str> = app_module["build-commands"]
+            .as_array()
+            .expect("build-commands array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let copy_idx = commands.iter().position(|cmd| {
+            cmd.contains("flatpak-build-product.toml") && cmd.contains(&product_config_filename)
+        });
+        let cargo_idx = commands
+            .iter()
+            .position(|cmd| cmd.contains("cargo") && cmd.contains("build"));
+        assert!(
+            matches!((copy_idx, cargo_idx), (Some(cp), Some(build)) if cp < build),
+            "build-commands must copy flatpak-build-product.toml to {product_config_filename:?} before running cargo build:\n{raw}"
+        );
+    }
+
+    SandboxManifestInputs {
+        product_config_filename,
+        inline_config_contents,
+        inline_sources,
+        file_sources,
+    }
+}
+
+fn assert_kept_path_key_has_sandbox_file_source(
+    expectation: &PathKeyExpectation<'_>,
+    file_sources: &[SandboxFileSource],
+    inline_raw: &str,
+    manifest_raw: &str,
+) {
+    let Some(value) = expectation.value else {
+        assert!(
+            !expectation.required,
+            "inline flatpak-build-product.toml must keep required key `{}`:\n{inline_raw}",
+            expectation.key
+        );
+        return;
+    };
+
+    let rel_path = value.as_str().unwrap_or_else(|| {
+        panic!(
+            "`{}` in flatpak-build-product.toml must be a string:\n{inline_raw}",
+            expectation.key
+        )
+    });
+    assert!(
+        !rel_path.is_empty() && !rel_path.starts_with('/') && !rel_path.contains('\\'),
+        "`{}` in flatpak-build-product.toml must be a relative sandbox filename, got {rel_path:?}:\n{inline_raw}",
+        expectation.key
+    );
+    let parsed_rel = Path::new(rel_path);
+    assert!(
+        !parsed_rel.is_absolute()
+            && parsed_rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "`{}` in flatpak-build-product.toml must resolve inside /run/build/application/ without parent traversal, got {rel_path:?}:\n{inline_raw}",
+        expectation.key
+    );
+
+    let expected_real = expectation.expected_real_file.unwrap_or_else(|| {
+        panic!(
+            "`{}` was unexpectedly present in flatpak-build-product.toml as {rel_path:?} when the input config did not set it:\n{inline_raw}",
+            expectation.key
+        )
+    });
+
+    let matched = file_sources
+        .iter()
+        .find(|src| src.dest.as_deref().is_none_or(|d| d == ".") && src.dest_filename == rel_path)
+        .unwrap_or_else(|| {
+            panic!(
+                "inline flatpak-build-product.toml keeps `{}` = {rel_path:?}, so modules[0].sources must add a `file` source with `dest-filename` = {rel_path:?}:\n{manifest_raw}",
+                expectation.key
+            )
+        });
+    assert!(
+        matched.path.is_file(),
+        "file source for `{}` ({rel_path:?}) must point to an existing file, got {}:\n{manifest_raw}",
+        expectation.key,
+        matched.path.display()
+    );
+    assert_eq!(
+        matched.path.canonicalize().unwrap(),
+        expected_real.canonicalize().unwrap(),
+        "file source for `{}` ({rel_path:?}) must point to the real file {}:\n{manifest_raw}",
+        expectation.key,
+        expected_real.display()
+    );
+    assert_eq!(
+        std::fs::read(&matched.path).unwrap(),
+        std::fs::read(expected_real).unwrap(),
+        "file source bytes for `{}` must match the real file",
+        expectation.key
+    );
+}
+
+fn assert_all_inline_path_keys_valid(
+    inputs: &SandboxManifestInputs,
+    fixture: &RelativePathsFixture,
+    manifest_raw: &str,
+) {
+    let parsed: toml::Value =
+        toml::from_str(&inputs.inline_config_contents).unwrap_or_else(|err| {
+            panic!(
+                "inline flatpak-build-product.toml must be valid TOML: {err}\n{}",
+                inputs.inline_config_contents
+            )
+        });
+    let release = parsed.get("release");
+    let linux = release.and_then(|r| r.get("linux"));
+    let macos = release.and_then(|r| r.get("macos"));
+
+    let expectations = [
+        PathKeyExpectation {
+            key: "icon",
+            value: parsed.get("icon"),
+            expected_real_file: Some(&fixture.icon),
+            required: true,
+        },
+        PathKeyExpectation {
+            key: "release.linux.metainfo",
+            value: linux.and_then(|t| t.get("metainfo")),
+            expected_real_file: fixture.metainfo.as_deref(),
+            required: fixture.metainfo.is_some(),
+        },
+        PathKeyExpectation {
+            key: "release.linux.license_file",
+            value: linux.and_then(|t| t.get("license_file")),
+            expected_real_file: fixture.license_file.as_deref(),
+            required: fixture.license_file.is_some(),
+        },
+        PathKeyExpectation {
+            key: "release.macos.entitlements",
+            value: macos.and_then(|t| t.get("entitlements")),
+            expected_real_file: Some(&fixture.entitlements),
+            required: false,
+        },
+    ];
+    for expectation in &expectations {
+        assert_kept_path_key_has_sandbox_file_source(
+            expectation,
+            &inputs.file_sources,
+            &inputs.inline_config_contents,
+            manifest_raw,
+        );
+    }
+}
+
+fn assert_sandbox_build_config_parses(
+    inputs: &SandboxManifestInputs,
+    original_config: &Path,
+    manifest_raw: &str,
+) {
+    let original = yard_build_config::read(original_config).unwrap();
+
+    // Nest /run/build/application inside a fresh temp root so any unrewritten
+    // relative `../../` path stays inside this empty sandbox and fails just as
+    // it does under flatpak-builder.
+    let sandbox_root = tempdir();
+    let sandbox_app = sandbox_root.path().join("run/build/application");
+    std::fs::create_dir_all(&sandbox_app).unwrap();
+
+    for src in &inputs.file_sources {
+        assert!(
+            src.path.is_file(),
+            "manifest file source {} must exist on host:\n{manifest_raw}",
+            src.path.display()
+        );
+        let dest_dir = match &src.dest {
+            Some(sub) => sandbox_app.join(sub),
+            None => sandbox_app.clone(),
+        };
+        std::fs::create_dir_all(&dest_dir).unwrap();
+        std::fs::copy(&src.path, dest_dir.join(&src.dest_filename)).unwrap();
+    }
+
+    for src in &inputs.inline_sources {
+        let dest_dir = match &src.dest {
+            Some(sub) => sandbox_app.join(sub),
+            None => sandbox_app.clone(),
+        };
+        std::fs::create_dir_all(&dest_dir).unwrap();
+        std::fs::write(dest_dir.join(&src.dest_filename), &src.contents).unwrap();
+    }
+
+    let sandbox_build_cfg = sandbox_app.join("flatpak-build-product.toml");
+    let sandbox_product_cfg = sandbox_app.join(&inputs.product_config_filename);
+    if sandbox_build_cfg != sandbox_product_cfg {
+        std::fs::copy(&sandbox_build_cfg, &sandbox_product_cfg).unwrap();
+    }
+
+    let parsed = yard_build_config::read(&sandbox_product_cfg).unwrap_or_else(|err| {
+        panic!(
+            "simulated Flatpak sandbox product config must parse through yard_build_config::read: \
+             {err}\ninline flatpak-build-product.toml:\n{}\nmanifest:\n{manifest_raw}",
+            inputs.inline_config_contents
+        )
+    });
+
+    assert_eq!(parsed.name, original.name);
+    assert_eq!(parsed.version, original.version);
+    assert_eq!(parsed.identifier, original.identifier);
+    assert_eq!(parsed.url_scheme, original.url_scheme);
+    assert_eq!(parsed.file_types, original.file_types);
+    assert_eq!(parsed.linux.comment, original.linux.comment);
+    assert_eq!(parsed.linux.categories, original.linux.categories);
+    assert_eq!(parsed.linux.license, original.linux.license);
+    assert_eq!(parsed.linux.description, original.linux.description);
+    assert_eq!(parsed.linux.maintainer, original.linux.maintainer);
+    assert_eq!(parsed.linux.network, original.linux.network);
+
+    let sandbox_app_canon = sandbox_app.canonicalize().unwrap();
+    assert!(
+        parsed.icon.starts_with(&sandbox_app_canon),
+        "sandbox icon must resolve inside /run/build/application/, got {}",
+        parsed.icon.display()
+    );
+    assert_eq!(
+        std::fs::read(&parsed.icon).unwrap(),
+        std::fs::read(&original.icon).unwrap()
+    );
+    match (&parsed.linux.metainfo, &original.linux.metainfo) {
+        (Some(sandbox_meta), Some(orig_meta)) => {
+            assert!(
+                sandbox_meta.starts_with(&sandbox_app_canon),
+                "sandbox metainfo must resolve inside /run/build/application/, got {}",
+                sandbox_meta.display()
+            );
+            assert_eq!(
+                std::fs::read(sandbox_meta).unwrap(),
+                std::fs::read(orig_meta).unwrap()
+            );
+        }
+        (None, None) => {}
+        (parsed_meta, orig_meta) => panic!(
+            "sandbox config metainfo presence must match original: parsed={parsed_meta:?}, original={orig_meta:?}\ninline flatpak-build-product.toml:\n{}",
+            inputs.inline_config_contents
+        ),
+    }
+    match (&parsed.linux.license_file, &original.linux.license_file) {
+        (Some(sandbox_license), Some(orig_license)) => {
+            assert!(
+                sandbox_license.starts_with(&sandbox_app_canon),
+                "sandbox license_file must resolve inside /run/build/application/, got {}",
+                sandbox_license.display()
+            );
+            assert_eq!(
+                std::fs::read(sandbox_license).unwrap(),
+                std::fs::read(orig_license).unwrap()
+            );
+        }
+        (None, None) => {}
+        (parsed_license, orig_license) => panic!(
+            "sandbox config license_file presence must match original: parsed={parsed_license:?}, original={orig_license:?}\ninline flatpak-build-product.toml:\n{}",
+            inputs.inline_config_contents
+        ),
+    }
+
+    // Exercise the actual build script entry point against the simulated sandbox config.
+    let build_out = sandbox_root.path().join("cargo-out");
+    std::fs::create_dir_all(&build_out).unwrap();
+    let directives = yard_build_config::build_script::directives(
+        &sandbox_product_cfg,
+        "linux",
+        &build_out,
+    )
+    .unwrap_or_else(|err| {
+        panic!(
+            "yard_build_config::build_script::directives must succeed in the simulated sandbox: \
+             {err}\ninline flatpak-build-product.toml:\n{}",
+            inputs.inline_config_contents
+        )
+    });
+    assert!(
+        directives
+            .iter()
+            .any(|line| line == &format!("cargo:rustc-env=PRODUCT_NAME={}", original.name)),
+        "build script directives must emit PRODUCT_NAME: {directives:?}"
+    );
+    assert!(
+        directives.iter().any(|line| {
+            line == &format!("cargo:rustc-env=PRODUCT_IDENTIFIER={}", original.identifier)
+        }),
+        "build script directives must emit PRODUCT_IDENTIFIER: {directives:?}"
+    );
+    assert!(
+        build_out.join("window_icon.png").is_file(),
+        "build script directives for linux must produce window_icon.png in OUT_DIR"
+    );
+}
+
+fn assert_no_host_paths_leak(
+    inputs: &SandboxManifestInputs,
+    fixture: &RelativePathsFixture,
+    extra_host_roots: &[&Path],
+    manifest_raw: &str,
+) {
+    let mut forbidden: Vec<String> = RelativePathsFixture::host_dir_markers()
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    forbidden.push("..".to_owned());
+    for root in std::iter::once(fixture.root.path())
+        .chain(extra_host_roots.iter().copied())
+        .chain(std::iter::once(xtask::repository().as_path()))
+    {
+        forbidden.push(root.display().to_string());
+        if let Ok(canon) = root.canonicalize() {
+            let text = canon.display().to_string();
+            if !forbidden.contains(&text) {
+                forbidden.push(text);
+            }
+        }
+    }
+
+    for marker in &forbidden {
+        assert!(
+            !inputs.inline_config_contents.contains(marker),
+            "inline flatpak-build-product.toml must not contain host path or traversal {marker:?}:\n{}",
+            inputs.inline_config_contents
+        );
+    }
+
+    // Outside `file` sources' `path` fields (and `git` sources' `url`), no
+    // fixture host path may appear anywhere in the manifest.
+    let fixture_markers: Vec<String> = RelativePathsFixture::host_dir_markers()
+        .iter()
+        .map(|s| (*s).to_owned())
+        .chain(std::iter::once(fixture.root.path().display().to_string()))
+        .collect();
+    fn visit(value: &Value, fixture_markers: &[String], manifest_raw: &str) {
+        match value {
+            Value::String(text) => {
+                for marker in fixture_markers {
+                    assert!(
+                        !text.contains(marker),
+                        "manifest string outside file-source `path` must not contain fixture host path {marker:?}: {text:?}\n{manifest_raw}"
+                    );
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    visit(item, fixture_markers, manifest_raw);
+                }
+            }
+            Value::Object(map) => {
+                let kind = map.get("type").and_then(Value::as_str);
+                for (key, val) in map {
+                    if (kind == Some("file") && key == "path")
+                        || (kind == Some("git") && key == "url")
+                    {
+                        continue;
+                    }
+                    visit(val, fixture_markers, manifest_raw);
+                }
+            }
+            _ => {}
+        }
+    }
+    let manifest: Value = serde_json::from_str(manifest_raw).unwrap();
+    visit(&manifest, &fixture_markers, manifest_raw);
+}
+
+#[test]
+fn flatpak_inline_product_config_resolves_relative_license_file_and_metainfo_in_sandbox() {
+    let _guard = trace_lock();
+    let temp = tempdir();
+    let fake_repo = temp.path().join("repo");
+    init_temp_git_repo(
+        &fake_repo,
+        "# committed-lock-license-sandbox\nversion = 4\n",
+    );
+    let host = host_with_cargo(temp.path(), "macos");
+
+    // Exercise both a config with `license_file` + `metainfo` (matching the
+    // Linux packaging fixture) and a config with `license_file` alone (so
+    // `license_file` handling does not depend on `metainfo` being set).
+    for (label, include_metainfo) in [("with-metainfo", true), ("without-metainfo", false)] {
+        let fixture = write_relative_paths_fixture(include_metainfo, true);
+        let out = temp.path().join(format!("out-{label}"));
+        let mut runner = FlatpakRunner::with_git_repo(temp.path(), &fake_repo);
+        let bundled = bundle_linux_flatpak(
+            &flatpak_args(&fixture.config, &out),
+            &host,
+            &Interrupt::default(),
+            &mut runner,
+        )
+        .unwrap_or_else(|err| panic!("{label}: bundle_linux_flatpak must succeed: {err}"));
+
+        let raw = std::fs::read_to_string(&bundled.manifest).unwrap();
+        let manifest_dir = bundled.manifest.parent().unwrap();
+        let inputs = extract_sandbox_manifest_inputs(&raw, manifest_dir);
+
+        assert_all_inline_path_keys_valid(&inputs, &fixture, &raw);
+        assert_sandbox_build_config_parses(&inputs, &fixture.config, &raw);
+        assert_no_host_paths_leak(&inputs, &fixture, &[temp.path()], &raw);
+    }
+}
+
+#[test]
+fn flatpak_inline_product_config_with_license_file_parses_in_simulated_sandbox() {
+    let _guard = trace_lock();
+    let temp = tempdir();
+    let fake_repo = temp.path().join("repo");
+    init_temp_git_repo(
+        &fake_repo,
+        "# committed-lock-license-sandbox-read\nversion = 4\n",
+    );
+    let host = host_with_cargo(temp.path(), "macos");
+
+    for (label, include_metainfo) in [("with-metainfo", true), ("without-metainfo", false)] {
+        let fixture = write_relative_paths_fixture(include_metainfo, true);
+        let out = temp.path().join(format!("out-{label}"));
+        let mut runner = FlatpakRunner::with_git_repo(temp.path(), &fake_repo);
+        let bundled = bundle_linux_flatpak(
+            &flatpak_args(&fixture.config, &out),
+            &host,
+            &Interrupt::default(),
+            &mut runner,
+        )
+        .unwrap_or_else(|err| panic!("{label}: bundle_linux_flatpak must succeed: {err}"));
+
+        let raw = std::fs::read_to_string(&bundled.manifest).unwrap();
+        let manifest_dir = bundled.manifest.parent().unwrap();
+        let inputs = extract_sandbox_manifest_inputs(&raw, manifest_dir);
+        assert_sandbox_build_config_parses(&inputs, &fixture.config, &raw);
+    }
+}
+
+#[test]
+fn flatpak_inline_product_config_without_license_file_adds_no_extra_source() {
+    let _guard = trace_lock();
+    let temp = tempdir();
+    let fake_repo = temp.path().join("repo");
+    init_temp_git_repo(&fake_repo, "# committed-lock-no-license\nversion = 4\n");
+    let host = host_with_cargo(temp.path(), "macos");
+
+    for (label, include_metainfo) in [("with-metainfo", true), ("minimal", false)] {
+        let fixture = write_relative_paths_fixture(include_metainfo, false);
+        let out = temp.path().join(format!("out-{label}"));
+        let mut runner = FlatpakRunner::with_git_repo(temp.path(), &fake_repo);
+        let bundled = bundle_linux_flatpak(
+            &flatpak_args(&fixture.config, &out),
+            &host,
+            &Interrupt::default(),
+            &mut runner,
+        )
+        .unwrap_or_else(|err| panic!("{label}: bundle_linux_flatpak must succeed: {err}"));
+
+        let raw = std::fs::read_to_string(&bundled.manifest).unwrap();
+        let manifest_dir = bundled.manifest.parent().unwrap();
+        let inputs = extract_sandbox_manifest_inputs(&raw, manifest_dir);
+
+        let inline_toml: toml::Value = toml::from_str(&inputs.inline_config_contents).unwrap();
+        assert!(
+            inline_toml
+                .get("release")
+                .and_then(|r| r.get("linux"))
+                .and_then(|l| l.get("license_file"))
+                .is_none(),
+            "{label}: config without license_file must not synthesize release.linux.license_file:\n{}",
+            inputs.inline_config_contents
+        );
+
+        let root_file_sources: Vec<&SandboxFileSource> = inputs
+            .file_sources
+            .iter()
+            .filter(|src| src.dest.as_deref().is_none_or(|d| d == "."))
+            .collect();
+        let mut expected_paths: BTreeSet<PathBuf> = BTreeSet::from([
+            fixture.config.canonicalize().unwrap(),
+            fixture.icon.canonicalize().unwrap(),
+        ]);
+        if let Some(meta) = &fixture.metainfo {
+            expected_paths.insert(meta.canonicalize().unwrap());
+        }
+        assert_eq!(
+            root_file_sources.len(),
+            expected_paths.len(),
+            "{label}: config without license_file must add no extra root `file` source:\n{raw}"
+        );
+        let actual_paths: BTreeSet<PathBuf> = root_file_sources
+            .iter()
+            .map(|src| src.path.canonicalize().unwrap())
+            .collect();
+        assert_eq!(
+            actual_paths, expected_paths,
+            "{label}: root `file` sources must match only config, icon, and optional metainfo:\n{raw}"
+        );
+        assert_eq!(
+            inputs.file_sources.len(),
+            expected_paths.len() + 1,
+            "{label}: total `file` sources must be only root inputs plus .cargo/config.toml:\n{raw}"
+        );
+
+        assert_all_inline_path_keys_valid(&inputs, &fixture, &raw);
+        assert_sandbox_build_config_parses(&inputs, &fixture.config, &raw);
+        assert_no_host_paths_leak(&inputs, &fixture, &[temp.path()], &raw);
+    }
+}
+
+#[test]
+fn flatpak_manifest_with_license_file_is_deterministic_and_leaks_no_host_paths() {
+    let _guard = trace_lock();
+    let temp = tempdir();
+    let fake_repo = temp.path().join("repo");
+    init_temp_git_repo(&fake_repo, "# committed-lock-license-det\nversion = 4\n");
+    let host = host_with_cargo(temp.path(), "macos");
+    let fixture = write_relative_paths_fixture(true, true);
+
+    let out_a = temp.path().join("out-a");
+    let mut runner_a = FlatpakRunner::with_git_repo(temp.path(), &fake_repo);
+    let bundled_a = bundle_linux_flatpak(
+        &flatpak_args(&fixture.config, &out_a),
+        &host,
+        &Interrupt::default(),
+        &mut runner_a,
+    )
+    .unwrap_or_else(|err| panic!("first Flatpak run must succeed: {err}"));
+
+    let out_b = temp.path().join("out-b");
+    let mut runner_b = FlatpakRunner::with_git_repo(temp.path(), &fake_repo);
+    let bundled_b = bundle_linux_flatpak(
+        &flatpak_args(&fixture.config, &out_b),
+        &host,
+        &Interrupt::default(),
+        &mut runner_b,
+    )
+    .unwrap_or_else(|err| panic!("second Flatpak run must succeed: {err}"));
+
+    let raw_a = std::fs::read_to_string(&bundled_a.manifest).unwrap();
+    let raw_b = std::fs::read_to_string(&bundled_b.manifest).unwrap();
+    assert_eq!(
+        raw_a, raw_b,
+        "Flatpak manifest with license_file must be byte-for-byte identical across runs"
+    );
+    assert_eq!(
+        json_object_keys_in_order(&raw_a),
+        json_object_keys_in_order(&raw_b),
+        "manifest key order must stay deterministic across runs"
+    );
+
+    let inputs = extract_sandbox_manifest_inputs(&raw_a, bundled_a.manifest.parent().unwrap());
+    assert_no_host_paths_leak(&inputs, &fixture, &[temp.path()], &raw_a);
+    assert_all_inline_path_keys_valid(&inputs, &fixture, &raw_a);
+    assert_sandbox_build_config_parses(&inputs, &fixture.config, &raw_a);
+}
+
 #[test]
 fn cargo_vendor_runs_against_pinned_commit_checkout_with_isolated_cargo_home() {
     let _guard = trace_lock();

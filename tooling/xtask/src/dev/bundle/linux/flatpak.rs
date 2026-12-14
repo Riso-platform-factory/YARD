@@ -36,9 +36,13 @@ impl LinuxHost {
         }
     }
 
-    fn generator(&self) -> Option<PathBuf> {
+    fn cargo(&self) -> Option<PathBuf> {
         std::env::split_paths(self.path.as_ref()?).find_map(|dir| {
-            let path = dir.join("flatpak-cargo-generator");
+            let path = dir.join(if self.system == "windows" {
+                "cargo.exe"
+            } else {
+                "cargo"
+            });
             let metadata = path.metadata().ok()?;
             if !metadata.is_file() {
                 return None;
@@ -123,8 +127,7 @@ fn render_manifest(
             ],
             "sources": [
                 {"type": "git", "url": format!("file://{}", super::super::repository().display()), "commit": commit},
-                {"type": "dir", "path": "share", "dest": "share"},
-                "cargo-sources.json"
+                {"type": "dir", "path": "share", "dest": "share"}
             ]
         }]
     });
@@ -208,7 +211,7 @@ pub fn bundle_linux_flatpak(
         } else if failure.is_refusal() {
             tracing::info!(
                 step = failure.step,
-                "refused: invalid Flatpak input or missing source generator"
+                "refused: invalid Flatpak input or missing cargo"
             );
         } else {
             log::error!("Flatpak generation failed during {} phase", failure.step);
@@ -256,12 +259,13 @@ fn generate(
     package_checks(&config, &product, PackageSystem::Linux, Arch::host()?)
         .map_err(|e| Failure::new("config", e))?;
     let metainfo = render_metainfo(&product).map_err(|e| Failure::new("config", e))?;
-    let generator = if options.manifest_only {
+    let cargo = if options.manifest_only {
         None
     } else {
-        Some(host.generator().ok_or_else(|| {
-            Failure::new("tools", "flatpak-cargo-generator was not found on PATH")
-        })?)
+        Some(
+            host.cargo()
+                .ok_or_else(|| Failure::new("tools", "cargo was not found on PATH"))?,
+        )
     };
     step("metadata", interrupt)?;
     let existed = out.exists();
@@ -302,46 +306,98 @@ fn generate(
             )
             .map_err(io_error)?;
         }
-        let sources = temp.join("cargo-sources.json");
-        if let Some(generator) = generator {
+        let sources = temp.join("vendor.tar");
+        let cargo_config = temp.join("cargo-config.toml");
+        let mut manifest = manifest.clone();
+        if let Some(cargo) = cargo {
             step("sources", interrupt)?;
-            let lock_path = temp.join("Cargo.lock");
-            fs::write(&lock_path, &lock).map_err(|e| Failure::new("sources", e))?;
+            let source_error =
+                |_| Failure::new("sources", "could not prepare pinned dependency sources");
+            let checkout = temp.join("checkout");
+            for command in [
+                git_command()
+                    .args(["clone", "--shared", "--no-checkout"])
+                    .arg(super::super::repository())
+                    .arg(&checkout),
+                git_command()
+                    .arg("-C")
+                    .arg(&checkout)
+                    .args(["checkout", "--detach", &commit]),
+            ] {
+                let output = runner.capture(command).map_err(source_error)?;
+                not_interrupted("sources", interrupt)?;
+                if !output.success {
+                    return Err(Failure::new(
+                        "sources",
+                        "could not export pinned source commit",
+                    ));
+                }
+            }
+            if fs::read(checkout.join("Cargo.lock"))
+                .map_err(|_| Failure::new("sources", "could not read exported lock"))?
+                != lock
+            {
+                return Err(Failure::new(
+                    "sources",
+                    "exported lock differs from pinned commit",
+                ));
+            }
+            let cargo_home = tempfile::tempdir()
+                .map_err(|_| Failure::new("sources", "could not isolate Cargo home"))?;
             let captured = runner
                 .capture(
-                    Command::new(generator)
-                        .arg(&lock_path)
-                        .arg("-o")
-                        .arg(&sources)
-                        .current_dir(super::super::repository()),
+                    Command::new(cargo)
+                        .args(["vendor", "--locked", "--versioned-dirs", "vendor"])
+                        .env("CARGO_HOME", cargo_home.path())
+                        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+                        .env("CARGO_PROFILE_TEST_DEBUG", "0")
+                        .current_dir(&checkout),
                 )
-                .map_err(|e| Failure::new("sources", e))?;
+                .map_err(|_| Failure::new("sources", "could not run cargo vendor"))?;
             not_interrupted("sources", interrupt)?;
             let status = captured
                 .status
                 .strip_prefix("exit status: ")
                 .and_then(|s| s.parse::<i32>().ok());
             tracing::debug!(
-                tool = "flatpak-cargo-generator",
+                tool = "cargo vendor",
                 status,
-                "source generator finished"
+                "dependency vendoring finished"
             );
             if !captured.success {
                 log::error!(
-                    "flatpak-cargo-generator exited with exit status: {}",
+                    "cargo vendor exited with exit status: {}",
                     status.map_or_else(|| "unknown".into(), |n| n.to_string())
                 );
-                return Err(Failure::new("sources", "flatpak-cargo-generator failed"));
+                return Err(Failure::new("sources", "cargo vendor failed"));
             }
-            let data = fs::read(&sources).map_err(|e| Failure::new("sources", e))?;
-            let value: serde_json::Value =
-                serde_json::from_slice(&data).map_err(|e| Failure::new("sources", e))?;
-            if !value.is_array() {
+            let config_text = std::str::from_utf8(&captured.stdout)
+                .map_err(|_| Failure::new("sources", "cargo vendor produced invalid config"))?;
+            let config_value: toml::Value = toml::from_str(config_text)
+                .map_err(|_| Failure::new("sources", "cargo vendor produced invalid config"))?;
+            if config_value
+                .get("source")
+                .and_then(toml::Value::as_table)
+                .is_none_or(|s| s.is_empty())
+            {
                 return Err(Failure::new(
                     "sources",
-                    "generator did not produce a source array",
+                    "cargo vendor produced no source replacements",
                 ));
             }
+            fs::write(&cargo_config, &captured.stdout)
+                .map_err(|_| Failure::new("sources", "could not write Cargo config"))?;
+            let digest = pack_vendor(&checkout.join("vendor"), &sources)?;
+            let mut document: serde_json::Value =
+                serde_json::from_str(&manifest).map_err(|e| Failure::new("sources", e))?;
+            let inputs = document["modules"][0]["sources"]
+                .as_array_mut()
+                .expect("manifest sources");
+            inputs.push(serde_json::json!({"type": "archive", "path": "vendor.tar", "sha256": digest, "dest": "vendor", "strip-components": 0}));
+            inputs.push(serde_json::json!({"type": "file", "path": "cargo-config.toml", "dest": ".cargo", "dest-filename": "config.toml"}));
+            manifest = serde_json::to_string_pretty(&document)
+                .map_err(|e| Failure::new("sources", e))?
+                + "\n";
         }
         step("manifest", interrupt)?;
         let filename = format!("{}.json", product.identifier);
@@ -359,7 +415,10 @@ fn generate(
             .map_err(|e| Failure::new("publish", e))?;
         if !options.manifest_only {
             staging
-                .publish(&sources, &out.join("cargo-sources.json"))
+                .publish(&sources, &out.join("vendor.tar"))
+                .map_err(|e| Failure::new("publish", e))?;
+            staging
+                .publish(&cargo_config, &out.join("cargo-config.toml"))
                 .map_err(|e| Failure::new("publish", e))?;
         }
         staging
@@ -369,7 +428,7 @@ fn generate(
         Ok(FlatpakBundled {
             manifest: out.join(filename),
             share: out.join("share"),
-            sources: (!options.manifest_only).then(|| out.join("cargo-sources.json")),
+            sources: (!options.manifest_only).then(|| out.join("vendor.tar")),
         })
     });
     if result.is_err() && !existed {
@@ -381,24 +440,158 @@ fn generate(
     result
 }
 
+// A shared clone exports tracked files without changing the source worktree.
+fn git_command() -> Command {
+    let mut command = Command::new("git");
+    command.current_dir(super::super::repository());
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        command.env_remove(variable);
+    }
+    command
+}
+
+// No archive dependency is needed for ustar. Normalize every header rather
+// than copying host metadata; stream file bodies so large vendors stay bounded.
+fn pack_vendor(vendor: &Path, archive: &Path) -> Result<String, Failure> {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Write as _;
+
+    fn collect(root: &Path, relative: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
+        for entry in fs::read_dir(root.join(relative))? {
+            let entry = entry?;
+            let path = relative.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if !kind.is_file() && !kind.is_dir() {
+                return Err(io::Error::other(
+                    "vendor tree contains a symlink or special file",
+                ));
+            }
+            paths.push(path.clone());
+            if kind.is_dir() {
+                collect(root, &path, paths)?;
+            }
+        }
+        Ok(())
+    }
+    fn number(field: &mut [u8], value: u64) -> io::Result<()> {
+        let text = format!("{:0width$o}", value, width = field.len() - 1);
+        if text.len() >= field.len() {
+            return Err(io::Error::other("vendor entry exceeds ustar size limit"));
+        }
+        field[..text.len()].copy_from_slice(text.as_bytes());
+        field[field.len() - 1] = 0;
+        Ok(())
+    }
+    let write_archive = || -> io::Result<()> {
+        if !fs::symlink_metadata(vendor)?.is_dir() {
+            return Err(io::Error::other("vendor root must be a directory"));
+        }
+        let mut paths = Vec::new();
+        collect(vendor, Path::new(""), &mut paths)?;
+        // Sort the actual portable archive names, including directory slashes.
+        let mut entries = paths
+            .into_iter()
+            .map(|path| {
+                let metadata = fs::symlink_metadata(vendor.join(&path))?;
+                let name = path
+                    .components()
+                    .map(|component| {
+                        component
+                            .as_os_str()
+                            .to_str()
+                            .filter(|part| !part.contains('\\'))
+                            .ok_or_else(|| io::Error::other("vendor path is not portable"))
+                    })
+                    .collect::<io::Result<Vec<_>>>()?
+                    .join("/");
+                let name = if metadata.is_dir() { name + "/" } else { name };
+                Ok((name, path, metadata))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut output = io::BufWriter::new(fs::File::create(archive)?);
+        for (name, path, metadata) in entries {
+            let mut header = [0u8; 512];
+            let (prefix, leaf) = if name.len() <= 100 {
+                ("", name.as_str())
+            } else {
+                name.match_indices('/')
+                    .rev()
+                    .find_map(|(index, _)| {
+                        let (prefix, rest) = name.split_at(index);
+                        (prefix.len() <= 155 && rest.len() > 1 && rest.len() <= 101)
+                            .then_some((prefix, &rest[1..]))
+                    })
+                    .ok_or_else(|| io::Error::other("vendor path exceeds ustar name limit"))?
+            };
+            header[..leaf.len()].copy_from_slice(leaf.as_bytes());
+            header[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+            let executable = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    metadata.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
+                {
+                    false
+                }
+            };
+            number(
+                &mut header[100..108],
+                if metadata.is_dir() || executable {
+                    0o755
+                } else {
+                    0o644
+                },
+            )?;
+            number(&mut header[108..116], 0)?;
+            number(&mut header[116..124], 0)?;
+            let size = if metadata.is_dir() { 0 } else { metadata.len() };
+            number(&mut header[124..136], size)?;
+            number(&mut header[136..148], 0)?;
+            header[148..156].fill(b' ');
+            header[156] = if metadata.is_dir() { b'5' } else { b'0' };
+            header[257..263].copy_from_slice(b"ustar\0");
+            header[263..265].copy_from_slice(b"00");
+            let checksum: u64 = header.iter().map(|b| u64::from(*b)).sum();
+            number(&mut header[148..155], checksum)?;
+            output.write_all(&header)?;
+            if !metadata.is_dir() {
+                io::copy(&mut fs::File::open(vendor.join(path))?, &mut output)?;
+                let padding = (512 - size % 512) % 512;
+                output.write_all(&[0u8; 512][..padding as usize])?;
+            }
+        }
+        output.write_all(&[0u8; 1024])?;
+        output.flush()
+    };
+    write_archive()
+        .map_err(|e| Failure::new("sources", format!("could not pack vendor archive: {e}")))?;
+    // Hash in chunks as well; the archive can contain gigabytes of sources.
+    let mut input = fs::File::open(archive)
+        .map_err(|_| Failure::new("sources", "could not read vendor archive"))?;
+    let mut hash = Sha256::new();
+    io::copy(&mut input, &mut hash)
+        .map_err(|_| Failure::new("sources", "could not hash vendor archive"))?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 // All snapshot queries use Runner so the revision, status, and lock agree.
 fn snapshot(
     target: &super::super::Target,
     runner: &mut dyn Runner,
 ) -> Result<(String, Vec<u8>), Failure> {
     let git = |args: &[&str], runner: &mut dyn Runner| {
-        let mut command = Command::new("git");
-        command.args(args).current_dir(super::super::repository());
-        for variable in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        ] {
-            command.env_remove(variable);
-        }
+        let mut command = git_command();
+        command.args(args);
         let output = runner
             .capture(&mut command)
             .map_err(|_| Failure::new("config", "could not inspect the pinned source snapshot"))?;

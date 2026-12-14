@@ -1,52 +1,72 @@
 #![cfg(feature = "dev")]
 //! Acceptance tests for `linux-flatpak` part B (YARD #39): the Flatpak manifest
-//! (`<identifier>.json`), staged `/app/share` metadata, `cargo-sources.json`
-//! generation via `flatpak-cargo-generator`, `--manifest-only`, Flatpak ID
-//! validation, `[release.linux] network`, rollback on failure/interrupt,
-//! deterministic output, and `flatpak-builder-lint manifest` when installed.
+//! (`<identifier>.json`), staged `/app/share` metadata, offline dependency
+//! vendoring via `cargo vendor --locked --versioned-dirs` packed in Rust into a
+//! deterministic uncompressed ustar archive (`vendor.tar`) with its SHA-256
+//! and `cargo-config.toml`, `--manifest-only`, Flatpak ID validation,
+//! `[release.linux] network`, rollback on failure/interrupt, deterministic
+//! output, and `flatpak-builder-lint manifest` when installed.
 //!
-//! Seams required by these tests:
+//! Seams required by these tests (all already exposed on `xtask` and
+//! `yard_build_config`):
 //! - In `yard_build_config`:
-//!   - `yard_build_config::LinuxRelease`: add `pub network: bool` (defaults to
-//!     `false`; parsed from optional `[release.linux] network = true|false`,
-//!     refusing non-booleans naming `` `release.linux.network` ``).
+//!   - `yard_build_config::LinuxRelease::network: bool` (defaults to `false`;
+//!     parsed from optional `[release.linux] network = true|false`, refusing
+//!     non-booleans naming `` `release.linux.network` ``).
 //! - In `xtask`:
-//!   - `xtask::LinuxFormat` (`#[derive(clap::ValueEnum, Debug, Clone, Copy, Default, PartialEq, Eq)]`
-//!     with `#[default] Tarball`, `Flatpak`, `Deb`, `Rpm`).
-//!   - New public fields on `xtask::LinuxArgs` (keeping `Default` as
-//!     `format: LinuxFormat::Tarball`, `manifest_only: false`):
-//!     - `pub format: LinuxFormat` (`--format`)
-//!     - `pub manifest_only: bool` (`--manifest-only`)
-//!   - `xtask::LinuxHost` (`#[derive(Debug, Clone, Default)]` with
-//!     `pub system: String`, `pub path: Option<OsString>`, and
-//!     `pub fn from_env() -> Self`).
-//!   - `xtask::FlatpakBundled` (`#[derive(Debug, Clone, PartialEq, Eq)]` with
-//!     `pub manifest: PathBuf`, `pub share: PathBuf`,
-//!     `pub sources: Option<PathBuf>`).
-//!   - `xtask::bundle_linux_flatpak(options: &LinuxArgs, host: &LinuxHost, interrupt: &Interrupt, runner: &mut dyn Runner) -> Result<FlatpakBundled, Failure>`
-//!   - `xtask::flatpak_manifest(product: &yard_build_config::BuildConfig, target: &xtask::Target) -> Result<String, String>`
+//!   - `xtask::LinuxFormat` (`Tarball`, `Flatpak`, `Deb`, `Rpm`).
+//!   - `xtask::LinuxArgs::{format, manifest_only}`.
+//!   - `xtask::LinuxHost { system, path }` (`path` is searched for `cargo` when
+//!     vendoring; `--manifest-only` needs no `cargo` on `path`).
+//!   - `xtask::FlatpakBundled { manifest, share, sources }`: in a full run,
+//!     `sources` holds `Some(<out>/vendor.tar)` and `<out>/cargo-config.toml`
+//!     is published beside it; in `--manifest-only` mode, `sources` is `None`
+//!     and neither the archive nor `cargo-config.toml` is written.
+//!   - `xtask::bundle_linux_flatpak(options, host, interrupt, runner) -> Result<FlatpakBundled, Failure>`:
+//!     - Exports/checks out the pinned commit (not the working tree) through
+//!       `runner` (`git archive` / `git worktree add` / `git clone`) into
+//!       staging, runs `cargo vendor --locked --versioned-dirs` against that
+//!       checkout with an isolated `CARGO_HOME`, captures stdout as
+//!       `cargo-config.toml`, and packs the vendored tree directly in Rust as
+//!       an uncompressed POSIX ustar archive (`vendor.tar`) without running
+//!       `tar`: entries sorted by path, mtime 0, uid/gid 0, empty user/group
+//!       names, mode 0644 for files and 0755 for directories and executable
+//!       files, regular files and directories only (symlinks and other kinds
+//!       fail), long paths through the ustar `prefix` field or failed if they
+//!       do not fit.
+//!     - Emits the app module's `type: archive` source (`path: "vendor.tar"`,
+//!       `dest: "vendor"`, `sha256` equal to the archive's digest) and
+//!       `type: file` source for `cargo-config.toml` placed at
+//!       `.cargo/config.toml` or `$CARGO_HOME/config.toml`. Never mentions
+//!       `flatpak-cargo-generator` or `cargo-sources.json`.
+//!     - In `--manifest-only` mode (and the pure `xtask::flatpak_manifest`
+//!       seam), omits the not-yet-made vendor archive and `cargo-config.toml`
+//!       entries from `modules[0].sources` rather than emitting a placeholder
+//!       digest.
+//!     - Also serves as the seam for unit-level archive determinism checks (two
+//!       runs packing the same fake vendor tree written in opposite order with
+//!       different mtimes produce byte-identical `vendor.tar` archives).
+//!   - `xtask::flatpak_manifest(product, target) -> Result<String, String>`.
 //!   - `xtask::bundle_linux` refuses `format: LinuxFormat::Flatpak` or
 //!     `manifest_only: true` at step `"arguments"`; `xtask::bundle_linux_flatpak`
 //!     refuses `format != LinuxFormat::Flatpak` at step `"arguments"`.
-//!   - `xtask::bundle_linux_flatpak` runs its `git` commands (`rev-parse`,
-//!     working-tree cleanliness checks for `Cargo.lock`, root `Cargo.toml`, and
-//!     the selected package directory, and reading `Cargo.lock` from the pinned
-//!     commit) through `runner` so tests can direct `git` at a temporary
-//!     repository, and emits a `DEBUG` `"published"` tracing event once staging
-//!     has committed `--out` so late-interrupt tests can fire after commit.
 
 #[allow(dead_code)]
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
 
 use clap::Parser;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use support::{FakeRunner, Recorded, tempdir, under_test};
 use xtask::{
     Captured, FlatpakBundled, Interrupt, LinuxArgs, LinuxFormat, LinuxHost, Runner, Target,
@@ -67,53 +87,118 @@ struct TestLinuxCli {
     args: LinuxArgs,
 }
 
-const FAKE_CARGO_SOURCES: &str = r#"[
-  {
-    "type": "inline",
-    "dest": "cargo",
-    "dest-filename": "config",
-    "contents": "[source.vendored-sources]\ndirectory = \"cargo/vendor\"\n[source.crates-io]\nreplace-with = \"vendored-sources\"\n"
-  }
-]
-"#;
+const FAKE_GIT_SOURCE_URL: &str = "https://github.com/zed-industries/zed";
+const FAKE_GIT_SOURCE_REV: &str = "ddb90e5e89d346f21847281727e1644b8bb2cc37";
+const UNTRACKED_WORKING_TREE_MARKER: &str = "untracked_working_tree_marker.txt";
 
-const TEMPLATE_METAINFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<component type="desktop-application">
-  <id>org.yardtest.lab</id>
-  <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
-  <name>Placeholder</name>
-  <summary>Fast workspace for structured notes</summary>
-  <description>
-    <p>Organize technical notes, links, and diagrams in one desktop workspace.</p>
-  </description>
-  <launchable type="desktop-id">placeholder.desktop</launchable>
-  <url type="homepage">https://yardtest.org/lab</url>
-  <developer id="org.yardtest">
-    <name>Yard Test</name>
-  </developer>
-  <content_rating type="oars-1.1"/>
-  <releases>
-    <release version="0.0.1" date="2026-01-01"/>
-  </releases>
-</component>
-"#;
+fn fake_vendor_config(directory: &str) -> String {
+    format!(
+        "[source.crates-io]\n\
+         replace-with = \"vendored-sources\"\n\
+         \n\
+         [source.\"git+{FAKE_GIT_SOURCE_URL}?rev={FAKE_GIT_SOURCE_REV}\"]\n\
+         git = \"{FAKE_GIT_SOURCE_URL}\"\n\
+         rev = \"{FAKE_GIT_SOURCE_REV}\"\n\
+         replace-with = \"vendored-sources\"\n\
+         \n\
+         [source.vendored-sources]\n\
+         directory = {}\n",
+        toml_basic_string(directory),
+    )
+}
 
-type GeneratorHook = Box<dyn FnMut(&Recorded)>;
+#[derive(Debug, Clone)]
+struct VendorCrateFile {
+    rel_path: &'static str,
+    contents: &'static [u8],
+    executable: bool,
+}
 
-/// Wraps `support::FakeRunner` and handles `flatpak-cargo-generator` and `git`
-/// whether invoked through `Runner::run`, `Runner::output`, `Runner::report`,
-/// or `Runner::capture`. When `git_repo` is set, `git` commands are executed
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+struct VendorSymlink {
+    rel_path: &'static str,
+    target: &'static str,
+}
+
+#[derive(Debug, Clone)]
+struct VendorTreeSpec {
+    files: Vec<VendorCrateFile>,
+    #[cfg(unix)]
+    symlinks: Vec<VendorSymlink>,
+    mtime_secs: u64,
+}
+
+impl VendorTreeSpec {
+    fn default_tree() -> Self {
+        Self {
+            files: vec![
+                VendorCrateFile {
+                    rel_path: "alpha-0.1.0/.cargo-checksum.json",
+                    contents:
+                        br#"{"files":{"Cargo.toml":"aaa","src/lib.rs":"bbb"},"package":"ccc"}"#,
+                    executable: false,
+                },
+                VendorCrateFile {
+                    rel_path: "alpha-0.1.0/Cargo.toml",
+                    contents:
+                        b"[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+                    executable: false,
+                },
+                VendorCrateFile {
+                    rel_path: "alpha-0.1.0/src/lib.rs",
+                    contents: b"pub fn alpha() -> u32 { 1 }\n",
+                    executable: false,
+                },
+                VendorCrateFile {
+                    rel_path: "beta-0.2.0/.cargo-checksum.json",
+                    contents:
+                        br#"{"files":{"Cargo.toml":"ddd","src/lib.rs":"eee"},"package":null}"#,
+                    executable: false,
+                },
+                VendorCrateFile {
+                    rel_path: "beta-0.2.0/Cargo.toml",
+                    contents:
+                        b"[package]\nname = \"beta\"\nversion = \"0.2.0\"\nedition = \"2021\"\n",
+                    executable: false,
+                },
+                VendorCrateFile {
+                    rel_path: "beta-0.2.0/src/lib.rs",
+                    contents: b"pub fn beta() -> u32 { 2 }\n",
+                    executable: false,
+                },
+            ],
+            #[cfg(unix)]
+            symlinks: Vec::new(),
+            mtime_secs: 1_700_000_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct VendorInspection {
+    recorded: Recorded,
+    checkout_dir: PathBuf,
+    lock_bytes: Option<Vec<u8>>,
+    has_untracked_marker: bool,
+    vendor_dir: PathBuf,
+    vendor_arg: Option<String>,
+}
+
+/// Wraps `support::FakeRunner` and handles `cargo vendor` and `git` whether
+/// invoked through `Runner::run`, `Runner::output`, `Runner::report`, or
+/// `Runner::capture`. When `git_repo` is set, `git` commands are executed
 /// against that temporary repository instead of the live workspace.
 struct FlatpakRunner {
     inner: FakeRunner,
     git_repo: Option<PathBuf>,
-    generator_exit_code: i32,
-    generator_writes_file: bool,
-    generator_sources: Vec<u8>,
-    generator_stdout: String,
-    generator_stderr: String,
-    on_generator: Option<GeneratorHook>,
+    vendor_exit_code: i32,
+    vendor_writes_dir: bool,
+    vendor_tree: VendorTreeSpec,
+    vendor_stdout_override: Option<String>,
+    vendor_stderr: String,
+    interrupt_on_vendor: Option<Interrupt>,
+    vendor_inspections: Vec<VendorInspection>,
 }
 
 impl FlatpakRunner {
@@ -121,12 +206,13 @@ impl FlatpakRunner {
         Self {
             inner: FakeRunner::new(folder),
             git_repo: None,
-            generator_exit_code: 0,
-            generator_writes_file: true,
-            generator_sources: FAKE_CARGO_SOURCES.as_bytes().to_vec(),
-            generator_stdout: String::new(),
-            generator_stderr: String::new(),
-            on_generator: None,
+            vendor_exit_code: 0,
+            vendor_writes_dir: true,
+            vendor_tree: VendorTreeSpec::default_tree(),
+            vendor_stdout_override: None,
+            vendor_stderr: String::new(),
+            interrupt_on_vendor: None,
+            vendor_inspections: Vec::new(),
         }
     }
 
@@ -145,28 +231,132 @@ impl FlatpakRunner {
         self.inner.programs()
     }
 
-    fn is_git(command: &Command) -> bool {
-        let name = Path::new(command.get_program())
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let stem = name
-            .strip_suffix(".exe")
-            .or_else(|| name.strip_suffix(".EXE"))
-            .unwrap_or(&name);
-        stem == "git"
+    fn vendor_commands(&self) -> Vec<&Recorded> {
+        self.inner
+            .commands
+            .iter()
+            .filter(|cmd| cmd.program == "cargo" && Self::is_vendor_args(&cmd.args))
+            .collect()
     }
 
-    fn is_generator(command: &Command) -> bool {
+    fn ran_cargo_vendor(&self) -> bool {
+        !self.vendor_commands().is_empty()
+    }
+
+    fn program_stem(command: &Command) -> String {
         let name = Path::new(command.get_program())
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let stem = name
-            .strip_suffix(".py")
-            .or_else(|| name.strip_suffix(".exe"))
-            .unwrap_or(&name);
-        stem == "flatpak-cargo-generator"
+        name.strip_suffix(".exe")
+            .or_else(|| name.strip_suffix(".EXE"))
+            .unwrap_or(&name)
+            .to_owned()
+    }
+
+    fn is_git(command: &Command) -> bool {
+        Self::program_stem(command) == "git"
+    }
+
+    fn is_tar(command: &Command) -> bool {
+        Self::program_stem(command) == "tar"
+    }
+
+    fn is_cargo_vendor(command: &Command) -> bool {
+        if Self::program_stem(command) != "cargo" {
+            return false;
+        }
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        Self::is_vendor_args(&args)
+    }
+
+    fn is_vendor_args(args: &[String]) -> bool {
+        let mut idx = 0;
+        while idx < args.len() {
+            let arg = args[idx].as_str();
+            if arg == "vendor" {
+                return true;
+            }
+            if arg.starts_with('+') {
+                idx += 1;
+                continue;
+            }
+            if matches!(arg, "-C" | "--config" | "-Z" | "--color") {
+                idx += 2;
+                continue;
+            }
+            if arg.starts_with('-') {
+                idx += 1;
+                continue;
+            }
+            return false;
+        }
+        false
+    }
+
+    fn vendor_subcommand_args(args: &[String]) -> &[String] {
+        let pos = args
+            .iter()
+            .position(|arg| arg == "vendor")
+            .map_or(args.len(), |i| i + 1);
+        &args[pos..]
+    }
+
+    fn vendor_manifest_path(recorded: &Recorded) -> Option<PathBuf> {
+        let sub = Self::vendor_subcommand_args(&recorded.args);
+        let mut iter = sub.iter();
+        while let Some(arg) = iter.next() {
+            if arg == "--manifest-path" || arg == "-m" {
+                let raw = iter.next()?;
+                let p = Path::new(raw);
+                return Some(if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    recorded
+                        .dir
+                        .clone()
+                        .unwrap_or_else(xtask::repository)
+                        .join(p)
+                });
+            }
+            if let Some(raw) = arg.strip_prefix("--manifest-path=") {
+                let p = Path::new(raw);
+                return Some(if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    recorded
+                        .dir
+                        .clone()
+                        .unwrap_or_else(xtask::repository)
+                        .join(p)
+                });
+            }
+        }
+        None
+    }
+
+    fn vendor_positional_arg(recorded: &Recorded) -> Option<String> {
+        let sub = Self::vendor_subcommand_args(&recorded.args);
+        let mut idx = 0;
+        while idx < sub.len() {
+            let arg = sub[idx].as_str();
+            if matches!(
+                arg,
+                "-s" | "--sync" | "-m" | "--manifest-path" | "--color" | "--config" | "-Z"
+            ) {
+                idx += 2;
+                continue;
+            }
+            if arg.starts_with('-') {
+                idx += 1;
+                continue;
+            }
+            return Some(arg.to_owned());
+        }
+        None
     }
 
     fn record_command(program: &str, command: &Command) -> Recorded {
@@ -191,13 +381,50 @@ impl FlatpakRunner {
         }
     }
 
-    fn record_generator(&mut self, command: &Command) -> Recorded {
-        let recorded = Self::record_command("flatpak-cargo-generator", command);
+    fn record_vendor(&mut self, command: &Command) -> VendorInspection {
+        let recorded = Self::record_command("cargo", command);
         self.inner.commands.push(recorded.clone());
-        if let Some(hook) = &mut self.on_generator {
-            hook(&recorded);
+
+        let base_dir = recorded.dir.clone().unwrap_or_else(xtask::repository);
+        let checkout_dir = Self::vendor_manifest_path(&recorded)
+            .and_then(|manifest| manifest.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| base_dir.clone());
+        let lock_bytes = std::fs::read(checkout_dir.join("Cargo.lock")).ok();
+        let has_untracked_marker = checkout_dir.join(UNTRACKED_WORKING_TREE_MARKER).exists();
+        let vendor_arg = Self::vendor_positional_arg(&recorded);
+        let vendor_dir = match &vendor_arg {
+            Some(arg) => {
+                let candidate = Path::new(arg);
+                if candidate.is_absolute() {
+                    candidate.to_path_buf()
+                } else {
+                    base_dir.join(candidate)
+                }
+            }
+            None => base_dir.join("vendor"),
+        };
+
+        let inspection = VendorInspection {
+            recorded,
+            checkout_dir,
+            lock_bytes,
+            has_untracked_marker,
+            vendor_dir,
+            vendor_arg,
+        };
+        self.vendor_inspections.push(inspection.clone());
+        if let Some(interrupt) = &self.interrupt_on_vendor {
+            interrupt.set();
         }
-        recorded
+        inspection
+    }
+
+    fn vendor_stdout_for(&self, inspection: &VendorInspection) -> String {
+        if let Some(override_stdout) = &self.vendor_stdout_override {
+            return override_stdout.clone();
+        }
+        let dir_label = inspection.vendor_arg.as_deref().unwrap_or("vendor");
+        fake_vendor_config(dir_label)
     }
 
     fn run_git(&mut self, command: &Command) -> Result<std::process::Output, String> {
@@ -264,59 +491,35 @@ impl FlatpakRunner {
             .map_err(|err| format!("could not run git: {err}"))
     }
 
-    fn generator_output_path(recorded: &Recorded) -> Option<PathBuf> {
-        let mut iter = recorded.args.iter();
-        while let Some(arg) = iter.next() {
-            if arg == "-o" || arg == "--output" {
-                return iter.next().map(PathBuf::from);
-            }
-            if let Some(path) = arg
-                .strip_prefix("--output=")
-                .or_else(|| arg.strip_prefix("-o="))
-            {
-                return Some(PathBuf::from(path));
-            }
+    fn maybe_populate_vendor_dir(&self, inspection: &VendorInspection) {
+        if self.vendor_exit_code != 0 || !self.vendor_writes_dir {
+            return;
         }
-        None
-    }
-
-    fn generator_lockfile_path(recorded: &Recorded) -> Option<PathBuf> {
-        let mut iter = recorded.args.iter();
-        while let Some(arg) = iter.next() {
-            if arg == "-o" || arg == "--output" {
-                let _ = iter.next();
-                continue;
-            }
-            if arg.starts_with('-') {
-                continue;
-            }
-            let candidate = Path::new(arg);
-            return Some(if candidate.is_absolute() {
-                candidate.to_path_buf()
-            } else {
-                recorded
-                    .dir
-                    .clone()
-                    .unwrap_or_else(xtask::repository)
-                    .join(candidate)
-            });
-        }
-        None
-    }
-
-    fn maybe_write_sources(&self, recorded: &Recorded) {
-        if self.generator_exit_code == 0 && self.generator_writes_file {
-            let output = Self::generator_output_path(recorded).unwrap_or_else(|| {
-                recorded
-                    .dir
-                    .clone()
-                    .unwrap_or_else(xtask::repository)
-                    .join("generated-sources.json")
-            });
-            if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(&inspection.vendor_dir).unwrap();
+        let mtime = UNIX_EPOCH + Duration::from_secs(self.vendor_tree.mtime_secs);
+        for spec in &self.vendor_tree.files {
+            let path = inspection.vendor_dir.join(spec.rel_path);
+            if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).unwrap();
             }
-            std::fs::write(&output, &self.generator_sources).unwrap();
+            let mut file = std::fs::File::create(&path).unwrap();
+            file.write_all(spec.contents).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let perm_mode = if spec.executable { 0o755 } else { 0o644 };
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(perm_mode))
+                    .unwrap();
+            }
+            file.set_modified(mtime).unwrap();
+        }
+        #[cfg(unix)]
+        for link in &self.vendor_tree.symlinks {
+            let path = inspection.vendor_dir.join(link.rel_path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::os::unix::fs::symlink(link.target, &path).unwrap();
         }
     }
 }
@@ -359,6 +562,12 @@ fn remap_git_path(
 
 impl Runner for FlatpakRunner {
     fn run(&mut self, command: &mut Command) -> Result<(), String> {
+        if Self::is_tar(command) {
+            self.inner
+                .commands
+                .push(Self::record_command("tar", command));
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         if Self::is_git(command) {
             let output = self.run_git(command)?;
             if output.status.success() {
@@ -366,21 +575,27 @@ impl Runner for FlatpakRunner {
             }
             return Err(format!("git exited with {}", output.status));
         }
-        if Self::is_generator(command) {
-            let recorded = self.record_generator(command);
-            if self.generator_exit_code != 0 {
+        if Self::is_cargo_vendor(command) {
+            let inspection = self.record_vendor(command);
+            if self.vendor_exit_code != 0 {
                 return Err(format!(
-                    "flatpak-cargo-generator exited with exit status: {}",
-                    self.generator_exit_code
+                    "cargo vendor exited with exit status: {}",
+                    self.vendor_exit_code
                 ));
             }
-            self.maybe_write_sources(&recorded);
+            self.maybe_populate_vendor_dir(&inspection);
             return Ok(());
         }
         self.inner.run(command)
     }
 
     fn output(&mut self, command: &mut Command) -> Result<Vec<u8>, String> {
+        if Self::is_tar(command) {
+            self.inner
+                .commands
+                .push(Self::record_command("tar", command));
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         if Self::is_git(command) {
             let output = self.run_git(command)?;
             if output.status.success() {
@@ -388,21 +603,27 @@ impl Runner for FlatpakRunner {
             }
             return Err(format!("git exited with {}", output.status));
         }
-        if Self::is_generator(command) {
-            let recorded = self.record_generator(command);
-            if self.generator_exit_code != 0 {
+        if Self::is_cargo_vendor(command) {
+            let inspection = self.record_vendor(command);
+            if self.vendor_exit_code != 0 {
                 return Err(format!(
-                    "flatpak-cargo-generator exited with exit status: {}",
-                    self.generator_exit_code
+                    "cargo vendor exited with exit status: {}",
+                    self.vendor_exit_code
                 ));
             }
-            self.maybe_write_sources(&recorded);
-            return Ok(self.generator_stdout.as_bytes().to_vec());
+            self.maybe_populate_vendor_dir(&inspection);
+            return Ok(self.vendor_stdout_for(&inspection).into_bytes());
         }
         self.inner.output(command)
     }
 
     fn report(&mut self, command: &mut Command) -> Result<(bool, Vec<u8>), String> {
+        if Self::is_tar(command) {
+            self.inner
+                .commands
+                .push(Self::record_command("tar", command));
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         if Self::is_git(command) {
             let output = self.run_git(command)?;
             return Ok((output.status.success(), output.stdout));
@@ -411,10 +632,22 @@ impl Runner for FlatpakRunner {
     }
 
     fn input(&mut self, command: &mut Command, input: &[u8]) -> Result<Vec<u8>, String> {
+        if Self::is_tar(command) {
+            self.inner
+                .commands
+                .push(Self::record_command("tar", command));
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         self.inner.input(command, input)
     }
 
     fn capture(&mut self, command: &mut Command) -> Result<Captured, String> {
+        if Self::is_tar(command) {
+            self.inner
+                .commands
+                .push(Self::record_command("tar", command));
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         if Self::is_git(command) {
             let output = self.run_git(command)?;
             return Ok(Captured {
@@ -424,20 +657,50 @@ impl Runner for FlatpakRunner {
                 stderr: output.stderr,
             });
         }
-        if Self::is_generator(command) {
-            let recorded = self.record_generator(command);
-            self.maybe_write_sources(&recorded);
-            let success = self.generator_exit_code == 0;
+        if Self::is_cargo_vendor(command) {
+            let inspection = self.record_vendor(command);
+            self.maybe_populate_vendor_dir(&inspection);
+            let success = self.vendor_exit_code == 0;
+            let stdout = if success {
+                self.vendor_stdout_for(&inspection).into_bytes()
+            } else {
+                self.vendor_stdout_override
+                    .clone()
+                    .unwrap_or_default()
+                    .into_bytes()
+            };
             return Ok(Captured {
                 success,
-                status: format!("exit status: {}", self.generator_exit_code),
-                stdout: self.generator_stdout.as_bytes().to_vec(),
-                stderr: self.generator_stderr.as_bytes().to_vec(),
+                status: format!("exit status: {}", self.vendor_exit_code),
+                stdout,
+                stderr: self.vendor_stderr.as_bytes().to_vec(),
             });
         }
         self.inner.capture(command)
     }
 }
+
+const TEMPLATE_METAINFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.yardtest.lab</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Placeholder</name>
+  <summary>Fast workspace for structured notes</summary>
+  <description>
+    <p>Organize technical notes, links, and diagrams in one desktop workspace.</p>
+  </description>
+  <launchable type="desktop-id">placeholder.desktop</launchable>
+  <url type="homepage">https://yardtest.org/lab</url>
+  <developer id="org.yardtest">
+    <name>Yard Test</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.0.1" date="2026-01-01"/>
+  </releases>
+</component>
+"#;
 
 #[cfg(unix)]
 fn mode(path: &Path) -> u32 {
@@ -450,15 +713,17 @@ fn mode(_: &Path) -> u32 {
     0
 }
 
-fn host_with_generator(temp: &Path, system: &str) -> LinuxHost {
+fn host_with_cargo(temp: &Path, system: &str) -> LinuxHost {
     let bin = temp.join(format!("fake-bin-{system}"));
     std::fs::create_dir_all(&bin).unwrap();
-    let tool = bin.join("flatpak-cargo-generator");
-    std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["cargo", "cargo.exe"] {
+        let tool = bin.join(name);
+        std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     LinuxHost {
         system: system.to_owned(),
@@ -466,10 +731,524 @@ fn host_with_generator(temp: &Path, system: &str) -> LinuxHost {
     }
 }
 
-fn host_without_generator(system: &str, path: Option<OsString>) -> LinuxHost {
+fn host_without_cargo(system: &str, path: Option<OsString>) -> LinuxHost {
     LinuxHost {
         system: system.to_owned(),
         path,
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        write!(&mut hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
+fn assert_vendor_archive_name(bundled: &FlatpakBundled, out: &Path) -> (PathBuf, String) {
+    let archive = bundled
+        .sources
+        .as_ref()
+        .expect("full Flatpak run must report the vendor archive in `sources`")
+        .clone();
+    assert_eq!(
+        archive.parent(),
+        Some(out),
+        "vendor archive must live directly under --out: {}",
+        archive.display()
+    );
+    let name = archive
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(
+        name, "vendor.tar",
+        "vendor archive must be uncompressed `vendor.tar`, got {name:?}"
+    );
+    assert!(
+        archive.is_file(),
+        "vendor archive must exist at {}",
+        archive.display()
+    );
+    (archive, name)
+}
+
+fn assert_vendor_command_contract(inspection: &VendorInspection, out: &Path, label: &str) {
+    let recorded = &inspection.recorded;
+    let sub = FlatpakRunner::vendor_subcommand_args(&recorded.args);
+    assert!(
+        sub.iter().any(|arg| arg == "--locked"),
+        "{label}: `cargo vendor` must pass `--locked`: {:?}",
+        recorded.args
+    );
+    assert!(
+        sub.iter().any(|arg| arg == "--versioned-dirs"),
+        "{label}: `cargo vendor` must pass `--versioned-dirs`: {:?}",
+        recorded.args
+    );
+    assert!(
+        !sub.iter()
+            .any(|arg| arg == "--offline" || arg == "--frozen"),
+        "{label}: `cargo vendor` must not force --offline/--frozen with an isolated CARGO_HOME: {:?}",
+        recorded.args
+    );
+
+    let cargo_home = recorded
+        .envs
+        .iter()
+        .find(|(k, _)| k == "CARGO_HOME")
+        .and_then(|(_, v)| v.as_deref())
+        .unwrap_or_else(|| {
+            panic!(
+                "{label}: `cargo vendor` must set an isolated CARGO_HOME env var: {:?}",
+                recorded.envs
+            )
+        });
+    assert!(
+        !cargo_home.is_empty(),
+        "{label}: CARGO_HOME must not be empty"
+    );
+    if let Ok(ambient) = std::env::var("CARGO_HOME") {
+        assert_ne!(
+            cargo_home, ambient,
+            "{label}: CARGO_HOME must be isolated from the user's ambient CARGO_HOME"
+        );
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let user_cargo = PathBuf::from(home).join(".cargo");
+        assert!(
+            !Path::new(cargo_home).starts_with(&user_cargo),
+            "{label}: CARGO_HOME must not point into ~/.cargo: {cargo_home:?}"
+        );
+    }
+    assert!(
+        !Path::new(cargo_home).starts_with(xtask::repository()),
+        "{label}: CARGO_HOME must not point inside the repository: {cargo_home:?}"
+    );
+    assert!(
+        !inspection.vendor_dir.starts_with(out)
+            || inspection
+                .vendor_dir
+                .strip_prefix(out)
+                .ok()
+                .and_then(|rel| rel.components().next())
+                .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with(".bundle-")),
+        "{label}: vendor tree must be staged, not written directly into --out: {}",
+        inspection.vendor_dir.display()
+    );
+}
+
+fn assert_cargo_config_valid(config_path: &Path, out: &Path, label: &str) {
+    assert!(
+        config_path.is_file(),
+        "{label}: missing cargo-config.toml at {}",
+        config_path.display()
+    );
+    let text = std::fs::read_to_string(config_path).unwrap();
+    assert!(
+        !text.contains(".bundle-") && !text.contains(&out.display().to_string()),
+        "{label}: cargo-config.toml must not leak staging or --out paths:\n{text}"
+    );
+    let parsed: toml::Value = toml::from_str(&text).unwrap_or_else(|err| {
+        panic!("{label}: cargo-config.toml must be valid TOML: {err}\n{text}")
+    });
+    let sources = parsed
+        .get("source")
+        .and_then(toml::Value::as_table)
+        .unwrap_or_else(|| panic!("{label}: cargo-config.toml missing [source]:\n{text}"));
+    assert_eq!(
+        sources
+            .get("crates-io")
+            .and_then(|t| t.get("replace-with"))
+            .and_then(toml::Value::as_str),
+        Some("vendored-sources"),
+        "{label}: cargo-config.toml must replace crates-io with vendored-sources:\n{text}"
+    );
+    let git_key = format!("git+{FAKE_GIT_SOURCE_URL}?rev={FAKE_GIT_SOURCE_REV}");
+    assert_eq!(
+        sources
+            .get(&git_key)
+            .and_then(|t| t.get("replace-with"))
+            .and_then(toml::Value::as_str),
+        Some("vendored-sources"),
+        "{label}: cargo-config.toml must preserve git source replacements printed by cargo vendor:\n{text}"
+    );
+    let vendor_dir = sources
+        .get("vendored-sources")
+        .and_then(|t| t.get("directory"))
+        .and_then(toml::Value::as_str);
+    assert!(
+        matches!(vendor_dir, Some("vendor" | "/run/build/application/vendor")),
+        "{label}: [source.vendored-sources].directory must point at `vendor` (not a host path), got {vendor_dir:?}:\n{text}"
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UstarKind {
+    File,
+    Dir,
+}
+
+#[derive(Debug, Clone)]
+struct UstarEntry {
+    path: String,
+    name_field: String,
+    prefix_field: String,
+    mode: u32,
+    uid: u64,
+    gid: u64,
+    mtime: u64,
+    uname: String,
+    gname: String,
+    kind: UstarKind,
+    contents: Vec<u8>,
+}
+
+fn parse_tar_octal_strict(field: &[u8], label: &str, field_name: &str) -> u64 {
+    assert!(
+        field.first().is_none_or(|b| b & 0x80 == 0),
+        "{label}: ustar {field_name} field must be ASCII octal, not base-256: {field:?}"
+    );
+    let text = std::str::from_utf8(field)
+        .unwrap_or_else(|err| panic!("{label}: ustar {field_name} is not UTF-8: {err}"))
+        .trim_matches(|c: char| c == '\0' || c == ' ');
+    assert!(
+        !text.is_empty(),
+        "{label}: ustar {field_name} field must not be empty: {field:?}"
+    );
+    u64::from_str_radix(text, 8).unwrap_or_else(|err| {
+        panic!("{label}: ustar {field_name} field {text:?} is not valid octal: {err}")
+    })
+}
+
+fn parse_tar_cstr(field: &[u8]) -> String {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
+fn parse_ustar_archive(tar_bytes: &[u8], label: &str) -> Vec<UstarEntry> {
+    assert!(
+        tar_bytes.len() >= 1024,
+        "{label}: vendor.tar must be at least 1024 bytes (ustar EOF blocks), got {}",
+        tar_bytes.len()
+    );
+    assert!(
+        tar_bytes.len().is_multiple_of(512),
+        "{label}: vendor.tar length must be a multiple of 512 bytes, got {}",
+        tar_bytes.len()
+    );
+    assert!(
+        !(tar_bytes[0] == 0x1f && tar_bytes[1] == 0x8b),
+        "{label}: vendor.tar must be uncompressed tar, not gzip"
+    );
+    assert!(
+        tar_bytes[..4] != [0x28, 0xb5, 0x2f, 0xfd],
+        "{label}: vendor.tar must be uncompressed tar, not zstd"
+    );
+
+    let mut entries = Vec::new();
+    let mut offset = 0usize;
+    let mut saw_eof = false;
+    while offset + 512 <= tar_bytes.len() {
+        let header = &tar_bytes[offset..offset + 512];
+        offset += 512;
+        if header.iter().all(|&b| b == 0) {
+            assert!(
+                offset + 512 <= tar_bytes.len()
+                    && tar_bytes[offset..offset + 512].iter().all(|&b| b == 0),
+                "{label}: vendor.tar must terminate with two consecutive 512-byte zero blocks"
+            );
+            assert!(
+                tar_bytes[offset + 512..].iter().all(|&b| b == 0),
+                "{label}: unexpected non-zero trailing bytes after EOF blocks in vendor.tar"
+            );
+            saw_eof = true;
+            break;
+        }
+
+        let recorded_chksum = parse_tar_octal_strict(&header[148..156], label, "chksum");
+        let computed_chksum: u64 = header[..148].iter().map(|&b| u64::from(b)).sum::<u64>()
+            + 8 * u64::from(b' ')
+            + header[156..].iter().map(|&b| u64::from(b)).sum::<u64>();
+        assert_eq!(
+            recorded_chksum,
+            computed_chksum,
+            "{label}: invalid ustar header checksum at offset {}",
+            offset - 512
+        );
+
+        assert_eq!(
+            &header[257..263],
+            b"ustar\0",
+            "{label}: header at offset {} must carry POSIX ustar magic",
+            offset - 512
+        );
+        assert_eq!(
+            &header[263..265],
+            b"00",
+            "{label}: header at offset {} must carry POSIX ustar version \"00\"",
+            offset - 512
+        );
+
+        let name_field = parse_tar_cstr(&header[0..100]);
+        let prefix_field = parse_tar_cstr(&header[345..500]);
+        let path = if prefix_field.is_empty() {
+            name_field.clone()
+        } else {
+            format!("{prefix_field}/{name_field}")
+        };
+        assert!(
+            !path.is_empty(),
+            "{label}: ustar entry at offset {} has empty path",
+            offset - 512
+        );
+
+        let mode = parse_tar_octal_strict(&header[100..108], label, "mode") as u32;
+        let uid = parse_tar_octal_strict(&header[108..116], label, "uid");
+        let gid = parse_tar_octal_strict(&header[116..124], label, "gid");
+        let size = parse_tar_octal_strict(&header[124..136], label, "size") as usize;
+        let mtime = parse_tar_octal_strict(&header[136..148], label, "mtime");
+        let typeflag = header[156];
+        let linkname = parse_tar_cstr(&header[157..257]);
+        let uname = parse_tar_cstr(&header[265..297]);
+        let gname = parse_tar_cstr(&header[297..329]);
+
+        assert!(
+            linkname.is_empty(),
+            "{label}: ustar entry {path:?} must not set linkname ({linkname:?})"
+        );
+        let kind = match typeflag {
+            b'0' | 0 => UstarKind::File,
+            b'5' => {
+                assert_eq!(
+                    size, 0,
+                    "{label}: directory ustar entry {path:?} must have size 0, got {size}"
+                );
+                UstarKind::Dir
+            }
+            other => {
+                panic!(
+                    "{label}: ustar entry {path:?} has disallowed typeflag {other:#x} \
+                     (only regular files and directories are allowed)"
+                );
+            }
+        };
+
+        let data_blocks = size.div_ceil(512) * 512;
+        assert!(
+            offset + data_blocks <= tar_bytes.len(),
+            "{label}: truncated ustar data for entry {path:?} (need {data_blocks} bytes)"
+        );
+        let contents = tar_bytes[offset..offset + size].to_vec();
+        assert!(
+            tar_bytes[offset + size..offset + data_blocks]
+                .iter()
+                .all(|&b| b == 0),
+            "{label}: non-zero padding bytes after data of ustar entry {path:?}"
+        );
+        offset += data_blocks;
+
+        entries.push(UstarEntry {
+            path,
+            name_field,
+            prefix_field,
+            mode,
+            uid,
+            gid,
+            mtime,
+            uname,
+            gname,
+            kind,
+            contents,
+        });
+    }
+
+    assert!(
+        saw_eof,
+        "{label}: vendor.tar must end with two 512-byte zero blocks"
+    );
+    entries
+}
+
+fn strip_entry_path(raw: &str, strip_components: u64, label: &str) -> String {
+    let trimmed = raw.trim_start_matches("./");
+    if strip_components == 0 {
+        trimmed.to_owned()
+    } else {
+        assert_eq!(
+            strip_components, 1,
+            "{label}: expected strip-components 0 or 1, got {strip_components}"
+        );
+        match trimmed.split_once('/') {
+            Some((_, rest)) => rest.to_owned(),
+            None => String::new(),
+        }
+    }
+}
+
+fn assert_vendor_tar_matches_tree(
+    tar_path: &Path,
+    tar_bytes: &[u8],
+    expected_files: &[VendorCrateFile],
+    strip_components: u64,
+    label: &str,
+) {
+    let entries = parse_ustar_archive(tar_bytes, label);
+    assert!(
+        !entries.is_empty(),
+        "{label}: vendor.tar must not contain zero entries"
+    );
+
+    // 1. Entries are strictly sorted by path with no duplicates.
+    let all_paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+    assert!(
+        all_paths.windows(2).all(|w| w[0] < w[1]),
+        "{label}: vendor.tar entries must be strictly sorted by path: {all_paths:?}"
+    );
+
+    // 2. Every entry has deterministic metadata: mtime 0, uid/gid 0, empty uname/gname,
+    //    clean relative path, and valid ustar prefix splitting when > 100 bytes.
+    for entry in &entries {
+        assert_eq!(entry.uid, 0, "{label}: {} must fix uid = 0", entry.path);
+        assert_eq!(entry.gid, 0, "{label}: {} must fix gid = 0", entry.path);
+        assert!(
+            entry.uname.is_empty(),
+            "{label}: {} must leave uname empty, got {:?}",
+            entry.path,
+            entry.uname
+        );
+        assert!(
+            entry.gname.is_empty(),
+            "{label}: {} must leave gname empty, got {:?}",
+            entry.path,
+            entry.gname
+        );
+        assert_eq!(entry.mtime, 0, "{label}: {} must fix mtime = 0", entry.path);
+        assert!(
+            !entry.path.starts_with('/')
+                && !entry.path.contains("..")
+                && !entry.path.contains(".bundle-")
+                && !entry.path.contains('\\'),
+            "{label}: tar entry path must be clean and relative: {:?}",
+            entry.path
+        );
+        if entry.path.len() > 100 {
+            assert!(
+                !entry.prefix_field.is_empty()
+                    && entry.prefix_field.len() <= 155
+                    && entry.name_field.len() <= 100,
+                "{label}: long path {:?} must split across ustar prefix/name (prefix={:?}, name={:?})",
+                entry.path,
+                entry.prefix_field,
+                entry.name_field
+            );
+        }
+        if entry.kind == UstarKind::Dir {
+            assert_eq!(
+                entry.mode, 0o755,
+                "{label}: directory {} must have mode 0755, got {:04o}",
+                entry.path, entry.mode
+            );
+        }
+    }
+
+    // 3. Expected directories match emitted directory entries (mode 0755).
+    let mut expected_dirs_set = BTreeSet::new();
+    for spec in expected_files {
+        let mut current = Path::new(spec.rel_path).parent();
+        while let Some(dir) = current {
+            let text = dir.to_string_lossy().replace('\\', "/");
+            if text.is_empty() {
+                break;
+            }
+            expected_dirs_set.insert(text);
+            current = dir.parent();
+        }
+    }
+    let expected_dirs: Vec<String> = expected_dirs_set.into_iter().collect();
+    let actual_dirs: Vec<String> = entries
+        .iter()
+        .filter(|e| e.kind == UstarKind::Dir)
+        .filter_map(|e| {
+            let stripped = strip_entry_path(&e.path, strip_components, label);
+            let normalized = stripped.trim_end_matches('/');
+            (!normalized.is_empty()).then(|| normalized.to_owned())
+        })
+        .collect();
+    assert_eq!(
+        actual_dirs, expected_dirs,
+        "{label}: directory entries in vendor.tar must match vendor tree directories in sorted order"
+    );
+
+    // 4. Regular files match expected tree in sorted order, mode (0644 / 0755), and exact contents.
+    let mut expected_sorted: Vec<&VendorCrateFile> = expected_files.iter().collect();
+    expected_sorted.sort_by_key(|f| f.rel_path);
+    let file_entries: Vec<&UstarEntry> = entries
+        .iter()
+        .filter(|e| e.kind == UstarKind::File)
+        .collect();
+    assert_eq!(
+        file_entries.len(),
+        expected_sorted.len(),
+        "{label}: vendor.tar file count mismatch: got {:?}",
+        file_entries.iter().map(|e| &e.path).collect::<Vec<_>>()
+    );
+    for (entry, expected) in file_entries.iter().zip(&expected_sorted) {
+        let normalized = strip_entry_path(&entry.path, strip_components, label);
+        assert_eq!(
+            normalized, expected.rel_path,
+            "{label}: file path/order mismatch in vendor.tar"
+        );
+        #[cfg(unix)]
+        let expected_mode = if expected.executable { 0o755 } else { 0o644 };
+        #[cfg(not(unix))]
+        let expected_mode = 0o644;
+        assert_eq!(
+            entry.mode, expected_mode,
+            "{label}: file {} mode must be {:04o}, got {:04o}",
+            entry.path, expected_mode, entry.mode
+        );
+        assert_eq!(
+            entry.contents.as_slice(),
+            expected.contents,
+            "{label}: file {} contents mismatch in vendor.tar",
+            entry.path
+        );
+    }
+
+    // 5. Extra sanity check with system `tar -tvf` when installed on PATH.
+    assert_system_tar_lists_archive_if_present(tar_path, &expected_sorted, label);
+}
+
+fn assert_system_tar_lists_archive_if_present(
+    tar_path: &Path,
+    expected_files: &[&VendorCrateFile],
+    label: &str,
+) {
+    let Some(tar_bin) = find_on_path("tar") else {
+        return;
+    };
+    let output = Command::new(tar_bin)
+        .args(["-tvf"])
+        .arg(tar_path)
+        .output()
+        .unwrap_or_else(|err| panic!("{label}: failed to execute system tar -tvf: {err}"));
+    assert!(
+        output.status.success(),
+        "{label}: system `tar -tvf` rejected vendor.tar:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let listing = String::from_utf8_lossy(&output.stdout);
+    for spec in expected_files {
+        assert!(
+            listing.contains(spec.rel_path),
+            "{label}: system `tar -tvf` listing missing {:?}:\n{listing}",
+            spec.rel_path
+        );
     }
 }
 
@@ -740,6 +1519,11 @@ fn assert_finish_args(manifest: &Value, expect_network: bool, raw: &str) {
     }
 }
 
+struct ExpectedVendor<'a> {
+    archive_name: &'a str,
+    archive_sha256: &'a str,
+}
+
 struct ExpectedManifest<'a> {
     id: &'a str,
     command: &'a str,
@@ -748,9 +1532,19 @@ struct ExpectedManifest<'a> {
     network: bool,
     has_file_types: bool,
     has_metainfo: bool,
+    vendored: Option<ExpectedVendor<'a>>,
 }
 
 fn assert_manifest_structure(raw: &str, expected: &ExpectedManifest<'_>) {
+    assert!(
+        !raw.contains("cargo-sources.json"),
+        "manifest must never reference cargo-sources.json:\n{raw}"
+    );
+    assert!(
+        !raw.contains("flatpak-cargo-generator"),
+        "manifest must never reference flatpak-cargo-generator:\n{raw}"
+    );
+
     let manifest: Value = serde_json::from_str(raw)
         .unwrap_or_else(|err| panic!("Flatpak manifest must be valid JSON: {err}\n{raw}"));
 
@@ -910,22 +1704,98 @@ fn assert_manifest_structure(raw: &str, expected: &ExpectedManifest<'_>) {
         "build-commands must install staged share/ files under /app/share:\n{raw}"
     );
 
-    // 6. Sources include "cargo-sources.json" and at least one source object.
+    // 6. Sources include the application git source, staged share dir, and (when
+    //    vendored) the vendor archive with its SHA-256 + cargo-config.toml file
+    //    source. Never cargo-sources.json.
     let sources = app_module["sources"]
         .as_array()
         .unwrap_or_else(|| panic!("module missing sources array:\n{raw}"));
     assert!(
-        sources
+        !sources
             .iter()
             .any(|s| s.as_str() == Some("cargo-sources.json")),
-        "module sources must include \"cargo-sources.json\":\n{raw}"
+        "module sources must not include \"cargo-sources.json\":\n{raw}"
     );
     assert!(
-        sources
-            .iter()
-            .any(|s| s.as_object().is_some_and(|obj| obj.contains_key("type"))),
-        "module sources must include the application source entry:\n{raw}"
+        sources.iter().any(|s| s
+            .as_object()
+            .is_some_and(|obj| obj.get("type").and_then(Value::as_str) == Some("git"))),
+        "module sources must include the application git source entry:\n{raw}"
     );
+
+    let cargo_home_subdir = env_cargo_home.and_then(|v| {
+        v.strip_prefix("/run/build/application/")
+            .filter(|s| !s.is_empty())
+    });
+
+    match &expected.vendored {
+        Some(vendor) => {
+            let archive_source = sources
+                .iter()
+                .filter_map(Value::as_object)
+                .find(|obj| {
+                    obj.get("type").and_then(Value::as_str) == Some("archive")
+                        && obj.get("dest").and_then(Value::as_str) == Some("vendor")
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "module sources must include `type: archive` with `dest: vendor`:\n{raw}"
+                    )
+                });
+            assert_eq!(
+                archive_source.get("path").and_then(Value::as_str),
+                Some(vendor.archive_name),
+                "vendor archive source must reference relative archive path {:?}:\n{raw}",
+                vendor.archive_name
+            );
+            assert_eq!(
+                archive_source.get("sha256").and_then(Value::as_str),
+                Some(vendor.archive_sha256),
+                "vendor archive source sha256 must match archive file digest:\n{raw}"
+            );
+
+            let config_source = sources
+                .iter()
+                .filter_map(Value::as_object)
+                .find(|obj| {
+                    obj.get("type").and_then(Value::as_str) == Some("file")
+                        && obj.get("path").and_then(Value::as_str) == Some("cargo-config.toml")
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "module sources must include `type: file` for `cargo-config.toml`:\n{raw}"
+                    )
+                });
+            assert_eq!(
+                config_source.get("dest-filename").and_then(Value::as_str),
+                Some("config.toml"),
+                "cargo-config.toml file source must set `dest-filename: config.toml`:\n{raw}"
+            );
+            let config_dest = config_source.get("dest").and_then(Value::as_str);
+            let valid_dest = config_dest == Some(".cargo")
+                || (cargo_home_subdir.is_some() && config_dest == cargo_home_subdir);
+            assert!(
+                valid_dest,
+                "cargo-config.toml file source must target `.cargo` or `$CARGO_HOME` ({cargo_home_subdir:?}), got {config_dest:?}:\n{raw}"
+            );
+        }
+        None => {
+            assert!(
+                !sources.iter().filter_map(Value::as_object).any(|obj| {
+                    obj.get("type").and_then(Value::as_str) == Some("archive")
+                        && obj.get("dest").and_then(Value::as_str) == Some("vendor")
+                }),
+                "--manifest-only manifest must omit the not-yet-made vendor archive source:\n{raw}"
+            );
+            assert!(
+                !sources.iter().filter_map(Value::as_object).any(|obj| {
+                    obj.get("type").and_then(Value::as_str) == Some("file")
+                        && obj.get("path").and_then(Value::as_str) == Some("cargo-config.toml")
+                }),
+                "--manifest-only manifest must omit the not-yet-made cargo-config.toml source:\n{raw}"
+            );
+        }
+    }
 }
 
 fn synthetic_product(identifier: &str, network: bool) -> yard_build_config::BuildConfig {
@@ -1070,7 +1940,7 @@ fn linux_release_network_config_parsing_and_validation() {
 }
 
 #[test]
-fn flatpak_generates_manifest_staged_share_and_cargo_sources_on_any_host_without_building() {
+fn flatpak_generates_manifest_staged_share_and_vendored_sources_on_any_host_without_building() {
     let _guard = trace_lock();
     let head_lock = Command::new("git")
         .args(["show", "HEAD:Cargo.lock"])
@@ -1112,21 +1982,8 @@ fn flatpak_generates_manifest_staged_share_and_cargo_sources_on_any_host_without
         );
 
         let out = temp.path().join("out");
-        let host = host_with_generator(temp.path(), host_os);
-        let seen_lock = Arc::new(Mutex::new(None::<Vec<u8>>));
-        let seen_lock_hook = Arc::clone(&seen_lock);
+        let host = host_with_cargo(temp.path(), host_os);
         let mut runner = FlatpakRunner::new(temp.path());
-        runner.on_generator = Some(Box::new(move |recorded| {
-            let lock_path = FlatpakRunner::generator_lockfile_path(recorded)
-                .expect("flatpak-cargo-generator must receive a Cargo.lock path");
-            *seen_lock_hook.lock().unwrap() =
-                Some(std::fs::read(&lock_path).unwrap_or_else(|err| {
-                    panic!(
-                        "generator lockfile {} should be readable during generation: {err}",
-                        lock_path.display()
-                    )
-                }));
-        }));
 
         let bundled = bundle_linux_flatpak(
             &flatpak_args(&config, &out),
@@ -1136,22 +1993,31 @@ fn flatpak_generates_manifest_staged_share_and_cargo_sources_on_any_host_without
         )
         .unwrap_or_else(|err| panic!("host {host_os} should succeed: {err}"));
 
+        let (archive_path, archive_name) = assert_vendor_archive_name(&bundled, &out);
         assert_eq!(
             bundled,
             FlatpakBundled {
                 manifest: out.join("org.yardtest.lab.json"),
                 share: out.join("share"),
-                sources: Some(out.join("cargo-sources.json")),
+                sources: Some(archive_path.clone()),
             },
             "host {host_os}"
         );
+        let mut expected_entries = vec![
+            "cargo-config.toml".to_owned(),
+            "org.yardtest.lab.json".to_owned(),
+            "share".to_owned(),
+            archive_name.clone(),
+        ];
+        expected_entries.sort();
         assert_eq!(
             entries(&out),
-            ["cargo-sources.json", "org.yardtest.lab.json", "share"],
-            "host {host_os}: only manifest, cargo-sources.json, and share stay (no staging dir or install.sh)"
+            expected_entries,
+            "host {host_os}: only manifest, cargo-config.toml, vendor archive, and share stay (no cargo-sources.json, staging dir, or install.sh)"
         );
+        assert!(!out.join("cargo-sources.json").exists());
 
-        // No build, no stages check, no tar: only cargo metadata + git + flatpak-cargo-generator.
+        // No build, no stages check, no tar, no flatpak-cargo-generator.
         assert!(
             !runner.commands().iter().any(|cmd| {
                 cmd.program == "cargo"
@@ -1162,38 +2028,41 @@ fn flatpak_generates_manifest_staged_share_and_cargo_sources_on_any_host_without
         );
         assert!(
             !runner.programs().contains(&"tar"),
-            "host {host_os}: must not invoke tar: {:?}",
+            "host {host_os}: must not invoke system tar: {:?}",
             runner.programs()
         );
-
-        let gen_cmds: Vec<&Recorded> = runner
-            .commands()
-            .iter()
-            .filter(|cmd| cmd.program == "flatpak-cargo-generator")
-            .collect();
-        assert_eq!(
-            gen_cmds.len(),
-            1,
-            "host {host_os}: flatpak-cargo-generator must run exactly once: {:?}",
+        assert!(
+            !runner
+                .commands()
+                .iter()
+                .any(|cmd| cmd.program.contains("flatpak-cargo-generator")),
+            "host {host_os}: must never invoke flatpak-cargo-generator: {:?}",
             runner.commands()
         );
-        let gen_cmd = gen_cmds[0];
-        let captured_lock = seen_lock
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("generator hook should have read the lockfile");
+
         assert_eq!(
-            captured_lock, head_lock.stdout,
-            "host {host_os}: flatpak-cargo-generator must receive the pinned commit's Cargo.lock content"
+            runner.vendor_inspections.len(),
+            1,
+            "host {host_os}: cargo vendor must run exactly once: {:?}",
+            runner.commands()
         );
-        let staged_sources_arg = FlatpakRunner::generator_output_path(gen_cmd)
-            .expect("flatpak-cargo-generator should receive -o/--output <path>");
+        let inspection = &runner.vendor_inspections[0];
+        assert_vendor_command_contract(inspection, &out, host_os);
         assert_ne!(
-            staged_sources_arg,
-            out.join("cargo-sources.json"),
-            "host {host_os}: generator must write into staging before publish, not directly to --out"
+            inspection.checkout_dir,
+            xtask::repository(),
+            "host {host_os}: cargo vendor must run against a pinned checkout, not the live working tree"
         );
+        assert_eq!(
+            inspection.lock_bytes.as_deref(),
+            Some(head_lock.stdout.as_slice()),
+            "host {host_os}: cargo vendor checkout must contain the pinned commit's Cargo.lock"
+        );
+
+        let archive_bytes = std::fs::read(&archive_path).unwrap();
+        let archive_sha256 = sha256_hex(&archive_bytes);
+
+        assert_cargo_config_valid(&out.join("cargo-config.toml"), &out, host_os);
 
         // Verify manifest JSON (update_url must NOT grant --share=network).
         let manifest_raw = std::fs::read_to_string(&bundled.manifest).unwrap();
@@ -1207,13 +2076,30 @@ fn flatpak_generates_manifest_staged_share_and_cargo_sources_on_any_host_without
                 network: false,
                 has_file_types: true,
                 has_metainfo: true,
+                vendored: Some(ExpectedVendor {
+                    archive_name: &archive_name,
+                    archive_sha256: &archive_sha256,
+                }),
             },
         );
-
-        // Verify cargo-sources.json matches generator output.
-        assert_eq!(
-            std::fs::read(out.join("cargo-sources.json")).unwrap(),
-            FAKE_CARGO_SOURCES.as_bytes()
+        let manifest_json: Value = serde_json::from_str(&manifest_raw).unwrap();
+        let strip_components = manifest_json["modules"][0]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_object)
+            .find(|obj| {
+                obj.get("type").and_then(Value::as_str) == Some("archive")
+                    && obj.get("dest").and_then(Value::as_str) == Some("vendor")
+            })
+            .and_then(|obj| obj.get("strip-components").and_then(Value::as_u64))
+            .unwrap_or(1);
+        assert_vendor_tar_matches_tree(
+            &archive_path,
+            &archive_bytes,
+            &runner.vendor_tree.files,
+            strip_components,
+            host_os,
         );
 
         // Verify staged share/ files match part A metadata and permissions.
@@ -1266,7 +2152,7 @@ fn flatpak_minimal_config_omits_optional_share_files_and_network_permission() {
     let temp = tempdir();
     let out = temp.path().join("out");
     let config = under_test("plain");
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
     let mut runner = FlatpakRunner::new(temp.path());
 
     let bundled = bundle_linux_flatpak(
@@ -1276,6 +2162,11 @@ fn flatpak_minimal_config_omits_optional_share_files_and_network_permission() {
         &mut runner,
     )
     .unwrap();
+
+    let (archive_path, archive_name) = assert_vendor_archive_name(&bundled, &out);
+    let archive_sha256 = sha256_hex(&std::fs::read(&archive_path).unwrap());
+    assert_cargo_config_valid(&out.join("cargo-config.toml"), &out, "minimal");
+    assert!(!out.join("cargo-sources.json").exists());
 
     let manifest_raw = std::fs::read_to_string(&bundled.manifest).unwrap();
     assert_manifest_structure(
@@ -1288,6 +2179,10 @@ fn flatpak_minimal_config_omits_optional_share_files_and_network_permission() {
             network: false,
             has_file_types: false,
             has_metainfo: false,
+            vendored: Some(ExpectedVendor {
+                archive_name: &archive_name,
+                archive_sha256: &archive_sha256,
+            }),
         },
     );
 
@@ -1347,7 +2242,7 @@ fn flatpak_network_permission_granted_only_when_release_linux_network_is_true() 
             extra,
         );
         let out = temp.path().join("out");
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
         let mut runner = FlatpakRunner::new(temp.path());
 
         let bundled = bundle_linux_flatpak(
@@ -1365,13 +2260,18 @@ fn flatpak_network_permission_granted_only_when_release_linux_network_is_true() 
         // Also check the pure `flatpak_manifest` seam directly.
         let product = yard_build_config::read(&config).unwrap();
         let direct_raw = flatpak_manifest(&product, &yard_target()).unwrap();
+        assert!(
+            !direct_raw.contains("cargo-sources.json")
+                && !direct_raw.contains("flatpak-cargo-generator"),
+            "{label}: pure flatpak_manifest must not mention cargo-sources.json or flatpak-cargo-generator:\n{direct_raw}"
+        );
         let direct_json: Value = serde_json::from_str(&direct_raw).unwrap();
         assert_finish_args(&direct_json, expect_network, &direct_raw);
     }
 }
 
 #[test]
-fn flatpak_manifest_only_writes_manifest_and_share_without_calling_generator() {
+fn flatpak_manifest_only_writes_manifest_and_share_without_vendoring() {
     let _guard = trace_lock();
     for host_os in ["macos", "linux", "windows"] {
         let temp = tempdir();
@@ -1381,8 +2281,8 @@ fn flatpak_manifest_only_writes_manifest_and_share_without_calling_generator() {
             manifest_only: true,
             ..flatpak_args(&config, &out)
         };
-        // No flatpak-cargo-generator on PATH at all.
-        let host = host_without_generator(host_os, None);
+        // No cargo on PATH at all.
+        let host = host_without_cargo(host_os, None);
         let mut runner = FlatpakRunner::new(temp.path());
 
         let bundled = bundle_linux_flatpak(&args, &host, &Interrupt::default(), &mut runner)
@@ -1398,8 +2298,8 @@ fn flatpak_manifest_only_writes_manifest_and_share_without_calling_generator() {
         );
         assert_eq!(entries(&out), ["share", "test.yard.lab.json"]);
         assert!(
-            !runner.programs().contains(&"flatpak-cargo-generator"),
-            "manifest-only must not invoke flatpak-cargo-generator: {:?}",
+            !runner.ran_cargo_vendor(),
+            "manifest-only must not invoke cargo vendor: {:?}",
             runner.commands()
         );
         assert!(
@@ -1422,6 +2322,7 @@ fn flatpak_manifest_only_writes_manifest_and_share_without_calling_generator() {
                 network: false,
                 has_file_types: false,
                 has_metainfo: false,
+                vendored: None,
             },
         );
         assert!(
@@ -1464,7 +2365,7 @@ fn flatpak_manifest_only_writes_manifest_and_share_without_calling_generator() {
 
     let err = bundle_linux_flatpak(
         &tarball_manifest_only,
-        &host_without_generator("macos", None),
+        &host_without_cargo("macos", None),
         &Interrupt::default(),
         &mut runner,
     )
@@ -1515,7 +2416,7 @@ fn flatpak_output_is_byte_identical_across_runs_with_fixed_key_order() {
 
     let out_a = temp.path().join("planted_out_alpha_1111");
     let out_b = temp.path().join("planted_out_beta_2222");
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
 
     let first = bundle_linux_flatpak(
         &flatpak_args(&config, &out_a),
@@ -1535,7 +2436,7 @@ fn flatpak_output_is_byte_identical_across_runs_with_fixed_key_order() {
     assert_eq!(
         dir_snapshot(&out_a),
         dir_snapshot(&out_b),
-        "two runs with the same input must produce byte-identical outputs"
+        "two runs with the same input must produce byte-identical outputs (including vendor archive and cargo-config.toml)"
     );
 
     let manifest_a = std::fs::read_to_string(&first.manifest).unwrap();
@@ -1547,6 +2448,13 @@ fn flatpak_output_is_byte_identical_across_runs_with_fixed_key_order() {
             && !manifest_a.contains(".bundle-"),
         "manifest must not embed --out or staging directory paths:\n{manifest_a}"
     );
+    let cargo_cfg = std::fs::read_to_string(out_a.join("cargo-config.toml")).unwrap();
+    assert!(
+        !cargo_cfg.contains("planted_out_alpha_1111")
+            && !cargo_cfg.contains("planted_out_beta_2222")
+            && !cargo_cfg.contains(".bundle-"),
+        "cargo-config.toml must not embed --out or staging directory paths:\n{cargo_cfg}"
+    );
 
     // Repeated direct calls must produce identical bytes and identical fixed key order.
     let target = yard_target();
@@ -1554,6 +2462,10 @@ fn flatpak_output_is_byte_identical_across_runs_with_fixed_key_order() {
     let min_product = synthetic_product("org.yardtest.min", false);
 
     let baseline = flatpak_manifest(&full_product, &target).unwrap();
+    assert!(
+        !baseline.contains("cargo-sources.json") && !baseline.contains("flatpak-cargo-generator"),
+        "pure flatpak_manifest must not mention cargo-sources.json or flatpak-cargo-generator:\n{baseline}"
+    );
     let baseline_keys = json_object_keys_in_order(&baseline);
     assert!(
         baseline_keys.len() >= 8,
@@ -1586,6 +2498,310 @@ fn flatpak_output_is_byte_identical_across_runs_with_fixed_key_order() {
     );
 }
 
+/// Unit-level determinism and ustar format check through
+/// `xtask::bundle_linux_flatpak`: packs the exact same small fake vendor tree
+/// twice (regular files, an empty file, a multi-block file, an executable
+/// script, nested subdirectories, and a >100-byte path requiring ustar
+/// `prefix`), written in opposite file creation order and with mtimes
+/// 100,000,000 seconds apart, and verifies that no `tar` command runs, both
+/// `vendor.tar` archives are byte-identical, the manifest `sha256` equals the
+/// file's digest, and every parsed 512-byte ustar header matches the expected
+/// order, modes (0644/0755), mtime 0, uid/gid 0, empty uname/gname, and exact
+/// contents (plus `tar -tvf` when installed).
+#[test]
+fn flatpak_vendor_archive_is_deterministic_across_file_order_and_mtimes() {
+    let _guard = trace_lock();
+    let temp = tempdir();
+    let config = under_test("plain");
+    let host = host_with_cargo(temp.path(), "macos");
+
+    // 600 bytes (> 1 tar block) so multi-block payloads and zero-padding are verified.
+    const MULTI_BLOCK_CONTENT: &[u8] = b"\
+// Multi-block vendored source file for ustar archive verification.\n\
+// Exercises ustar prefix splitting (>100-byte path) and >512-byte payload.\n\
+pub const LINE_01: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef\";\n\
+pub const LINE_02: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef\";\n\
+pub const LINE_03: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef\";\n\
+pub const LINE_04: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef\";\n\
+pub const LINE_05: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef\";\n\
+pub const LINE_06: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef\";\n\
+pub const LINE_07: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef\";\n\
+";
+    assert!(MULTI_BLOCK_CONTENT.len() > 512);
+
+    const LONG_USTAR_PATH: &str = "zeta-1.0.0/long_segment_alpha_0123456789/long_segment_beta_0123456789/long_segment_gamma_0123456789/ustar_prefix_file.rs";
+    assert!(LONG_USTAR_PATH.len() > 100);
+
+    let forward_files = vec![
+        VendorCrateFile {
+            rel_path: "alpha-0.1.0/.cargo-checksum.json",
+            contents: br#"{"files":{"Cargo.toml":"111","src/lib.rs":"222"},"package":"333"}"#,
+            executable: false,
+        },
+        VendorCrateFile {
+            rel_path: "alpha-0.1.0/Cargo.toml",
+            contents: b"[package]\nname = \"alpha\"\nversion = \"0.1.0\"\n",
+            executable: false,
+        },
+        VendorCrateFile {
+            rel_path: "alpha-0.1.0/empty.txt",
+            contents: b"",
+            executable: false,
+        },
+        VendorCrateFile {
+            rel_path: "alpha-0.1.0/src/lib.rs",
+            contents: b"pub fn a() {}\n",
+            executable: false,
+        },
+        VendorCrateFile {
+            rel_path: "beta-0.2.0/Cargo.toml",
+            contents: b"[package]\nname = \"beta\"\nversion = \"0.2.0\"\n",
+            executable: false,
+        },
+        VendorCrateFile {
+            rel_path: "beta-0.2.0/scripts/gen.sh",
+            contents: b"#!/bin/sh\necho ok\n",
+            executable: true,
+        },
+        VendorCrateFile {
+            rel_path: "zeta-1.0.0/.cargo-checksum.json",
+            contents: br#"{"files":{"Cargo.toml":"444"},"package":null}"#,
+            executable: false,
+        },
+        VendorCrateFile {
+            rel_path: "zeta-1.0.0/Cargo.toml",
+            contents: b"[package]\nname = \"zeta\"\nversion = \"1.0.0\"\n",
+            executable: false,
+        },
+        VendorCrateFile {
+            rel_path: LONG_USTAR_PATH,
+            contents: MULTI_BLOCK_CONTENT,
+            executable: false,
+        },
+    ];
+    let mut reverse_files = forward_files.clone();
+    reverse_files.reverse();
+
+    const MTIME_A: u64 = 1_700_000_000;
+    const MTIME_B: u64 = 1_800_000_000;
+
+    let out_a = temp.path().join("det-out-a");
+    let mut runner_a = FlatpakRunner::new(temp.path());
+    runner_a.vendor_tree = VendorTreeSpec {
+        files: forward_files.clone(),
+        #[cfg(unix)]
+        symlinks: Vec::new(),
+        mtime_secs: MTIME_A,
+    };
+    let bundled_a = bundle_linux_flatpak(
+        &flatpak_args(&config, &out_a),
+        &host,
+        &Interrupt::default(),
+        &mut runner_a,
+    )
+    .expect("first determinism run must succeed");
+    assert!(
+        !runner_a.programs().contains(&"tar"),
+        "must not invoke system tar: {:?}",
+        runner_a.programs()
+    );
+
+    let out_b = temp.path().join("det-out-b");
+    let mut runner_b = FlatpakRunner::new(temp.path());
+    runner_b.vendor_tree = VendorTreeSpec {
+        files: reverse_files,
+        #[cfg(unix)]
+        symlinks: Vec::new(),
+        mtime_secs: MTIME_B,
+    };
+    let bundled_b = bundle_linux_flatpak(
+        &flatpak_args(&config, &out_b),
+        &host,
+        &Interrupt::default(),
+        &mut runner_b,
+    )
+    .expect("second determinism run must succeed");
+    assert!(
+        !runner_b.programs().contains(&"tar"),
+        "must not invoke system tar: {:?}",
+        runner_b.programs()
+    );
+
+    let (archive_a, name_a) = assert_vendor_archive_name(&bundled_a, &out_a);
+    let (archive_b, name_b) = assert_vendor_archive_name(&bundled_b, &out_b);
+    assert_eq!(name_a, "vendor.tar");
+    assert_eq!(name_a, name_b);
+
+    let bytes_a = std::fs::read(&archive_a).unwrap();
+    let bytes_b = std::fs::read(&archive_b).unwrap();
+    assert_eq!(
+        bytes_a, bytes_b,
+        "packing the same vendor tree in reverse order with different mtimes must yield byte-identical vendor.tar archives"
+    );
+
+    let digest = sha256_hex(&bytes_a);
+    let manifest_raw = std::fs::read_to_string(&bundled_a.manifest).unwrap();
+    let manifest: Value = serde_json::from_str(&manifest_raw).unwrap();
+    let archive_source = manifest["modules"][0]["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|obj| {
+            obj.get("type").and_then(Value::as_str) == Some("archive")
+                && obj.get("dest").and_then(Value::as_str) == Some("vendor")
+        })
+        .expect("manifest must contain vendor archive source");
+    assert_eq!(
+        archive_source.get("path").and_then(Value::as_str),
+        Some("vendor.tar")
+    );
+    assert_eq!(
+        archive_source.get("sha256").and_then(Value::as_str),
+        Some(digest.as_str())
+    );
+
+    let strip_components = archive_source
+        .get("strip-components")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+    assert_vendor_tar_matches_tree(
+        &archive_a,
+        &bytes_a,
+        &forward_files,
+        strip_components,
+        "determinism",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_in_vendor_tree_fails_before_writing_anything_to_out() {
+    let _guard = trace_lock();
+    let config = under_test("plain");
+
+    for (label, symlink) in [
+        (
+            "file-symlink",
+            VendorSymlink {
+                rel_path: "alpha-0.1.0/linked.rs",
+                target: "Cargo.toml",
+            },
+        ),
+        (
+            "dir-symlink",
+            VendorSymlink {
+                rel_path: "alpha-0.1.0/linked-dir",
+                target: "src",
+            },
+        ),
+    ] {
+        let temp = tempdir();
+        let host = host_with_cargo(temp.path(), "macos");
+
+        // 1. Non-existent --out must not be created.
+        let absent_out = temp.path().join("out-absent");
+        let mut runner = FlatpakRunner::new(temp.path());
+        runner.vendor_tree.symlinks.push(symlink.clone());
+        let err = bundle_linux_flatpak(
+            &flatpak_args(&config, &absent_out),
+            &host,
+            &Interrupt::default(),
+            &mut runner,
+        )
+        .expect_err(&format!("{label}: symlink in vendor tree must fail"));
+        assert_eq!(err.step, "sources", "{label}: {err:?}");
+        assert!(!err.is_refusal(), "{label}: {err:?}");
+        assert!(
+            !absent_out.exists(),
+            "{label}: symlink failure must not create --out"
+        );
+
+        // 2. Pre-existing --out must stay byte-for-byte untouched with no leftover staging dir.
+        let existing_out = temp.path().join("out-existing");
+        populate_previous_flatpak_out(&existing_out);
+        let before = dir_snapshot(&existing_out);
+        let mut runner = FlatpakRunner::new(temp.path());
+        runner.vendor_tree.symlinks.push(symlink);
+        let err = bundle_linux_flatpak(
+            &flatpak_args(&config, &existing_out),
+            &host,
+            &Interrupt::default(),
+            &mut runner,
+        )
+        .expect_err(&format!(
+            "{label}: symlink in vendor tree must fail with existing --out"
+        ));
+        assert_eq!(err.step, "sources", "{label}: {err:?}");
+        assert!(!err.is_refusal(), "{label}: {err:?}");
+        assert_eq!(
+            dir_snapshot(&existing_out),
+            before,
+            "{label}: symlink failure must leave existing --out untouched"
+        );
+        assert_eq!(
+            entries(&existing_out),
+            PREVIOUS_OUT_ENTRIES,
+            "{label}: no leftover staging dir in --out"
+        );
+    }
+}
+
+#[test]
+fn overlong_vendor_path_fails_before_writing_anything_to_out() {
+    let _guard = trace_lock();
+    let temp = tempdir();
+    let config = under_test("plain");
+    let host = host_with_cargo(temp.path(), "macos");
+
+    // 105-byte final path segment cannot fit in POSIX ustar's 100-byte `name` field.
+    const OVERLONG_FILE: &str = "alpha-0.1.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt";
+    assert!(OVERLONG_FILE.rsplit('/').next().unwrap().len() > 100);
+
+    let mut tree = VendorTreeSpec::default_tree();
+    tree.files.push(VendorCrateFile {
+        rel_path: OVERLONG_FILE,
+        contents: b"too long for ustar\n",
+        executable: false,
+    });
+
+    // 1. Non-existent --out must not be created.
+    let absent_out = temp.path().join("out-absent");
+    let mut runner = FlatpakRunner::new(temp.path());
+    runner.vendor_tree = tree.clone();
+    let err = bundle_linux_flatpak(
+        &flatpak_args(&config, &absent_out),
+        &host,
+        &Interrupt::default(),
+        &mut runner,
+    )
+    .expect_err("path exceeding ustar name/prefix limits must fail");
+    assert_eq!(err.step, "sources", "{err:?}");
+    assert!(!err.is_refusal(), "{err:?}");
+    assert!(
+        !absent_out.exists(),
+        "overlong ustar path failure must not create --out"
+    );
+
+    // 2. Pre-existing --out must remain untouched.
+    let existing_out = temp.path().join("out-existing");
+    populate_previous_flatpak_out(&existing_out);
+    let before = dir_snapshot(&existing_out);
+    let mut runner = FlatpakRunner::new(temp.path());
+    runner.vendor_tree = tree;
+    let err = bundle_linux_flatpak(
+        &flatpak_args(&config, &existing_out),
+        &host,
+        &Interrupt::default(),
+        &mut runner,
+    )
+    .expect_err("path exceeding ustar name/prefix limits must fail with existing --out");
+    assert_eq!(err.step, "sources", "{err:?}");
+    assert!(!err.is_refusal(), "{err:?}");
+    assert_eq!(dir_snapshot(&existing_out), before);
+    assert_eq!(entries(&existing_out), PREVIOUS_OUT_ENTRIES);
+}
+
 #[test]
 fn wrong_flatpak_id_is_refused_naming_identifier_before_writing_anything() {
     let _guard = trace_lock();
@@ -1612,7 +2828,7 @@ fn wrong_flatpak_id_is_refused_naming_identifier_before_writing_anything() {
             None,
             "",
         );
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
 
         // Non-existent --out must not be created.
         let absent_out = temp.path().join("out-absent");
@@ -1633,8 +2849,12 @@ fn wrong_flatpak_id_is_refused_naming_identifier_before_writing_anything() {
             "{label}: refusal must name `identifier`: {failure}"
         );
         assert!(
-            !runner.programs().contains(&"flatpak-cargo-generator"),
-            "{label}: generator must not run on bad id: {:?}",
+            !failure.reason.contains("flatpak-cargo-generator"),
+            "{label}: refusal must never mention flatpak-cargo-generator: {failure}"
+        );
+        assert!(
+            !runner.ran_cargo_vendor(),
+            "{label}: cargo vendor must not run on bad id: {:?}",
             runner.commands()
         );
         assert!(
@@ -1704,7 +2924,7 @@ fn wrong_flatpak_id_is_refused_naming_identifier_before_writing_anything() {
 }
 
 #[test]
-fn missing_flatpak_cargo_generator_is_refused_before_writing_anything() {
+fn missing_cargo_is_refused_before_writing_anything() {
     let _guard = trace_lock();
     let temp = tempdir();
     let empty_bin = temp.path().join("empty-bin");
@@ -1720,25 +2940,29 @@ fn missing_flatpak_cargo_generator_is_refused_before_writing_anything() {
         let mut runner = FlatpakRunner::new(temp.path());
         let failure = bundle_linux_flatpak(
             &flatpak_args(&config, &absent_out),
-            &host_without_generator("macos", path.clone()),
+            &host_without_cargo("macos", path.clone()),
             &Interrupt::default(),
             &mut runner,
         )
-        .expect_err(&format!("{label}: missing generator must be refused"));
+        .expect_err(&format!("{label}: missing cargo must be refused"));
 
         assert_eq!(failure.step, "tools", "{label}: {failure:?}");
         assert!(failure.is_refusal(), "{label}: {failure:?}");
         assert!(
-            failure.reason.contains("flatpak-cargo-generator"),
-            "{label}: refusal must name flatpak-cargo-generator: {failure}"
+            failure.reason.contains("cargo"),
+            "{label}: refusal must name `cargo`: {failure}"
         );
         assert!(
-            !runner.programs().contains(&"flatpak-cargo-generator"),
-            "{label}: must not invoke missing generator"
+            !failure.reason.contains("flatpak-cargo-generator"),
+            "{label}: refusal must never mention flatpak-cargo-generator: {failure}"
+        );
+        assert!(
+            !runner.ran_cargo_vendor(),
+            "{label}: must not invoke missing cargo vendor"
         );
         assert!(
             !absent_out.exists(),
-            "{label}: must not create --out when generator is missing"
+            "{label}: must not create --out when cargo is missing"
         );
 
         // Pre-existing --out must stay untouched.
@@ -1749,19 +2973,23 @@ fn missing_flatpak_cargo_generator_is_refused_before_writing_anything() {
         let mut runner = FlatpakRunner::new(temp.path());
         let failure = bundle_linux_flatpak(
             &flatpak_args(&config, &existing_out),
-            &host_without_generator("macos", path),
+            &host_without_cargo("macos", path),
             &Interrupt::default(),
             &mut runner,
         )
         .unwrap_err();
         assert_eq!(failure.step, "tools", "{label}");
         assert!(failure.is_refusal(), "{label}");
+        assert!(
+            failure.reason.contains("cargo") && !failure.reason.contains("flatpak-cargo-generator"),
+            "{label}: {failure}"
+        );
         assert_eq!(dir_snapshot(&existing_out), before, "{label}");
     }
 }
 
 #[test]
-fn mismatched_metainfo_is_refused_before_running_generator_or_writing() {
+fn mismatched_metainfo_is_refused_before_vendoring_or_writing() {
     let _guard = trace_lock();
     let temp = tempdir();
     let cfg_dir = temp.path().join("product");
@@ -1785,7 +3013,7 @@ fn mismatched_metainfo_is_refused_before_running_generator_or_writing() {
         "[release.linux]\nmetainfo = \"app.metainfo.xml\"\n",
     );
     let out = temp.path().join("out");
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
     let mut runner = FlatpakRunner::new(temp.path());
 
     let failure = bundle_linux_flatpak(
@@ -1800,14 +3028,15 @@ fn mismatched_metainfo_is_refused_before_running_generator_or_writing() {
         failure.reason.contains("`release.linux.metainfo`"),
         "{failure}"
     );
-    assert!(!runner.programs().contains(&"flatpak-cargo-generator"));
+    assert!(!runner.ran_cargo_vendor());
     assert!(!out.exists());
 }
 
 fn populate_previous_flatpak_out(out: &Path) {
     std::fs::create_dir_all(out.join("share/applications")).unwrap();
     std::fs::write(out.join("test.yard.lab.json"), b"previous-manifest").unwrap();
-    std::fs::write(out.join("cargo-sources.json"), b"previous-sources").unwrap();
+    std::fs::write(out.join("cargo-config.toml"), b"previous-cargo-config").unwrap();
+    std::fs::write(out.join("vendor.tar"), b"previous-vendor-archive").unwrap();
     std::fs::write(
         out.join("share/applications/test.yard.lab.desktop"),
         b"previous-desktop",
@@ -1816,21 +3045,29 @@ fn populate_previous_flatpak_out(out: &Path) {
     std::fs::write(out.join("keep.txt"), b"untouched").unwrap();
 }
 
+const PREVIOUS_OUT_ENTRIES: [&str; 5] = [
+    "cargo-config.toml",
+    "keep.txt",
+    "share",
+    "test.yard.lab.json",
+    "vendor.tar",
+];
+
 #[test]
 fn failures_and_interrupts_leave_out_untouched() {
     let _guard = trace_lock();
     let config = under_test("plain");
 
-    // 1. Generator exits non-zero (existing --out and absent --out).
+    // 1. `cargo vendor` exits non-zero (existing --out and absent --out).
     {
         let temp = tempdir();
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
         let out = temp.path().join("out-existing");
         populate_previous_flatpak_out(&out);
         let before = dir_snapshot(&out);
 
         let mut runner = FlatpakRunner::new(temp.path());
-        runner.generator_exit_code = 2;
+        runner.vendor_exit_code = 101;
         let err = bundle_linux_flatpak(
             &flatpak_args(&config, &out),
             &host,
@@ -1838,9 +3075,14 @@ fn failures_and_interrupts_leave_out_untouched() {
             &mut runner,
         )
         .unwrap_err();
+        assert_eq!(err.step, "sources", "{err:?}");
         assert!(
             !err.is_refusal(),
-            "generator exit failure must not be a refusal: {err:?}"
+            "cargo vendor exit failure must not be a refusal: {err:?}"
+        );
+        assert!(
+            !err.reason.contains("flatpak-cargo-generator"),
+            "failure reason must never mention flatpak-cargo-generator: {err}"
         );
         assert_eq!(
             dir_snapshot(&out),
@@ -1849,18 +3091,13 @@ fn failures_and_interrupts_leave_out_untouched() {
         );
         assert_eq!(
             entries(&out),
-            [
-                "cargo-sources.json",
-                "keep.txt",
-                "share",
-                "test.yard.lab.json"
-            ],
+            PREVIOUS_OUT_ENTRIES,
             "no leftover staging dir in --out"
         );
 
         let absent_out = temp.path().join("out-absent");
         let mut runner = FlatpakRunner::new(temp.path());
-        runner.generator_exit_code = 1;
+        runner.vendor_exit_code = 1;
         let err = bundle_linux_flatpak(
             &flatpak_args(&config, &absent_out),
             &host,
@@ -1868,6 +3105,7 @@ fn failures_and_interrupts_leave_out_untouched() {
             &mut runner,
         )
         .unwrap_err();
+        assert_eq!(err.step, "sources", "{err:?}");
         assert!(!err.is_refusal());
         assert!(
             !absent_out.exists(),
@@ -1875,16 +3113,16 @@ fn failures_and_interrupts_leave_out_untouched() {
         );
     }
 
-    // 2. Generator exits 0 without writing cargo-sources.json.
+    // 2. `cargo vendor` exits 0 without creating the vendor directory.
     {
         let temp = tempdir();
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
         let out = temp.path().join("out");
         populate_previous_flatpak_out(&out);
         let before = dir_snapshot(&out);
 
         let mut runner = FlatpakRunner::new(temp.path());
-        runner.generator_writes_file = false;
+        runner.vendor_writes_dir = false;
         let err = bundle_linux_flatpak(
             &flatpak_args(&config, &out),
             &host,
@@ -1892,23 +3130,39 @@ fn failures_and_interrupts_leave_out_untouched() {
             &mut runner,
         )
         .unwrap_err();
+        assert_eq!(err.step, "sources", "{err:?}");
         assert!(!err.is_refusal(), "{err:?}");
         assert_eq!(dir_snapshot(&out), before);
-        assert_eq!(
-            entries(&out),
-            [
-                "cargo-sources.json",
-                "keep.txt",
-                "share",
-                "test.yard.lab.json"
-            ]
-        );
+        assert_eq!(entries(&out), PREVIOUS_OUT_ENTRIES);
     }
 
-    // 3. Publish failure: a directory sits where `<id>.json` goes -> rolled back & kept.
+    // 3. `cargo vendor` exits 0 with empty stdout (missing source-replacement config).
     {
         let temp = tempdir();
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
+        let out = temp.path().join("out");
+        populate_previous_flatpak_out(&out);
+        let before = dir_snapshot(&out);
+
+        let mut runner = FlatpakRunner::new(temp.path());
+        runner.vendor_stdout_override = Some(String::new());
+        let err = bundle_linux_flatpak(
+            &flatpak_args(&config, &out),
+            &host,
+            &Interrupt::default(),
+            &mut runner,
+        )
+        .unwrap_err();
+        assert_eq!(err.step, "sources", "{err:?}");
+        assert!(!err.is_refusal(), "{err:?}");
+        assert_eq!(dir_snapshot(&out), before);
+        assert_eq!(entries(&out), PREVIOUS_OUT_ENTRIES);
+    }
+
+    // 4. Publish failure: a directory sits where `<id>.json` goes -> rolled back & kept.
+    {
+        let temp = tempdir();
+        let host = host_with_cargo(temp.path(), "macos");
         let out = temp.path().join("out");
         populate_previous_flatpak_out(&out);
         std::fs::remove_file(out.join("test.yard.lab.json")).unwrap();
@@ -1930,21 +3184,13 @@ fn failures_and_interrupts_leave_out_untouched() {
             before,
             "failed publish must roll back every sibling and keep existing directory"
         );
-        assert_eq!(
-            entries(&out),
-            [
-                "cargo-sources.json",
-                "keep.txt",
-                "share",
-                "test.yard.lab.json"
-            ]
-        );
+        assert_eq!(entries(&out), PREVIOUS_OUT_ENTRIES);
     }
 
-    // 4. Publish failure: a regular file sits where `share/` goes -> rolled back & kept.
+    // 5. Publish failure: a regular file sits where `share/` goes -> rolled back & kept.
     {
         let temp = tempdir();
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
         let out = temp.path().join("out");
         populate_previous_flatpak_out(&out);
         std::fs::remove_dir_all(out.join("share")).unwrap();
@@ -1963,23 +3209,43 @@ fn failures_and_interrupts_leave_out_untouched() {
         assert_eq!(
             dir_snapshot(&out),
             before,
-            "failed share publish must roll back manifest and sources"
+            "failed share publish must roll back manifest, archive, and config"
         );
-        assert_eq!(
-            entries(&out),
-            [
-                "cargo-sources.json",
-                "keep.txt",
-                "share",
-                "test.yard.lab.json"
-            ]
-        );
+        assert_eq!(entries(&out), PREVIOUS_OUT_ENTRIES);
     }
 
-    // 5. Write failure: `--out` itself is a regular file.
+    // 6. Publish failure: a directory sits where `cargo-config.toml` goes -> rolled back & kept.
     {
         let temp = tempdir();
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
+        let out = temp.path().join("out");
+        populate_previous_flatpak_out(&out);
+        std::fs::remove_file(out.join("cargo-config.toml")).unwrap();
+        std::fs::create_dir_all(out.join("cargo-config.toml/inside")).unwrap();
+        std::fs::write(out.join("cargo-config.toml/inside/kept"), b"kept").unwrap();
+        let before = dir_snapshot(&out);
+
+        let mut runner = FlatpakRunner::new(temp.path());
+        let err = bundle_linux_flatpak(
+            &flatpak_args(&config, &out),
+            &host,
+            &Interrupt::default(),
+            &mut runner,
+        )
+        .unwrap_err();
+        assert!(!err.is_refusal(), "{err:?}");
+        assert_eq!(
+            dir_snapshot(&out),
+            before,
+            "failed cargo-config.toml publish must roll back every sibling"
+        );
+        assert_eq!(entries(&out), PREVIOUS_OUT_ENTRIES);
+    }
+
+    // 7. Write failure: `--out` itself is a regular file.
+    {
+        let temp = tempdir();
+        let host = host_with_cargo(temp.path(), "macos");
         let out_file = temp.path().join("out-is-file");
         std::fs::write(&out_file, b"keep-me").unwrap();
 
@@ -1995,10 +3261,10 @@ fn failures_and_interrupts_leave_out_untouched() {
         assert_eq!(std::fs::read(&out_file).unwrap(), b"keep-me");
     }
 
-    // 6. Interrupt: pre-set before run.
+    // 8. Interrupt: pre-set before run.
     {
         let temp = tempdir();
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
         let out = temp.path().join("out");
         populate_previous_flatpak_out(&out);
         let before = dir_snapshot(&out);
@@ -2010,24 +3276,21 @@ fn failures_and_interrupts_leave_out_untouched() {
             bundle_linux_flatpak(&flatpak_args(&config, &out), &host, &interrupt, &mut runner)
                 .unwrap_err();
         assert_eq!(err.reason, "interrupted");
-        assert!(!runner.programs().contains(&"flatpak-cargo-generator"));
+        assert!(!runner.ran_cargo_vendor());
         assert_eq!(dir_snapshot(&out), before);
     }
 
-    // 7. Interrupt: arrives while `flatpak-cargo-generator` is running.
+    // 9. Interrupt: arrives while `cargo vendor` is running.
     {
         let temp = tempdir();
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
         let out = temp.path().join("out");
         populate_previous_flatpak_out(&out);
         let before = dir_snapshot(&out);
 
         let interrupt = Interrupt::default();
-        let signal = interrupt.clone();
         let mut runner = FlatpakRunner::new(temp.path());
-        runner.on_generator = Some(Box::new(move |_| {
-            signal.set();
-        }));
+        runner.interrupt_on_vendor = Some(interrupt.clone());
 
         let err =
             bundle_linux_flatpak(&flatpak_args(&config, &out), &host, &interrupt, &mut runner)
@@ -2036,12 +3299,7 @@ fn failures_and_interrupts_leave_out_untouched() {
         assert_eq!(dir_snapshot(&out), before);
         assert_eq!(
             entries(&out),
-            [
-                "cargo-sources.json",
-                "keep.txt",
-                "share",
-                "test.yard.lab.json"
-            ],
+            PREVIOUS_OUT_ENTRIES,
             "staging dir must be cleaned up on interrupt"
         );
     }
@@ -2051,7 +3309,7 @@ fn failures_and_interrupts_leave_out_untouched() {
 fn flatpak_manifest_passes_flatpak_builder_lint_when_installed() {
     let _guard = trace_lock();
     let temp = tempdir();
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
 
     // Minimal manifest.
     let min_out = temp.path().join("out-min");
@@ -2062,6 +3320,8 @@ fn flatpak_manifest_passes_flatpak_builder_lint_when_installed() {
         &mut FlatpakRunner::new(temp.path()),
     )
     .unwrap();
+    let (min_archive, min_archive_name) = assert_vendor_archive_name(&min_bundled, &min_out);
+    let min_sha256 = sha256_hex(&std::fs::read(&min_archive).unwrap());
     assert_manifest_structure(
         &std::fs::read_to_string(&min_bundled.manifest).unwrap(),
         &ExpectedManifest {
@@ -2072,6 +3332,10 @@ fn flatpak_manifest_passes_flatpak_builder_lint_when_installed() {
             network: false,
             has_file_types: false,
             has_metainfo: false,
+            vendored: Some(ExpectedVendor {
+                archive_name: &min_archive_name,
+                archive_sha256: &min_sha256,
+            }),
         },
     );
 
@@ -2109,6 +3373,8 @@ fn flatpak_manifest_passes_flatpak_builder_lint_when_installed() {
         &mut FlatpakRunner::new(temp.path()),
     )
     .unwrap();
+    let (full_archive, full_archive_name) = assert_vendor_archive_name(&full_bundled, &full_out);
+    let full_sha256 = sha256_hex(&std::fs::read(&full_archive).unwrap());
     assert_manifest_structure(
         &std::fs::read_to_string(&full_bundled.manifest).unwrap(),
         &ExpectedManifest {
@@ -2119,6 +3385,10 @@ fn flatpak_manifest_passes_flatpak_builder_lint_when_installed() {
             network: true,
             has_file_types: true,
             has_metainfo: true,
+            vendored: Some(ExpectedVendor {
+                archive_name: &full_archive_name,
+                archive_sha256: &full_sha256,
+            }),
         },
     );
 
@@ -2305,7 +3575,7 @@ fn flatpak_id_forbids_hyphens_outside_the_last_component() {
             None,
             "",
         );
-        let host = host_with_generator(temp.path(), "macos");
+        let host = host_with_cargo(temp.path(), "macos");
 
         // Non-existent --out must not be created.
         let absent_out = temp.path().join("out-absent");
@@ -2326,8 +3596,8 @@ fn flatpak_id_forbids_hyphens_outside_the_last_component() {
             "{label}: refusal must name `identifier`: {failure}"
         );
         assert!(
-            !runner.programs().contains(&"flatpak-cargo-generator"),
-            "{label}: generator must not run on bad id"
+            !runner.ran_cargo_vendor(),
+            "{label}: cargo vendor must not run on bad id"
         );
         assert!(
             !absent_out.exists(),
@@ -2376,7 +3646,7 @@ fn flatpak_id_forbids_hyphens_outside_the_last_component() {
         "",
     );
     let out = temp.path().join("out-valid");
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
     let mut runner = FlatpakRunner::new(temp.path());
     let bundled = bundle_linux_flatpak(
         &flatpak_args(&config, &out),
@@ -2408,7 +3678,7 @@ fn dirty_cargo_lock_or_manifest_is_refused_before_writing_anything() {
         None,
         "",
     );
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
 
     // 1. Dirty Cargo.lock is refused naming `Cargo.lock` before anything is written.
     std::fs::write(
@@ -2435,8 +3705,8 @@ fn dirty_cargo_lock_or_manifest_is_refused_before_writing_anything() {
         "dirty Cargo.lock refusal must name Cargo.lock: {failure}"
     );
     assert!(
-        !runner.programs().contains(&"flatpak-cargo-generator"),
-        "generator must not run when Cargo.lock is dirty"
+        !runner.ran_cargo_vendor(),
+        "cargo vendor must not run when Cargo.lock is dirty"
     );
     assert!(
         !absent_out.exists(),
@@ -2482,7 +3752,7 @@ fn dirty_cargo_lock_or_manifest_is_refused_before_writing_anything() {
         failure.reason.contains("Cargo.toml"),
         "dirty root Cargo.toml refusal must name Cargo.toml: {failure}"
     );
-    assert!(!runner.programs().contains(&"flatpak-cargo-generator"));
+    assert!(!runner.ran_cargo_vendor());
     assert!(!out_toml.exists());
 
     // Restore root Cargo.toml, then modify a tracked file in the selected package directory.
@@ -2507,7 +3777,7 @@ fn dirty_cargo_lock_or_manifest_is_refused_before_writing_anything() {
         failure.reason.contains("app/yard") || failure.reason.contains("main.rs"),
         "dirty package refusal must name what differs: {failure}"
     );
-    assert!(!runner.programs().contains(&"flatpak-cargo-generator"));
+    assert!(!runner.ran_cargo_vendor());
     assert!(!out_pkg.exists());
 }
 
@@ -2536,7 +3806,7 @@ fn untracked_file_in_package_directory_is_refused_before_writing_anything() {
         None,
         "",
     );
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
 
     let absent_out = temp.path().join("out-absent");
     let mut runner = FlatpakRunner::with_git_repo(temp.path(), &fake_repo);
@@ -2556,8 +3826,8 @@ fn untracked_file_in_package_directory_is_refused_before_writing_anything() {
         "untracked package file refusal must name what differs: {failure}"
     );
     assert!(
-        !runner.programs().contains(&"flatpak-cargo-generator"),
-        "generator must not run when package directory has an untracked file"
+        !runner.ran_cargo_vendor(),
+        "cargo vendor must not run when package directory has an untracked file"
     );
     assert!(!absent_out.exists(), "must not create --out on refusal");
 
@@ -2611,7 +3881,7 @@ fn external_product_config_and_icon_appear_as_file_sources_with_product_config_e
     let icon_bytes = std::fs::read(&icon_path).unwrap();
 
     let out = temp.path().join("out");
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
     let mut runner = FlatpakRunner::with_git_repo(temp.path(), &fake_repo);
     let bundled = bundle_linux_flatpak(
         &flatpak_args(&config, &out),
@@ -2717,15 +3987,46 @@ fn external_product_config_and_icon_appear_as_file_sources_with_product_config_e
         Some(head_commit.as_str()),
         "manifest git source must pin the repository HEAD commit:\n{raw}"
     );
+
+    // 5. Vendored archive and cargo-config.toml are published alongside the external product config.
+    let (archive_path, archive_name) = assert_vendor_archive_name(&bundled, &out);
+    let archive_sha256 = sha256_hex(&std::fs::read(&archive_path).unwrap());
+    assert_cargo_config_valid(&out.join("cargo-config.toml"), &out, "external-config");
+    assert_manifest_structure(
+        &raw,
+        &ExpectedManifest {
+            id: "org.yardtest.outside",
+            command: "outside-app",
+            package: "yard",
+            binary: "yard",
+            network: false,
+            has_file_types: false,
+            has_metainfo: false,
+            vendored: Some(ExpectedVendor {
+                archive_name: &archive_name,
+                archive_sha256: &archive_sha256,
+            }),
+        },
+    );
 }
 
 #[test]
-fn cargo_sources_generator_receives_committed_cargo_lock_content() {
+fn cargo_vendor_runs_against_pinned_commit_checkout_with_isolated_cargo_home() {
     let _guard = trace_lock();
     let temp = tempdir();
     let fake_repo = temp.path().join("repo");
     const COMMITTED_LOCK: &str = "# committed-snapshot-lock-39b-unique\nversion = 4\n\n[[package]]\nname = \"yard\"\nversion = \"0.1.0\"\n";
     let head_commit = init_temp_git_repo(&fake_repo, COMMITTED_LOCK);
+
+    // Plant an untracked file outside Cargo.lock / Cargo.toml / app/yard so the
+    // snapshot cleanliness check still passes, while proving `cargo vendor`
+    // ran against a clean checkout/archive of the pinned commit rather than the
+    // live working tree.
+    std::fs::write(
+        fake_repo.join(UNTRACKED_WORKING_TREE_MARKER),
+        b"live working tree only",
+    )
+    .unwrap();
 
     let config = write_config(
         &temp.path().join("external-product"),
@@ -2737,23 +4038,9 @@ fn cargo_sources_generator_receives_committed_cargo_lock_content() {
         "",
     );
     let out = temp.path().join("out");
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
 
-    let seen_lock_bytes = Arc::new(Mutex::new(None::<Vec<u8>>));
-    let seen_hook = Arc::clone(&seen_lock_bytes);
     let mut runner = FlatpakRunner::with_git_repo(temp.path(), &fake_repo);
-    runner.on_generator = Some(Box::new(move |recorded| {
-        let lock_path = FlatpakRunner::generator_lockfile_path(recorded)
-            .expect("flatpak-cargo-generator must receive a Cargo.lock path argument");
-        let bytes = std::fs::read(&lock_path).unwrap_or_else(|err| {
-            panic!(
-                "lockfile {} passed to generator must exist and be readable: {err}",
-                lock_path.display()
-            )
-        });
-        *seen_hook.lock().unwrap() = Some(bytes);
-    }));
-
     let bundled = bundle_linux_flatpak(
         &flatpak_args(&config, &out),
         &host,
@@ -2762,18 +4049,68 @@ fn cargo_sources_generator_receives_committed_cargo_lock_content() {
     )
     .unwrap_or_else(|err| panic!("clean snapshot run should succeed: {err}"));
 
-    let actual_lock = seen_lock_bytes
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("flatpak-cargo-generator should have run");
     assert_eq!(
-        actual_lock,
-        COMMITTED_LOCK.as_bytes(),
-        "flatpak-cargo-generator must receive Cargo.lock read from the pinned commit, not the live working tree"
+        runner.vendor_inspections.len(),
+        1,
+        "cargo vendor must run exactly once: {:?}",
+        runner.commands()
+    );
+    let inspection = &runner.vendor_inspections[0];
+    assert_vendor_command_contract(inspection, &out, "pinned-commit");
+
+    assert_ne!(
+        inspection.checkout_dir, fake_repo,
+        "cargo vendor must run against a staged checkout of the pinned commit, not fake_repo itself"
+    );
+    assert_ne!(
+        inspection.checkout_dir,
+        xtask::repository(),
+        "cargo vendor must not run against the live repository working tree"
+    );
+    assert!(
+        !inspection.has_untracked_marker,
+        "checkout passed to cargo vendor must be exported from the pinned commit (not hold untracked working-tree files): {}",
+        inspection.checkout_dir.display()
+    );
+    assert_eq!(
+        inspection.lock_bytes.as_deref(),
+        Some(COMMITTED_LOCK.as_bytes()),
+        "checkout passed to cargo vendor must contain Cargo.lock from the pinned commit"
+    );
+    let ran_git_checkout = runner.commands().iter().any(|cmd| {
+        cmd.program == "git"
+            && cmd
+                .args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "archive" | "worktree" | "checkout" | "clone"))
+    });
+    assert!(
+        ran_git_checkout,
+        "pinned commit checkout must be exported through git on the runner (e.g. git archive or git worktree): {:?}",
+        runner.commands()
     );
 
+    let (archive_path, archive_name) = assert_vendor_archive_name(&bundled, &out);
+    let archive_sha256 = sha256_hex(&std::fs::read(&archive_path).unwrap());
+    assert_cargo_config_valid(&out.join("cargo-config.toml"), &out, "pinned-commit");
+
     let raw = std::fs::read_to_string(&bundled.manifest).unwrap();
+    assert_manifest_structure(
+        &raw,
+        &ExpectedManifest {
+            id: "org.yardtest.lab",
+            command: "lab",
+            package: "yard",
+            binary: "yard",
+            network: false,
+            has_file_types: false,
+            has_metainfo: false,
+            vendored: Some(ExpectedVendor {
+                archive_name: &archive_name,
+                archive_sha256: &archive_sha256,
+            }),
+        },
+    );
     let manifest: Value = serde_json::from_str(&raw).unwrap();
     let git_commit = manifest["modules"][0]["sources"]
         .as_array()
@@ -2788,7 +4125,7 @@ fn cargo_sources_generator_receives_committed_cargo_lock_content() {
     assert_eq!(
         git_commit,
         Some(head_commit.as_str()),
-        "manifest must pin the same commit whose Cargo.lock was passed to the generator:\n{raw}"
+        "manifest must pin the same commit that cargo vendor vendored:\n{raw}"
     );
 }
 
@@ -2797,7 +4134,7 @@ fn interrupt_right_before_publish_commit_rolls_back_and_reports_interrupted() {
     let _guard = trace_lock();
     let temp = tempdir();
     let config = under_test("plain");
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
     let out = temp.path().join("out");
     populate_previous_flatpak_out(&out);
     let before = dir_snapshot(&out);
@@ -2829,12 +4166,7 @@ fn interrupt_right_before_publish_commit_rolls_back_and_reports_interrupted() {
     );
     assert_eq!(
         entries(&out),
-        [
-            "cargo-sources.json",
-            "keep.txt",
-            "share",
-            "test.yard.lab.json"
-        ],
+        PREVIOUS_OUT_ENTRIES,
         "no leftover staging dir in --out after rollback"
     );
 }
@@ -2844,7 +4176,7 @@ fn interrupt_after_publish_commit_still_succeeds_with_output_present() {
     let _guard = trace_lock();
     let temp = tempdir();
     let config = under_test("plain");
-    let host = host_with_generator(temp.path(), "macos");
+    let host = host_with_cargo(temp.path(), "macos");
     let out = temp.path().join("out");
     populate_previous_flatpak_out(&out);
 
@@ -2873,16 +4205,36 @@ fn interrupt_after_publish_commit_still_succeeds_with_output_present() {
     );
     let bundled =
         result.expect("an interrupt arriving after publish has committed must still return Ok");
+    let (archive_path, archive_name) = assert_vendor_archive_name(&bundled, &out);
     assert_eq!(bundled.manifest, out.join("test.yard.lab.json"));
-    assert_eq!(bundled.sources, Some(out.join("cargo-sources.json")));
+    assert_eq!(bundled.sources, Some(archive_path.clone()));
     assert_eq!(bundled.share, out.join("share"));
 
-    let manifest: Value =
-        serde_json::from_str(&std::fs::read_to_string(&bundled.manifest).unwrap()).unwrap();
-    assert_eq!(manifest["id"].as_str(), Some("test.yard.lab"));
-    assert_eq!(
-        std::fs::read(out.join("cargo-sources.json")).unwrap(),
-        FAKE_CARGO_SOURCES.as_bytes()
+    let archive_bytes = std::fs::read(&archive_path).unwrap();
+    let _ = parse_ustar_archive(&archive_bytes, "post-commit-interrupt");
+    let archive_sha256 = sha256_hex(&archive_bytes);
+    assert_cargo_config_valid(
+        &out.join("cargo-config.toml"),
+        &out,
+        "post-commit-interrupt",
+    );
+
+    let manifest_raw = std::fs::read_to_string(&bundled.manifest).unwrap();
+    assert_manifest_structure(
+        &manifest_raw,
+        &ExpectedManifest {
+            id: "test.yard.lab",
+            command: "lab",
+            package: "yard",
+            binary: "yard",
+            network: false,
+            has_file_types: false,
+            has_metainfo: false,
+            vendored: Some(ExpectedVendor {
+                archive_name: &archive_name,
+                archive_sha256: &archive_sha256,
+            }),
+        },
     );
     assert!(
         bundled
@@ -2891,14 +4243,11 @@ fn interrupt_after_publish_commit_still_succeeds_with_output_present() {
             .is_file()
     );
     assert_eq!(std::fs::read(out.join("keep.txt")).unwrap(), b"untouched");
-    assert_eq!(
-        entries(&out),
-        [
-            "cargo-sources.json",
-            "keep.txt",
-            "share",
-            "test.yard.lab.json"
-        ],
-        "no leftover staging dir in --out after committed publication"
+    assert!(
+        !entries(&out)
+            .iter()
+            .any(|name| name.starts_with(".bundle-")),
+        "no leftover staging dir in --out after committed publication: {:?}",
+        entries(&out)
     );
 }

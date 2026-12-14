@@ -5,18 +5,20 @@
 //!   `format = "tarball"` for default tarball runs);
 //! - full Flatpak run logs `DEBUG` steps `metadata` < `sources` < `manifest` <
 //!   `publish` inside `bundle-linux`, plus a `DEBUG` event with tool name
-//!   `flatpak-cargo-generator` and exit status `0`, with no `WARN` or `ERROR`;
+//!   `cargo vendor` and exit status `0`, with no `WARN` or `ERROR`;
 //! - `--manifest-only` Flatpak run logs `metadata` < `manifest` < `publish`
 //!   without `sources`, and no `WARN` or `ERROR`;
-//! - refusals (wrong Flatpak id, missing `flatpak-cargo-generator`) log an
-//!   `INFO` `"refused: ..."` line and never `ERROR` in either log;
+//! - refusals (wrong Flatpak id, missing `cargo`) log an `INFO`
+//!   `"refused: ..."` line and never `ERROR` in either log, and never mention
+//!   `flatpak-cargo-generator`;
 //! - interrupts log an `INFO` `"stopped: interrupted"` line and never `ERROR`;
-//! - generator failure (non-zero exit) logs an `ERROR` inside `bundle-linux`
-//!   and to the diagnostic log naming `flatpak-cargo-generator` and its exit
-//!   status;
-//! - no path other than the product config's own, no environment value, no
-//!   planted metadata/XML content, and no raw tool output appears in any span
-//!   field, event line, diagnostic log line, or returned failure.
+//! - `cargo vendor` failure (non-zero exit) logs an `ERROR` inside
+//!   `bundle-linux` and to the diagnostic log naming `cargo vendor` and its
+//!   exit status;
+//! - no path other than the product config's own, no environment value
+//!   (including ambient `CARGO_HOME`), no planted metadata/XML content, and no
+//!   raw tool output appears in any span field, event line, diagnostic log
+//!   line, or returned failure.
 //!
 //! Seams required by this test:
 //! - `yard_build_config::LinuxRelease::network: bool`
@@ -47,24 +49,29 @@ use xtask::{
 
 const PLANTED_ENV_KEY: &str = "FLATPAK_TEST_SECRET_8931";
 const PLANTED_ENV_SECRET: &str = "PLANTED_FLATPAK_ENV_VALUE_8931";
+const PLANTED_AMBIENT_CARGO_HOME: &str = "planted_ambient_cargo_home_8932";
 const PLANTED_COMMENT_TOKEN: &str = "PLANTED_FLATPAK_COMMENT_7201";
 const PLANTED_META_DIR: &str = "planted_flatpak_meta_dir_7202";
 const PLANTED_META_FILE: &str = "planted_flatpak_meta_7203.metainfo.xml";
 const PLANTED_META_SUMMARY: &str = "PLANTED_FLATPAK_SUMMARY_7204";
 const PLANTED_ICON_NAME: &str = "planted_flatpak_icon_7205.png";
 const PLANTED_BIN_DIR: &str = "planted_flatpak_bin_dir_7206";
-const PLANTED_GEN_STDOUT: &str = "RAW_FLATPAK_GEN_STDOUT_7207";
-const PLANTED_GEN_STDERR: &str = "RAW_FLATPAK_GEN_STDERR_7208";
+const PLANTED_VENDOR_STDOUT: &str = "RAW_FLATPAK_VENDOR_STDOUT_7207";
+const PLANTED_VENDOR_STDERR: &str = "RAW_FLATPAK_VENDOR_STDERR_7208";
 
-const FAKE_CARGO_SOURCES: &str = r#"[
-  {
-    "type": "inline",
-    "dest": "cargo",
-    "dest-filename": "config",
-    "contents": "[source.vendored-sources]\ndirectory = \"cargo/vendor\"\n"
-  }
-]
-"#;
+fn fake_vendor_stdout(directory: &str) -> String {
+    format!(
+        "# {PLANTED_VENDOR_STDOUT} {PLANTED_ENV_SECRET}\n\
+         [source.crates-io]\n\
+         replace-with = \"vendored-sources\"\n\
+         \n\
+         [source.vendored-sources]\n\
+         directory = \"{directory}\"\n"
+    )
+}
+
+type FieldList = Vec<(String, FieldValue)>;
+type SpanParents = HashMap<tracing::span::Id, Option<tracing::span::Id>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FieldValue {
@@ -188,33 +195,38 @@ impl tracing::Subscriber for Trace {
     }
 }
 
-type GeneratorHook = Box<dyn FnMut(&Recorded)>;
-
 struct FlatpakRunner {
     inner: FakeRunner,
-    generator_exit_code: i32,
-    on_generator: Option<GeneratorHook>,
+    vendor_exit_code: i32,
+    interrupt_on_vendor: Option<Interrupt>,
 }
 
 impl FlatpakRunner {
     fn new(folder: &Path) -> Self {
         Self {
             inner: FakeRunner::new(folder),
-            generator_exit_code: 0,
-            on_generator: None,
+            vendor_exit_code: 0,
+            interrupt_on_vendor: None,
         }
     }
 
-    fn is_git(command: &Command) -> bool {
+    fn program_stem(command: &Command) -> String {
         let name = Path::new(command.get_program())
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let stem = name
-            .strip_suffix(".exe")
+        name.strip_suffix(".exe")
             .or_else(|| name.strip_suffix(".EXE"))
-            .unwrap_or(&name);
-        stem == "git"
+            .unwrap_or(&name)
+            .to_owned()
+    }
+
+    fn is_git(command: &Command) -> bool {
+        Self::program_stem(command) == "git"
+    }
+
+    fn is_tar(command: &Command) -> bool {
+        Self::program_stem(command) == "tar"
     }
 
     fn run_git(&mut self, command: &Command) -> Result<std::process::Output, String> {
@@ -250,21 +262,69 @@ impl FlatpakRunner {
             .map_err(|err| format!("could not run git: {err}"))
     }
 
-    fn is_generator(command: &Command) -> bool {
-        let name = Path::new(command.get_program())
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let stem = name
-            .strip_suffix(".py")
-            .or_else(|| name.strip_suffix(".exe"))
-            .unwrap_or(&name);
-        stem == "flatpak-cargo-generator"
+    fn is_vendor_args(args: &[String]) -> bool {
+        let mut idx = 0;
+        while idx < args.len() {
+            let arg = args[idx].as_str();
+            if arg == "vendor" {
+                return true;
+            }
+            if arg.starts_with('+') {
+                idx += 1;
+                continue;
+            }
+            if matches!(arg, "-C" | "--config" | "-Z" | "--color") {
+                idx += 2;
+                continue;
+            }
+            if arg.starts_with('-') {
+                idx += 1;
+                continue;
+            }
+            return false;
+        }
+        false
     }
 
-    fn record_generator(&mut self, command: &Command) -> Recorded {
+    fn is_cargo_vendor(command: &Command) -> bool {
+        if Self::program_stem(command) != "cargo" {
+            return false;
+        }
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        Self::is_vendor_args(&args)
+    }
+
+    fn vendor_positional_arg(args: &[String]) -> Option<String> {
+        let pos = args
+            .iter()
+            .position(|arg| arg == "vendor")
+            .map_or(args.len(), |i| i + 1);
+        let sub = &args[pos..];
+        let mut idx = 0;
+        while idx < sub.len() {
+            let arg = sub[idx].as_str();
+            if matches!(
+                arg,
+                "-s" | "--sync" | "-m" | "--manifest-path" | "--color" | "--config" | "-Z"
+            ) {
+                idx += 2;
+                continue;
+            }
+            if arg.starts_with('-') {
+                idx += 1;
+                continue;
+            }
+            return Some(arg.to_owned());
+        }
+        None
+    }
+
+    fn record_vendor(&mut self, command: &Command) -> Recorded {
         let recorded = Recorded {
-            program: "flatpak-cargo-generator".to_owned(),
+            program: "cargo".to_owned(),
             path: PathBuf::from(command.get_program()),
             args: command
                 .get_args()
@@ -283,47 +343,48 @@ impl FlatpakRunner {
             input: None,
         };
         self.inner.commands.push(recorded.clone());
-        if let Some(hook) = &mut self.on_generator {
-            hook(&recorded);
+        if let Some(interrupt) = &self.interrupt_on_vendor {
+            interrupt.set();
         }
         recorded
     }
 
-    fn write_sources_if_ok(&self, recorded: &Recorded) {
-        if self.generator_exit_code != 0 {
-            return;
+    fn populate_vendor_if_ok(&self, recorded: &Recorded) -> String {
+        let vendor_arg = Self::vendor_positional_arg(&recorded.args);
+        let dir_label = vendor_arg.as_deref().unwrap_or("vendor");
+        if self.vendor_exit_code == 0 {
+            let base = recorded.dir.clone().unwrap_or_else(xtask::repository);
+            let vendor_dir = {
+                let p = Path::new(dir_label);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    base.join(p)
+                }
+            };
+            let crate_dir = vendor_dir.join("alpha-0.1.0");
+            std::fs::create_dir_all(crate_dir.join("src")).unwrap();
+            std::fs::write(
+                crate_dir.join("Cargo.toml"),
+                "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\n",
+            )
+            .unwrap();
+            std::fs::write(crate_dir.join("src/lib.rs"), "pub fn alpha() {}\n").unwrap();
+            std::fs::write(
+                crate_dir.join(".cargo-checksum.json"),
+                r#"{"files":{},"package":null}"#,
+            )
+            .unwrap();
         }
-        let mut iter = recorded.args.iter();
-        let mut out = None;
-        while let Some(arg) = iter.next() {
-            if arg == "-o" || arg == "--output" {
-                out = iter.next().map(PathBuf::from);
-                break;
-            }
-            if let Some(path) = arg
-                .strip_prefix("--output=")
-                .or_else(|| arg.strip_prefix("-o="))
-            {
-                out = Some(PathBuf::from(path));
-                break;
-            }
-        }
-        let output = out.unwrap_or_else(|| {
-            recorded
-                .dir
-                .clone()
-                .unwrap_or_else(xtask::repository)
-                .join("generated-sources.json")
-        });
-        if let Some(parent) = output.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(output, FAKE_CARGO_SOURCES).unwrap();
+        fake_vendor_stdout(dir_label)
     }
 }
 
 impl Runner for FlatpakRunner {
     fn run(&mut self, command: &mut Command) -> Result<(), String> {
+        if Self::is_tar(command) {
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         if Self::is_git(command) {
             let output = self.run_git(command)?;
             if output.status.success() {
@@ -331,21 +392,24 @@ impl Runner for FlatpakRunner {
             }
             return Err(format!("git exited with {}", output.status));
         }
-        if Self::is_generator(command) {
-            let recorded = self.record_generator(command);
-            if self.generator_exit_code != 0 {
+        if Self::is_cargo_vendor(command) {
+            let recorded = self.record_vendor(command);
+            if self.vendor_exit_code != 0 {
                 return Err(format!(
-                    "flatpak-cargo-generator exited with exit status: {}",
-                    self.generator_exit_code
+                    "cargo vendor exited with exit status: {}",
+                    self.vendor_exit_code
                 ));
             }
-            self.write_sources_if_ok(&recorded);
+            let _ = self.populate_vendor_if_ok(&recorded);
             return Ok(());
         }
         self.inner.run(command)
     }
 
     fn output(&mut self, command: &mut Command) -> Result<Vec<u8>, String> {
+        if Self::is_tar(command) {
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         if Self::is_git(command) {
             let output = self.run_git(command)?;
             if output.status.success() {
@@ -353,21 +417,24 @@ impl Runner for FlatpakRunner {
             }
             return Err(format!("git exited with {}", output.status));
         }
-        if Self::is_generator(command) {
-            let recorded = self.record_generator(command);
-            if self.generator_exit_code != 0 {
+        if Self::is_cargo_vendor(command) {
+            let recorded = self.record_vendor(command);
+            if self.vendor_exit_code != 0 {
                 return Err(format!(
-                    "flatpak-cargo-generator exited with exit status: {}",
-                    self.generator_exit_code
+                    "cargo vendor exited with exit status: {}",
+                    self.vendor_exit_code
                 ));
             }
-            self.write_sources_if_ok(&recorded);
-            return Ok(format!("{PLANTED_GEN_STDOUT} {PLANTED_ENV_SECRET}\n").into_bytes());
+            let stdout = self.populate_vendor_if_ok(&recorded);
+            return Ok(stdout.into_bytes());
         }
         self.inner.output(command)
     }
 
     fn report(&mut self, command: &mut Command) -> Result<(bool, Vec<u8>), String> {
+        if Self::is_tar(command) {
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         if Self::is_git(command) {
             let output = self.run_git(command)?;
             return Ok((output.status.success(), output.stdout));
@@ -376,10 +443,16 @@ impl Runner for FlatpakRunner {
     }
 
     fn input(&mut self, command: &mut Command, input: &[u8]) -> Result<Vec<u8>, String> {
+        if Self::is_tar(command) {
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         self.inner.input(command, input)
     }
 
     fn capture(&mut self, command: &mut Command) -> Result<Captured, String> {
+        if Self::is_tar(command) {
+            return Err("unexpected tar invocation: xtask writes vendor.tar directly".into());
+        }
         if Self::is_git(command) {
             let output = self.run_git(command)?;
             return Ok(Captured {
@@ -389,14 +462,14 @@ impl Runner for FlatpakRunner {
                 stderr: output.stderr,
             });
         }
-        if Self::is_generator(command) {
-            let recorded = self.record_generator(command);
-            self.write_sources_if_ok(&recorded);
+        if Self::is_cargo_vendor(command) {
+            let recorded = self.record_vendor(command);
+            let stdout = self.populate_vendor_if_ok(&recorded);
             return Ok(Captured {
-                success: self.generator_exit_code == 0,
-                status: format!("exit status: {}", self.generator_exit_code),
-                stdout: format!("{PLANTED_GEN_STDOUT} {PLANTED_ENV_SECRET}\n").into_bytes(),
-                stderr: format!("{PLANTED_GEN_STDERR} {PLANTED_ENV_SECRET}\n").into_bytes(),
+                success: self.vendor_exit_code == 0,
+                status: format!("exit status: {}", self.vendor_exit_code),
+                stdout: stdout.into_bytes(),
+                stderr: format!("{PLANTED_VENDOR_STDERR} {PLANTED_ENV_SECRET}\n").into_bytes(),
             });
         }
         self.inner.capture(command)
@@ -420,7 +493,7 @@ fn capture_flatpak(
     (result, records)
 }
 
-fn span_parents(records: &[Record]) -> HashMap<tracing::span::Id, Option<tracing::span::Id>> {
+fn span_parents(records: &[Record]) -> SpanParents {
     records
         .iter()
         .filter_map(|record| match record {
@@ -431,7 +504,7 @@ fn span_parents(records: &[Record]) -> HashMap<tracing::span::Id, Option<tracing
 }
 
 fn in_subtree<'a>(
-    parents: &'a HashMap<tracing::span::Id, Option<tracing::span::Id>>,
+    parents: &'a SpanParents,
     mut current: Option<&'a tracing::span::Id>,
     root: &tracing::span::Id,
 ) -> bool {
@@ -444,7 +517,7 @@ fn in_subtree<'a>(
     false
 }
 
-fn bundle_linux_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, FieldValue)>) {
+fn bundle_linux_group(records: &[Record]) -> (tracing::span::Id, FieldList) {
     let groups: Vec<_> = records
         .iter()
         .filter_map(|record| match record {
@@ -470,11 +543,11 @@ fn message_of(fields: &[(String, FieldValue)]) -> String {
         .unwrap_or_default()
 }
 
-fn event_reports_generator_status(fields: &[(String, FieldValue)], expected_code: i64) -> bool {
+fn event_reports_vendor_status(fields: &[(String, FieldValue)], expected_code: i64) -> bool {
     let expected_str = expected_code.to_string();
     let mentions_tool = fields
         .iter()
-        .any(|(_, v)| v.as_text().contains("flatpak-cargo-generator"));
+        .any(|(_, v)| v.as_text().contains("cargo vendor"));
     if !mentions_tool {
         return false;
     }
@@ -513,19 +586,23 @@ fn assert_redacted_text(
     let secret_markers = [
         PLANTED_ENV_SECRET,
         PLANTED_ENV_KEY,
+        PLANTED_AMBIENT_CARGO_HOME,
         PLANTED_COMMENT_TOKEN,
         PLANTED_META_DIR,
         PLANTED_META_FILE,
         PLANTED_META_SUMMARY,
         PLANTED_ICON_NAME,
         PLANTED_BIN_DIR,
-        PLANTED_GEN_STDOUT,
-        PLANTED_GEN_STDERR,
+        PLANTED_VENDOR_STDOUT,
+        PLANTED_VENDOR_STDERR,
         "<component",
         "<summary",
+        "flatpak-cargo-generator",
         "cargo-sources.json",
+        "cargo-config.toml",
         "Cargo.lock",
         "vendored-sources",
+        "vendor.tar",
     ];
     for marker in secret_markers {
         assert!(
@@ -546,6 +623,9 @@ fn assert_redacted_text(
             && !scrubbed.contains(".xml")
             && !scrubbed.contains(".png")
             && !scrubbed.contains(".lock")
+            && !scrubbed.contains(".tar")
+            && !scrubbed.contains(".gz")
+            && !scrubbed.contains(".zst")
             && !scrubbed.contains(".bundle-"),
         "{label}: {where_found} leaked disallowed path in {text:?} (allowed only {allowed_config_paths:?})"
     );
@@ -617,15 +697,17 @@ fn write_config(dir: &Path, filename: &str, identifier: &str, extra: &str) -> Pa
     path
 }
 
-fn host_with_generator(temp: &Path) -> LinuxHost {
+fn host_with_cargo(temp: &Path) -> LinuxHost {
     let bin = temp.join(PLANTED_BIN_DIR);
     std::fs::create_dir_all(&bin).unwrap();
-    let tool = bin.join("flatpak-cargo-generator");
-    std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["cargo", "cargo.exe"] {
+        let tool = bin.join(name);
+        std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     LinuxHost {
         system: "macos".into(),
@@ -633,14 +715,24 @@ fn host_with_generator(temp: &Path) -> LinuxHost {
     }
 }
 
+struct RefusedCase {
+    label: &'static str,
+    config_path: PathBuf,
+    args: LinuxArgs,
+    host: LinuxHost,
+}
+
 #[test]
 fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_tool_output() {
     let logs = tempdir();
+    let fixture = tempdir();
+    let ambient_cargo_home = fixture.path().join(PLANTED_AMBIENT_CARGO_HOME);
     // SAFETY: this test is alone in its binary and sets env vars before any
     // thread reads them.
     unsafe {
         std::env::set_var("XTASK_FLATPAK_LOG_LIFECYCLE", "off");
         std::env::set_var(PLANTED_ENV_KEY, PLANTED_ENV_SECRET);
+        std::env::set_var("CARGO_HOME", &ambient_cargo_home);
     }
     yard_log::start(yard_product::Product::new(
         "xtask-flatpak-log",
@@ -649,7 +741,6 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
     ));
     yard_log::open_files(logs.path());
 
-    let fixture = tempdir();
     let fixture_root = fixture.path().display().to_string();
     let repo_root = xtask::repository().display().to_string();
     let diag_path = logs.path().join("xtask-flatpak-log.log");
@@ -707,10 +798,10 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         fixture_root.as_str(),
         repo_root.as_str(),
     ];
-    let host = host_with_generator(fixture.path());
+    let host = host_with_cargo(fixture.path());
 
     // 1. Successful full Flatpak run: format="flatpak", steps metadata < sources < manifest < publish,
-    //    and tool name + exit status 0 logged at DEBUG, no WARN/ERROR.
+    //    and tool name `cargo vendor` + exit status 0 logged at DEBUG, no WARN/ERROR.
     {
         let args = LinuxArgs {
             format: LinuxFormat::Flatpak,
@@ -720,7 +811,17 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         };
         let mut runner = FlatpakRunner::new(fixture.path());
         let (result, records) = capture_flatpak(&args, &host, &Interrupt::default(), &mut runner);
-        result.expect("full Flatpak run should succeed");
+        let bundled = result.expect("full Flatpak run should succeed");
+        assert_eq!(
+            bundled.sources,
+            Some(fixture.path().join(OUT_FULL).join("vendor.tar")),
+            "full Flatpak run must publish uncompressed vendor.tar"
+        );
+        assert!(
+            !runner.inner.programs().contains(&"tar"),
+            "Flatpak run must not invoke system tar: {:?}",
+            runner.inner.programs()
+        );
 
         let (group_id, group_fields) = bundle_linux_group(&records);
         assert!(
@@ -775,8 +876,8 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
             subtree_lines
                 .iter()
                 .any(|(level, fields)| *level == Level::DEBUG
-                    && event_reports_generator_status(fields, 0)),
-            "expected a DEBUG event recording flatpak-cargo-generator and exit status 0: {subtree_lines:?}"
+                    && event_reports_vendor_status(fields, 0)),
+            "expected a DEBUG event recording `cargo vendor` and exit status 0: {subtree_lines:?}"
         );
 
         assert_redacted_trace(
@@ -861,47 +962,53 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         );
     }
 
-    // 3. Refusals (wrong Flatpak id, missing tool): INFO `refused: ...`, never ERROR.
+    // 3. Refusals (wrong Flatpak id, missing cargo): INFO `refused: ...`, never ERROR.
     let refused_cases = [
-        (
-            "wrong-flatpak-id",
-            cfg_bad_id.clone(),
-            LinuxArgs {
+        RefusedCase {
+            label: "wrong-flatpak-id",
+            config_path: cfg_bad_id.clone(),
+            args: LinuxArgs {
                 format: LinuxFormat::Flatpak,
                 config: Some(cfg_bad_id.clone()),
                 out: Some(fixture.path().join(OUT_REFUSED_ID)),
                 ..LinuxArgs::default()
             },
-            host.clone(),
-        ),
-        (
-            "missing-generator",
-            cfg_full.clone(),
-            LinuxArgs {
+            host: host.clone(),
+        },
+        RefusedCase {
+            label: "missing-cargo",
+            config_path: cfg_full.clone(),
+            args: LinuxArgs {
                 format: LinuxFormat::Flatpak,
                 config: Some(cfg_full.clone()),
                 out: Some(fixture.path().join(OUT_REFUSED_TOOL)),
                 ..LinuxArgs::default()
             },
-            LinuxHost {
+            host: LinuxHost {
                 system: "macos".into(),
                 path: None,
             },
-        ),
+        },
     ];
-    for (label, cfg_path, args, test_host) in refused_cases {
+    for case in refused_cases {
         let mut runner = FlatpakRunner::new(fixture.path());
         let (result, records) =
-            capture_flatpak(&args, &test_host, &Interrupt::default(), &mut runner);
-        let err = result.expect_err(&format!("{label} must be refused"));
-        assert!(err.is_refusal(), "{label}: {err:?}");
+            capture_flatpak(&case.args, &case.host, &Interrupt::default(), &mut runner);
+        let err = result.expect_err(&format!("{} must be refused", case.label));
+        assert!(err.is_refusal(), "{}: {err:?}", case.label);
+        assert!(
+            !err.reason.contains("flatpak-cargo-generator"),
+            "{}: refusal must never mention flatpak-cargo-generator: {err}",
+            case.label
+        );
 
         let (group_id, group_fields) = bundle_linux_group(&records);
         assert!(
             group_fields
                 .iter()
                 .any(|(k, v)| k == "format" && v.as_text() == "flatpak"),
-            "{label}: bundle-linux span must have format=\"flatpak\": {group_fields:?}"
+            "{}: bundle-linux span must have format=\"flatpak\": {group_fields:?}",
+            case.label
         );
         assert!(
             !records.iter().any(|r| matches!(
@@ -911,7 +1018,8 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
                     ..
                 }
             )),
-            "{label}: refusal must never log ERROR: {records:?}"
+            "{}: refusal must never log ERROR: {records:?}",
+            case.label
         );
         assert!(
             records.iter().any(|r| match r {
@@ -924,22 +1032,22 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
                 }
                 _ => false,
             }),
-            "{label}: refusal must log INFO `refused: ...`: {records:?}"
+            "{}: refusal must log INFO `refused: ...`: {records:?}",
+            case.label
         );
         assert_redacted_trace(
-            label,
+            case.label,
             &records,
-            &cfg_path.display().to_string(),
+            &case.config_path.display().to_string(),
             &disallowed_markers,
         );
     }
 
-    // 4. Interrupt during generator: INFO `stopped: interrupted`, never ERROR.
+    // 4. Interrupt during `cargo vendor`: INFO `stopped: interrupted`, never ERROR.
     {
         let interrupt = Interrupt::default();
-        let signal = interrupt.clone();
         let mut runner = FlatpakRunner::new(fixture.path());
-        runner.on_generator = Some(Box::new(move |_| signal.set()));
+        runner.interrupt_on_vendor = Some(interrupt.clone());
         let args = LinuxArgs {
             format: LinuxFormat::Flatpak,
             config: Some(cfg_full.clone()),
@@ -994,7 +1102,7 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         "no ERROR should appear in diagnostic log before a real failure:\n{diag_before_failure}"
     );
 
-    // 5. Real failure: generator exits with status 2 (with planted raw stdout/stderr + env value).
+    // 5. Real failure: `cargo vendor` exits with status 101 (with planted raw stdout/stderr + env value).
     {
         let args = LinuxArgs {
             format: LinuxFormat::Flatpak,
@@ -1003,16 +1111,18 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
             ..LinuxArgs::default()
         };
         let mut runner = FlatpakRunner::new(fixture.path());
-        runner.generator_exit_code = 2;
+        runner.vendor_exit_code = 101;
         let (result, records) = capture_flatpak(&args, &host, &Interrupt::default(), &mut runner);
-        let err = result.expect_err("generator failure must fail");
+        let err = result.expect_err("cargo vendor failure must fail");
         assert!(!err.is_refusal(), "{err:?}");
 
         for forbidden in [
-            PLANTED_GEN_STDOUT,
-            PLANTED_GEN_STDERR,
+            PLANTED_VENDOR_STDOUT,
+            PLANTED_VENDOR_STDERR,
             PLANTED_ENV_SECRET,
+            PLANTED_AMBIENT_CARGO_HOME,
             PLANTED_BIN_DIR,
+            "flatpak-cargo-generator",
         ] {
             assert!(
                 !err.reason.contains(forbidden),
@@ -1046,17 +1156,17 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
             subtree_lines
                 .iter()
                 .any(|(level, _)| *level == Level::ERROR),
-            "generator failure must log ERROR inside bundle-linux: {subtree_lines:?}"
+            "cargo vendor failure must log ERROR inside bundle-linux: {subtree_lines:?}"
         );
         assert!(
             subtree_lines
                 .iter()
-                .any(|(_, fields)| event_reports_generator_status(fields, 2)),
-            "generator failure must log tool name flatpak-cargo-generator and exit status 2: {subtree_lines:?}"
+                .any(|(_, fields)| event_reports_vendor_status(fields, 101)),
+            "cargo vendor failure must log tool name `cargo vendor` and exit status 101: {subtree_lines:?}"
         );
 
         assert_redacted_trace(
-            "flatpak-generator-failure",
+            "flatpak-vendor-failure",
             &records,
             &cfg_full.display().to_string(),
             &disallowed_markers,
@@ -1067,17 +1177,17 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         let error_lines: Vec<&str> = diag.lines().filter(|l| l.contains("ERROR")).collect();
         assert!(
             !error_lines.is_empty(),
-            "generator failure must write ERROR to diagnostic log:\n{diag}"
+            "cargo vendor failure must write ERROR to diagnostic log:\n{diag}"
         );
         assert!(
             error_lines
                 .iter()
-                .any(|l| l.contains("flatpak-cargo-generator") && l.contains('2')),
-            "diagnostic log ERROR must record tool name and exit status 2:\n{diag}"
+                .any(|l| l.contains("cargo vendor") && l.contains("101")),
+            "diagnostic log ERROR must record tool name `cargo vendor` and exit status 101:\n{diag}"
         );
         for line in &error_lines {
             assert_redacted_text(
-                "flatpak-generator-failure",
+                "flatpak-vendor-failure",
                 "diagnostic log ERROR line",
                 line,
                 &[&cfg_full.display().to_string()],

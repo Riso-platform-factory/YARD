@@ -18,7 +18,7 @@ The research behind this contract is kept by the lead. Its sources:
 ## Flatpak
 
 - `cargo xtask bundle linux --format flatpak` generates the manifest (JSON) and stages the application under `/app` with the same desktop entry, icons, MIME data, and metainfo; generating the manifest needs neither Linux nor a build.
-- **Build:** the Freedesktop 26.08 runtime and SDK with the Rust extension, offline, from a pinned source and `cargo-sources.json` made by `flatpak-cargo-generator` from `Cargo.lock` (including the Git dependencies), with `--locked --offline --release --no-default-features`.
+- **Build:** the Freedesktop 26.08 runtime and SDK with the Rust extension, offline, from a pinned source and the dependencies vendored by `cargo vendor --locked` from that commit's `Cargo.lock` (including the Git dependencies), packed as one archive source with its checksum and the `.cargo/config.toml` that `cargo vendor` prints, with `--locked --offline --release --no-default-features`. `flatpak-cargo-generator` is not used: at its current release it copies the wrong crate when a Git repository holds a second workspace with the same package names (Zed's lint fixtures) and overrides members' `default-features` with the workspace's, so the vendored graph does not match `Cargo.lock`. A Flathub submission, which wants per-crate sources, is outside this slice.
 - **Permissions, fixed and minimal:** Wayland, fallback X11, IPC, and the GPU (`dri`); network only when the product asks for it. No home or host files, no session or system bus, no host commands; files come through the portals. Notifications need a portal GPUI does not use yet, so they are not granted (`TODO(linux-flatpak-notifications)`).
 - **No self-updater:** the updater stops early when `/.flatpak-info` exists (it already never runs on Linux; this makes it explicit).
 - **Flathub publication is not part of this slice:** it needs a real product, a domain or account the publisher controls, and, under Flathub's policy, a manifest written by a person. YARD's generated manifest is for local builds and testing.
@@ -29,7 +29,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## External tools
 
-The Flatpak and package builds use tools installed on the build machine, not linked into YARD: `flatpak` and `flatpak-builder` (LGPL-2.1), `desktop-file-validate` (GPL-2.0-or-later), `appstreamcli` (LGPL-2.1-or-later), `dpkg` and `rpm` (GPL); `flatpak-cargo-generator`, `flatpak-builder-lint`, `cargo-deb`, and `cargo-generate-rpm` are MIT. Nothing is added to the application's dependencies.
+The Flatpak and package builds use tools installed on the build machine, not linked into YARD: `flatpak` and `flatpak-builder` (LGPL-2.1), `desktop-file-validate` (GPL-2.0-or-later), `appstreamcli` (LGPL-2.1-or-later), `dpkg` and `rpm` (GPL); `flatpak-builder-lint`, `cargo-deb`, and `cargo-generate-rpm` are MIT; `cargo vendor` comes with Cargo. Nothing is added to the application's dependencies.
 
 ## Logging
 

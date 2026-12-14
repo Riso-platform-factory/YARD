@@ -10,6 +10,8 @@
 //!   fixed text, the diagnostic record has the same fixed text, and the system's
 //!   own text appears nowhere.
 
+#[path = "support/all_threads_lock.rs"]
+mod all_threads_lock;
 mod printing_portal_support;
 mod printing_print_support;
 
@@ -54,146 +56,154 @@ fn assert_no_leak(trace: &Trace) {
 
 #[gpui::test]
 fn closing_the_last_window_logs_cancelled_in_the_same_step(cx: &mut TestAppContext) {
-    let (ext, window) = setup_app(cx);
-    let seams = install_seams(cx, PrintSystem::MacOs);
-    seams.pdfkit.set_manual(true);
-    capture_logs_on_all_threads(|trace| {
-        let results = start_print(
-            &ext,
-            window,
-            cx,
-            sample_document("log", 2),
-            PrintOptions::default(),
-        );
-        cx.run_until_parked();
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (ext, window) = setup_app(cx);
+        let seams = install_seams(cx, PrintSystem::MacOs);
+        seams.pdfkit.set_manual(true);
+        capture_logs_on_all_threads(|trace| {
+            let results = start_print(
+                &ext,
+                window,
+                cx,
+                sample_document("log", 2),
+                PrintOptions::default(),
+            );
+            cx.run_until_parked();
 
-        close_window(window, cx);
-        assert_eq!(*results.borrow(), vec![PrintResult::Cancelled]);
-        // No executor turn yet: the line is already out.
-        let group = print_group(trace);
-        assert_eq!(result_of(trace, &group), "cancelled");
-        cx.run_until_parked();
-        let group = print_group(trace);
-        assert_eq!(result_of(trace, &group), "cancelled");
+            close_window(window, cx);
+            assert_eq!(*results.borrow(), vec![PrintResult::Cancelled]);
+            // No executor turn yet: the line is already out.
+            let group = print_group(trace);
+            assert_eq!(result_of(trace, &group), "cancelled");
+            cx.run_until_parked();
+            let group = print_group(trace);
+            assert_eq!(result_of(trace, &group), "cancelled");
+        });
     });
 }
 
 #[gpui::test]
 fn quitting_logs_cancelled_before_the_app_stops(cx: &mut TestAppContext) {
-    let (ext, window) = setup_app(cx);
-    let seams = install_seams(cx, PrintSystem::MacOs);
-    seams.pdfkit.set_manual(true);
-    capture_logs_on_all_threads(|trace| {
-        let results = start_print(
-            &ext,
-            window,
-            cx,
-            sample_document("log", 2),
-            PrintOptions::default(),
-        );
-        cx.run_until_parked();
-        let _pending = seams.pdfkit.take_pending();
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (ext, window) = setup_app(cx);
+        let seams = install_seams(cx, PrintSystem::MacOs);
+        seams.pdfkit.set_manual(true);
+        capture_logs_on_all_threads(|trace| {
+            let results = start_print(
+                &ext,
+                window,
+                cx,
+                sample_document("log", 2),
+                PrintOptions::default(),
+            );
+            cx.run_until_parked();
+            let _pending = seams.pdfkit.take_pending();
 
-        cx.update(|cx| cx.shutdown());
-        assert_eq!(*results.borrow(), vec![PrintResult::Cancelled]);
-        let group = print_group(trace);
-        assert_eq!(
-            result_of(trace, &group),
-            "cancelled",
-            "logged in the quit step, with no executor turn"
-        );
+            cx.update(|cx| cx.shutdown());
+            assert_eq!(*results.borrow(), vec![PrintResult::Cancelled]);
+            let group = print_group(trace);
+            assert_eq!(
+                result_of(trace, &group),
+                "cancelled",
+                "logged in the quit step, with no executor turn"
+            );
+        });
     });
 }
 
 #[gpui::test]
 fn response_code_2_is_incomplete_without_a_warning(cx: &mut TestAppContext) {
-    let (ext, window) = setup_app(cx);
-    let _fakes = install_portal(
-        cx,
-        Script {
-            prepare: Step::Reply(PortalResponse::Other),
-            ..Script::default()
-        },
-    );
-    capture_logs_on_all_threads(|trace| {
-        let results = start_print(
-            &ext,
-            window,
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (ext, window) = setup_app(cx);
+        let _fakes = install_portal(
             cx,
-            sample_document("two", 2),
-            PrintOptions::default(),
+            Script {
+                prepare: Step::Reply(PortalResponse::Other),
+                ..Script::default()
+            },
         );
-        cx.run_until_parked();
-        assert_eq!(*results.borrow(), vec![PrintResult::Incomplete]);
-        let group = print_group(trace);
-        assert_eq!(result_of(trace, &group), "incomplete");
-        assert!(trace.warnings().is_empty(), "{:#?}", trace.warnings());
-        assert!(trace.errors().is_empty(), "{:#?}", trace.errors());
-        let records: Vec<_> = trace
-            .records()
-            .into_iter()
-            .filter(|r| r.target.starts_with("yard_") && r.level <= log::Level::Warn)
-            .collect();
-        assert!(records.is_empty(), "{records:#?}");
+        capture_logs_on_all_threads(|trace| {
+            let results = start_print(
+                &ext,
+                window,
+                cx,
+                sample_document("two", 2),
+                PrintOptions::default(),
+            );
+            cx.run_until_parked();
+            assert_eq!(*results.borrow(), vec![PrintResult::Incomplete]);
+            let group = print_group(trace);
+            assert_eq!(result_of(trace, &group), "incomplete");
+            assert!(trace.warnings().is_empty(), "{:#?}", trace.warnings());
+            assert!(trace.errors().is_empty(), "{:#?}", trace.errors());
+            let records: Vec<_> = trace
+                .records()
+                .into_iter()
+                .filter(|r| r.target.starts_with("yard_") && r.level <= log::Level::Warn)
+                .collect();
+            assert!(records.is_empty(), "{records:#?}");
+        });
     });
 }
 
 #[gpui::test]
 fn a_transport_error_logs_one_fixed_warning_in_the_group(cx: &mut TestAppContext) {
-    let (ext, window) = setup_app(cx);
-    let _fakes = install_portal(
-        cx,
-        Script {
-            print: Step::Fail(SYSTEM_TEXT.to_string()),
-            ..Script::default()
-        },
-    );
-    capture_logs_on_all_threads(|trace| {
-        let results = start_print(
-            &ext,
-            window,
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (ext, window) = setup_app(cx);
+        let _fakes = install_portal(
             cx,
-            sample_document("err", 2),
-            PrintOptions::default(),
+            Script {
+                print: Step::Fail(SYSTEM_TEXT.to_string()),
+                ..Script::default()
+            },
         );
-        cx.run_until_parked();
-        assert_eq!(
-            *results.borrow(),
-            vec![PrintResult::Failed(PrintFailure::Native)]
-        );
-        let group = print_group(trace);
-        assert_eq!(result_of(trace, &group), "failed");
+        capture_logs_on_all_threads(|trace| {
+            let results = start_print(
+                &ext,
+                window,
+                cx,
+                sample_document("err", 2),
+                PrintOptions::default(),
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                *results.borrow(),
+                vec![PrintResult::Failed(PrintFailure::Native)]
+            );
+            let group = print_group(trace);
+            assert_eq!(result_of(trace, &group), "failed");
 
-        let fixed = PrintFailure::Native.to_string();
-        let lines = trace.lines_in(&group);
-        let warns: Vec<_> = lines
-            .iter()
-            .filter(|l| l.target.starts_with("yard_shell") && l.level == Level::WARN)
-            .collect();
-        assert_eq!(warns.len(), 1, "one WARN, inside the group: {lines:#?}");
-        assert_eq!(warns[0].message, fixed);
-        let keys: Vec<_> = warns[0].fields.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["reason"], "{:#?}", warns[0]);
-        assert_eq!(warns[0].fields["reason"], "native");
-        let warn_at = lines
-            .iter()
-            .position(|l| std::ptr::eq(l, warns[0]))
-            .unwrap();
-        let result_at = lines
-            .iter()
-            .position(|l| l.fields.contains_key("result"))
-            .unwrap();
-        assert!(warn_at < result_at, "the WARN comes before the result line");
-        assert!(trace.errors().is_empty(), "{:#?}", trace.errors());
+            let fixed = PrintFailure::Native.to_string();
+            let lines = trace.lines_in(&group);
+            let warns: Vec<_> = lines
+                .iter()
+                .filter(|l| l.target.starts_with("yard_shell") && l.level == Level::WARN)
+                .collect();
+            assert_eq!(warns.len(), 1, "one WARN, inside the group: {lines:#?}");
+            assert_eq!(warns[0].message, fixed);
+            let keys: Vec<_> = warns[0].fields.keys().map(String::as_str).collect();
+            assert_eq!(keys, ["reason"], "{:#?}", warns[0]);
+            assert_eq!(warns[0].fields["reason"], "native");
+            let warn_at = lines
+                .iter()
+                .position(|l| std::ptr::eq(l, warns[0]))
+                .unwrap();
+            let result_at = lines
+                .iter()
+                .position(|l| l.fields.contains_key("result"))
+                .unwrap();
+            assert!(warn_at < result_at, "the WARN comes before the result line");
+            assert!(trace.errors().is_empty(), "{:#?}", trace.errors());
 
-        let records: Vec<_> = trace
-            .records()
-            .into_iter()
-            .filter(|r| r.target.starts_with("yard_") && r.level <= log::Level::Warn)
-            .collect();
-        assert_eq!(records.len(), 1, "{records:#?}");
-        assert_eq!(records[0].level, log::Level::Warn);
-        assert_eq!(records[0].message, fixed);
-        assert_no_leak(trace);
+            let records: Vec<_> = trace
+                .records()
+                .into_iter()
+                .filter(|r| r.target.starts_with("yard_") && r.level <= log::Level::Warn)
+                .collect();
+            assert_eq!(records.len(), 1, "{records:#?}");
+            assert_eq!(records[0].level, log::Level::Warn);
+            assert_eq!(records[0].message, fixed);
+            assert_no_leak(trace);
+        });
     });
 }

@@ -15,6 +15,8 @@
 //! - No document text, printer name, path, or native error text in any group,
 //!   line, or diagnostic record.
 
+#[path = "support/all_threads_lock.rs"]
+mod all_threads_lock;
 mod printing_print_support;
 
 use gpui::TestAppContext;
@@ -163,169 +165,175 @@ fn assert_private(trace: &Trace) {
 
 #[gpui::test]
 fn quiet_results_log_one_group_each_without_warnings(cx: &mut TestAppContext) {
-    let (ext, window) = setup_app(cx);
-    let other = open_window(cx);
-    let seams = install_seams(cx, PrintSystem::MacOs);
-    let options = PrintOptions::default();
-    let document = canary_document(120);
-    let pages = expected_pages(&document, options);
-    assert!(pages > 1);
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (ext, window) = setup_app(cx);
+        let other = open_window(cx);
+        let seams = install_seams(cx, PrintSystem::MacOs);
+        let options = PrintOptions::default();
+        let document = canary_document(120);
+        let pages = expected_pages(&document, options);
+        assert!(pages > 1);
 
-    capture_logs_on_all_threads(|trace| {
-        // 1. macOS, handed off.
-        let r1 = start_print(&ext, window, cx, document.clone(), options);
-        cx.run_until_parked();
-        assert_eq!(*r1.borrow(), vec![PrintResult::HandedOff]);
+        capture_logs_on_all_threads(|trace| {
+            // 1. macOS, handed off.
+            let r1 = start_print(&ext, window, cx, document.clone(), options);
+            cx.run_until_parked();
+            assert_eq!(*r1.borrow(), vec![PrintResult::HandedOff]);
 
-        // 2. macOS, cancelled and incomplete.
-        seams.pdfkit.push(PrintOutcome::Cancelled);
-        let r2 = start_print(&ext, window, cx, document.clone(), options);
-        cx.run_until_parked();
-        assert_eq!(*r2.borrow(), vec![PrintResult::Cancelled]);
-        seams.pdfkit.push(PrintOutcome::Incomplete);
-        let r3 = start_print(&ext, window, cx, document.clone(), options);
-        cx.run_until_parked();
-        assert_eq!(*r3.borrow(), vec![PrintResult::Incomplete]);
+            // 2. macOS, cancelled and incomplete.
+            seams.pdfkit.push(PrintOutcome::Cancelled);
+            let r2 = start_print(&ext, window, cx, document.clone(), options);
+            cx.run_until_parked();
+            assert_eq!(*r2.borrow(), vec![PrintResult::Cancelled]);
+            seams.pdfkit.push(PrintOutcome::Incomplete);
+            let r3 = start_print(&ext, window, cx, document.clone(), options);
+            cx.run_until_parked();
+            assert_eq!(*r3.borrow(), vec![PrintResult::Incomplete]);
 
-        // 3. Linux portal, backend says unavailable.
-        cx.update(|cx| yard_shell::set_print_system(cx, PrintSystem::Linux { portal: true }));
-        seams.portal.push(PrintOutcome::Unavailable);
-        let r4 = start_print(&ext, window, cx, document.clone(), options);
-        cx.run_until_parked();
-        assert_eq!(*r4.borrow(), vec![PrintResult::Unavailable]);
+            // 3. Linux portal, backend says unavailable.
+            cx.update(|cx| yard_shell::set_print_system(cx, PrintSystem::Linux { portal: true }));
+            seams.portal.push(PrintOutcome::Unavailable);
+            let r4 = start_print(&ext, window, cx, document.clone(), options);
+            cx.run_until_parked();
+            assert_eq!(*r4.borrow(), vec![PrintResult::Unavailable]);
 
-        // 4. Windows: no backend.
-        cx.update(|cx| yard_shell::set_print_system(cx, PrintSystem::Windows));
-        let r5 = start_print(&ext, window, cx, document.clone(), options);
-        cx.run_until_parked();
-        assert_eq!(*r5.borrow(), vec![PrintResult::Unavailable]);
+            // 4. Windows: no backend.
+            cx.update(|cx| yard_shell::set_print_system(cx, PrintSystem::Windows));
+            let r5 = start_print(&ext, window, cx, document.clone(), options);
+            cx.run_until_parked();
+            assert_eq!(*r5.borrow(), vec![PrintResult::Unavailable]);
 
-        // 5. Part A refusal.
-        cx.update(|cx| yard_shell::set_print_system(cx, PrintSystem::MacOs));
-        let rtl = PrintDocument::from_rich_text(&RichText::new().text(CANARY_RTL));
-        let r6 = start_print(&ext, window, cx, rtl, options);
-        cx.run_until_parked();
-        assert!(matches!(
-            r6.borrow()[..],
-            [PrintResult::Failed(PrintFailure::Refused(_))]
-        ));
+            // 5. Part A refusal.
+            cx.update(|cx| yard_shell::set_print_system(cx, PrintSystem::MacOs));
+            let rtl = PrintDocument::from_rich_text(&RichText::new().text(CANARY_RTL));
+            let r6 = start_print(&ext, window, cx, rtl, options);
+            cx.run_until_parked();
+            assert!(matches!(
+                r6.borrow()[..],
+                [PrintResult::Failed(PrintFailure::Refused(_))]
+            ));
 
-        // 6. Busy window, then the closed window.
-        seams.pdfkit.set_manual(true);
-        let r7 = start_print(&ext, window, cx, document.clone(), options);
-        let r8 = start_print(&ext, window, cx, document.clone(), options);
-        cx.run_until_parked();
-        assert_eq!(*r8.borrow(), vec![PrintResult::Failed(PrintFailure::Busy)]);
-        let r9 = start_print(&ext, other, cx, document.clone(), options);
-        cx.run_until_parked();
-        close_window(other, cx);
-        cx.run_until_parked();
-        assert_eq!(*r9.borrow(), vec![PrintResult::Cancelled]);
-        seams
-            .pdfkit
-            .take_pending()
-            .unwrap()
-            .send(PrintOutcome::HandedOff)
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(*r7.borrow(), vec![PrintResult::HandedOff]);
+            // 6. Busy window, then the closed window.
+            seams.pdfkit.set_manual(true);
+            let r7 = start_print(&ext, window, cx, document.clone(), options);
+            let r8 = start_print(&ext, window, cx, document.clone(), options);
+            cx.run_until_parked();
+            assert_eq!(*r8.borrow(), vec![PrintResult::Failed(PrintFailure::Busy)]);
+            let r9 = start_print(&ext, other, cx, document.clone(), options);
+            cx.run_until_parked();
+            close_window(other, cx);
+            cx.run_until_parked();
+            assert_eq!(*r9.borrow(), vec![PrintResult::Cancelled]);
+            seams
+                .pdfkit
+                .take_pending()
+                .unwrap()
+                .send(PrintOutcome::HandedOff)
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(*r7.borrow(), vec![PrintResult::HandedOff]);
 
-        let groups = print_groups(trace);
-        assert_eq!(groups.len(), 9, "one group per request: {groups:#?}");
-        assert_eq!(
-            assert_print_group(trace, &groups[0], "pdfkit", "handed-off"),
-            pages
-        );
-        assert_eq!(
-            assert_print_group(trace, &groups[1], "pdfkit", "cancelled"),
-            pages
-        );
-        assert_eq!(
-            assert_print_group(trace, &groups[2], "pdfkit", "incomplete"),
-            pages
-        );
-        assert_eq!(
-            assert_print_group(trace, &groups[3], "portal", "unavailable"),
-            pages
-        );
-        assert_eq!(
-            assert_print_group(trace, &groups[4], "none", "unavailable"),
-            0
-        );
-        assert_eq!(
-            assert_print_group(trace, &groups[5], "pdfkit", "refused"),
-            0
-        );
-        assert_eq!(
-            assert_print_group(trace, &groups[6], "pdfkit", "handed-off"),
-            pages
-        );
-        assert_eq!(
-            assert_print_group(trace, &groups[7], "pdfkit", "refused"),
-            0
-        );
-        assert_print_group(trace, &groups[8], "pdfkit", "cancelled");
-        assert_quiet(trace);
-        assert_private(trace);
+            let groups = print_groups(trace);
+            assert_eq!(groups.len(), 9, "one group per request: {groups:#?}");
+            assert_eq!(
+                assert_print_group(trace, &groups[0], "pdfkit", "handed-off"),
+                pages
+            );
+            assert_eq!(
+                assert_print_group(trace, &groups[1], "pdfkit", "cancelled"),
+                pages
+            );
+            assert_eq!(
+                assert_print_group(trace, &groups[2], "pdfkit", "incomplete"),
+                pages
+            );
+            assert_eq!(
+                assert_print_group(trace, &groups[3], "portal", "unavailable"),
+                pages
+            );
+            assert_eq!(
+                assert_print_group(trace, &groups[4], "none", "unavailable"),
+                0
+            );
+            assert_eq!(
+                assert_print_group(trace, &groups[5], "pdfkit", "refused"),
+                0
+            );
+            assert_eq!(
+                assert_print_group(trace, &groups[6], "pdfkit", "handed-off"),
+                pages
+            );
+            assert_eq!(
+                assert_print_group(trace, &groups[7], "pdfkit", "refused"),
+                0
+            );
+            assert_print_group(trace, &groups[8], "pdfkit", "cancelled");
+            assert_quiet(trace);
+            assert_private(trace);
+        });
     });
 }
 
 #[gpui::test]
 fn a_native_failure_logs_failed_without_native_text(cx: &mut TestAppContext) {
-    let (ext, window) = setup_app(cx);
-    let seams = install_seams(cx, PrintSystem::Linux { portal: true });
-    let options = PrintOptions::default();
-    let document = canary_document(3);
-    let pages = expected_pages(&document, options);
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (ext, window) = setup_app(cx);
+        let seams = install_seams(cx, PrintSystem::Linux { portal: true });
+        let options = PrintOptions::default();
+        let document = canary_document(3);
+        let pages = expected_pages(&document, options);
 
-    capture_logs_on_all_threads(|trace| {
-        seams.portal.push(PrintOutcome::Failed);
-        let results = start_print(&ext, window, cx, document, options);
-        cx.run_until_parked();
-        assert_eq!(
-            *results.borrow(),
-            vec![PrintResult::Failed(PrintFailure::Native)]
-        );
+        capture_logs_on_all_threads(|trace| {
+            seams.portal.push(PrintOutcome::Failed);
+            let results = start_print(&ext, window, cx, document, options);
+            cx.run_until_parked();
+            assert_eq!(
+                *results.borrow(),
+                vec![PrintResult::Failed(PrintFailure::Native)]
+            );
 
-        let groups = print_groups(trace);
-        assert_eq!(groups.len(), 1, "{groups:#?}");
-        assert_eq!(
-            assert_print_group(trace, &groups[0], "portal", "failed"),
-            pages
-        );
-        assert!(
-            !trace.warnings().is_empty(),
-            "a native failure is the one result that logs a WARN"
-        );
-        assert!(trace.errors().is_empty(), "{:#?}", trace.errors());
-        assert_private(trace);
-        let shown = PrintFailure::Native.to_string();
-        assert!(!shown.is_empty());
+            let groups = print_groups(trace);
+            assert_eq!(groups.len(), 1, "{groups:#?}");
+            assert_eq!(
+                assert_print_group(trace, &groups[0], "portal", "failed"),
+                pages
+            );
+            assert!(
+                !trace.warnings().is_empty(),
+                "a native failure is the one result that logs a WARN"
+            );
+            assert!(trace.errors().is_empty(), "{:#?}", trace.errors());
+            assert_private(trace);
+            let shown = PrintFailure::Native.to_string();
+            assert!(!shown.is_empty());
+        });
     });
 }
 
 #[gpui::test]
 fn headless_default_logs_unavailable_in_its_group(cx: &mut TestAppContext) {
-    let (ext, window) = setup_app(cx);
-    capture_logs_on_all_threads(|trace| {
-        let results = start_print(
-            &ext,
-            window,
-            cx,
-            canary_document(2),
-            PrintOptions::default(),
-        );
-        cx.run_until_parked();
-        assert_eq!(*results.borrow(), vec![PrintResult::Unavailable]);
-        let groups = print_groups(trace);
-        assert_eq!(groups.len(), 1, "{groups:#?}");
-        let backend = groups[0].fields.get("backend").cloned().unwrap_or_default();
-        assert!(
-            ["pdfkit", "portal", "none"].contains(&backend.as_str()),
-            "{backend}"
-        );
-        assert_print_group(trace, &groups[0], &backend, "unavailable");
-        assert_quiet(trace);
-        assert_private(trace);
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (ext, window) = setup_app(cx);
+        capture_logs_on_all_threads(|trace| {
+            let results = start_print(
+                &ext,
+                window,
+                cx,
+                canary_document(2),
+                PrintOptions::default(),
+            );
+            cx.run_until_parked();
+            assert_eq!(*results.borrow(), vec![PrintResult::Unavailable]);
+            let groups = print_groups(trace);
+            assert_eq!(groups.len(), 1, "{groups:#?}");
+            let backend = groups[0].fields.get("backend").cloned().unwrap_or_default();
+            assert!(
+                ["pdfkit", "portal", "none"].contains(&backend.as_str()),
+                "{backend}"
+            );
+            assert_print_group(trace, &groups[0], &backend, "unavailable");
+            assert_quiet(trace);
+            assert_private(trace);
+        });
     });
 }

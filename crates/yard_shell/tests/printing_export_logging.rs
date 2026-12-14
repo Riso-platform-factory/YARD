@@ -31,6 +31,9 @@
 //!   diagnostic log record, or `Debug`/`Display` of `PdfDestination`,
 //!   `PdfExportRefused`, or `PdfExportFailure`.
 
+#[path = "support/all_threads_lock.rs"]
+mod all_threads_lock;
+
 use futures::channel::oneshot;
 use gpui::{AnyWindowHandle, App, TestAppContext, WindowHandle, WindowOptions, px, size};
 use std::{
@@ -490,165 +493,168 @@ fn assert_privacy(trace: &Trace, extra_canaries: &[String]) {
 
 #[gpui::test]
 fn pdf_export_default_save_dialog_and_given_path_logging_and_privacy(cx: &mut TestAppContext) {
-    let (ext, window) = setup_app(cx);
-    let temp_dir = TempDir::new().unwrap();
-    let canary_dir = temp_dir.path().join(CANARY_FOLDER);
-    fs::create_dir_all(&canary_dir).unwrap();
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (ext, window) = setup_app(cx);
+        let temp_dir = TempDir::new().unwrap();
+        let canary_dir = temp_dir.path().join(CANARY_FOLDER);
+        fs::create_dir_all(&canary_dir).unwrap();
 
-    let chosen_path = canary_dir.join(CANARY_FILE_CHOSEN);
-    let given_path = canary_dir.join(CANARY_FILE_GIVEN);
-    let existing_path = canary_dir.join(CANARY_FILE_EXISTING);
-    fs::write(&existing_path, b"EXISTING-SECRET").unwrap();
+        let chosen_path = canary_dir.join(CANARY_FILE_CHOSEN);
+        let given_path = canary_dir.join(CANARY_FILE_GIVEN);
+        let existing_path = canary_dir.join(CANARY_FILE_EXISTING);
+        fs::write(&existing_path, b"EXISTING-SECRET").unwrap();
 
-    // Redacted Debug on PdfDestination::Path must never print the folder or file name.
-    let debug_dest = format!("{:?}", PdfDestination::Path(given_path.clone()));
-    assert!(
-        !debug_dest.contains(CANARY_FOLDER) && !debug_dest.contains(CANARY_FILE_GIVEN),
-        "PdfDestination Debug must redact paths: {debug_dest:?}"
-    );
-
-    let single_doc = canary_document(2);
-    let single_options = PrintOptions {
-        paper: Paper::A4,
-        page_numbers: false,
-    };
-    let single_pages = layout(&single_doc, single_options).unwrap().page_count();
-
-    let multi_doc = canary_document(60);
-    let multi_options = PrintOptions {
-        paper: Paper::Letter,
-        page_numbers: true,
-    };
-    let multi_pages = layout(&multi_doc, multi_options).unwrap().page_count();
-    assert!(multi_pages >= 2);
-
-    let emoji_doc =
-        PrintDocument::from_rich_text(&RichText::new().text(format!("{CANARY_EMOJI_TEXT} 🚀")));
-    let rtl_doc =
-        PrintDocument::from_rich_text(&RichText::new().text(format!("{CANARY_RTL_TEXT} مرحبا")));
-
-    capture_logs_on_all_threads(|trace| {
-        // 1. Choose -> Saved via the REAL default file_dialog save variant.
-        let r1 = start_export(
-            &ext,
-            window,
-            cx,
-            single_doc.clone(),
-            single_options,
-            PdfDestination::Choose,
-        );
-        cx.run_until_parked();
-        assert!(cx.did_prompt_for_new_path());
-        let answer = chosen_path.clone();
-        cx.simulate_new_path_selection(move |_| Some(answer));
-        cx.run_until_parked();
-        assert_eq!(
-            *r1.borrow(),
-            vec![PdfExportResult::Saved {
-                pages: single_pages,
-            }]
+        // Redacted Debug on PdfDestination::Path must never print the folder or file name.
+        let debug_dest = format!("{:?}", PdfDestination::Path(given_path.clone()));
+        assert!(
+            !debug_dest.contains(CANARY_FOLDER) && !debug_dest.contains(CANARY_FILE_GIVEN),
+            "PdfDestination Debug must redact paths: {debug_dest:?}"
         );
 
-        // 2. Choose -> Cancelled via the REAL default file_dialog save variant.
-        let r2 = start_export(
-            &ext,
-            window,
-            cx,
-            single_doc.clone(),
-            single_options,
-            PdfDestination::Choose,
-        );
-        cx.run_until_parked();
-        assert!(cx.did_prompt_for_new_path());
-        cx.simulate_new_path_selection(|_| None);
-        cx.run_until_parked();
-        assert_eq!(*r2.borrow(), vec![PdfExportResult::Cancelled]);
+        let single_doc = canary_document(2);
+        let single_options = PrintOptions {
+            paper: Paper::A4,
+            page_numbers: false,
+        };
+        let single_pages = layout(&single_doc, single_options).unwrap().page_count();
 
-        // 3. Given path -> Saved (multi-page).
-        let r3 = start_export(
-            &ext,
-            window,
-            cx,
-            multi_doc,
-            multi_options,
-            PdfDestination::Path(given_path.clone()),
-        );
-        cx.run_until_parked();
-        assert_eq!(
-            *r3.borrow(),
-            vec![PdfExportResult::Saved { pages: multi_pages }]
+        let multi_doc = canary_document(60);
+        let multi_options = PrintOptions {
+            paper: Paper::Letter,
+            page_numbers: true,
+        };
+        let multi_pages = layout(&multi_doc, multi_options).unwrap().page_count();
+        assert!(multi_pages >= 2);
+
+        let emoji_doc =
+            PrintDocument::from_rich_text(&RichText::new().text(format!("{CANARY_EMOJI_TEXT} 🚀")));
+        let rtl_doc = PrintDocument::from_rich_text(
+            &RichText::new().text(format!("{CANARY_RTL_TEXT} مرحبا")),
         );
 
-        // 4. Given path -> Refused(AlreadyExists).
-        let r4 = start_export(
-            &ext,
-            window,
-            cx,
-            single_doc,
-            single_options,
-            PdfDestination::Path(existing_path.clone()),
-        );
-        cx.run_until_parked();
-        assert_eq!(
-            *r4.borrow(),
-            vec![PdfExportResult::Refused(PdfExportRefused::AlreadyExists)]
-        );
+        capture_logs_on_all_threads(|trace| {
+            // 1. Choose -> Saved via the REAL default file_dialog save variant.
+            let r1 = start_export(
+                &ext,
+                window,
+                cx,
+                single_doc.clone(),
+                single_options,
+                PdfDestination::Choose,
+            );
+            cx.run_until_parked();
+            assert!(cx.did_prompt_for_new_path());
+            let answer = chosen_path.clone();
+            cx.simulate_new_path_selection(move |_| Some(answer));
+            cx.run_until_parked();
+            assert_eq!(
+                *r1.borrow(),
+                vec![PdfExportResult::Saved {
+                    pages: single_pages,
+                }]
+            );
 
-        // 5. Choose -> Refused(Layout(UnsupportedGlyph)).
-        let r5 = start_export(
-            &ext,
-            window,
-            cx,
-            emoji_doc,
-            single_options,
-            PdfDestination::Choose,
-        );
-        cx.run_until_parked();
-        assert_eq!(
-            *r5.borrow(),
-            vec![PdfExportResult::Refused(PdfExportRefused::Layout(
-                Refused::UnsupportedGlyph
-            ))]
-        );
+            // 2. Choose -> Cancelled via the REAL default file_dialog save variant.
+            let r2 = start_export(
+                &ext,
+                window,
+                cx,
+                single_doc.clone(),
+                single_options,
+                PdfDestination::Choose,
+            );
+            cx.run_until_parked();
+            assert!(cx.did_prompt_for_new_path());
+            cx.simulate_new_path_selection(|_| None);
+            cx.run_until_parked();
+            assert_eq!(*r2.borrow(), vec![PdfExportResult::Cancelled]);
 
-        // 6. Given path -> Refused(Layout(UnsupportedScript)).
-        let r6 = start_export(
-            &ext,
-            window,
-            cx,
-            rtl_doc,
-            single_options,
-            PdfDestination::Path(canary_dir.join("canary-rtl-unused.pdf")),
-        );
-        cx.run_until_parked();
-        assert_eq!(
-            *r6.borrow(),
-            vec![PdfExportResult::Refused(PdfExportRefused::Layout(
-                Refused::UnsupportedScript
-            ))]
-        );
+            // 3. Given path -> Saved (multi-page).
+            let r3 = start_export(
+                &ext,
+                window,
+                cx,
+                multi_doc,
+                multi_options,
+                PdfDestination::Path(given_path.clone()),
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                *r3.borrow(),
+                vec![PdfExportResult::Saved { pages: multi_pages }]
+            );
 
-        let groups = pdf_export_groups(trace);
-        assert_eq!(groups.len(), 6, "expected 6 pdf-export groups: {groups:#?}");
-        assert_pdf_export_group(trace, &groups[0], "chosen", Some(single_pages), "saved");
-        assert_pdf_export_group(trace, &groups[1], "chosen", None, "cancelled");
-        assert_pdf_export_group(trace, &groups[2], "given", Some(multi_pages), "saved");
-        assert_pdf_export_group(trace, &groups[3], "given", None, "refused");
-        assert_pdf_export_group(trace, &groups[4], "chosen", Some(0), "refused");
-        assert_pdf_export_group(trace, &groups[5], "given", Some(0), "refused");
+            // 4. Given path -> Refused(AlreadyExists).
+            let r4 = start_export(
+                &ext,
+                window,
+                cx,
+                single_doc,
+                single_options,
+                PdfDestination::Path(existing_path.clone()),
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                *r4.borrow(),
+                vec![PdfExportResult::Refused(PdfExportRefused::AlreadyExists)]
+            );
 
-        // All 6 exports ran layout; only the 2 saved exports encoded a PDF.
-        assert_print_layout_lines_are_trace_only_with_allowed_counts(trace, 6, 2);
-        assert_no_warns_or_errors(trace);
+            // 5. Choose -> Refused(Layout(UnsupportedGlyph)).
+            let r5 = start_export(
+                &ext,
+                window,
+                cx,
+                emoji_doc,
+                single_options,
+                PdfDestination::Choose,
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                *r5.borrow(),
+                vec![PdfExportResult::Refused(PdfExportRefused::Layout(
+                    Refused::UnsupportedGlyph
+                ))]
+            );
 
-        let extra_canaries = vec![
-            canary_dir.to_string_lossy().into_owned(),
-            chosen_path.to_string_lossy().into_owned(),
-            given_path.to_string_lossy().into_owned(),
-            existing_path.to_string_lossy().into_owned(),
-            "canary-rtl-unused.pdf".to_owned(),
-        ];
-        assert_privacy(trace, &extra_canaries);
+            // 6. Given path -> Refused(Layout(UnsupportedScript)).
+            let r6 = start_export(
+                &ext,
+                window,
+                cx,
+                rtl_doc,
+                single_options,
+                PdfDestination::Path(canary_dir.join("canary-rtl-unused.pdf")),
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                *r6.borrow(),
+                vec![PdfExportResult::Refused(PdfExportRefused::Layout(
+                    Refused::UnsupportedScript
+                ))]
+            );
+
+            let groups = pdf_export_groups(trace);
+            assert_eq!(groups.len(), 6, "expected 6 pdf-export groups: {groups:#?}");
+            assert_pdf_export_group(trace, &groups[0], "chosen", Some(single_pages), "saved");
+            assert_pdf_export_group(trace, &groups[1], "chosen", None, "cancelled");
+            assert_pdf_export_group(trace, &groups[2], "given", Some(multi_pages), "saved");
+            assert_pdf_export_group(trace, &groups[3], "given", None, "refused");
+            assert_pdf_export_group(trace, &groups[4], "chosen", Some(0), "refused");
+            assert_pdf_export_group(trace, &groups[5], "given", Some(0), "refused");
+
+            // All 6 exports ran layout; only the 2 saved exports encoded a PDF.
+            assert_print_layout_lines_are_trace_only_with_allowed_counts(trace, 6, 2);
+            assert_no_warns_or_errors(trace);
+
+            let extra_canaries = vec![
+                canary_dir.to_string_lossy().into_owned(),
+                chosen_path.to_string_lossy().into_owned(),
+                given_path.to_string_lossy().into_owned(),
+                existing_path.to_string_lossy().into_owned(),
+                "canary-rtl-unused.pdf".to_owned(),
+            ];
+            assert_privacy(trace, &extra_canaries);
+        });
     });
 }
 
@@ -656,158 +662,160 @@ fn pdf_export_default_save_dialog_and_given_path_logging_and_privacy(cx: &mut Te
 fn pdf_export_unavailable_closed_window_and_failures_log_result_without_leaking_paths(
     cx: &mut TestAppContext,
 ) {
-    let (ext, window) = setup_app(cx);
-    let chooser = Arc::new(ScriptedChooser::new());
-    let writer = FailingWriter::new();
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (ext, window) = setup_app(cx);
+        let chooser = Arc::new(ScriptedChooser::new());
+        let writer = FailingWriter::new();
 
-    cx.update(|cx| {
-        set_pdf_chooser(cx, Box::new(ChooserHandle(chooser.clone())));
-        set_pdf_writer(cx, writer.clone());
-    });
+        cx.update(|cx| {
+            set_pdf_chooser(cx, Box::new(ChooserHandle(chooser.clone())));
+            set_pdf_writer(cx, writer.clone());
+        });
 
-    let temp_dir = TempDir::new().unwrap();
-    let canary_dir = temp_dir.path().join(CANARY_FOLDER);
-    fs::create_dir_all(&canary_dir).unwrap();
-    let fail_path = canary_dir.join(CANARY_FILE_FAIL);
-    let cleanup_path = canary_dir.join(CANARY_FILE_CLEANUP);
-    let doc = canary_document(2);
-    let options = PrintOptions::default();
+        let temp_dir = TempDir::new().unwrap();
+        let canary_dir = temp_dir.path().join(CANARY_FOLDER);
+        fs::create_dir_all(&canary_dir).unwrap();
+        let fail_path = canary_dir.join(CANARY_FILE_FAIL);
+        let cleanup_path = canary_dir.join(CANARY_FILE_CLEANUP);
+        let doc = canary_document(2);
+        let options = PrintOptions::default();
 
-    // 1. Unavailable and closed-window cancellation must emit no WARN or ERROR.
-    capture_logs_on_all_threads(|trace| {
-        chooser.push(PdfChooserOutcome::Unavailable);
-        let r_unavail = start_export(
-            &ext,
-            window,
-            cx,
-            doc.clone(),
-            options,
-            PdfDestination::Choose,
-        );
-        cx.run_until_parked();
-        assert_eq!(*r_unavail.borrow(), vec![PdfExportResult::Unavailable]);
+        // 1. Unavailable and closed-window cancellation must emit no WARN or ERROR.
+        capture_logs_on_all_threads(|trace| {
+            chooser.push(PdfChooserOutcome::Unavailable);
+            let r_unavail = start_export(
+                &ext,
+                window,
+                cx,
+                doc.clone(),
+                options,
+                PdfDestination::Choose,
+            );
+            cx.run_until_parked();
+            assert_eq!(*r_unavail.borrow(), vec![PdfExportResult::Unavailable]);
 
-        let closing_window = open_window(cx);
-        chooser.set_manual(true);
-        let r_closed = start_export(
-            &ext,
-            closing_window,
-            cx,
-            doc.clone(),
-            options,
-            PdfDestination::Choose,
-        );
-        cx.run_until_parked();
-        let late_tx = chooser.take_pending().expect("pending dialog");
+            let closing_window = open_window(cx);
+            chooser.set_manual(true);
+            let r_closed = start_export(
+                &ext,
+                closing_window,
+                cx,
+                doc.clone(),
+                options,
+                PdfDestination::Choose,
+            );
+            cx.run_until_parked();
+            let late_tx = chooser.take_pending().expect("pending dialog");
 
-        AnyWindowHandle::from(closing_window)
-            .update(cx, |_, win, _| win.remove_window())
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(*r_closed.borrow(), vec![PdfExportResult::Cancelled]);
+            AnyWindowHandle::from(closing_window)
+                .update(cx, |_, win, _| win.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(*r_closed.borrow(), vec![PdfExportResult::Cancelled]);
 
-        let _ = late_tx.send(PdfChooserOutcome::Chosen(fail_path.clone()));
-        cx.run_until_parked();
-        assert_eq!(*r_closed.borrow(), vec![PdfExportResult::Cancelled]);
-        chooser.set_manual(false);
+            let _ = late_tx.send(PdfChooserOutcome::Chosen(fail_path.clone()));
+            cx.run_until_parked();
+            assert_eq!(*r_closed.borrow(), vec![PdfExportResult::Cancelled]);
+            chooser.set_manual(false);
 
-        let quiet_groups = pdf_export_groups(trace);
-        assert_eq!(quiet_groups.len(), 2, "{quiet_groups:#?}");
-        assert_pdf_export_group(trace, &quiet_groups[0], "chosen", None, "unavailable");
-        assert_pdf_export_group(trace, &quiet_groups[1], "chosen", None, "cancelled");
-        assert_print_layout_lines_are_trace_only_with_allowed_counts(trace, 2, 0);
-        assert_no_warns_or_errors(trace);
-        assert_privacy(
-            trace,
-            &[
-                canary_dir.to_string_lossy().into_owned(),
-                fail_path.to_string_lossy().into_owned(),
-            ],
-        );
-    });
+            let quiet_groups = pdf_export_groups(trace);
+            assert_eq!(quiet_groups.len(), 2, "{quiet_groups:#?}");
+            assert_pdf_export_group(trace, &quiet_groups[0], "chosen", None, "unavailable");
+            assert_pdf_export_group(trace, &quiet_groups[1], "chosen", None, "cancelled");
+            assert_print_layout_lines_are_trace_only_with_allowed_counts(trace, 2, 0);
+            assert_no_warns_or_errors(trace);
+            assert_privacy(
+                trace,
+                &[
+                    canary_dir.to_string_lossy().into_owned(),
+                    fail_path.to_string_lossy().into_owned(),
+                ],
+            );
+        });
 
-    // 2. Dialog, write, move, and cleanup failures log DEBUG result="failed"
-    //    with `pages` on the result line, no `pages` on the group, and never
-    //    leak the planted folder name, file name, or document text.
-    capture_logs_on_all_threads(|trace| {
-        chooser.push(PdfChooserOutcome::Failed);
-        let r_dialog = start_export(
-            &ext,
-            window,
-            cx,
-            doc.clone(),
-            options,
-            PdfDestination::Choose,
-        );
-        cx.run_until_parked();
-        assert_eq!(
-            *r_dialog.borrow(),
-            vec![PdfExportResult::Failed(PdfExportFailure::Dialog)]
-        );
+        // 2. Dialog, write, move, and cleanup failures log DEBUG result="failed"
+        //    with `pages` on the result line, no `pages` on the group, and never
+        //    leak the planted folder name, file name, or document text.
+        capture_logs_on_all_threads(|trace| {
+            chooser.push(PdfChooserOutcome::Failed);
+            let r_dialog = start_export(
+                &ext,
+                window,
+                cx,
+                doc.clone(),
+                options,
+                PdfDestination::Choose,
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                *r_dialog.borrow(),
+                vec![PdfExportResult::Failed(PdfExportFailure::Dialog)]
+            );
 
-        chooser.push(PdfChooserOutcome::Chosen(fail_path.clone()));
-        writer.fail_next_write(PdfExportFailure::Write);
-        let r_write = start_export(
-            &ext,
-            window,
-            cx,
-            doc.clone(),
-            options,
-            PdfDestination::Choose,
-        );
-        cx.run_until_parked();
-        assert_eq!(
-            *r_write.borrow(),
-            vec![PdfExportResult::Failed(PdfExportFailure::Write)]
-        );
+            chooser.push(PdfChooserOutcome::Chosen(fail_path.clone()));
+            writer.fail_next_write(PdfExportFailure::Write);
+            let r_write = start_export(
+                &ext,
+                window,
+                cx,
+                doc.clone(),
+                options,
+                PdfDestination::Choose,
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                *r_write.borrow(),
+                vec![PdfExportResult::Failed(PdfExportFailure::Write)]
+            );
 
-        writer.fail_next_commit(PdfWriteError::Failed(PdfExportFailure::Move));
-        let r_move = start_export(
-            &ext,
-            window,
-            cx,
-            doc.clone(),
-            options,
-            PdfDestination::Path(fail_path.clone()),
-        );
-        cx.run_until_parked();
-        assert_eq!(
-            *r_move.borrow(),
-            vec![PdfExportResult::Failed(PdfExportFailure::Move)]
-        );
+            writer.fail_next_commit(PdfWriteError::Failed(PdfExportFailure::Move));
+            let r_move = start_export(
+                &ext,
+                window,
+                cx,
+                doc.clone(),
+                options,
+                PdfDestination::Path(fail_path.clone()),
+            );
+            cx.run_until_parked();
+            assert_eq!(
+                *r_move.borrow(),
+                vec![PdfExportResult::Failed(PdfExportFailure::Move)]
+            );
 
-        writer.set_fail_remove(true);
-        let r_cleanup = start_export(
-            &ext,
-            window,
-            cx,
-            doc,
-            options,
-            PdfDestination::Path(cleanup_path.clone()),
-        );
-        cx.run_until_parked();
-        writer.set_fail_remove(false);
-        assert_eq!(
-            *r_cleanup.borrow(),
-            vec![PdfExportResult::Failed(PdfExportFailure::Cleanup)]
-        );
+            writer.set_fail_remove(true);
+            let r_cleanup = start_export(
+                &ext,
+                window,
+                cx,
+                doc,
+                options,
+                PdfDestination::Path(cleanup_path.clone()),
+            );
+            cx.run_until_parked();
+            writer.set_fail_remove(false);
+            assert_eq!(
+                *r_cleanup.borrow(),
+                vec![PdfExportResult::Failed(PdfExportFailure::Cleanup)]
+            );
 
-        let fail_groups = pdf_export_groups(trace);
-        assert_eq!(fail_groups.len(), 4, "{fail_groups:#?}");
-        assert_pdf_export_group(trace, &fail_groups[0], "chosen", None, "failed");
-        assert_pdf_export_group(trace, &fail_groups[1], "chosen", None, "failed");
-        assert_pdf_export_group(trace, &fail_groups[2], "given", None, "failed");
-        assert_pdf_export_group(trace, &fail_groups[3], "given", None, "failed");
-        // All 4 ran layout; write, move, and cleanup encoded a PDF (dialog failed before encode).
-        assert_print_layout_lines_are_trace_only_with_allowed_counts(trace, 4, 3);
-        assert_privacy(
-            trace,
-            &[
-                canary_dir.to_string_lossy().into_owned(),
-                fail_path.to_string_lossy().into_owned(),
-                cleanup_path.to_string_lossy().into_owned(),
-            ],
-        );
+            let fail_groups = pdf_export_groups(trace);
+            assert_eq!(fail_groups.len(), 4, "{fail_groups:#?}");
+            assert_pdf_export_group(trace, &fail_groups[0], "chosen", None, "failed");
+            assert_pdf_export_group(trace, &fail_groups[1], "chosen", None, "failed");
+            assert_pdf_export_group(trace, &fail_groups[2], "given", None, "failed");
+            assert_pdf_export_group(trace, &fail_groups[3], "given", None, "failed");
+            // All 4 ran layout; write, move, and cleanup encoded a PDF (dialog failed before encode).
+            assert_print_layout_lines_are_trace_only_with_allowed_counts(trace, 4, 3);
+            assert_privacy(
+                trace,
+                &[
+                    canary_dir.to_string_lossy().into_owned(),
+                    fail_path.to_string_lossy().into_owned(),
+                    cleanup_path.to_string_lossy().into_owned(),
+                ],
+            );
+        });
     });
 }
 

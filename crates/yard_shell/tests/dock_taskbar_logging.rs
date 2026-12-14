@@ -17,6 +17,9 @@
 //!   while still appearing in the lifecycle trace every time; zero `ERROR` lines.
 //! - macOS Dock animation redraw ticks never log above `TRACE`.
 
+#[path = "support/all_threads_lock.rs"]
+mod all_threads_lock;
+
 use futures::FutureExt as _;
 use gpui::TestAppContext;
 use std::{
@@ -122,233 +125,239 @@ fn assert_terminal_debug_result(trace: &Trace, group: &TraceGroup, expected_resu
 fn badge_progress_and_clear_groups_carry_contract_fields_and_debug_results(
     cx: &mut TestAppContext,
 ) {
-    let backend = DockTaskbarBackend::memory();
-    let mail = cx.update(|cx| {
-        shell::set_dock_taskbar_backend(cx, backend.clone());
-        Extension::new(cx, "mail").unwrap()
-    });
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let backend = DockTaskbarBackend::memory();
+        let mail = cx.update(|cx| {
+            shell::set_dock_taskbar_backend(cx, backend.clone());
+            Extension::new(cx, "mail").unwrap()
+        });
 
-    capture_logs_on_all_threads(|trace| {
-        assert_eq!(
-            resolve(cx.update(|cx| mail.set_dock_badge(5, cx)), cx),
-            DockTaskbarResult::Submitted
-        );
-        assert_eq!(
-            resolve(cx.update(|cx| mail.set_dock_badge(0, cx)), cx),
-            DockTaskbarResult::Submitted
-        );
-
-        let progress_modes = [
-            (TaskbarProgress::Indeterminate, "indeterminate"),
-            (TaskbarProgress::Normal(40), "normal"),
-            (TaskbarProgress::Error(40), "error"),
-            (TaskbarProgress::Paused(40), "paused"),
-            (TaskbarProgress::None, "none"),
-        ];
-        for (progress, _) in progress_modes {
+        capture_logs_on_all_threads(|trace| {
             assert_eq!(
-                resolve(cx.update(|cx| mail.set_taskbar_progress(progress, cx)), cx),
+                resolve(cx.update(|cx| mail.set_dock_badge(5, cx)), cx),
                 DockTaskbarResult::Submitted
             );
-        }
-
-        // Leave active state so quit exercises dock-taskbar-clear{backend, reason = "quit"}.
-        assert_eq!(
-            resolve(cx.update(|cx| mail.set_dock_badge(2, cx)), cx),
-            DockTaskbarResult::Submitted
-        );
-        assert_eq!(
-            resolve(
-                cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Normal(10), cx)),
-                cx,
-            ),
-            DockTaskbarResult::Submitted
-        );
-        cx.quit();
-        cx.run_until_parked();
-
-        let badge_groups = groups_named(trace, "dock-badge-set");
-        assert_eq!(badge_groups.len(), 3, "expected 3 dock-badge-set groups");
-        for (idx, expected_clear) in [(0, "false"), (1, "true"), (2, "false")] {
-            let group = &badge_groups[idx];
-            assert_eq!(group.level, Level::INFO);
             assert_eq!(
-                group.fields.get("extension").map(String::as_str),
-                Some("mail")
+                resolve(cx.update(|cx| mail.set_dock_badge(0, cx)), cx),
+                DockTaskbarResult::Submitted
+            );
+
+            let progress_modes = [
+                (TaskbarProgress::Indeterminate, "indeterminate"),
+                (TaskbarProgress::Normal(40), "normal"),
+                (TaskbarProgress::Error(40), "error"),
+                (TaskbarProgress::Paused(40), "paused"),
+                (TaskbarProgress::None, "none"),
+            ];
+            for (progress, _) in progress_modes {
+                assert_eq!(
+                    resolve(cx.update(|cx| mail.set_taskbar_progress(progress, cx)), cx),
+                    DockTaskbarResult::Submitted
+                );
+            }
+
+            // Leave active state so quit exercises dock-taskbar-clear{backend, reason = "quit"}.
+            assert_eq!(
+                resolve(cx.update(|cx| mail.set_dock_badge(2, cx)), cx),
+                DockTaskbarResult::Submitted
             );
             assert_eq!(
-                group.fields.get("backend").map(String::as_str),
+                resolve(
+                    cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Normal(10), cx)),
+                    cx,
+                ),
+                DockTaskbarResult::Submitted
+            );
+            cx.quit();
+            cx.run_until_parked();
+
+            let badge_groups = groups_named(trace, "dock-badge-set");
+            assert_eq!(badge_groups.len(), 3, "expected 3 dock-badge-set groups");
+            for (idx, expected_clear) in [(0, "false"), (1, "true"), (2, "false")] {
+                let group = &badge_groups[idx];
+                assert_eq!(group.level, Level::INFO);
+                assert_eq!(
+                    group.fields.get("extension").map(String::as_str),
+                    Some("mail")
+                );
+                assert_eq!(
+                    group.fields.get("backend").map(String::as_str),
+                    Some("memory")
+                );
+                assert_eq!(
+                    group.fields.get("clear").map(String::as_str),
+                    Some(expected_clear)
+                );
+                assert_eq!(
+                    group.fields.len(),
+                    3,
+                    "dock-badge-set must carry only extension, backend, clear: {group:#?}"
+                );
+                assert_terminal_debug_result(trace, group, "submitted");
+            }
+
+            let progress_groups = groups_named(trace, "taskbar-progress-set");
+            assert_eq!(progress_groups.len(), 6);
+            for (idx, (_, expected_mode)) in progress_modes.iter().enumerate() {
+                let group = &progress_groups[idx];
+                assert_eq!(group.level, Level::INFO);
+                assert_eq!(
+                    group.fields.get("extension").map(String::as_str),
+                    Some("mail")
+                );
+                assert_eq!(
+                    group.fields.get("backend").map(String::as_str),
+                    Some("memory")
+                );
+                assert_eq!(
+                    group.fields.get("mode").map(String::as_str),
+                    Some(*expected_mode)
+                );
+                assert_eq!(
+                    group.fields.len(),
+                    3,
+                    "taskbar-progress-set must carry only extension, backend, mode: {group:#?}"
+                );
+                assert_terminal_debug_result(trace, group, "submitted");
+            }
+
+            let clear_groups = groups_named(trace, "dock-taskbar-clear");
+            assert_eq!(
+                clear_groups.len(),
+                1,
+                "quit must emit one dock-taskbar-clear group: {clear_groups:#?}"
+            );
+            let clear = &clear_groups[0];
+            assert_eq!(clear.level, Level::INFO);
+            assert_eq!(
+                clear.fields.get("backend").map(String::as_str),
                 Some("memory")
             );
+            assert_eq!(clear.fields.get("reason").map(String::as_str), Some("quit"));
             assert_eq!(
-                group.fields.get("clear").map(String::as_str),
-                Some(expected_clear)
+                clear.fields.len(),
+                2,
+                "dock-taskbar-clear must carry only backend and reason: {clear:#?}"
             );
-            assert_eq!(
-                group.fields.len(),
-                3,
-                "dock-badge-set must carry only extension, backend, clear: {group:#?}"
-            );
-            assert_terminal_debug_result(trace, group, "submitted");
-        }
+            assert_terminal_debug_result(trace, clear, "cleared");
 
-        let progress_groups = groups_named(trace, "taskbar-progress-set");
-        assert_eq!(progress_groups.len(), 6);
-        for (idx, (_, expected_mode)) in progress_modes.iter().enumerate() {
-            let group = &progress_groups[idx];
-            assert_eq!(group.level, Level::INFO);
-            assert_eq!(
-                group.fields.get("extension").map(String::as_str),
-                Some("mail")
-            );
-            assert_eq!(
-                group.fields.get("backend").map(String::as_str),
-                Some("memory")
-            );
-            assert_eq!(
-                group.fields.get("mode").map(String::as_str),
-                Some(*expected_mode)
-            );
-            assert_eq!(
-                group.fields.len(),
-                3,
-                "taskbar-progress-set must carry only extension, backend, mode: {group:#?}"
-            );
-            assert_terminal_debug_result(trace, group, "submitted");
-        }
-
-        let clear_groups = groups_named(trace, "dock-taskbar-clear");
-        assert_eq!(
-            clear_groups.len(),
-            1,
-            "quit must emit one dock-taskbar-clear group: {clear_groups:#?}"
-        );
-        let clear = &clear_groups[0];
-        assert_eq!(clear.level, Level::INFO);
-        assert_eq!(
-            clear.fields.get("backend").map(String::as_str),
-            Some("memory")
-        );
-        assert_eq!(clear.fields.get("reason").map(String::as_str), Some("quit"));
-        assert_eq!(
-            clear.fields.len(),
-            2,
-            "dock-taskbar-clear must carry only backend and reason: {clear:#?}"
-        );
-        assert_terminal_debug_result(trace, clear, "cleared");
-
-        assert!(diagnostic_warns(trace).is_empty());
-        trace.assert_no_errors();
+            assert!(diagnostic_warns(trace).is_empty());
+            trace.assert_no_errors();
+        });
     });
 }
 
 #[gpui::test]
 fn expected_refusals_log_info_with_fixed_reason_and_no_warns(cx: &mut TestAppContext) {
-    let backend = DockTaskbarBackend::memory();
-    let (mail, chat) = cx.update(|cx| {
-        shell::set_dock_taskbar_backend(cx, backend.clone());
-        (
-            Extension::new(cx, "mail").unwrap(),
-            Extension::new(cx, "chat").unwrap(),
-        )
-    });
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let backend = DockTaskbarBackend::memory();
+        let (mail, chat) = cx.update(|cx| {
+            shell::set_dock_taskbar_backend(cx, backend.clone());
+            (
+                Extension::new(cx, "mail").unwrap(),
+                Extension::new(cx, "chat").unwrap(),
+            )
+        });
 
-    assert_eq!(
-        resolve(cx.update(|cx| mail.set_dock_badge(1, cx)), cx),
-        DockTaskbarResult::Submitted
-    );
-
-    capture_logs_on_all_threads(|trace| {
-        // 1. AlreadyOwned refusal.
         assert_eq!(
-            resolve(cx.update(|cx| chat.set_dock_badge(2, cx)), cx),
-            DockTaskbarResult::AlreadyOwned
+            resolve(cx.update(|cx| mail.set_dock_badge(1, cx)), cx),
+            DockTaskbarResult::Submitted
         );
 
-        // 2. InvalidProgress refusal.
-        assert_eq!(
-            resolve(
-                cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Normal(105), cx)),
-                cx,
-            ),
-            DockTaskbarResult::InvalidProgress
-        );
-
-        // 3. Unavailable refusals with fixed reasons.
-        backend.fail_next_badge(DockTaskbarResult::Unavailable(
-            DockTaskbarUnavailable::NoLauncher,
-        ));
-        assert_eq!(
-            resolve(cx.update(|cx| mail.set_dock_badge(3, cx)), cx),
-            DockTaskbarResult::Unavailable(DockTaskbarUnavailable::NoLauncher)
-        );
-
-        backend.fail_next_progress(DockTaskbarResult::Unavailable(
-            DockTaskbarUnavailable::UnsupportedMode,
-        ));
-        assert_eq!(
-            resolve(
-                cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Paused(20), cx)),
-                cx,
-            ),
-            DockTaskbarResult::Unavailable(DockTaskbarUnavailable::UnsupportedMode)
-        );
-
-        // 4. Write after quit -> ShuttingDown refusal.
-        cx.quit();
-        cx.run_until_parked();
-        assert_eq!(
-            resolve(cx.update(|cx| mail.set_dock_badge(4, cx)), cx),
-            DockTaskbarResult::Unavailable(DockTaskbarUnavailable::ShuttingDown)
-        );
-
-        let badge_groups = groups_named(trace, "dock-badge-set");
-        assert_eq!(badge_groups.len(), 3);
-
-        let expected_badge_refusals = [
-            (0, "already-owned", "already-owned"),
-            (1, "no-launcher", "unavailable"),
-            (2, "shutting-down", "unavailable"),
-        ];
-        for (idx, expected_reason, expected_result) in expected_badge_refusals {
-            let group = &badge_groups[idx];
-            let lines = trace.lines_in(group);
-            assert!(
-                lines.iter().any(|line| {
-                    line.level == Level::INFO
-                        && line.fields.get("reason").map(String::as_str) == Some(expected_reason)
-                }),
-                "refusal must log an INFO line with fixed reason={expected_reason:?}: {lines:#?}"
+        capture_logs_on_all_threads(|trace| {
+            // 1. AlreadyOwned refusal.
+            assert_eq!(
+                resolve(cx.update(|cx| chat.set_dock_badge(2, cx)), cx),
+                DockTaskbarResult::AlreadyOwned
             );
-            assert_terminal_debug_result(trace, group, expected_result);
-        }
 
-        let progress_groups = groups_named(trace, "taskbar-progress-set");
-        assert_eq!(progress_groups.len(), 2);
-
-        let expected_progress_refusals = [
-            (0, "invalid-progress", "invalid-progress"),
-            (1, "unsupported-mode", "unavailable"),
-        ];
-        for (idx, expected_reason, expected_result) in expected_progress_refusals {
-            let group = &progress_groups[idx];
-            let lines = trace.lines_in(group);
-            assert!(
-                lines.iter().any(|line| {
-                    line.level == Level::INFO
-                        && line.fields.get("reason").map(String::as_str) == Some(expected_reason)
-                }),
-                "progress refusal must log INFO with fixed reason={expected_reason:?}: {lines:#?}"
+            // 2. InvalidProgress refusal.
+            assert_eq!(
+                resolve(
+                    cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Normal(105), cx)),
+                    cx,
+                ),
+                DockTaskbarResult::InvalidProgress
             );
-            assert_terminal_debug_result(trace, group, expected_result);
-        }
 
-        assert!(
-            diagnostic_warns(trace).is_empty(),
-            "expected refusals must emit zero diagnostic WARNs: {:#?}",
-            diagnostic_warns(trace)
-        );
-        trace.assert_no_errors();
+            // 3. Unavailable refusals with fixed reasons.
+            backend.fail_next_badge(DockTaskbarResult::Unavailable(
+                DockTaskbarUnavailable::NoLauncher,
+            ));
+            assert_eq!(
+                resolve(cx.update(|cx| mail.set_dock_badge(3, cx)), cx),
+                DockTaskbarResult::Unavailable(DockTaskbarUnavailable::NoLauncher)
+            );
+
+            backend.fail_next_progress(DockTaskbarResult::Unavailable(
+                DockTaskbarUnavailable::UnsupportedMode,
+            ));
+            assert_eq!(
+                resolve(
+                    cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Paused(20), cx)),
+                    cx,
+                ),
+                DockTaskbarResult::Unavailable(DockTaskbarUnavailable::UnsupportedMode)
+            );
+
+            // 4. Write after quit -> ShuttingDown refusal.
+            cx.quit();
+            cx.run_until_parked();
+            assert_eq!(
+                resolve(cx.update(|cx| mail.set_dock_badge(4, cx)), cx),
+                DockTaskbarResult::Unavailable(DockTaskbarUnavailable::ShuttingDown)
+            );
+
+            let badge_groups = groups_named(trace, "dock-badge-set");
+            assert_eq!(badge_groups.len(), 3);
+
+            let expected_badge_refusals = [
+                (0, "already-owned", "already-owned"),
+                (1, "no-launcher", "unavailable"),
+                (2, "shutting-down", "unavailable"),
+            ];
+            for (idx, expected_reason, expected_result) in expected_badge_refusals {
+                let group = &badge_groups[idx];
+                let lines = trace.lines_in(group);
+                assert!(
+                    lines.iter().any(|line| {
+                        line.level == Level::INFO
+                            && line.fields.get("reason").map(String::as_str)
+                                == Some(expected_reason)
+                    }),
+                    "refusal must log an INFO line with fixed reason={expected_reason:?}: {lines:#?}"
+                );
+                assert_terminal_debug_result(trace, group, expected_result);
+            }
+
+            let progress_groups = groups_named(trace, "taskbar-progress-set");
+            assert_eq!(progress_groups.len(), 2);
+
+            let expected_progress_refusals = [
+                (0, "invalid-progress", "invalid-progress"),
+                (1, "unsupported-mode", "unavailable"),
+            ];
+            for (idx, expected_reason, expected_result) in expected_progress_refusals {
+                let group = &progress_groups[idx];
+                let lines = trace.lines_in(group);
+                assert!(
+                    lines.iter().any(|line| {
+                        line.level == Level::INFO
+                            && line.fields.get("reason").map(String::as_str)
+                                == Some(expected_reason)
+                    }),
+                    "progress refusal must log INFO with fixed reason={expected_reason:?}: {lines:#?}"
+                );
+                assert_terminal_debug_result(trace, group, expected_result);
+            }
+
+            assert!(
+                diagnostic_warns(trace).is_empty(),
+                "expected refusals must emit zero diagnostic WARNs: {:#?}",
+                diagnostic_warns(trace)
+            );
+            trace.assert_no_errors();
+        });
     });
 }
 
@@ -356,66 +365,68 @@ fn expected_refusals_log_info_with_fixed_reason_and_no_warns(cx: &mut TestAppCon
 fn recovered_failures_emit_one_diagnostic_warn_per_kind_while_tracing_each(
     cx: &mut TestAppContext,
 ) {
-    let backend = DockTaskbarBackend::memory();
-    let mail = cx.update(|cx| {
-        shell::set_dock_taskbar_backend(cx, backend.clone());
-        Extension::new(cx, "mail").unwrap()
-    });
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let backend = DockTaskbarBackend::memory();
+        let mail = cx.update(|cx| {
+            shell::set_dock_taskbar_backend(cx, backend.clone());
+            Extension::new(cx, "mail").unwrap()
+        });
 
-    capture_logs_on_all_threads(|trace| {
-        // Two consecutive badge failures -> 1 diagnostic WARN, 2 traced failures.
-        for _ in 0..2 {
-            backend.fail_next_badge(DockTaskbarResult::Failed(DockTaskbarFailure::Badge));
+        capture_logs_on_all_threads(|trace| {
+            // Two consecutive badge failures -> 1 diagnostic WARN, 2 traced failures.
+            for _ in 0..2 {
+                backend.fail_next_badge(DockTaskbarResult::Failed(DockTaskbarFailure::Badge));
+                assert_eq!(
+                    resolve(cx.update(|cx| mail.set_dock_badge(6, cx)), cx),
+                    DockTaskbarResult::Failed(DockTaskbarFailure::Badge)
+                );
+            }
             assert_eq!(
-                resolve(cx.update(|cx| mail.set_dock_badge(6, cx)), cx),
-                DockTaskbarResult::Failed(DockTaskbarFailure::Badge)
+                diagnostic_warns(trace).len(),
+                1,
+                "repeated failures of the same kind must emit only one diagnostic WARN: {:#?}",
+                diagnostic_warns(trace)
             );
-        }
-        assert_eq!(
-            diagnostic_warns(trace).len(),
-            1,
-            "repeated failures of the same kind must emit only one diagnostic WARN: {:#?}",
-            diagnostic_warns(trace)
-        );
 
-        // Two consecutive progress failures -> adds a 2nd diagnostic WARN for the new kind.
-        for _ in 0..2 {
-            backend.fail_next_progress(DockTaskbarResult::Failed(DockTaskbarFailure::Progress));
+            // Two consecutive progress failures -> adds a 2nd diagnostic WARN for the new kind.
+            for _ in 0..2 {
+                backend.fail_next_progress(DockTaskbarResult::Failed(DockTaskbarFailure::Progress));
+                assert_eq!(
+                    resolve(
+                        cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Normal(50), cx)),
+                        cx,
+                    ),
+                    DockTaskbarResult::Failed(DockTaskbarFailure::Progress)
+                );
+            }
             assert_eq!(
-                resolve(
-                    cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Normal(50), cx)),
-                    cx,
-                ),
-                DockTaskbarResult::Failed(DockTaskbarFailure::Progress)
+                diagnostic_warns(trace).len(),
+                2,
+                "a distinct failure kind must emit its own single diagnostic WARN: {:#?}",
+                diagnostic_warns(trace)
             );
-        }
-        assert_eq!(
-            diagnostic_warns(trace).len(),
-            2,
-            "a distinct failure kind must emit its own single diagnostic WARN: {:#?}",
-            diagnostic_warns(trace)
-        );
 
-        // Every individual failure still appears in the lifecycle trace with result="failed".
-        for group in groups_named(trace, "dock-badge-set") {
-            let lines = trace.lines_in(&group);
-            assert!(
-                lines.iter().any(|line| line.level == Level::WARN),
-                "each badge failure must still log at WARN in the lifecycle trace: {lines:#?}"
-            );
-            assert_terminal_debug_result(trace, &group, "failed");
-        }
-        for group in groups_named(trace, "taskbar-progress-set") {
-            let lines = trace.lines_in(&group);
-            assert!(
-                lines.iter().any(|line| line.level == Level::WARN),
-                "each progress failure must still log at WARN in the lifecycle trace: {lines:#?}"
-            );
-            assert_terminal_debug_result(trace, &group, "failed");
-        }
+            // Every individual failure still appears in the lifecycle trace with result="failed".
+            for group in groups_named(trace, "dock-badge-set") {
+                let lines = trace.lines_in(&group);
+                assert!(
+                    lines.iter().any(|line| line.level == Level::WARN),
+                    "each badge failure must still log at WARN in the lifecycle trace: {lines:#?}"
+                );
+                assert_terminal_debug_result(trace, &group, "failed");
+            }
+            for group in groups_named(trace, "taskbar-progress-set") {
+                let lines = trace.lines_in(&group);
+                assert!(
+                    lines.iter().any(|line| line.level == Level::WARN),
+                    "each progress failure must still log at WARN in the lifecycle trace: {lines:#?}"
+                );
+                assert_terminal_debug_result(trace, &group, "failed");
+            }
 
-        // Recovered failures never log ERROR.
-        trace.assert_no_errors();
+            // Recovered failures never log ERROR.
+            trace.assert_no_errors();
+        });
     });
 }
 
@@ -423,66 +434,68 @@ fn recovered_failures_emit_one_diagnostic_warn_per_kind_while_tracing_each(
 fn planted_counts_percentages_handles_paths_native_errors_and_dbus_payloads_never_leak(
     cx: &mut TestAppContext,
 ) {
-    let backend = DockTaskbarBackend::memory();
-    backend.set_native_details(planted_details());
-    let mail = cx.update(|cx| {
-        shell::set_dock_taskbar_backend(cx, backend.clone());
-        Extension::new(cx, "mail").unwrap()
-    });
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let backend = DockTaskbarBackend::memory();
+        backend.set_native_details(planted_details());
+        let mail = cx.update(|cx| {
+            shell::set_dock_taskbar_backend(cx, backend.clone());
+            Extension::new(cx, "mail").unwrap()
+        });
 
-    capture_logs_on_all_threads(|trace| {
-        let r1 = resolve(
-            cx.update(|cx| mail.set_dock_badge(CANARY_BADGE_COUNT, cx)),
-            cx,
-        );
-        assert_eq!(r1, DockTaskbarResult::Submitted);
-
-        let r2 = resolve(
-            cx.update(|cx| {
-                mail.set_taskbar_progress(TaskbarProgress::Normal(CANARY_PERCENT_VALID), cx)
-            }),
-            cx,
-        );
-        assert_eq!(r2, DockTaskbarResult::Submitted);
-
-        // Invalid percentage carrying planted value must not leak it.
-        let r3 = resolve(
-            cx.update(|cx| {
-                mail.set_taskbar_progress(TaskbarProgress::Error(CANARY_PERCENT_INVALID), cx)
-            }),
-            cx,
-        );
-        assert_eq!(r3, DockTaskbarResult::InvalidProgress);
-
-        // Failure with planted count and planted native error must not leak either.
-        backend.fail_next_badge(DockTaskbarResult::Failed(DockTaskbarFailure::Badge));
-        let r4 = resolve(
-            cx.update(|cx| mail.set_dock_badge(CANARY_BADGE_FAIL_COUNT, cx)),
-            cx,
-        );
-        assert_eq!(r4, DockTaskbarResult::Failed(DockTaskbarFailure::Badge));
-
-        cx.quit();
-        cx.run_until_parked();
-
-        let mut dump = String::new();
-        for group in trace.groups() {
-            let _ = write!(dump, "group({} {:?}) ", group.name, group.fields);
-        }
-        for line in trace.lines() {
-            let _ = write!(dump, "line({:?} {:?}) ", line.message, line.fields);
-        }
-        for record in trace.records() {
-            let _ = write!(dump, "record({:?}) ", record.message);
-        }
-        let _ = write!(dump, "{backend:?} {r1:?} {r2:?} {r3:?} {r4:?}");
-        for secret in ALL_CANARIES {
-            assert!(
-                !dump.contains(secret),
-                "planted sensitive value {secret:?} leaked into logs or Debug output:\n{dump}"
+        capture_logs_on_all_threads(|trace| {
+            let r1 = resolve(
+                cx.update(|cx| mail.set_dock_badge(CANARY_BADGE_COUNT, cx)),
+                cx,
             );
-        }
-        trace.assert_no_errors();
+            assert_eq!(r1, DockTaskbarResult::Submitted);
+
+            let r2 = resolve(
+                cx.update(|cx| {
+                    mail.set_taskbar_progress(TaskbarProgress::Normal(CANARY_PERCENT_VALID), cx)
+                }),
+                cx,
+            );
+            assert_eq!(r2, DockTaskbarResult::Submitted);
+
+            // Invalid percentage carrying planted value must not leak it.
+            let r3 = resolve(
+                cx.update(|cx| {
+                    mail.set_taskbar_progress(TaskbarProgress::Error(CANARY_PERCENT_INVALID), cx)
+                }),
+                cx,
+            );
+            assert_eq!(r3, DockTaskbarResult::InvalidProgress);
+
+            // Failure with planted count and planted native error must not leak either.
+            backend.fail_next_badge(DockTaskbarResult::Failed(DockTaskbarFailure::Badge));
+            let r4 = resolve(
+                cx.update(|cx| mail.set_dock_badge(CANARY_BADGE_FAIL_COUNT, cx)),
+                cx,
+            );
+            assert_eq!(r4, DockTaskbarResult::Failed(DockTaskbarFailure::Badge));
+
+            cx.quit();
+            cx.run_until_parked();
+
+            let mut dump = String::new();
+            for group in trace.groups() {
+                let _ = write!(dump, "group({} {:?}) ", group.name, group.fields);
+            }
+            for line in trace.lines() {
+                let _ = write!(dump, "line({:?} {:?}) ", line.message, line.fields);
+            }
+            for record in trace.records() {
+                let _ = write!(dump, "record({:?}) ", record.message);
+            }
+            let _ = write!(dump, "{backend:?} {r1:?} {r2:?} {r3:?} {r4:?}");
+            for secret in ALL_CANARIES {
+                assert!(
+                    !dump.contains(secret),
+                    "planted sensitive value {secret:?} leaked into logs or Debug output:\n{dump}"
+                );
+            }
+            trace.assert_no_errors();
+        });
     });
 }
 
@@ -517,6 +530,7 @@ impl MacDockTileApi for SilentMacTile {
 
 #[test]
 fn macos_dock_redraw_never_logs_above_trace() {
+    let _lock = all_threads_lock::lock_binary();
     let mut adapter = MacDockAdapter::new(SilentMacTile);
     assert_eq!(
         adapter.set_progress(TaskbarProgress::Indeterminate, false),
@@ -549,156 +563,158 @@ fn macos_dock_redraw_never_logs_above_trace() {
 fn debug_formatting_of_public_and_adapter_types_hides_counts_percentages_uris_and_labels(
     cx: &mut TestAppContext,
 ) {
-    let canary_id = "org.secret.canary.desktop";
-    let canary_uri = "application://org.secret.canary.desktop.desktop";
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let canary_id = "org.secret.canary.desktop";
+        let canary_uri = "application://org.secret.canary.desktop.desktop";
 
-    let memory_backend = DockTaskbarBackend::memory();
-    memory_backend.set_native_details(planted_details());
-    let system_backend = DockTaskbarBackend::system(canary_id);
+        let memory_backend = DockTaskbarBackend::memory();
+        memory_backend.set_native_details(planted_details());
+        let system_backend = DockTaskbarBackend::system(canary_id);
 
-    let mail = cx.update(|cx| {
-        shell::set_dock_taskbar_backend(cx, memory_backend.clone());
-        Extension::new(cx, "mail").unwrap()
-    });
-    assert_eq!(
-        resolve(
-            cx.update(|cx| mail.set_dock_badge(CANARY_BADGE_COUNT, cx)),
-            cx
-        ),
-        DockTaskbarResult::Submitted
-    );
-    assert_eq!(
-        resolve(
-            cx.update(|cx| {
-                mail.set_taskbar_progress(TaskbarProgress::Normal(CANARY_PERCENT_VALID), cx)
-            }),
-            cx,
-        ),
-        DockTaskbarResult::Submitted
-    );
-    assert_eq!(
-        resolve(
-            cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Error(89), cx)),
-            cx,
-        ),
-        DockTaskbarResult::Submitted
-    );
-    assert_eq!(
-        resolve(
-            cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Paused(41), cx)),
-            cx,
-        ),
-        DockTaskbarResult::Submitted
-    );
-    cx.quit();
-    cx.run_until_parked();
-
-    let recorded_ops = memory_backend.operations();
-    assert!(
-        recorded_ops.contains(&DockTaskbarOp::SetBadge(CANARY_BADGE_COUNT))
-            && recorded_ops.contains(&DockTaskbarOp::SetProgress(TaskbarProgress::Normal(
-                CANARY_PERCENT_VALID
-            )))
-            && recorded_ops.contains(&DockTaskbarOp::ClearAll)
-            && recorded_ops.contains(&DockTaskbarOp::CloseConnection),
-        "memory backend must record real operations before Debug redaction check"
-    );
-
-    let launcher_msg = build_launcher_entry_message(
-        canary_id,
-        CANARY_BADGE_COUNT,
-        TaskbarProgress::Normal(CANARY_PERCENT_VALID),
-    )
-    .expect("build real LauncherEntry message");
-    assert_eq!(launcher_msg.app_uri, canary_uri);
-    let dbus_fields = launcher_msg.properties.to_dbus_fields();
-
-    let overlay_exact =
-        rasterize_overlay_badge(u32::from(CANARY_PERCENT_VALID), 96, false).expect("overlay 73");
-    assert_eq!(overlay_exact.label, "73");
-    let overlay_capped = rasterize_overlay_badge(120, 96, false).expect("overlay 99+");
-    assert_eq!(overlay_capped.label, "99+");
-
-    let details = planted_details();
-    let progresses = [
-        TaskbarProgress::None,
-        TaskbarProgress::Indeterminate,
-        TaskbarProgress::Normal(CANARY_PERCENT_VALID),
-        TaskbarProgress::Error(89),
-        TaskbarProgress::Paused(41),
-    ];
-    let results = [
-        DockTaskbarResult::Submitted,
-        DockTaskbarResult::AlreadyOwned,
-        DockTaskbarResult::InvalidProgress,
-        DockTaskbarResult::Unavailable(DockTaskbarUnavailable::NoBackend),
-        DockTaskbarResult::Unavailable(DockTaskbarUnavailable::ShuttingDown),
-        DockTaskbarResult::Unavailable(DockTaskbarUnavailable::NoSurface),
-        DockTaskbarResult::Unavailable(DockTaskbarUnavailable::NoLauncher),
-        DockTaskbarResult::Unavailable(DockTaskbarUnavailable::MissingDesktopFile),
-        DockTaskbarResult::Unavailable(DockTaskbarUnavailable::UnsupportedMode),
-        DockTaskbarResult::Failed(DockTaskbarFailure::Badge),
-        DockTaskbarResult::Failed(DockTaskbarFailure::Progress),
-        DockTaskbarResult::Failed(DockTaskbarFailure::Connection),
-        DockTaskbarResult::Failed(DockTaskbarFailure::Clear),
-    ];
-    let win_states = [
-        WinTaskbarProgressState::NoProgress,
-        WinTaskbarProgressState::Indeterminate,
-        WinTaskbarProgressState::Normal,
-        WinTaskbarProgressState::Error,
-        WinTaskbarProgressState::Paused,
-    ];
-
-    let mut rendered = Vec::new();
-    rendered.push(format!("{memory_backend:?} {memory_backend:#?}"));
-    rendered.push(format!("{system_backend:?} {system_backend:#?}"));
-    rendered.push(format!("{details:?} {details:#?}"));
-    for op in &recorded_ops {
-        rendered.push(format!("{op:?} {op:#?}"));
-    }
-    for progress in progresses {
-        rendered.push(format!("{progress:?} {progress:#?}"));
-    }
-    for result in results {
-        rendered.push(format!("{result:?} {result:#?}"));
-    }
-    rendered.push(format!("{launcher_msg:?} {launcher_msg:#?}"));
-    rendered.push(format!(
-        "{:?} {:#?}",
-        launcher_msg.properties, launcher_msg.properties
-    ));
-    for (_, value) in &dbus_fields {
-        rendered.push(format!("{value:?} {value:#?}"));
-    }
-    rendered.push(format!("{overlay_exact:?} {overlay_exact:#?}"));
-    rendered.push(format!("{overlay_capped:?} {overlay_capped:#?}"));
-    for state in win_states {
-        rendered.push(format!("{state:?} {state:#?}"));
-    }
-
-    let combined = rendered.join("\n");
-    let forbidden = [
-        CANARY_BADGE_COUNT_STR,
-        CANARY_PERCENT_VALID_STR,
-        "0.73",
-        "89",
-        "41",
-        "99+",
-        "application://",
-        "org.secret.canary",
-        "255",
-        CANARY_WINDOW_HANDLE,
-        CANARY_DESKTOP_PATH,
-        CANARY_NATIVE_ERROR,
-        CANARY_DBUS_PAYLOAD,
-    ];
-    for secret in forbidden {
-        assert!(
-            !combined.contains(secret),
-            "Debug formatting leaked {secret:?}:\n{combined}"
+        let mail = cx.update(|cx| {
+            shell::set_dock_taskbar_backend(cx, memory_backend.clone());
+            Extension::new(cx, "mail").unwrap()
+        });
+        assert_eq!(
+            resolve(
+                cx.update(|cx| mail.set_dock_badge(CANARY_BADGE_COUNT, cx)),
+                cx
+            ),
+            DockTaskbarResult::Submitted
         );
-    }
+        assert_eq!(
+            resolve(
+                cx.update(|cx| {
+                    mail.set_taskbar_progress(TaskbarProgress::Normal(CANARY_PERCENT_VALID), cx)
+                }),
+                cx,
+            ),
+            DockTaskbarResult::Submitted
+        );
+        assert_eq!(
+            resolve(
+                cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Error(89), cx)),
+                cx,
+            ),
+            DockTaskbarResult::Submitted
+        );
+        assert_eq!(
+            resolve(
+                cx.update(|cx| mail.set_taskbar_progress(TaskbarProgress::Paused(41), cx)),
+                cx,
+            ),
+            DockTaskbarResult::Submitted
+        );
+        cx.quit();
+        cx.run_until_parked();
+
+        let recorded_ops = memory_backend.operations();
+        assert!(
+            recorded_ops.contains(&DockTaskbarOp::SetBadge(CANARY_BADGE_COUNT))
+                && recorded_ops.contains(&DockTaskbarOp::SetProgress(TaskbarProgress::Normal(
+                    CANARY_PERCENT_VALID
+                )))
+                && recorded_ops.contains(&DockTaskbarOp::ClearAll)
+                && recorded_ops.contains(&DockTaskbarOp::CloseConnection),
+            "memory backend must record real operations before Debug redaction check"
+        );
+
+        let launcher_msg = build_launcher_entry_message(
+            canary_id,
+            CANARY_BADGE_COUNT,
+            TaskbarProgress::Normal(CANARY_PERCENT_VALID),
+        )
+        .expect("build real LauncherEntry message");
+        assert_eq!(launcher_msg.app_uri, canary_uri);
+        let dbus_fields = launcher_msg.properties.to_dbus_fields();
+
+        let overlay_exact = rasterize_overlay_badge(u32::from(CANARY_PERCENT_VALID), 96, false)
+            .expect("overlay 73");
+        assert_eq!(overlay_exact.label, "73");
+        let overlay_capped = rasterize_overlay_badge(120, 96, false).expect("overlay 99+");
+        assert_eq!(overlay_capped.label, "99+");
+
+        let details = planted_details();
+        let progresses = [
+            TaskbarProgress::None,
+            TaskbarProgress::Indeterminate,
+            TaskbarProgress::Normal(CANARY_PERCENT_VALID),
+            TaskbarProgress::Error(89),
+            TaskbarProgress::Paused(41),
+        ];
+        let results = [
+            DockTaskbarResult::Submitted,
+            DockTaskbarResult::AlreadyOwned,
+            DockTaskbarResult::InvalidProgress,
+            DockTaskbarResult::Unavailable(DockTaskbarUnavailable::NoBackend),
+            DockTaskbarResult::Unavailable(DockTaskbarUnavailable::ShuttingDown),
+            DockTaskbarResult::Unavailable(DockTaskbarUnavailable::NoSurface),
+            DockTaskbarResult::Unavailable(DockTaskbarUnavailable::NoLauncher),
+            DockTaskbarResult::Unavailable(DockTaskbarUnavailable::MissingDesktopFile),
+            DockTaskbarResult::Unavailable(DockTaskbarUnavailable::UnsupportedMode),
+            DockTaskbarResult::Failed(DockTaskbarFailure::Badge),
+            DockTaskbarResult::Failed(DockTaskbarFailure::Progress),
+            DockTaskbarResult::Failed(DockTaskbarFailure::Connection),
+            DockTaskbarResult::Failed(DockTaskbarFailure::Clear),
+        ];
+        let win_states = [
+            WinTaskbarProgressState::NoProgress,
+            WinTaskbarProgressState::Indeterminate,
+            WinTaskbarProgressState::Normal,
+            WinTaskbarProgressState::Error,
+            WinTaskbarProgressState::Paused,
+        ];
+
+        let mut rendered = Vec::new();
+        rendered.push(format!("{memory_backend:?} {memory_backend:#?}"));
+        rendered.push(format!("{system_backend:?} {system_backend:#?}"));
+        rendered.push(format!("{details:?} {details:#?}"));
+        for op in &recorded_ops {
+            rendered.push(format!("{op:?} {op:#?}"));
+        }
+        for progress in progresses {
+            rendered.push(format!("{progress:?} {progress:#?}"));
+        }
+        for result in results {
+            rendered.push(format!("{result:?} {result:#?}"));
+        }
+        rendered.push(format!("{launcher_msg:?} {launcher_msg:#?}"));
+        rendered.push(format!(
+            "{:?} {:#?}",
+            launcher_msg.properties, launcher_msg.properties
+        ));
+        for (_, value) in &dbus_fields {
+            rendered.push(format!("{value:?} {value:#?}"));
+        }
+        rendered.push(format!("{overlay_exact:?} {overlay_exact:#?}"));
+        rendered.push(format!("{overlay_capped:?} {overlay_capped:#?}"));
+        for state in win_states {
+            rendered.push(format!("{state:?} {state:#?}"));
+        }
+
+        let combined = rendered.join("\n");
+        let forbidden = [
+            CANARY_BADGE_COUNT_STR,
+            CANARY_PERCENT_VALID_STR,
+            "0.73",
+            "89",
+            "41",
+            "99+",
+            "application://",
+            "org.secret.canary",
+            "255",
+            CANARY_WINDOW_HANDLE,
+            CANARY_DESKTOP_PATH,
+            CANARY_NATIVE_ERROR,
+            CANARY_DBUS_PAYLOAD,
+        ];
+        for secret in forbidden {
+            assert!(
+                !combined.contains(secret),
+                "Debug formatting leaked {secret:?}:\n{combined}"
+            );
+        }
+    });
 }
 
 #[derive(Default)]
@@ -771,6 +787,7 @@ impl WinTaskbarApi for RollbackWinTaskbar {
 
 #[test]
 fn windows_failed_progress_rollback_logs_one_diagnostic_warn_and_repairs() {
+    let _lock = all_threads_lock::lock_binary();
     let hwnd: WinHwnd = 0x7701;
     let mut api = RollbackWinTaskbar::default();
     api.alive.insert(hwnd);

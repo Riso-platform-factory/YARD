@@ -27,6 +27,9 @@
 //!   - `map_native_unregister_status(&NativeStatus) -> Result<(), GlobalShortcutError>`
 //!   - `classify_x11_error_code(error_code: u8) -> NativeStatus`
 
+#[path = "support/all_threads_lock.rs"]
+mod all_threads_lock;
+
 use gpui::OperatingSystem;
 use std::collections::HashSet;
 use yard_shell::{
@@ -59,6 +62,7 @@ fn chord(raw: &str) -> GlobalShortcutChord {
 
 #[test]
 fn platform_selection_handles_macos_windows_x11_wayland_mixed_unknown_missing_and_unreachable() {
+    let _lock = all_threads_lock::lock_binary();
     // macOS and Windows select their native global-hotkey backends regardless of X11/Wayland vars.
     assert_eq!(
         select_platform(&SessionDescription {
@@ -213,6 +217,7 @@ fn platform_selection_handles_macos_windows_x11_wayland_mixed_unknown_missing_an
 
 #[test]
 fn maps_every_allowed_key_to_global_hotkey_code_and_x11_keysym() {
+    let _lock = all_threads_lock::lock_binary();
     let mut global_hotkey_codes = HashSet::new();
     let mut x11_keysyms = HashSet::new();
 
@@ -331,6 +336,7 @@ fn maps_every_allowed_key_to_global_hotkey_code_and_x11_keysym() {
 
 #[test]
 fn maps_every_allowed_modifier_combination_and_enforces_us_position_rule() {
+    let _lock = all_threads_lock::lock_binary();
     // Exhaustively check all 14 valid non-Shift-only combinations of {ctrl, alt, platform, shift}.
     let modifier_cases = [
         ("ctrl-k", true, false, false, false, X11_CONTROL_MASK),
@@ -587,6 +593,7 @@ fn maps_every_allowed_modifier_combination_and_enforces_us_position_rule() {
 
 #[test]
 fn maps_native_statuses_and_never_leaks_native_error_text_in_display_or_logs() {
+    let _lock = all_threads_lock::lock_binary();
     const CANARY_CARBON: &str = "OSStatus(-9878): CANARY_CARBON_ALREADY_REG_9911";
     const CANARY_WIN32: &str = "Win32(1409): CANARY_WIN32_HOTKEY_CONFLICT_8822";
     const CANARY_OTHER: &str = "HIToolboxRegisterFail: CANARY_OS_SECRET_7733";
@@ -709,6 +716,7 @@ fn maps_native_statuses_and_never_leaks_native_error_text_in_display_or_logs() {
 // The X11 adapter must reject server SwitchScreen chords even without a server.
 #[test]
 fn x11_switch_vt_f1_is_a_conflict() {
+    let _lock = all_threads_lock::lock_binary();
     assert_eq!(
         map_x11_chord(&chord("ctrl-alt-f1")),
         Err(GlobalShortcutError::Conflict)
@@ -717,6 +725,7 @@ fn x11_switch_vt_f1_is_a_conflict() {
 
 #[test]
 fn x11_switch_vt_f9_is_a_conflict() {
+    let _lock = all_threads_lock::lock_binary();
     assert_eq!(
         map_x11_chord(&chord("ctrl-alt-f9")),
         Err(GlobalShortcutError::Conflict)
@@ -725,6 +734,7 @@ fn x11_switch_vt_f9_is_a_conflict() {
 
 #[test]
 fn x11_switch_vt_f12_remains_an_invalid_chord() {
+    let _lock = all_threads_lock::lock_binary();
     assert_eq!(
         GlobalShortcutChord::parse("ctrl-alt-f12")
             .map_err(|_| GlobalShortcutError::InvalidChord)
@@ -735,6 +745,7 @@ fn x11_switch_vt_f12_remains_an_invalid_chord() {
 
 #[test]
 fn switch_vt_exception_is_x11_only_and_requires_both_modifiers_without_shift() {
+    let _lock = all_threads_lock::lock_binary();
     for raw in ["ctrl-alt-shift-f9", "ctrl-f9", "alt-f9"] {
         assert!(map_x11_chord(&chord(raw)).is_ok(), "{raw}");
     }

@@ -5,6 +5,9 @@
 //! other test can race on tracing's callsite interest cache or the process-wide
 //! diagnostic logger. Designed to pass reliably across 20 consecutive runs.
 
+#[path = "support/all_threads_lock.rs"]
+mod all_threads_lock;
+
 use futures::FutureExt as _;
 use gpui::TestAppContext;
 use tracing::Level;
@@ -156,9 +159,216 @@ fn setup_backend(cx: &mut TestAppContext) -> (SystemEventsBackend, Extension, Ex
 fn held_and_dropped_tokens_log_request_held_and_one_release_per_token_without_reason(
     cx: &mut TestAppContext,
 ) {
-    let (backend, exporter, sync) = setup_backend(cx);
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (backend, exporter, sync) = setup_backend(cx);
 
-    capture_logs_on_all_threads(|trace| {
+        capture_logs_on_all_threads(|trace| {
+            let token_a = resolve(
+                cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_HELD, cx)),
+                cx,
+            )
+            .expect("first token should be held");
+            let token_b = resolve(
+                cx.read(|cx| sync.prevent_idle_sleep(CANARY_REASON_SECOND, cx)),
+                cx,
+            )
+            .expect("second token should be held");
+            let token_c = resolve(
+                cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_UNICODE, cx)),
+                cx,
+            )
+            .expect("unicode token should be held");
+
+            let requests = request_groups(trace);
+            assert_eq!(requests.len(), 3, "{requests:#?}");
+            assert_request_result(trace, &requests[0], "exporter", "held");
+            assert_request_result(trace, &requests[1], "sync", "held");
+            assert_request_result(trace, &requests[2], "exporter", "held");
+            assert!(
+                release_groups(trace).is_empty(),
+                "no release group may be emitted while tokens are still held"
+            );
+
+            let formatted_tokens = format!("{token_a:?} {token_b:?} {token_c:?}");
+
+            drop(token_a);
+            cx.run_until_parked();
+            let releases_after_first = release_groups(trace);
+            assert_eq!(releases_after_first.len(), 1, "{releases_after_first:#?}");
+            assert_release_group(&releases_after_first[0], "exporter");
+
+            drop(token_b);
+            drop(token_c);
+            cx.run_until_parked();
+            let releases = release_groups(trace);
+            assert_eq!(releases.len(), 3, "{releases:#?}");
+            assert_release_group(&releases[0], "exporter");
+            assert_release_group(&releases[1], "sync");
+            assert_release_group(&releases[2], "exporter");
+
+            assert_eq!(backend.keep_awake_active_count(), 0);
+            assert_eq!(backend.keep_awake_release_count(), 3);
+            trace.assert_no_errors();
+            assert_no_canaries(trace, &formatted_tokens);
+        });
+    });
+}
+
+#[gpui::test]
+fn unavailable_invalid_and_refused_requests_log_matching_results_and_no_canaries(
+    cx: &mut TestAppContext,
+) {
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (backend, exporter, sync) = setup_backend(cx);
+
+        // Unavailable (immediate).
+        backend.set_keep_awake_mode(FakeKeepAwakeMode::Unavailable);
+        capture_logs_on_all_threads(|trace| {
+            let err = resolve(
+                cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_UNAVAILABLE, cx)),
+                cx,
+            )
+            .expect_err("unavailable backend must fail");
+            assert_eq!(err, KeepAwakeError::Unavailable);
+
+            let requests = request_groups(trace);
+            assert_eq!(requests.len(), 1, "{requests:#?}");
+            assert_request_result(trace, &requests[0], "exporter", "unavailable");
+            assert!(release_groups(trace).is_empty());
+            trace.assert_no_errors();
+            assert_no_canaries(trace, &format!("{err:?} {err}"));
+        });
+
+        // Invalid reasons (empty, control character with canary, over-long with canary).
+        backend.set_keep_awake_mode(FakeKeepAwakeMode::Grant);
+        capture_logs_on_all_threads(|trace| {
+            let overlong = format!("{CANARY_REASON_OVERLONG_TAG}{}", "x".repeat(1024));
+            let err_empty = resolve(cx.read(|cx| exporter.prevent_idle_sleep("", cx)), cx)
+                .expect_err("empty reason must fail");
+            let err_ctrl = resolve(
+                cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_INVALID_CTRL, cx)),
+                cx,
+            )
+            .expect_err("control-character reason must fail");
+            let err_long = resolve(
+                cx.read(|cx| sync.prevent_idle_sleep(overlong.as_str(), cx)),
+                cx,
+            )
+            .expect_err("over-long reason must fail");
+
+            assert_eq!(err_empty, KeepAwakeError::InvalidReason);
+            assert_eq!(err_ctrl, KeepAwakeError::InvalidReason);
+            assert_eq!(err_long, KeepAwakeError::InvalidReason);
+
+            let requests = request_groups(trace);
+            assert_eq!(requests.len(), 3, "{requests:#?}");
+            assert_request_result(trace, &requests[0], "exporter", "invalid");
+            assert_request_result(trace, &requests[1], "exporter", "invalid");
+            assert_request_result(trace, &requests[2], "sync", "invalid");
+            assert!(release_groups(trace).is_empty());
+            trace.assert_no_errors();
+            assert_no_canaries(
+                trace,
+                &format!("{err_empty:?} {err_ctrl:?} {err_long:?} {err_ctrl} {err_long}"),
+            );
+        });
+
+        // Refused (immediate and async manual).
+        backend.set_keep_awake_mode(FakeKeepAwakeMode::Refuse);
+        capture_logs_on_all_threads(|trace| {
+            let err = resolve(
+                cx.read(|cx| sync.prevent_idle_sleep(CANARY_REASON_REFUSED, cx)),
+                cx,
+            )
+            .expect_err("refused request must fail");
+            assert_eq!(err, KeepAwakeError::Unavailable);
+
+            let requests = request_groups(trace);
+            assert_eq!(requests.len(), 1, "{requests:#?}");
+            assert_request_result(trace, &requests[0], "sync", "refused");
+            assert!(release_groups(trace).is_empty());
+            trace.assert_no_errors();
+            assert_no_canaries(trace, &format!("{err:?} {err}"));
+        });
+
+        backend.set_keep_awake_mode(FakeKeepAwakeMode::Manual);
+        capture_logs_on_all_threads(|trace| {
+            let task_refuse = cx.read(|cx| sync.prevent_idle_sleep(CANARY_REASON_REFUSED, cx));
+            let task_unavail =
+                cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_UNAVAILABLE, cx));
+            cx.run_until_parked();
+            backend.take_pending_keep_awake().unwrap().refuse();
+            backend.take_pending_keep_awake().unwrap().unavailable();
+
+            assert_eq!(
+                resolve(task_refuse, cx).unwrap_err(),
+                KeepAwakeError::Unavailable
+            );
+            assert_eq!(
+                resolve(task_unavail, cx).unwrap_err(),
+                KeepAwakeError::Unavailable
+            );
+
+            let requests = request_groups(trace);
+            assert_eq!(requests.len(), 2, "{requests:#?}");
+            assert_request_result(trace, &requests[0], "sync", "refused");
+            assert_request_result(trace, &requests[1], "exporter", "unavailable");
+            assert!(release_groups(trace).is_empty());
+            trace.assert_no_errors();
+            assert_no_canaries(trace, "");
+        });
+    });
+}
+
+#[gpui::test]
+fn cancelled_pending_request_logs_cancelled_and_late_grant_logs_one_release(
+    cx: &mut TestAppContext,
+) {
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (backend, exporter, _) = setup_backend(cx);
+        backend.set_keep_awake_mode(FakeKeepAwakeMode::Manual);
+
+        capture_logs_on_all_threads(|trace| {
+            let task = cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_CANCELLED, cx));
+            cx.run_until_parked();
+            let pending = backend
+                .take_pending_keep_awake()
+                .expect("pending keep-awake request");
+
+            drop(task);
+            cx.run_until_parked();
+
+            let requests = request_groups(trace);
+            assert_eq!(requests.len(), 1, "{requests:#?}");
+            assert_request_result(trace, &requests[0], "exporter", "cancelled");
+            assert!(
+                release_groups(trace).is_empty(),
+                "dropping a pending request before grant must not log a release yet"
+            );
+
+            let late_assertion = pending.grant();
+            cx.run_until_parked();
+
+            assert_eq!(late_assertion.release_count(), 1);
+            let releases = release_groups(trace);
+            assert_eq!(
+                releases.len(),
+                1,
+                "releasing a late grant must emit one system-keep-awake-release group: {releases:#?}"
+            );
+            assert_release_group(&releases[0], "exporter");
+            trace.assert_no_errors();
+            assert_no_canaries(trace, "");
+        });
+    });
+}
+
+#[gpui::test]
+fn committed_quit_logs_one_release_per_held_token_and_post_quit_request_never_holds(
+    cx: &mut TestAppContext,
+) {
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (backend, exporter, sync) = setup_backend(cx);
         let token_a = resolve(
             cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_HELD, cx)),
             cx,
@@ -169,264 +379,66 @@ fn held_and_dropped_tokens_log_request_held_and_one_release_per_token_without_re
             cx,
         )
         .expect("second token should be held");
-        let token_c = resolve(
-            cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_UNICODE, cx)),
-            cx,
-        )
-        .expect("unicode token should be held");
 
-        let requests = request_groups(trace);
-        assert_eq!(requests.len(), 3, "{requests:#?}");
-        assert_request_result(trace, &requests[0], "exporter", "held");
-        assert_request_result(trace, &requests[1], "sync", "held");
-        assert_request_result(trace, &requests[2], "exporter", "held");
-        assert!(
-            release_groups(trace).is_empty(),
-            "no release group may be emitted while tokens are still held"
-        );
+        capture_logs_on_all_threads(|trace| {
+            cx.quit();
+            cx.run_until_parked();
 
-        let formatted_tokens = format!("{token_a:?} {token_b:?} {token_c:?}");
+            let releases = release_groups(trace);
+            assert_eq!(
+                releases.len(),
+                2,
+                "committed quit must emit one release group per held token: {releases:#?}"
+            );
+            let mut released_extensions: Vec<&str> = releases
+                .iter()
+                .map(|group| {
+                    assert_eq!(group.level, Level::INFO);
+                    assert_eq!(group.fields.len(), 1);
+                    group
+                        .fields
+                        .get("extension")
+                        .map(String::as_str)
+                        .expect("release group must carry extension")
+                })
+                .collect();
+            released_extensions.sort_unstable();
+            assert_eq!(released_extensions, vec!["exporter", "sync"]);
 
-        drop(token_a);
-        cx.run_until_parked();
-        let releases_after_first = release_groups(trace);
-        assert_eq!(releases_after_first.len(), 1, "{releases_after_first:#?}");
-        assert_release_group(&releases_after_first[0], "exporter");
+            // Dropping already-released token handles after quit must not emit duplicate releases.
+            drop((token_a, token_b));
+            cx.run_until_parked();
+            assert_eq!(
+                release_groups(trace).len(),
+                2,
+                "dropping tokens after quit must not emit extra release groups"
+            );
 
-        drop(token_b);
-        drop(token_c);
-        cx.run_until_parked();
-        let releases = release_groups(trace);
-        assert_eq!(releases.len(), 3, "{releases:#?}");
-        assert_release_group(&releases[0], "exporter");
-        assert_release_group(&releases[1], "sync");
-        assert_release_group(&releases[2], "exporter");
+            // A request after teardown must resolve to Unavailable, log result="unavailable", and
+            // never leak its reason. An invalid reason after quit is also Unavailable (shutdown first).
+            let post_quit_err = resolve(
+                cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_POST_QUIT, cx)),
+                cx,
+            )
+            .expect_err("post-quit request must resolve to Err(Unavailable)");
+            assert_eq!(post_quit_err, KeepAwakeError::Unavailable);
 
-        assert_eq!(backend.keep_awake_active_count(), 0);
-        assert_eq!(backend.keep_awake_release_count(), 3);
-        trace.assert_no_errors();
-        assert_no_canaries(trace, &formatted_tokens);
-    });
-}
+            let post_quit_invalid_err = resolve(
+                cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_INVALID_CTRL, cx)),
+                cx,
+            )
+            .expect_err("invalid reason after quit must resolve to Err(Unavailable)");
+            assert_eq!(post_quit_invalid_err, KeepAwakeError::Unavailable);
 
-#[gpui::test]
-fn unavailable_invalid_and_refused_requests_log_matching_results_and_no_canaries(
-    cx: &mut TestAppContext,
-) {
-    let (backend, exporter, sync) = setup_backend(cx);
-
-    // Unavailable (immediate).
-    backend.set_keep_awake_mode(FakeKeepAwakeMode::Unavailable);
-    capture_logs_on_all_threads(|trace| {
-        let err = resolve(
-            cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_UNAVAILABLE, cx)),
-            cx,
-        )
-        .expect_err("unavailable backend must fail");
-        assert_eq!(err, KeepAwakeError::Unavailable);
-
-        let requests = request_groups(trace);
-        assert_eq!(requests.len(), 1, "{requests:#?}");
-        assert_request_result(trace, &requests[0], "exporter", "unavailable");
-        assert!(release_groups(trace).is_empty());
-        trace.assert_no_errors();
-        assert_no_canaries(trace, &format!("{err:?} {err}"));
-    });
-
-    // Invalid reasons (empty, control character with canary, over-long with canary).
-    backend.set_keep_awake_mode(FakeKeepAwakeMode::Grant);
-    capture_logs_on_all_threads(|trace| {
-        let overlong = format!("{CANARY_REASON_OVERLONG_TAG}{}", "x".repeat(1024));
-        let err_empty = resolve(cx.read(|cx| exporter.prevent_idle_sleep("", cx)), cx)
-            .expect_err("empty reason must fail");
-        let err_ctrl = resolve(
-            cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_INVALID_CTRL, cx)),
-            cx,
-        )
-        .expect_err("control-character reason must fail");
-        let err_long = resolve(
-            cx.read(|cx| sync.prevent_idle_sleep(overlong.as_str(), cx)),
-            cx,
-        )
-        .expect_err("over-long reason must fail");
-
-        assert_eq!(err_empty, KeepAwakeError::InvalidReason);
-        assert_eq!(err_ctrl, KeepAwakeError::InvalidReason);
-        assert_eq!(err_long, KeepAwakeError::InvalidReason);
-
-        let requests = request_groups(trace);
-        assert_eq!(requests.len(), 3, "{requests:#?}");
-        assert_request_result(trace, &requests[0], "exporter", "invalid");
-        assert_request_result(trace, &requests[1], "exporter", "invalid");
-        assert_request_result(trace, &requests[2], "sync", "invalid");
-        assert!(release_groups(trace).is_empty());
-        trace.assert_no_errors();
-        assert_no_canaries(
-            trace,
-            &format!("{err_empty:?} {err_ctrl:?} {err_long:?} {err_ctrl} {err_long}"),
-        );
-    });
-
-    // Refused (immediate and async manual).
-    backend.set_keep_awake_mode(FakeKeepAwakeMode::Refuse);
-    capture_logs_on_all_threads(|trace| {
-        let err = resolve(
-            cx.read(|cx| sync.prevent_idle_sleep(CANARY_REASON_REFUSED, cx)),
-            cx,
-        )
-        .expect_err("refused request must fail");
-        assert_eq!(err, KeepAwakeError::Unavailable);
-
-        let requests = request_groups(trace);
-        assert_eq!(requests.len(), 1, "{requests:#?}");
-        assert_request_result(trace, &requests[0], "sync", "refused");
-        assert!(release_groups(trace).is_empty());
-        trace.assert_no_errors();
-        assert_no_canaries(trace, &format!("{err:?} {err}"));
-    });
-
-    backend.set_keep_awake_mode(FakeKeepAwakeMode::Manual);
-    capture_logs_on_all_threads(|trace| {
-        let task_refuse = cx.read(|cx| sync.prevent_idle_sleep(CANARY_REASON_REFUSED, cx));
-        let task_unavail = cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_UNAVAILABLE, cx));
-        cx.run_until_parked();
-        backend.take_pending_keep_awake().unwrap().refuse();
-        backend.take_pending_keep_awake().unwrap().unavailable();
-
-        assert_eq!(
-            resolve(task_refuse, cx).unwrap_err(),
-            KeepAwakeError::Unavailable
-        );
-        assert_eq!(
-            resolve(task_unavail, cx).unwrap_err(),
-            KeepAwakeError::Unavailable
-        );
-
-        let requests = request_groups(trace);
-        assert_eq!(requests.len(), 2, "{requests:#?}");
-        assert_request_result(trace, &requests[0], "sync", "refused");
-        assert_request_result(trace, &requests[1], "exporter", "unavailable");
-        assert!(release_groups(trace).is_empty());
-        trace.assert_no_errors();
-        assert_no_canaries(trace, "");
-    });
-}
-
-#[gpui::test]
-fn cancelled_pending_request_logs_cancelled_and_late_grant_logs_one_release(
-    cx: &mut TestAppContext,
-) {
-    let (backend, exporter, _) = setup_backend(cx);
-    backend.set_keep_awake_mode(FakeKeepAwakeMode::Manual);
-
-    capture_logs_on_all_threads(|trace| {
-        let task = cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_CANCELLED, cx));
-        cx.run_until_parked();
-        let pending = backend
-            .take_pending_keep_awake()
-            .expect("pending keep-awake request");
-
-        drop(task);
-        cx.run_until_parked();
-
-        let requests = request_groups(trace);
-        assert_eq!(requests.len(), 1, "{requests:#?}");
-        assert_request_result(trace, &requests[0], "exporter", "cancelled");
-        assert!(
-            release_groups(trace).is_empty(),
-            "dropping a pending request before grant must not log a release yet"
-        );
-
-        let late_assertion = pending.grant();
-        cx.run_until_parked();
-
-        assert_eq!(late_assertion.release_count(), 1);
-        let releases = release_groups(trace);
-        assert_eq!(
-            releases.len(),
-            1,
-            "releasing a late grant must emit one system-keep-awake-release group: {releases:#?}"
-        );
-        assert_release_group(&releases[0], "exporter");
-        trace.assert_no_errors();
-        assert_no_canaries(trace, "");
-    });
-}
-
-#[gpui::test]
-fn committed_quit_logs_one_release_per_held_token_and_post_quit_request_never_holds(
-    cx: &mut TestAppContext,
-) {
-    let (backend, exporter, sync) = setup_backend(cx);
-    let token_a = resolve(
-        cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_HELD, cx)),
-        cx,
-    )
-    .expect("first token should be held");
-    let token_b = resolve(
-        cx.read(|cx| sync.prevent_idle_sleep(CANARY_REASON_SECOND, cx)),
-        cx,
-    )
-    .expect("second token should be held");
-
-    capture_logs_on_all_threads(|trace| {
-        cx.quit();
-        cx.run_until_parked();
-
-        let releases = release_groups(trace);
-        assert_eq!(
-            releases.len(),
-            2,
-            "committed quit must emit one release group per held token: {releases:#?}"
-        );
-        let mut released_extensions: Vec<&str> = releases
-            .iter()
-            .map(|group| {
-                assert_eq!(group.level, Level::INFO);
-                assert_eq!(group.fields.len(), 1);
-                group
-                    .fields
-                    .get("extension")
-                    .map(String::as_str)
-                    .expect("release group must carry extension")
-            })
-            .collect();
-        released_extensions.sort_unstable();
-        assert_eq!(released_extensions, vec!["exporter", "sync"]);
-
-        // Dropping already-released token handles after quit must not emit duplicate releases.
-        drop((token_a, token_b));
-        cx.run_until_parked();
-        assert_eq!(
-            release_groups(trace).len(),
-            2,
-            "dropping tokens after quit must not emit extra release groups"
-        );
-
-        // A request after teardown must resolve to Unavailable, log result="unavailable", and
-        // never leak its reason. An invalid reason after quit is also Unavailable (shutdown first).
-        let post_quit_err = resolve(
-            cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_POST_QUIT, cx)),
-            cx,
-        )
-        .expect_err("post-quit request must resolve to Err(Unavailable)");
-        assert_eq!(post_quit_err, KeepAwakeError::Unavailable);
-
-        let post_quit_invalid_err = resolve(
-            cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_INVALID_CTRL, cx)),
-            cx,
-        )
-        .expect_err("invalid reason after quit must resolve to Err(Unavailable)");
-        assert_eq!(post_quit_invalid_err, KeepAwakeError::Unavailable);
-
-        let requests = request_groups(trace);
-        assert_eq!(requests.len(), 2, "{requests:#?}");
-        assert_request_result(trace, &requests[0], "exporter", "unavailable");
-        assert_request_result(trace, &requests[1], "exporter", "unavailable");
-        assert_eq!(release_groups(trace).len(), 2);
-        assert_eq!(backend.keep_awake_active_count(), 0);
-        trace.assert_no_errors();
-        assert_no_canaries(trace, "");
+            let requests = request_groups(trace);
+            assert_eq!(requests.len(), 2, "{requests:#?}");
+            assert_request_result(trace, &requests[0], "exporter", "unavailable");
+            assert_request_result(trace, &requests[1], "exporter", "unavailable");
+            assert_eq!(release_groups(trace).len(), 2);
+            assert_eq!(backend.keep_awake_active_count(), 0);
+            trace.assert_no_errors();
+            assert_no_canaries(trace, "");
+        });
     });
 }
 
@@ -434,55 +446,57 @@ fn committed_quit_logs_one_release_per_held_token_and_post_quit_request_never_ho
 fn ready_grant_not_awaited_before_committed_quit_logs_unavailable_and_one_release(
     cx: &mut TestAppContext,
 ) {
-    let (backend, exporter, _) = setup_backend(cx);
-    backend.set_keep_awake_mode(FakeKeepAwakeMode::Manual);
+    all_threads_lock::run_locked_gpui(cx, |cx| {
+        let (backend, exporter, _) = setup_backend(cx);
+        backend.set_keep_awake_mode(FakeKeepAwakeMode::Manual);
 
-    capture_logs_on_all_threads(|trace| {
-        let saved_request = cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_HELD, cx));
-        cx.run_until_parked();
-        let pending = backend
-            .take_pending_keep_awake()
-            .expect("pending keep-awake request");
-        let assertion = pending.grant();
-        cx.run_until_parked();
+        capture_logs_on_all_threads(|trace| {
+            let saved_request = cx.read(|cx| exporter.prevent_idle_sleep(CANARY_REASON_HELD, cx));
+            cx.run_until_parked();
+            let pending = backend
+                .take_pending_keep_awake()
+                .expect("pending keep-awake request");
+            let assertion = pending.grant();
+            cx.run_until_parked();
 
-        assert!(
-            saved_request.is_ready(),
-            "granted keep-awake request should be ready before quit"
-        );
-        assert!(
-            release_groups(trace).is_empty(),
-            "no release group should be emitted before quit"
-        );
+            assert!(
+                saved_request.is_ready(),
+                "granted keep-awake request should be ready before quit"
+            );
+            assert!(
+                release_groups(trace).is_empty(),
+                "no release group should be emitted before quit"
+            );
 
-        cx.quit();
-        cx.run_until_parked();
+            cx.quit();
+            cx.run_until_parked();
 
-        assert_eq!(assertion.release_count(), 1);
-        let releases = release_groups(trace);
-        assert_eq!(
-            releases.len(),
-            1,
-            "committed quit must emit one release group for the buffered grant: {releases:#?}"
-        );
-        assert_release_group(&releases[0], "exporter");
+            assert_eq!(assertion.release_count(), 1);
+            let releases = release_groups(trace);
+            assert_eq!(
+                releases.len(),
+                1,
+                "committed quit must emit one release group for the buffered grant: {releases:#?}"
+            );
+            assert_release_group(&releases[0], "exporter");
 
-        let err = resolve(saved_request, cx)
-            .expect_err("ready grant awaited after quit must resolve to Err(Unavailable)");
-        assert_eq!(err, KeepAwakeError::Unavailable);
+            let err = resolve(saved_request, cx)
+                .expect_err("ready grant awaited after quit must resolve to Err(Unavailable)");
+            assert_eq!(err, KeepAwakeError::Unavailable);
 
-        let requests = request_groups(trace);
-        assert_eq!(requests.len(), 1, "{requests:#?}");
-        assert_request_result(trace, &requests[0], "exporter", "unavailable");
-        assert_eq!(
-            release_groups(trace).len(),
-            1,
-            "awaiting a quit-released grant must not emit a duplicate release group"
-        );
-        assert_eq!(assertion.release_count(), 1);
-        assert_eq!(backend.keep_awake_active_count(), 0);
-        assert_eq!(backend.keep_awake_release_count(), 1);
-        trace.assert_no_errors();
-        assert_no_canaries(trace, "");
+            let requests = request_groups(trace);
+            assert_eq!(requests.len(), 1, "{requests:#?}");
+            assert_request_result(trace, &requests[0], "exporter", "unavailable");
+            assert_eq!(
+                release_groups(trace).len(),
+                1,
+                "awaiting a quit-released grant must not emit a duplicate release group"
+            );
+            assert_eq!(assertion.release_count(), 1);
+            assert_eq!(backend.keep_awake_active_count(), 0);
+            assert_eq!(backend.keep_awake_release_count(), 1);
+            trace.assert_no_errors();
+            assert_no_canaries(trace, "");
+        });
     });
 }

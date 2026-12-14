@@ -20,6 +20,7 @@ pub(super) fn application() -> Application {
         },
         url_scheme: "window-sizes",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: Default::default(),
         window: Default::default(),

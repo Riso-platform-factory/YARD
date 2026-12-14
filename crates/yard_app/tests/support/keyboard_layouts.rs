@@ -57,6 +57,7 @@ pub fn start(cx: &mut App, paths: &Paths, extensions: &[(&'static str, Init)]) {
             },
             url_scheme: "keyboardlayouts",
             update_url: "",
+            packaging: "",
             window_icon: None,
             bars: yard_app::Bars::default(),
             window: Default::default(),

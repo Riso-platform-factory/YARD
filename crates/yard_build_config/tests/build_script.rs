@@ -205,6 +205,7 @@ fn directives_returns_the_cargo_lines_in_order_and_writes_only_the_target_s_file
             .unwrap();
         let expected_lines = vec![
             "cargo:rerun-if-env-changed=PRODUCT_CONFIG".to_owned(),
+            "cargo:rerun-if-env-changed=PRODUCT_PACKAGING".to_owned(),
             format!("cargo:rerun-if-changed={}", config_path.display()),
             format!("cargo:rerun-if-changed={}", icon.display()),
             format!("cargo:rustc-env=PRODUCT_NAME={app}"),
@@ -213,6 +214,7 @@ fn directives_returns_the_cargo_lines_in_order_and_writes_only_the_target_s_file
             format!("cargo:rustc-env=PRODUCT_URL_SCHEME={url_scheme}"),
             format!("cargo:rustc-env=PRODUCT_ICON={}", icon.display()),
             "cargo:rustc-env=PRODUCT_UPDATE_URL=".to_owned(),
+            "cargo:rustc-env=PRODUCT_PACKAGING=".to_owned(),
         ];
 
         for target_os in ["linux", "freebsd", "windows", "macos"] {
@@ -284,9 +286,17 @@ fn directives_emits_product_update_url_when_configured() {
 
     let out_dir = tempdir();
     let lines = build_script::directives(&config_path, "macos", out_dir.path()).unwrap();
-    assert_eq!(
-        lines.last().map(String::as_str),
-        Some(format!("cargo:rustc-env=PRODUCT_UPDATE_URL={update_url}").as_str())
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == &format!("cargo:rustc-env=PRODUCT_UPDATE_URL={update_url}")),
+        "expected PRODUCT_UPDATE_URL={update_url} in {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "cargo:rustc-env=PRODUCT_PACKAGING="),
+        "expected empty PRODUCT_PACKAGING in {lines:?}"
     );
 }
 

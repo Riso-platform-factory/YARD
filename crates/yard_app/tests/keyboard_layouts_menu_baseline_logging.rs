@@ -36,6 +36,7 @@ fn rebuild_refreshes_menus_for_a_direct_binding_added_since_the_last_install(
                     },
                     url_scheme: "menubaseline",
                     update_url: "",
+                    packaging: "",
                     window_icon: None,
                     bars: Default::default(),
                     window: Default::default(),

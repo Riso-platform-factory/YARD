@@ -27,6 +27,7 @@ const DEFAULT_APPLICATION: Application = Application {
     },
     url_scheme: "yardtest",
     update_url: "",
+    packaging: "",
     window_icon: None,
     bars: yard_app::Bars::DEFAULT,
     window: yard_app::WindowDefaults::DEFAULT,
@@ -130,13 +131,6 @@ impl TestAppBuilder {
         let global_shortcuts_backend = install_test_global_shortcuts(cx);
         let spellcheck_backend = install_test_spellcheck(cx);
         let window = {
-            let product = self.application.product;
-            cx.set_app_identity(product.identifier, product.name);
-            tracing::debug!(
-                identifier = product.identifier,
-                name = product.name,
-                "app identity set"
-            );
             yard_app::init_with_backends(
                 cx,
                 self.application,

@@ -73,6 +73,7 @@ fn test_app_config() -> Application {
         },
         url_scheme: "gs-startup",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),

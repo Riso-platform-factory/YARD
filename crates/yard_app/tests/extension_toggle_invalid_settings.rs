@@ -78,6 +78,7 @@ fn invalid_extension_settings_warn_once_and_preserve_valid_entries(cx: &mut Test
                     },
                     url_scheme: "toggletest",
                     update_url: "",
+                    packaging: "",
                     window_icon: None,
                     bars: yard_app::Bars::default(),
                     window: Default::default(),

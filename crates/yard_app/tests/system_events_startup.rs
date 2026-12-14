@@ -64,6 +64,7 @@ fn test_app_config() -> Application {
         },
         url_scheme: "se-startup",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),

@@ -22,7 +22,9 @@ pub fn run() {
     // A build script runs on the host, so the target is read from Cargo.
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let lines = directives(&path, &target_os, &out_dir).unwrap_or_else(|error| panic!("{error}"));
+    let packaging = env::var("PRODUCT_PACKAGING").unwrap_or_default();
+    let lines = directives_with_packaging(&path, &target_os, &out_dir, Some(&packaging))
+        .unwrap_or_else(|error| panic!("{error}"));
     for line in lines {
         println!("{line}");
     }
@@ -40,11 +42,26 @@ pub fn run() {
 /// script, inside the group `build-script{config, target_os}`. On an error
 /// it writes nothing more, and the error names the config.
 pub fn directives(config: &Path, target_os: &str, out_dir: &Path) -> Result<Vec<String>, String> {
+    directives_with_packaging(config, target_os, out_dir, None)
+}
+
+/// Emits build directives with the distributor's packaging marker.
+pub fn directives_with_packaging(
+    config: &Path,
+    target_os: &str,
+    out_dir: &Path,
+    packaging: Option<&str>,
+) -> Result<Vec<String>, String> {
     let _group =
         tracing::info_span!("build-script", config = %config.display(), target_os).entered();
+    let packaging = packaging.unwrap_or_default();
+    if !matches!(packaging, "" | "msix") {
+        return Err("PRODUCT_PACKAGING must be empty or msix".to_owned());
+    }
     let path = config;
     let mut lines = vec![
         "cargo:rerun-if-env-changed=PRODUCT_CONFIG".to_owned(),
+        "cargo:rerun-if-env-changed=PRODUCT_PACKAGING".to_owned(),
         format!("cargo:rerun-if-changed={}", path.display()),
     ];
     let config = crate::read(path)?;
@@ -57,8 +74,13 @@ pub fn directives(config: &Path, target_os: &str, out_dir: &Path) -> Result<Vec<
         format!("cargo:rustc-env=PRODUCT_ICON={}", config.icon.display()),
         format!(
             "cargo:rustc-env=PRODUCT_UPDATE_URL={}",
-            config.update_url.unwrap_or_default()
+            if packaging == "msix" {
+                String::new()
+            } else {
+                config.update_url.unwrap_or_default()
+            }
         ),
+        format!("cargo:rustc-env=PRODUCT_PACKAGING={packaging}"),
     ]);
     let in_config = |error: String| format!("product config {}: {error}", path.display());
     if needs_window_icon(target_os) {

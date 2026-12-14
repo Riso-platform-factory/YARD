@@ -38,7 +38,7 @@ A packaging feature has no tour; `examples/windows_msix_fixture/` holds the test
 
 ## Stages
 
-- **Production parts changed,** stamped after review: `yard_build_config/config` and `yard_build_config/build_script` (`[release.windows.msix]` and the update URL), `yard_app/startup` (the packaged check before the updater, AppUserModelID, and autostart), and the `xtask` bundle code (tooling, with its own tests).
+- **Production parts changed,** stamped after review: `yard_build_config/config` and `yard_build_config/build_script` (`[release.windows.msix]` and the update URL), `yard_app/startup` (the packaged check before the updater, AppUserModelID, and autostart), `yard_test/harness` (the new `Application` field, and identity left to startup), and the `xtask` bundle code (tooling, with its own tests).
 
 ## Parts
 

@@ -31,9 +31,60 @@ pub struct Application {
     pub product: Product,
     pub url_scheme: &'static str,
     pub update_url: &'static str,
+    pub packaging: &'static str,
     pub window_icon: Option<&'static [u8]>,
     pub bars: Bars,
     pub window: WindowDefaults,
+}
+
+/// Packaging reported by the build and the operating system.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Packaging {
+    pub marker: bool,
+    pub identity: bool,
+}
+
+impl Packaging {
+    pub const fn is_packaged(self) -> bool {
+        self.marker || self.identity
+    }
+
+    pub fn detect(marker: &str) -> Self {
+        Self::detect_with(marker, has_package_identity)
+    }
+
+    pub fn detect_with(marker: &str, has_package_identity: impl FnOnce() -> bool) -> Self {
+        Self {
+            marker: marker == "msix",
+            identity: has_package_identity(),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn has_package_identity() -> bool {
+    use windows::Win32::{
+        Foundation::APPMODEL_ERROR_NO_PACKAGE, Storage::Packaging::Appx::GetCurrentPackageFullName,
+    };
+    let mut length = 0;
+    // Query only the required length; never retrieve or log the package name.
+    unsafe { GetCurrentPackageFullName(&mut length, None) != APPMODEL_ERROR_NO_PACKAGE }
+}
+
+#[cfg(not(windows))]
+fn has_package_identity() -> bool {
+    false
+}
+
+struct PackageIdentityProbe(Box<dyn Fn() -> bool>);
+impl gpui::Global for PackageIdentityProbe {}
+
+/// Overrides the identity probe only for a headless test application.
+#[doc(hidden)]
+pub fn set_package_identity_probe(cx: &mut App, probe: impl Fn() -> bool + 'static) {
+    if cx.is_test() {
+        cx.set_global(PackageIdentityProbe(Box::new(probe)));
+    }
 }
 
 /// Initial and minimum window sizes in logical pixels.
@@ -78,6 +129,7 @@ macro_rules! application {
             },
             url_scheme: env!("PRODUCT_URL_SCHEME"),
             update_url: env!("PRODUCT_UPDATE_URL"),
+            packaging: env!("PRODUCT_PACKAGING"),
             window_icon,
             bars: $crate::Bars::default(),
             window: $crate::WindowDefaults::default(),
@@ -247,19 +299,6 @@ fn run_application(
     });
     platform.on_reopen(yard_shell::reopen);
     platform.run(move |cx: &mut App| {
-        // Windows uses the same AppUserModelID as the Start-menu shortcut
-        // to group windows and the taskbar button and to post toasts under
-        // the product name. Linux shows the name on notifications. macOS
-        // takes the identifier and name from the bundle.
-        {
-            let product = app.product;
-            cx.set_app_identity(product.identifier, product.name);
-            tracing::debug!(
-                identifier = product.identifier,
-                name = product.name,
-                "app identity set"
-            );
-        }
         #[cfg(not(target_os = "macos"))]
         if let Some(listener) = instance {
             yard_shell::serve_instance_requests(cx, listener, app.url_scheme);
@@ -425,15 +464,41 @@ fn init_app(
     open_urls: &RefCell<OpenUrls>,
     backends: Backends,
 ) -> Option<(HttpClient, yard_shell::Extension)> {
+    let packaging = Packaging::detect_with(app.packaging, || {
+        if cx.is_test()
+            && let Some(probe) = cx.try_global::<PackageIdentityProbe>()
+        {
+            return (probe.0)();
+        }
+        has_package_identity()
+    });
     let client = {
         let _group = tracing::info_span!("app-init").entered();
         yard_log::init_app(cx);
+        if !packaging.is_packaged() {
+            let product = app.product;
+            cx.set_app_identity(product.identifier, product.name);
+            tracing::debug!(
+                identifier = product.identifier,
+                name = product.name,
+                "app identity set"
+            );
+        }
         install_global_shortcuts(cx);
         install_spellcheck(cx, paths.data_dir());
         yard_settings::init(cx);
         yard_settings::load(cx, paths.settings_file());
         crate::managed_config::load(cx, app.product);
         yard_settings::register::<yard_update::UpdateSettings>(cx);
+        let updates = if !packaging.is_packaged()
+            && !app.update_url.is_empty()
+            && yard_settings::get::<yard_update::UpdateSettings>(cx).automatic
+        {
+            "feed"
+        } else {
+            "off"
+        };
+        tracing::debug!(packaged = packaging.is_packaged(), updates);
         yard_settings::watch(cx);
         yard_i18n::init(cx);
         yard_shell::init(cx);
@@ -482,6 +547,12 @@ fn init_app(
             Some(backend) => {
                 yard_shell::set_autostart_backend(cx, backend);
                 tracing::debug!("set the supplied autostart backend");
+            }
+            None if packaging.is_packaged() => {
+                let backend = AutostartBackend::memory();
+                backend.set_status(yard_shell::AutostartStatus::NotSupported);
+                yard_shell::set_autostart_backend(cx, backend);
+                tracing::debug!("set the unavailable autostart backend");
             }
             None => {
                 yard_shell::set_autostart_backend(
@@ -569,7 +640,7 @@ fn init_app(
             })
             .collect();
         let updater = client
-            .filter(|_| !app.update_url.is_empty())
+            .filter(|_| !packaging.is_packaged() && !app.update_url.is_empty())
             .and_then(|client| {
                 yard_shell::Extension::new(cx, "update").map(|extension| (client, extension))
             });

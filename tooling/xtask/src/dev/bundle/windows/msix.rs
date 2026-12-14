@@ -151,12 +151,11 @@ fn pack(
         .map_err(|_| Failure::new("tools", "signtool is required from PATH or Windows SDK"))?;
     check_stages(&removed, interrupt, runner)
         .map_err(|f| Failure::new(f.step, "MSIX stage check failed"))?;
-    // TODO(windows-msix): packaged run-time checks. Part C supplies the build marker and startup checks.
     let binary = Build {
         target: &target,
         config: &config,
         dev: false,
-        envs: &[],
+        envs: &[("PRODUCT_PACKAGING", "msix")],
         removed: &removed,
     }
     .compile_with_paths(Some("x86_64-pc-windows-msvc"), false, interrupt, runner)

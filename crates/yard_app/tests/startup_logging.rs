@@ -199,6 +199,7 @@ fn init_opens_startup_groups_at_info_and_logs_no_error(cx: &mut TestAppContext) 
         },
         url_scheme: "northstar",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),

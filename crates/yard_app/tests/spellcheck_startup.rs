@@ -134,6 +134,7 @@ mod scenarios {
             },
             url_scheme: "sc-startup",
             update_url: "",
+            packaging: "",
             window_icon: None,
             bars: yard_app::Bars::default(),
             window: Default::default(),

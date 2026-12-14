@@ -175,6 +175,7 @@ async fn boot_gives_extensions_an_in_memory_secret_store(cx: &mut TestAppContext
         },
         url_scheme: "yardtest",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),
@@ -234,6 +235,7 @@ fn boot_gives_extensions_an_in_memory_autostart_backend(cx: &mut TestAppContext)
         },
         url_scheme: "yardtest",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),
@@ -426,6 +428,7 @@ fn custom_application_changes_product_title_and_scheme(cx: &mut TestAppContext) 
         },
         url_scheme: "northstar",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),
@@ -508,6 +511,7 @@ fn boot_sets_app_identity_and_delivers_system_notifications(cx: &mut TestAppCont
         },
         url_scheme: "northstar",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),
@@ -517,6 +521,82 @@ fn boot_sets_app_identity_and_delivers_system_notifications(cx: &mut TestAppCont
         custom_cx.app_identity(),
         Some(("test.yard.northstar".into(), "North Star".into())),
         "boot sets the custom product's app identity"
+    );
+}
+
+#[gpui::test]
+fn boot_skips_app_identity_for_msix_packaging(cx: &mut TestAppContext) {
+    let application = |packaging: &'static str| Application {
+        product: Product {
+            name: "North Star",
+            version: "2.3.4",
+            identifier: "test.yard.northstar",
+        },
+        url_scheme: "northstar",
+        update_url: "",
+        packaging,
+        window_icon: None,
+        bars: yard_app::Bars::default(),
+        window: Default::default(),
+    };
+
+    let mut unpackaged_cx = cx.new_app();
+    let _unpackaged_app = TestApp::builder()
+        .application(application(""))
+        .boot(&mut unpackaged_cx);
+    assert_eq!(
+        unpackaged_cx.app_identity(),
+        Some(("test.yard.northstar".into(), "North Star".into())),
+        "unpackaged boot sets the product's app identity"
+    );
+
+    let mut msix_cx = cx.new_app();
+    let _msix_app = TestApp::builder()
+        .application(application("msix"))
+        .boot(&mut msix_cx);
+    assert_eq!(
+        msix_cx.app_identity(),
+        None,
+        "MSIX-packaged boot must not set an AppUserModelID"
+    );
+}
+
+#[gpui::test]
+fn boot_skips_app_identity_when_package_identity_probe_is_packaged(cx: &mut TestAppContext) {
+    let application = || Application {
+        product: Product {
+            name: "North Star",
+            version: "2.3.4",
+            identifier: "test.yard.northstar",
+        },
+        url_scheme: "northstar",
+        update_url: "",
+        packaging: "",
+        window_icon: None,
+        bars: yard_app::Bars::default(),
+        window: Default::default(),
+    };
+
+    let mut unpackaged_cx = cx.new_app();
+    unpackaged_cx.update(|cx| yard_app::set_package_identity_probe(cx, || false));
+    let _unpackaged_app = TestApp::builder()
+        .application(application())
+        .boot(&mut unpackaged_cx);
+    assert_eq!(
+        unpackaged_cx.app_identity(),
+        Some(("test.yard.northstar".into(), "North Star".into())),
+        "boot with an unpackaged identity probe sets the product's app identity"
+    );
+
+    let mut packaged_cx = cx.new_app();
+    packaged_cx.update(|cx| yard_app::set_package_identity_probe(cx, || true));
+    let _packaged_app = TestApp::builder()
+        .application(application())
+        .boot(&mut packaged_cx);
+    assert_eq!(
+        packaged_cx.app_identity(),
+        None,
+        "boot with packaging \"\" and a packaged identity probe must not set an AppUserModelID"
     );
 }
 
@@ -636,6 +716,7 @@ fn second_boot_on_same_context_panics_before_changing_identity(cx: &mut TestAppC
         },
         url_scheme: "firstapp",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),
@@ -648,6 +729,7 @@ fn second_boot_on_same_context_panics_before_changing_identity(cx: &mut TestAppC
         },
         url_scheme: "secondapp",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),
@@ -711,6 +793,7 @@ fn second_boot_after_panicking_extension_init_panics_with_fresh_context_message(
         },
         url_scheme: "firstapp",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),
@@ -723,6 +806,7 @@ fn second_boot_after_panicking_extension_init_panics_with_fresh_context_message(
         },
         url_scheme: "secondapp",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),

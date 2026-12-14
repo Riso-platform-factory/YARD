@@ -56,6 +56,7 @@ fn test_app() -> Application {
         },
         url_scheme: "toggletest",
         update_url: "",
+        packaging: "",
         window_icon: None,
         bars: yard_app::Bars::default(),
         window: Default::default(),

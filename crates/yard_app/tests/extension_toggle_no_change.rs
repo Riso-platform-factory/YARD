@@ -58,6 +58,7 @@ fn reload_without_an_effective_extension_change_has_no_next_start_group(cx: &mut
                     },
                     url_scheme: "toggletest",
                     update_url: "",
+                    packaging: "",
                     window_icon: None,
                     bars: yard_app::Bars::default(),
                     window: Default::default(),

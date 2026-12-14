@@ -47,13 +47,53 @@ Additional outputs:
 ## Linux
 
 ```sh
-cargo xtask bundle linux
+cargo xtask bundle linux [--format tarball|flatpak|deb|rpm] [--manifest-only]
 ```
+
+Every format carries the same desktop metadata, made from `product.toml` and its optional [`[release.linux]`](./product-config.md#linux-release) section:
+
+- a desktop entry with `Comment`, `Categories`, `StartupWMClass` (the `identifier`, which GPUI uses as the Wayland app id and the X11 class), `url_scheme`, and the `MimeType` of each file type;
+- the icons at `512 × 512`, and at `1024 × 1024` when `icon` is that large, and the MIME data of the file types;
+- with `metainfo`, the application's AppStream template installed as `share/metainfo/<identifier>.metainfo.xml`, with its id, name, version, and launchable filled in from the product.
+
+### Tarball (default)
 
 Runs on Linux hosts only. Builds the release binary with `CARGO_PROFILE_RELEASE_STRIP=debuginfo` and produces:
 
-- `<out>/<file_name>.app/`: unpacked application directory containing the binary, `.desktop` entry (registering `url_scheme`), `512 × 512` and `1024 × 1024` icons, and `install.sh`.
+- `<out>/<file_name>.app/`: unpacked application directory containing the binary, the metadata above, and `install.sh`.
 - `<out>/<file_name>-<version>-linux-<arch>.tar.gz`: compressed archive of `<file_name>.app/`, printing `sha256 <hex>` and its path.
+
+### Flatpak
+
+```sh
+cargo xtask bundle linux --format flatpak --out dist/flatpak
+flatpak-builder --user --install-deps-from=flathub --force-clean --install build-dir dist/flatpak/<identifier>.json
+```
+
+Writes `<out>/<identifier>.json` (the manifest), the metadata under `<out>/share/`, `vendor.tar`, and `cargo-config.toml`. The application builds offline in the Freedesktop 26.08 runtime and SDK with the Rust extension, with `--locked --offline --release --no-default-features`:
+
+- **Source:** the checkout's current commit, as a local Git source, so the manifest is built on the machine that wrote it. The working tree's `Cargo.lock`, `Cargo.toml`, and application package must match that commit; otherwise the bundle is refused.
+- **Dependencies:** `cargo vendor --locked` on that commit's `Cargo.lock`, Git dependencies included, packed as one uncompressed archive with its SHA-256 in the manifest.
+- **Permissions:** Wayland, fallback X11, IPC, and the GPU (`dri`); the network only with `network = true`. There is no home, host, or bus access, so files come through the portals. Notifications are not granted, because GPUI does not use the notification portal yet.
+- **Updates:** the self-updater does not run inside a Flatpak.
+- **Icons:** only the `512 × 512` icon, since Flatpak refuses exported icons larger than that.
+
+Generating the manifest and the sources works on any system with Cargo; `flatpak-builder` builds it on Linux. `--manifest-only` writes only the manifest and the metadata, without vendoring. The manifest is for local builds and testing: Flathub wants per-crate sources and a manifest written by the publisher.
+
+### `.deb` and `.rpm`
+
+```sh
+cargo xtask bundle linux --format deb
+cargo xtask bundle linux --format rpm
+```
+
+Runs on Linux hosts only, with `cargo-deb` or `cargo-generate-rpm` on `PATH`. Builds the application as the tarball does and packages it as `<out>/<name>_<version>_<arch>.deb` or `<out>/<name>-<version>-1.<arch>.rpm`, printing `sha256 <hex>` and the path. It needs `license`, `license_file`, and `description` (or `comment`) in `[release.linux]`, and for the `.deb` also `maintainer`.
+
+- The binary is in `/usr/bin` and the metadata in `/usr/share`, with no `install.sh`. The licence is `/usr/share/licenses/<name>/LICENSE`, and in the `.deb` also `/usr/share/doc/<name>/copyright`. The third-party notices are in `/usr/share/doc/<name>/`.
+- The dependencies are the libraries the binary links, found by the package tool. Libraries GPUI loads at run time (`libwayland-client`, `libvulkan`) are not declared.
+- The package manager installs, upgrades, and removes the application. Packages are not signed.
+
+`examples/linux_packaging_fixture/` is a complete example, with the commands and what to look for in each format.
 
 ## Windows
 

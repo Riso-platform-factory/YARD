@@ -26,8 +26,35 @@ All top-level keys are validated strictly; unknown keys fail the build.
 | `update_url` | no | `https://` URL (or `http://` only for `127.0.0.1` or `localhost`) pointing to a release JSON file (see [Updates](./updates.md)) |
 | `[release]` | no | Optional packaging and signing configuration (see [Bundling](./bundling.md#signing-and-notarization)) |
 | `[[file_types]]` | no | File types the application opens: `name`, `extensions`, `mime_type`, and optional `role` and `rank` (see [Opening Files](./opening-files.md)) |
+| `[release.linux]` | no | Desktop metadata and Linux package fields (see [Linux Release](#linux-release)) |
 | `[release.windows.msix]` | no | The MSIX package identity: `identity_name`, `publisher`, `publisher_display_name`, optional `version` (see [Bundling](./bundling.md#msix)) |
 | `[permissions.macos]` | no | Privacy usage descriptions, their translations, and resource access for macOS (see [macOS Privacy Permissions](#macos-privacy-permissions)) |
+
+### Linux Release
+
+```toml
+[release.linux]
+comment = "A platform for desktop applications"
+categories = ["Utility", "Development"]
+metainfo = "metainfo.xml"
+license = "GPL-3.0-or-later"
+license_file = "LICENSE"
+description = "A longer description for package managers."
+maintainer = "Example Maintainer <maintainer@example.invalid>"
+```
+
+| Key | Used by | Rules |
+|---|---|---|
+| `comment` | every Linux build | The desktop entry's `Comment` |
+| `categories` | every Linux build | Distinct categories registered in the desktop menu specification, at least one of them a main category; `Audio` or `Video` also needs `AudioVideo` |
+| `metainfo` | every Linux build | Path relative to `product.toml` to the application's AppStream template; the bundle fills in its id, name, version, and launchable |
+| `network` | Flatpak | `true` grants the sandbox network access; default `false` |
+| `license` | `.deb`, `.rpm` | Non-empty single-line licence expression |
+| `license_file` | `.deb`, `.rpm` | Path relative to `product.toml` to a readable licence file |
+| `description` | `.deb`, `.rpm` | Non-empty single-line package description; `comment` is used when it is absent |
+| `maintainer` | `.deb` | Non-empty single-line maintainer, for example `Name <address>` |
+
+All keys are optional, and a `product.toml` without the section still bundles the tarball; `.deb` and `.rpm` refuse to start without `license`, `license_file`, and a description, and the `.deb` also without `maintainer`. Errors name the field (see [Bundling](./bundling.md#linux)).
 
 ### macOS Privacy Permissions
 

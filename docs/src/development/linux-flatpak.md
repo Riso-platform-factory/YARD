@@ -56,6 +56,8 @@ A packaging feature has no tour; `app/yard`'s product, with a fixture metainfo, 
 - **C:** `.deb` and `.rpm`.
 - **D:** the runner checks and the fixture.
 
+Done. The fixture is `examples/linux_packaging_fixture/` (a folder, not a crate; the workspace excludes it). YARD-testing's `linux-flatpak` cases validate the metadata and the manifest; build the Flatpak offline, install it, and check its permissions, its window, and that it makes no update request; open a `.yardnote` file through the document portal and reveal a folder through the OpenURI portal; and install, start, upgrade, and remove the `.deb` in Debian and the `.rpm` in Fedora. Three things were found on the runner. The Flatpak carries only the 512-pixel icon, because `flatpak build-export` refuses larger ones. Flatpak records `fallback-x11` with `x11` beside it, for older Flatpak versions. The packages do not declare the libraries GPUI loads at run time (`libwayland-client`, `libvulkan`). The production `yard` has no action that opens a file dialog or a web link, so the FileChooser portal and OpenURI with a link remain hand tests.
+
 ## Not in this slice
 
 - Publishing to Flathub or any repository, signing packages, and automatic updates of packages.

@@ -136,6 +136,7 @@ pub(crate) fn apply(cx: &mut App, high_contrast: bool) -> EnteredSpan {
     };
     let group = tracing::info_span!(
         "a11y-apply",
+        forced_colors = crate::colors::overlay_palette(cx).is_some(),
         high_contrast,
         reduce_motion,
         text_scale = f64::from(scale)

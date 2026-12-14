@@ -561,7 +561,7 @@
   },
   "yard_ui/a11y_preferences": {
     "files": {
-      "crates/yard_ui/src/a11y_preferences.rs": "6c25899f9554db88",
+      "crates/yard_ui/src/a11y_preferences.rs": "6e3c3b1d320b0256",
       "crates/yard_ui/src/a11y_preferences/linux.rs": "953dcd1d318e168c",
       "crates/yard_ui/src/a11y_preferences/macos.rs": "ea4a6eacb663f0c7",
       "crates/yard_ui/src/a11y_preferences/signal.rs": "6583f0f56e0dd845",
@@ -601,11 +601,11 @@
   },
   "yard_ui/colors": {
     "files": {
-      "crates/yard_ui/src/colors.rs": "93bd55d67d874fa1",
+      "crates/yard_ui/src/colors.rs": "61fc76eb5b86f5bc",
       "crates/yard_ui/src/colors/builtin.rs": "61c3a3c83c6a0c05",
       "crates/yard_ui/src/colors/customizations.rs": "b4dded02bea80459"
     },
-    "promoted": "2026-11-30"
+    "promoted": "2026-12-15"
   },
   "yard_ui/data_table": {
     "files": {
@@ -862,9 +862,9 @@
   },
   "yard_ui/theme_setting": {
     "files": {
-      "crates/yard_ui/src/theme_setting.rs": "9c504337074baf7b"
+      "crates/yard_ui/src/theme_setting.rs": "1c07237e1a627808"
     },
-    "promoted": "2026-12-12"
+    "promoted": "2026-12-15"
   },
   "yard_ui/theming": {
     "files": {

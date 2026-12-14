@@ -13,7 +13,7 @@
 //!   the installed fake together with the flag it carries.
 #![allow(dead_code)]
 
-use gpui::App;
+use gpui::{App, Hsla, Rgba};
 use std::{cell::RefCell, rc::Rc};
 use yard_ui::{
     A11yPreferences,
@@ -25,18 +25,54 @@ use yard_ui::{
 /// button face, button text, highlight, highlight text, gray text, hotlight.
 pub type Roles = [u32; 8];
 
-/// Windows 11 "Aquatic".
+/// Windows 11 built-in contrast theme "Aquatic" (`hcblack.theme` under
+/// `%SystemRoot%\Resources\Ease of Access Themes\`, also documented in
+/// `microsoft/fluentui#25995`).
 pub const AQUATIC: Roles = [
     0x202020, 0xFFFFFF, 0x202020, 0xFFFFFF, 0x8EE3F0, 0x263B50, 0xA6A6A6, 0x75E9FC,
 ];
-/// Windows 11 "Dusk".
+/// Windows 11 built-in contrast theme "Desert" (`hcwhite.theme` under
+/// `%SystemRoot%\Resources\Ease of Access Themes\`).
+pub const DESERT: Roles = [
+    0xFFFAEF, 0x3D3D3D, 0xFFFAEF, 0x202020, 0x903909, 0xFFF5E3, 0x676767, 0x1C5E75,
+];
+/// Windows 11 built-in contrast theme "Dusk" (`hc1.theme` under
+/// `%SystemRoot%\Resources\Ease of Access Themes\`).
 pub const DUSK: Roles = [
     0x2D3236, 0xFFFFFF, 0x2D3236, 0xB6F6F0, 0xA1BFDE, 0x212D3B, 0xA6A6A6, 0x70EBDE,
+];
+/// Windows 11 built-in contrast theme "Night sky" (`hc2.theme` under
+/// `%SystemRoot%\Resources\Ease of Access Themes\`).
+pub const NIGHT_SKY: Roles = [
+    0x000000, 0xFFFFFF, 0x000000, 0xFFEE32, 0xD6B4FD, 0x2B2B2B, 0xA6A6A6, 0x8080FF,
+];
+/// A custom high-contrast palette where `ButtonFace` differs from `Window` and
+/// `ButtonText` differs from `WindowText`, with every pair meeting WCAG AA.
+pub const CUSTOM: Roles = [
+    0x0B1020, 0xF5F2E8, 0x141C33, 0xE2F4FF, 0xFFE066, 0x101010, 0x9AA4B2, 0x7CC6FE,
+];
+/// Eight distinct opaque sentinel colors, one per role, so any token mapped to
+/// the wrong role is caught immediately.
+pub const SENTINELS: Roles = [
+    0x112233, 0x445566, 0x778899, 0xAA3355, 0x22AA44, 0xEECC11, 0x8844CC, 0xDD6622,
 ];
 /// What `GetSysColor` answers with no contrast theme on: not a palette to use.
 pub const NORMAL: Roles = [
     0xFFFFFF, 0x000000, 0xF0F0F0, 0x000000, 0x0078D7, 0xFFFFFF, 0x6D6D6D, 0x0066CC,
 ];
+
+/// Converts an `Hsla` color to rounded 8-bit `[r, g, b, a]` channels so tests
+/// compare exact RGB values and confirm full opacity without float ULP drift.
+pub fn hsla_bytes(color: Hsla) -> [u8; 4] {
+    let rgba = Rgba::from(color);
+    [rgba.r, rgba.g, rgba.b, rgba.a].map(|channel| (channel * 255.0).round() as u8)
+}
+
+/// The expected opaque `[r, g, b, 255]` bytes for `role` in `roles`.
+pub fn role_bytes(roles: Roles, role: SystemColorRole) -> [u8; 4] {
+    let [_, r, g, b] = roles[slot(role)].to_be_bytes();
+    [r, g, b, 255]
+}
 
 /// `0xRRGGBB` as a Win32 `COLORREF` (`0x00BBGGRR`).
 pub fn colorref(rgb: u32) -> u32 {

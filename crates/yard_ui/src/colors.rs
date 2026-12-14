@@ -16,6 +16,24 @@ pub(crate) use customizations::parse_hex;
 
 use crate::theme_catalog::{Catalog, ThemeEntry};
 
+// Installed by the dev entry point; production has no overlay provider.
+pub(crate) struct ThemeOverlay {
+    pub read: fn(&App) -> Option<[Rgba; 8]>,
+    pub resolve: fn(&str, [Rgba; 8]) -> Option<Hsla>,
+    pub apply: fn(&mut theme::Theme, [Rgba; 8]),
+}
+impl Global for ThemeOverlay {}
+
+#[allow(dead_code)] // Installed only by the dev part.
+pub(crate) fn install_overlay(cx: &mut App, overlay: ThemeOverlay) {
+    cx.set_global(overlay);
+}
+
+pub(crate) fn overlay_palette(cx: &App) -> Option<[Rgba; 8]> {
+    cx.try_global::<ThemeOverlay>()
+        .and_then(|overlay| (overlay.read)(cx))
+}
+
 /// A literal color or a reference to another color id.
 #[derive(Clone, Copy)]
 pub enum Color {
@@ -116,6 +134,7 @@ impl Registry {
 }
 
 struct Snapshot {
+    forced_palette: Option<[Rgba; 8]>,
     base: Arc<ThemeEntry>,
     revision: Option<usize>,
     high_contrast: bool,
@@ -425,6 +444,10 @@ fn refresh(cx: &mut App) {
 }
 
 fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool {
+    let forced_palette = overlay_palette(cx);
+    let overlay = cx
+        .try_global::<ThemeOverlay>()
+        .map(|hook| (hook.resolve, hook.apply));
     let registry = cx.default_global::<Registry>();
     let revision = registry.registration_finished.then_some(registry.revision);
     let high_contrast = registry.contrast_for(&base, registry.preference_contrast);
@@ -435,13 +458,16 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
     if same_base
         && !overrides_changed
         && registry.snapshot.as_ref().is_some_and(|previous| {
-            previous.revision == revision && previous.high_contrast == high_contrast
+            previous.revision == revision
+                && previous.high_contrast == high_contrast
+                && previous.forced_palette == forced_palette
         })
     {
         return false;
     }
 
-    let _group = tracing::info_span!("color-snapshot", theme = %base.theme.name).entered();
+    let _group =
+        tracing::info_span!("color-snapshot", theme = %base.theme.name, forced_colors = forced_palette.is_some()).entered();
     let scoped = registry.overrides.scoped.get(base.theme.name.as_ref());
     let overrides = |id: &str| {
         scoped
@@ -453,11 +479,18 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
     let mut modified = None;
     let mut overridden_builtins = 0;
     for builtin in BUILTIN_COLORS {
-        if let Some(value) = overrides(builtin.name) {
+        if let Some(value) = forced_palette
+            .and_then(|palette| (overlay.unwrap().0)(builtin.name, palette))
+            .or_else(|| overrides(builtin.name))
+        {
             let theme = modified.get_or_insert_with(|| base.theme.as_ref().clone());
             (builtin.set)(&mut theme.styles.colors, value);
             overridden_builtins += 1;
         }
+    }
+    if let Some(palette) = forced_palette {
+        let theme = modified.get_or_insert_with(|| base.theme.as_ref().clone());
+        (overlay.unwrap().1)(theme, palette);
     }
     let theme = modified.map_or_else(|| base.theme.clone(), Arc::new);
     let mut colors = HashMap::with_capacity(BUILTIN_COLORS.len() + registry.definitions.len());
@@ -481,6 +514,25 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
             }
         }
         resolve_registered(&mut colors, registry, &base, high_contrast, overrides);
+        if let Some(palette) = forced_palette {
+            // Aliases of a system role inherit its precedence over customizations.
+            // Literal extension colors and aliases without a system role stay resolved above.
+            for (id, definition) in &registry.definitions {
+                let mut current = definition.as_ref();
+                for _ in 0..registry.definitions.len() {
+                    let Some(Color::Token(target)) = current.and_then(|definition| {
+                        definition.default_for(base.theme.appearance(), high_contrast)
+                    }) else {
+                        break;
+                    };
+                    if let Some(value) = (overlay.unwrap().0)(target, palette) {
+                        colors.insert(id.clone(), value);
+                        break;
+                    }
+                    current = registry.definitions.get(target).and_then(Option::as_ref);
+                }
+            }
+        }
     }
 
     tracing::debug!(
@@ -490,13 +542,14 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
         "rebuilt colors"
     );
     registry.snapshot = Some(Snapshot {
+        forced_palette,
         base,
         revision,
         high_contrast,
         colors,
     });
 
-    if !same_base || theme.colors() != GlobalTheme::theme(cx).colors() {
+    if !same_base || theme.styles != GlobalTheme::theme(cx).styles {
         GlobalTheme::update_theme(cx, theme);
     }
     true

@@ -133,6 +133,14 @@ pub fn set_system_forced_colors_for_test(cx: &mut App, mut source: impl PaletteS
 
 /// Installs the dev reader through the production provider's snapshot hook.
 pub fn init(cx: &mut App) {
+    crate::colors::install_overlay(
+        cx,
+        crate::colors::ThemeOverlay {
+            read: |cx| active_palette(cx).map(Into::into),
+            resolve,
+            apply: overlay,
+        },
+    );
     #[cfg(windows)]
     if !cx.is_test() {
         let mut source = WindowsColors;
@@ -152,5 +160,108 @@ impl PaletteSource for WindowsColors {
         use windows::Win32::Graphics::Gdi::{GetSysColor, SYS_COLOR_INDEX};
         // SAFETY: all roles map to documented GetSysColor indices; zero is valid black.
         Ok(unsafe { GetSysColor(SYS_COLOR_INDEX(role.sys_color_index())) })
+    }
+}
+
+/// The system role of a YARD design token, if it has one.
+pub fn role_for(token: &str) -> Option<SystemColorRole> {
+    use SystemColorRole::*;
+    Some(match token {
+        "background"
+        | "surface_background"
+        | "elevated_surface_background"
+        | "panel_background"
+        | "panel_overlay_background"
+        | "status_bar_background"
+        | "title_bar_background"
+        | "title_bar_inactive_background"
+        | "toolbar_background"
+        | "tab_bar_background"
+        | "tab_inactive_background"
+        | "tab_active_background"
+        | "ghost_element_background"
+        | "ghost_element_disabled"
+        | "scrollbar_track_background"
+        | "editor_background"
+        | "info_background"
+        | "success_background"
+        | "warning_background"
+        | "error_background" => Window,
+        "text"
+        | "text_muted"
+        | "text_placeholder"
+        | "editor_foreground"
+        | "icon"
+        | "icon_muted"
+        | "icon_placeholder"
+        | "border"
+        | "border_variant"
+        | "border_focused"
+        | "panel_focused_border"
+        | "pane_focused_border"
+        | "pane_group_border"
+        | "panel_indent_guide"
+        | "scrollbar_track_border"
+        | "info"
+        | "info_border"
+        | "success"
+        | "success_border"
+        | "warning"
+        | "warning_border"
+        | "error"
+        | "error_border" => WindowText,
+        "element_background" | "element_disabled" | "scrollbar_thumb_background" => ButtonFace,
+        "scrollbar_thumb_border" => ButtonText,
+        "element_hover"
+        | "element_active"
+        | "element_selected"
+        | "element_selection_background"
+        | "ghost_element_hover"
+        | "ghost_element_active"
+        | "ghost_element_selected"
+        | "panel_overlay_hover"
+        | "panel_indent_guide_hover"
+        | "panel_indent_guide_active"
+        | "search_match_background"
+        | "search_active_match_background"
+        | "drop_target_background"
+        | "scrollbar_thumb_hover_background"
+        | "scrollbar_thumb_active_background" => Highlight,
+        "border_selected" | "drop_target_border" => HighlightText,
+        "text_disabled" | "icon_disabled" | "border_disabled" => GrayText,
+        "text_accent" | "icon_accent" | "link_text_hover" => Hotlight,
+        _ => return None,
+    })
+}
+
+fn resolve(token: &str, palette: [Rgba; 8]) -> Option<gpui::Hsla> {
+    let role = role_for(token)?;
+    let index = SystemColorRole::ALL
+        .iter()
+        .position(|candidate| *candidate == role)?;
+    let mut color = palette[index];
+    color.a = 1.;
+    Some(color.into())
+}
+
+fn overlay(theme: &mut theme::Theme, palette: [Rgba; 8]) {
+    let foreground = resolve("text", palette).unwrap();
+    let background = resolve("background", palette).unwrap();
+    let status = &mut theme.styles.status;
+    status.info = foreground;
+    status.info_border = foreground;
+    status.info_background = background;
+    status.success = foreground;
+    status.success_border = foreground;
+    status.success_background = background;
+    status.warning = foreground;
+    status.warning_border = foreground;
+    status.warning_background = background;
+    status.error = foreground;
+    status.error_border = foreground;
+    status.error_background = background;
+    if let Some(local) = theme.styles.player.0.first_mut() {
+        local.cursor = foreground;
+        local.selection = resolve("element_selection_background", palette).unwrap();
     }
 }

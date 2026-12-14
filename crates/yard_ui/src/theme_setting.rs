@@ -211,6 +211,7 @@ struct Frame {
     mode: Mode,
     choice: String,
     requested: bool,
+    forced_palette: Option<[gpui::Rgba; 8]>,
     high_contrast: bool,
 }
 
@@ -290,7 +291,7 @@ impl Selection {
                 colors::base_theme(cx)
             }
         });
-        if contrast && !selected.high_contrast {
+        if contrast && colors::overlay_palette(cx).is_none() && !selected.high_contrast {
             Catalog::bundled_high_contrast(cx, selected.theme.appearance()).unwrap_or(selected)
         } else {
             selected
@@ -329,6 +330,7 @@ fn apply_theme(
             mode,
             choice: selection.name.clone(),
             requested,
+            forced_palette: colors::overlay_palette(cx),
             high_contrast: requested || base.high_contrast,
         });
     }
@@ -374,7 +376,10 @@ fn apply_theme(
 
 pub(crate) fn accessibility_changed(cx: &mut App) {
     let previous = cx.try_global::<Frame>();
-    if previous.is_none_or(|frame| frame.requested != a11y_preferences::contrast_requested(cx)) {
+    if previous.is_none_or(|frame| {
+        frame.requested != a11y_preferences::contrast_requested(cx)
+            || frame.forced_palette != colors::overlay_palette(cx)
+    }) {
         apply_theme(cx, previous.is_some(), true, true);
     } else {
         let high_contrast = colors::high_contrast(cx);

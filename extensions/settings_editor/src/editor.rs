@@ -13,7 +13,7 @@ use std::{
     path::Path,
     rc::Rc,
 };
-use yard_i18n::{t, t_with};
+use yard_i18n::{t, t_with, try_t};
 use yard_settings::{DescribedSection, WriteOutcome, WriteRefusal};
 use yard_shell::Extension;
 use yard_ui::{
@@ -110,6 +110,8 @@ impl FieldError {
                 | WriteRefusal::UnknownField
                 | WriteRefusal::TypeMismatch => t(cx, "settings_editor.error.unavailable"),
                 WriteRefusal::NonObjectSection => t(cx, "settings_editor.error.non_object"),
+                WriteRefusal::Invalid(reason) => try_t(cx, reason)
+                    .unwrap_or_else(|| t(cx, "settings_editor.error.invalid_value")),
                 WriteRefusal::InvalidValue => t(cx, "settings_editor.error.invalid_value"),
                 WriteRefusal::UnreadableFile => t(cx, "settings_editor.error.read"),
                 WriteRefusal::WriteFailed => t(cx, "settings_editor.error.write"),
@@ -218,6 +220,13 @@ impl SettingsEditor {
         let text = input.input.read(cx).text();
         let clearing = input.control.nullable && text.is_empty() && !input.published.is_null;
         if text == input.published.text && !clearing {
+            if matches!(
+                self.errors.get(field),
+                Some(FieldError::Write(WriteRefusal::Invalid(_)))
+            ) {
+                self.errors.remove(field);
+                cx.notify();
+            }
             return;
         }
         let _group = tracing::info_span!("settings-editor-change", section, field).entered();
@@ -242,7 +251,9 @@ impl SettingsEditor {
     }
 
     fn show_error(&mut self, field: &str, error: FieldError, cx: &mut Context<Self>) {
-        if let Some(input) = self.inputs.get(field) {
+        if !matches!(error, FieldError::Write(WriteRefusal::Invalid(_)))
+            && let Some(input) = self.inputs.get(field)
+        {
             input
                 .input
                 .update(cx, |text, cx| text.set_text(&input.published.text, cx));
@@ -306,6 +317,16 @@ impl SettingsEditor {
             move |this, _, event, _, cx| {
                 if *event == TextInputEvent::Confirmed {
                     this.commit(section, &field, cx);
+                } else if *event == TextInputEvent::Changed
+                    && let Some(input) = this.inputs.get(field.as_ref())
+                    && input.input.read(cx).text() == input.published.text
+                    && matches!(
+                        this.errors.get(field.as_ref()),
+                        Some(FieldError::Write(WriteRefusal::Invalid(_)))
+                    )
+                {
+                    this.errors.remove(field.as_ref());
+                    cx.notify();
                 }
             }
         });
@@ -345,7 +366,7 @@ impl SettingsEditor {
         let value = &section.value[name];
         if yard_settings::is_managed(cx, key, name) {
             let message = t(cx, "settings_editor.managed");
-            let value = value_label(key, name, value, cx).to_string();
+            let value = display_text(&value_label(key, name, value, cx), schema);
             let row = ManagedRow {
                 title: title.clone(),
                 value: value.clone(),
@@ -447,7 +468,7 @@ impl SettingsEditor {
             }
             FieldKind::Text | FieldKind::Number { .. } => {
                 let published = if let Some(text) = value.as_str() {
-                    text.to_owned()
+                    display_text(text, schema)
                 } else if value.is_number() {
                     value.to_string()
                 } else {
@@ -565,6 +586,33 @@ impl SettingsEditor {
             }))
             .into_any_element()
     }
+}
+
+// Mask before putting saved text into TextInput so accessibility and copy agree.
+fn display_text(value: &str, schema: &Value) -> String {
+    if schema["x-yard-url-credentials"].as_str() == Some("hide")
+        && let Some(at) = value.rfind('@')
+    {
+        let prefix_end = value
+            .find(':')
+            .filter(|colon| {
+                let scheme = &value[..*colon];
+                scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && scheme
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+            })
+            .map_or(0, |colon| {
+                colon
+                    + 1
+                    + value[colon + 1..]
+                        .bytes()
+                        .take_while(|b| matches!(b, b'/' | b'\\'))
+                        .count()
+            });
+        return format!("{}•••{}", &value[..prefix_end.min(at)], &value[at..]);
+    }
+    value.to_owned()
 }
 
 fn language_dropdown(

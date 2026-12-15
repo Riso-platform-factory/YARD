@@ -1,5 +1,5 @@
 //! Lifecycle trace groups for `yard_http`:
-//! - `http-configure{proxy}` on start and reconfigure, with proxy credentials stripped;
+//! - `http-configure{proxy}` on start and reconfigure, with credential-bearing proxies rejected;
 //! - `http-request{caller, method, host}` with `status` and `elapsed_ms` at `debug`.
 //!
 //! Requests execute on the HTTP client's background runtime threads, so this binary installs
@@ -23,6 +23,27 @@ use yard_http::{
     HttpClient, NetworkSettings,
     http_client::{AsyncBody, HttpClient as _, StatusCode},
 };
+
+static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+
+struct Diagnostics;
+
+impl log::Log for Diagnostics {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("yard_http")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            DIAGNOSTICS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((record.level(), record.args().to_string()));
+        }
+    }
+
+    fn flush(&self) {}
+}
 
 #[derive(Clone, Debug)]
 struct SpanRecord {
@@ -242,12 +263,13 @@ impl Drop for SimpleServer {
 
 #[test]
 fn http_configure_and_http_request_groups() {
+    log::set_logger(&Diagnostics).unwrap();
+    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(Trace).unwrap();
 
     let server = SimpleServer::start();
 
-    // 1. Start with a proxy containing credentials: `http-configure` must log scheme, host,
-    //    and port only, never `user:pass@`.
+    // 1. A proxy containing credentials is invalid and never exposes them in logs.
     let proxy_with_creds = "http://alice:super-secret-pass@127.0.0.1:18080".to_owned();
     let client = HttpClient::new(
         "GroupTest/1.0",
@@ -257,7 +279,7 @@ fn http_configure_and_http_request_groups() {
     )
     .unwrap();
 
-    let (spans, _) = take_captured();
+    let (spans, events) = take_captured();
     let configures: Vec<_> = spans
         .iter()
         .filter(|s| s.name == "http-configure")
@@ -270,15 +292,22 @@ fn http_configure_and_http_request_groups() {
     let cfg = configures[0];
     assert_eq!(cfg.level, tracing::Level::INFO);
     assert!(
-        cfg.fields.contains("proxy=") && cfg.fields.contains("http://127.0.0.1:18080"),
+        cfg.fields.contains("proxy=invalid"),
         "`http-configure` missing proxy field: {cfg:?}"
     );
-    assert!(
-        !cfg.fields.contains("alice")
-            && !cfg.fields.contains("super-secret-pass")
-            && !cfg.fields.contains('@'),
-        "`http-configure` must never log proxy credentials: {cfg:?}"
+    let diagnostics = DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(
+        diagnostics.as_slice(),
+        &[(
+            log::Level::Warn,
+            "network.proxy must not contain a username or password".to_owned()
+        )]
     );
+    let logs = format!("{spans:?} {events:?} {diagnostics:?}");
+    for secret in ["alice", "super-secret-pass", "@"] {
+        assert!(!logs.contains(secret), "proxy credentials leaked: {logs}");
+    }
+    drop(diagnostics);
     let _ = cfg.id;
 
     // 2. Reconfigure to no proxy: emits another `http-configure` group.

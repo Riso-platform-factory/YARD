@@ -39,7 +39,7 @@ let task = cx.background_spawn(async move {
   - Without it, the standard variables apply as `reqwest` reads them: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`.
   - Without those, the operating system's HTTP and HTTPS proxy applies on macOS and Windows, which Zed's `reqwest` reads. An OS SOCKS proxy is not read.
   - A change to the section rebuilds the client for the next requests.
-  - **An invalid `proxy` value fails closed:** an unparsable URL, another scheme, or a value that is not a string. Requests fail with a proxy error until it is fixed, and a `WARN` names the problem. Nothing goes out unproxied by mistake.
+  - **An invalid `proxy` value fails closed:** an unparsable URL, another scheme, a username or password in the URL ([proxy-credentials](./proxy-credentials.md)), or a value that is not a string. The settings editor refuses these before writing them. Requests fail with a proxy error until it is fixed, and a `WARN` names the problem. Nothing goes out unproxied by mistake.
   - A SOCKS proxy's host name, set or from the environment, is resolved off the UI thread, at the request. Each resolved address is tried in order, and the first that accepts a connection is used. A failure fails that request, never sends it direct, and is tried again at the next one.
   - A request's time limit covers building the connection too. Requests that arrive while one is being built for the same setting wait for it.
 - **The user agent** is `<Name>/<version> (<os>; <arch>)`, from the product. The engine hardcodes no name.
@@ -110,6 +110,6 @@ let task = cx.background_spawn(async move {
 ## Not in this slice
 
 - Reading the Linux desktop's proxy settings, an OS SOCKS proxy, and PAC files: only the setting, the environment, and the macOS and Windows HTTP(S) proxy are read. `TODO(http-client-system-proxy)`, [YARD#18](https://github.com/Riso-platform-factory/YARD/issues/18).
-- Proxy authentication prompts. Credentials can be put in the proxy URL.
+- Proxy authentication. Credentials in the proxy URL are refused, so a password never sits in `settings.json`; an authenticated proxy waits for a row that keeps the password in the system's credential store. The environment variables are the user's own and are used as `reqwest` reads them.
 - A per-extension allow-list of hosts, as Tauri's scope has.
 - Moving `yard_update`'s own rules into the client.

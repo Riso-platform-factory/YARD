@@ -21,6 +21,7 @@ pub enum WriteRefusal {
     TypeMismatch,
     NonObjectSection,
     InvalidValue,
+    Invalid(&'static str),
     UnreadableFile,
     WriteFailed,
     ConcurrentChange,
@@ -45,6 +46,7 @@ pub(crate) fn write_outcome<T: Settings + serde::Serialize>(
             |error| match error {
                 ChangeError::NotObject => NonObjectSection,
                 ChangeError::Decode(_) => InvalidValue,
+                ChangeError::Invalid(reason) => Invalid(reason),
             },
         )
     });
@@ -76,7 +78,7 @@ pub(crate) fn write_outcome<T: Settings + serde::Serialize>(
                         "the settings file is not written: section {key} is not a JSON object"
                     );
                 }
-                TypeMismatch | Managed => tracing::info!(?reason, "refused"),
+                TypeMismatch | Managed | Invalid(_) => tracing::info!(?reason, "refused"),
                 InvalidValue => {
                     log::error!("section {key} cannot take {field}: value does not fit the field")
                 }
@@ -203,6 +205,7 @@ fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, WriteRefusal> {
 enum ChangeError {
     NotObject,
     Decode(()),
+    Invalid(&'static str),
 }
 
 #[cfg(test)]
@@ -226,7 +229,10 @@ fn change_content_with_policy<T: Settings>(
     let object = section.as_object_mut().ok_or(ChangeError::NotObject)?;
     let unchanged = object.get(field) == Some(&value);
     object.insert(field.to_owned(), value);
-    sections::decode_with_policy::<T>(section, policy).map_err(ChangeError::Decode)?;
+    sections::decode_with_policy::<T>(section, policy)
+        .map_err(ChangeError::Decode)?
+        .validate()
+        .map_err(ChangeError::Invalid)?;
     Ok((!unchanged).then_some(content))
 }
 

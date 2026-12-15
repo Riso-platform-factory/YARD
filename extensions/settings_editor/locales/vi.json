@@ -27,6 +27,8 @@
   "error.unavailable": "Cài đặt này không khả dụng.",
   "error.non_object": "Mục này trong settings.json phải là một đối tượng.",
   "error.invalid_value": "Giá trị này không hợp lệ.",
+  "error.proxy_credentials": "URL máy chủ proxy không được chứa tên người dùng hoặc mật khẩu.",
+  "error.proxy_invalid": "Nhập URL máy chủ proxy hợp lệ.",
   "error.read": "Không đọc được settings.json.",
   "error.write": "Không lưu được settings.json.",
   "error.concurrent": "Tệp cài đặt đã thay đổi. Hãy thử lại.",

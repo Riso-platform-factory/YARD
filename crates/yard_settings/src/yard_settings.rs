@@ -9,3 +9,6 @@ pub use write::*;
 
 mod policy;
 pub use policy::*;
+
+mod proxy;
+pub use proxy::{ProxyProblem, proxy_problem};

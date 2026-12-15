@@ -47,6 +47,7 @@
   - [File Dialogs](./development/file-dialogs.md)
   - [OS Notifications](./development/os-notifications.md)
   - [Log Privacy](./development/log-privacy.md)
+  - [Starter Settings](./development/starter-settings.md)
   - [Extension Toggle](./development/extension-toggle.md)
   - [Data Store](./development/data-store.md)
   - [Close Guard](./development/close-guard.md)

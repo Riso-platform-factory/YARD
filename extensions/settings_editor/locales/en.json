@@ -27,6 +27,8 @@
   "error.unavailable": "This setting is unavailable.",
   "error.non_object": "This section in settings.json is not an object.",
   "error.invalid_value": "This value does not fit the setting.",
+  "error.proxy_credentials": "The proxy URL must not contain a username or password.",
+  "error.proxy_invalid": "Enter a valid proxy URL.",
   "error.read": "Could not read settings.json.",
   "error.write": "Could not save settings.json.",
   "error.concurrent": "Settings changed on disk. Try again.",

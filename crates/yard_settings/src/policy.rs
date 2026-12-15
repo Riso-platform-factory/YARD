@@ -1,7 +1,6 @@
 //! Fixed startup policies and native machine policy readers.
 mod readers;
 use gpui::App;
-use http_client::{Url, http::uri::Authority};
 pub use readers::*;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -99,32 +98,7 @@ pub fn load_policies(cx: &mut App, source: &dyn PolicySource) {
 }
 
 fn valid_proxy(value: &str) -> bool {
-    if value.bytes().any(|byte| byte.is_ascii_control()) {
-        return false;
-    }
-    let value = value.trim();
-    let Ok(url) = Url::parse(value) else {
-        return false;
-    };
-    let address = value.split_once("://").map(|(_, address)| address);
-    if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
-        || address.is_none_or(|address| address.starts_with('/') || address.contains('@'))
-        || value
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-        || !matches!(url.path(), "" | "/")
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return false;
-    }
-    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
-        return false;
-    };
-    let port = url.port_or_known_default().unwrap_or(1080);
-    port != 0 && format!("{host}:{port}").parse::<Authority>().is_ok()
+    crate::proxy_problem(value).is_none()
 }
 
 #[cfg(test)]

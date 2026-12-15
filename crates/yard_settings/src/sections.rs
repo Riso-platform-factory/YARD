@@ -11,6 +11,11 @@ use yard_paths::{FileCheck, FileState};
 /// A section whose defaults provide every setting's initial value.
 pub trait Settings: serde::de::DeserializeOwned + Default + 'static {
     const KEY: &'static str;
+
+    /// Checks the effective section before writing; loading does not call this.
+    fn validate(&self) -> Result<(), &'static str> {
+        Ok(())
+    }
 }
 
 struct Section<T>(T);

@@ -1,6 +1,6 @@
 # Keeping Secrets
 
-Tokens and passwords belong in the system's credential store, not in settings or the database. The extension handle stores small secrets there, under the product's identity and the extension's name.
+Tokens and passwords belong in the system's credential store, not in settings or the database. YARD's own settings follow the rule: the `network.proxy` setting refuses a URL with a username or password. The extension handle stores small secrets there, under the product's identity and the extension's name.
 
 ```rust
 use gpui::{App, Task};

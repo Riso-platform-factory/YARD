@@ -1,6 +1,6 @@
 //! `socks5h://` is accepted as a `network.proxy` scheme: the proxy URL parses,
-//! the client is configured without warnings, credentials are stripped from
-//! `http-configure{proxy}`, and requests connect to the configured proxy endpoint.
+//! the client is configured without warnings, credential-bearing proxies are rejected
+//! without exposing credentials, and requests connect to the configured proxy endpoint.
 //!
 //! Installs a process-wide logger and tracing subscriber; alone in its binary.
 
@@ -315,7 +315,36 @@ fn socks5h_proxy_scheme_is_accepted_and_configured() {
         trace_events()
     );
 
-    // 2. Reconfigure with credentials strips credentials from `http-configure{proxy}`.
+    // 2. Reconfigure to a credential-free proxy without warnings.
+    clear();
+    client.reconfigure(&NetworkSettings {
+        proxy: Some("socks5h://127.0.0.1:1081".to_owned()),
+    });
+    let cfg_spans: Vec<_> = spans()
+        .into_iter()
+        .filter(|(name, _)| name == "http-configure")
+        .collect();
+    assert_eq!(cfg_spans.len(), 1);
+    assert!(
+        cfg_spans[0].1.contains("proxy=socks5h://127.0.0.1:1081"),
+        "socks5h:// must log scheme://host:port: {:?}",
+        cfg_spans[0]
+    );
+    assert!(
+        diagnostics().is_empty(),
+        "reconfiguring to valid socks5h:// must not log warnings/errors: {:?}",
+        diagnostics()
+    );
+
+    assert!(
+        trace_events()
+            .iter()
+            .all(|(level, _)| *level != tracing::Level::WARN && *level != tracing::Level::ERROR),
+        "valid socks5h:// must not emit WARN/ERROR: {:?}",
+        trace_events()
+    );
+
+    // Credentials are invalid, and neither the warning nor other logs expose them.
     clear();
     client.reconfigure(&NetworkSettings {
         proxy: Some("socks5h://alice:top-secret@127.0.0.1:1081".to_owned()),
@@ -325,23 +354,18 @@ fn socks5h_proxy_scheme_is_accepted_and_configured() {
         .filter(|(name, _)| name == "http-configure")
         .collect();
     assert_eq!(cfg_spans.len(), 1);
-    assert!(
-        cfg_spans[0].1.contains("proxy=socks5h://127.0.0.1:1081"),
-        "socks5h:// with credentials must log scheme://host:port only: {:?}",
-        cfg_spans[0]
+    assert!(cfg_spans[0].1.contains("proxy=invalid"));
+    assert_eq!(
+        diagnostics(),
+        vec![(
+            log::Level::Warn,
+            "network.proxy must not contain a username or password".to_owned()
+        )]
     );
-    assert!(
-        !cfg_spans[0].1.contains("alice")
-            && !cfg_spans[0].1.contains("top-secret")
-            && !cfg_spans[0].1.contains('@'),
-        "socks5h:// credentials must not appear in http-configure: {:?}",
-        cfg_spans[0]
-    );
-    assert!(
-        diagnostics().is_empty(),
-        "reconfiguring to valid socks5h:// must not log warnings/errors: {:?}",
-        diagnostics()
-    );
+    let logs = format!("{:?} {:?} {:?}", spans(), trace_events(), diagnostics());
+    for secret in ["alice", "top-secret", "@"] {
+        assert!(!logs.contains(secret), "proxy credentials leaked: {logs}");
+    }
 
     // 3. With a local TCP listener as the `socks5h://` target, a request attempts to connect
     //    to the proxy listener (proving the transport is configured) and never hits origin.

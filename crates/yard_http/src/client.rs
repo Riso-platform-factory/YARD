@@ -7,7 +7,7 @@ use futures::{
 use http_client::{
     AsyncBody, HttpClient as _, HttpRequestExt as _, Inner, Method, RedirectPolicy, Request,
     RequestTimeout, Response, StatusCode, Url,
-    http::{HeaderValue, header, uri::Authority},
+    http::{HeaderValue, header},
 };
 use reqwest_client::ReqwestClient;
 use std::{
@@ -660,31 +660,10 @@ fn apply_proxy(
 }
 
 fn parse_proxy(value: &str) -> Result<Url, &'static str> {
-    const INVALID_PROXY: &str = "invalid network.proxy URL";
-    let value = value.trim();
-    let url = Url::parse(value).map_err(|_| INVALID_PROXY)?;
-    let address = value.split_once("://").map(|(_, address)| address);
-    if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
-        || address.is_none_or(|address| address.starts_with('/'))
-        || value
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
-        || !matches!(url.path(), "" | "/")
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(INVALID_PROXY);
+    if let Some(problem) = yard_settings::proxy_problem(value) {
+        return Err(problem.diagnostic());
     }
-    // Validate the credential-free authority as Zed's transport will parse it.
-    let host = url
-        .host_str()
-        .filter(|host| !host.is_empty())
-        .ok_or(INVALID_PROXY)?;
-    let port = url.port_or_known_default().unwrap_or(1080);
-    if port == 0 || format!("{host}:{port}").parse::<Authority>().is_err() {
-        return Err(INVALID_PROXY);
-    }
-    Ok(url)
+    Url::parse(value.trim()).map_err(|_| yard_settings::ProxyProblem::Invalid.diagnostic())
 }
 
 async fn send_request(
@@ -919,6 +898,7 @@ pub async fn read_limited(response: Response<AsyncBody>, max: usize) -> Result<V
 pub struct NetworkSettings {
     /// The proxy URL to use for network requests.
     #[serde(default, deserialize_with = "deserialize_proxy")]
+    #[schemars(extend("x-yard-url-credentials" = "hide"))]
     pub proxy: Option<String>,
 }
 
@@ -943,6 +923,14 @@ fn deserialize_proxy<'de, D: serde::Deserializer<'de>>(
 
 impl yard_settings::Settings for NetworkSettings {
     const KEY: &'static str = "network";
+
+    fn validate(&self) -> Result<(), &'static str> {
+        self.proxy
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .and_then(yard_settings::proxy_problem)
+            .map_or(Ok(()), |problem| Err(problem.key()))
+    }
 }
 
 pub fn user_agent(name: &str, version: &str) -> String {

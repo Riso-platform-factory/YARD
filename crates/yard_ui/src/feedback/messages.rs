@@ -8,6 +8,7 @@ use gpui::{
     Styled, Window,
     accesskit::{Live, Role},
     div,
+    prelude::FluentBuilder,
 };
 use std::sync::Arc;
 use theme::ActiveTheme;
@@ -188,6 +189,9 @@ impl RenderOnce for Callout {
             .border_t_1()
             .border_color(border)
             .bg(background)
+            .when(crate::forced_colors_active(cx), |surface| {
+                surface.text_color(crate::palette(cx).text)
+            })
             .child(header);
         if action.is_some() || dismiss.is_some() {
             surface = surface.child(
@@ -267,6 +271,9 @@ impl RenderOnce for Badge {
             .border_1()
             .border_color(theme.colors().border_variant)
             .bg(theme.status().error_background)
+            .when(crate::forced_colors_active(cx), |badge| {
+                badge.text_color(crate::palette(cx).text)
+            })
             .child(
                 part(&self.id, "count").child(Label::new(visible.clone()).size(LabelSize::XSmall)),
             );

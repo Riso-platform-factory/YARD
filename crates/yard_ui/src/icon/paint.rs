@@ -66,6 +66,15 @@ impl<E: Element<PrepaintState = Option<Hitbox>> + InteractiveElement> Element fo
         window: &mut Window,
         cx: &mut App,
     ) {
+        if crate::forced_colors_active(cx) {
+            self.svg.interactivity().base_style.text.color = Some(
+                if matches!(self.appearance, Some((_, TextColor::Disabled))) {
+                    TextColor::Disabled.hsla(cx)
+                } else {
+                    window.text_style().color
+                },
+            );
+        }
         if cfg!(feature = "test-support") || tracing::enabled!(tracing::Level::TRACE) {
             let style = self
                 .svg

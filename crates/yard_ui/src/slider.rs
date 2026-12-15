@@ -282,6 +282,12 @@ impl RenderOnce for Slider {
         }
         let theme = cx.theme();
         let colors = theme.colors();
+        let forced_disabled = crate::forced_colors_active(cx) && !enabled;
+        let accent = if forced_disabled {
+            colors.text_disabled
+        } else {
+            colors.text_accent
+        };
         let border_focused = colors.border_focused;
         let focused_background = colors.element_background;
         let focused = enabled && focus.is_focused(window) && window.last_input_was_keyboard();
@@ -305,7 +311,11 @@ impl RenderOnce for Slider {
                     .top((height - rail) / 2.)
                     .h(rail)
                     .rounded_full()
-                    .bg(colors.border),
+                    .bg(if forced_disabled {
+                        colors.text_disabled
+                    } else {
+                        colors.border
+                    }),
             )
             .child(
                 div()
@@ -315,7 +325,7 @@ impl RenderOnce for Slider {
                     .w(relative(fraction))
                     .h(rail)
                     .rounded_full()
-                    .bg(colors.text_accent),
+                    .bg(accent),
             )
             .child(
                 div()
@@ -326,7 +336,7 @@ impl RenderOnce for Slider {
                     .ml(thumb * -0.5)
                     .size(thumb)
                     .rounded_full()
-                    .bg(colors.text_accent),
+                    .bg(accent),
             )
             .when(enabled, |track| {
                 let slider = slider.clone();
@@ -377,7 +387,7 @@ impl RenderOnce for Slider {
             })
             .when(!enabled, |element| {
                 element
-                    .opacity(0.5)
+                    .opacity(if forced_disabled { 1.0 } else { 0.5 })
                     .capture_any_mouse_down(|_, window, _| window.prevent_default())
                     .on_a11y_action(Action::Focus, |_, _, _| {})
             })

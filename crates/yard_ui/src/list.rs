@@ -6,7 +6,7 @@ use crate::toolbar::{Activate, RovingGroup, RovingKind, WithoutRoving, roving_me
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div,
+    Window, div, prelude::FluentBuilder,
 };
 use std::rc::Rc;
 use ui::{Disableable, Toggleable};
@@ -206,6 +206,9 @@ impl ParentElement for ListItem {
 
 impl RenderOnce for ListItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let forced = crate::forced_colors_active(cx);
+        let selected = self.selected;
+        let disabled = self.disabled;
         let mut inner = self.inner;
         let activate = self.on_click.filter(|_| !self.disabled);
         let on_click = activate.clone().map(|handler| {
@@ -229,7 +232,17 @@ impl RenderOnce for ListItem {
                 .role(self.aria_role.unwrap_or(Role::ListItem))
                 .aria_selected(self.selected)
                 .track_focus(&focus)
-                .child(inner);
+                .child(if forced {
+                    forced_list_row(
+                        inner.render(window, cx).into_any_element(),
+                        forced,
+                        selected,
+                        disabled,
+                        cx,
+                    )
+                } else {
+                    inner.into_any_element()
+                });
             if let Some(label) = self.aria_label {
                 row = row.aria_label(label);
             }
@@ -256,7 +269,17 @@ impl RenderOnce for ListItem {
             if let Some(handler) = on_click {
                 inner = inner.on_click(handler);
             }
-            inner.into_any_element()
+            if forced {
+                forced_list_row(
+                    inner.render(window, cx).into_any_element(),
+                    forced,
+                    selected,
+                    disabled,
+                    cx,
+                )
+            } else {
+                inner.into_any_element()
+            }
         }
     }
 }
@@ -304,6 +327,63 @@ impl RenderOnce for ListSeparator {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         ui::ListSeparator
     }
+}
+
+fn forced_list_row(
+    mut element: AnyElement,
+    forced: bool,
+    selected: bool,
+    disabled: bool,
+    cx: &App,
+) -> AnyElement {
+    if !forced {
+        return element;
+    }
+    // The pinned Zed list row renders this root; retain its handlers and accessibility.
+    let target = element
+        .downcast_mut::<gpui::Stateful<Div>>()
+        .expect("Zed list row root");
+    let mut row = std::mem::replace(target, div().id("forced-list-root"));
+    if forced {
+        let c = crate::palette(cx);
+        let fg = gpui::Hsla::from(
+            crate::colors::overlay_palette(cx).unwrap()[if disabled {
+                6
+            } else if selected {
+                5
+            } else {
+                1
+            }],
+        );
+        row = row
+            .text_color(fg)
+            .bg(if selected && !disabled {
+                crate::colors::overlay_palette(cx).unwrap()[4].into()
+            } else {
+                c.background
+            })
+            .when(selected, |r| r.border_l_2().border_color(fg));
+        if !disabled {
+            row = row
+                .group("forced-list")
+                .group_hover("forced-list", |s| {
+                    let style = s
+                        .text_color(crate::colors::overlay_palette(cx).unwrap()[5])
+                        .border_1()
+                        .border_color(crate::colors::overlay_palette(cx).unwrap()[5]);
+                    if selected { style.border_l_2() } else { style }
+                })
+                .group_active("forced-list", |s| {
+                    let palette = crate::colors::overlay_palette(cx).unwrap();
+                    s.bg(palette[4])
+                        .text_color(palette[5])
+                        .border_b_2()
+                        .border_color(palette[5])
+                });
+        }
+    }
+    *target = row;
+    element
 }
 
 #[cfg(test)]

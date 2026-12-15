@@ -1340,6 +1340,7 @@ struct TextStyleNow {
 fn shape(
     text: &str,
     marked: Option<Range<usize>>,
+    selection: Option<(Range<usize>, Hsla)>,
     color: Hsla,
     style: &TextStyleNow,
     window: &Window,
@@ -1357,13 +1358,38 @@ fn shape(
         }),
         strikethrough: None,
     };
-    let runs = match marked {
-        Some(marked) => vec![
-            run(marked.start, false),
-            run(marked.len(), true),
-            run(text.len() - marked.end, false),
-        ],
-        None => vec![run(text.len(), false)],
+    let runs = if let Some((selection, selected_color)) = selection {
+        let mut boundaries = vec![0, text.len(), selection.start, selection.end];
+        if let Some(marked) = &marked {
+            boundaries.extend([marked.start, marked.end]);
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        boundaries
+            .windows(2)
+            .map(|range| {
+                let mut r = run(
+                    range[1] - range[0],
+                    marked.as_ref().is_some_and(|m| m.contains(&range[0])),
+                );
+                if selection.contains(&range[0]) {
+                    r.color = selected_color;
+                    if let Some(underline) = &mut r.underline {
+                        underline.color = Some(selected_color);
+                    }
+                }
+                r
+            })
+            .collect::<Vec<_>>()
+    } else {
+        match marked {
+            Some(marked) => vec![
+                run(marked.start, false),
+                run(marked.len(), true),
+                run(text.len() - marked.end, false),
+            ],
+            None => vec![run(text.len(), false)],
+        }
     };
     window
         .text_system()
@@ -1451,7 +1477,23 @@ impl Element for TextElement {
         let lines = shape(
             &display,
             marked,
-            if input.disabled {
+            crate::colors::overlay_palette(cx)
+                .filter(|_| !input.disabled)
+                .map(|p| {
+                    let selection = input.editing.selection();
+                    let selection = mask_offsets.as_ref().map_or(selection.clone(), |offsets| {
+                        let start = offsets
+                            .partition_point(|&offset| offset <= selection.start)
+                            .saturating_sub(1);
+                        let end = offsets.partition_point(|&offset| offset < selection.end);
+                        start * BULLET.len()..end * BULLET.len()
+                    });
+                    (selection, p[5].into())
+                })
+                .filter(|(selection, _)| !selection.is_empty()),
+            if input.disabled && crate::forced_colors_active(cx) {
+                colors.text_disabled
+            } else if input.disabled {
                 colors.text_muted
             } else {
                 colors.editor_foreground
@@ -1463,6 +1505,7 @@ impl Element for TextElement {
         let placeholder = (text.is_empty() && !input.placeholder.is_empty()).then(|| {
             shape(
                 &input.placeholder,
+                None,
                 None,
                 colors.text_placeholder,
                 style,

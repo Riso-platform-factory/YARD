@@ -181,17 +181,29 @@ impl Label {
 
 impl RenderOnce for Label {
     // TODO(accessibility): Expose plain text to screen readers. Give labels stable ids that do not collide in loops.
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let color = if crate::forced_colors_active(cx) {
+            ui::Color::Custom(
+                if self.color == TextColor::Disabled
+                    || (self.color == TextColor::Accent
+                        && window.text_style().color == crate::palette(cx).text)
+                {
+                    self.color.hsla(cx)
+                } else {
+                    window.text_style().color
+                },
+            )
+        } else {
+            self.color.zed()
+        };
         tracing::trace!(size = ?self.size, color = ?self.color, "rendering label");
         if let Some(range) = self.underline {
             let underline = UnderlineStyle {
-                color: Some(self.color.hsla(cx)),
+                color: Some(color.color(cx)),
                 thickness: px(1.), // ui-rules: 1 px text underline
                 wavy: false,
             };
-            let mut label = ui::LabelLike::new()
-                .size(self.size.zed())
-                .color(self.color.zed());
+            let mut label = ui::LabelLike::new().size(self.size.zed()).color(color);
             if self.truncate {
                 label = label.single_line().truncate();
             }
@@ -205,9 +217,7 @@ impl RenderOnce for Label {
                 )]))
                 .into_any_element()
         } else {
-            let mut label = ui::Label::new(self.text)
-                .size(self.size.zed())
-                .color(self.color.zed());
+            let mut label = ui::Label::new(self.text).size(self.size.zed()).color(color);
             if self.truncate {
                 label = label.single_line().truncate();
             }

@@ -732,6 +732,9 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             element.tooltip(yard_ui::Tooltip::text(tooltip))
         })
         .rounded_sm()
+        .when(yard_ui::forced_colors_active(cx), |e| {
+            e.text_color(yard_ui::color(if open { "border_selected" } else { "text" }, cx).unwrap())
+        })
         .when(open, |element| {
             element.when_some(
                 yard_ui::color("ghost_element_selected", cx),
@@ -740,7 +743,19 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
         })
         .when_some(
             yard_ui::color("ghost_element_hover", cx),
-            |element, color| element.hover(|style| style.bg(color)),
+            |element, color| {
+                element.hover(|style| {
+                    let style = style.bg(color);
+                    if yard_ui::forced_colors_active(cx) {
+                        style
+                            .text_color(yard_ui::color("border_selected", cx).unwrap())
+                            .border_1()
+                            .border_color(yard_ui::color("border_selected", cx).unwrap())
+                    } else {
+                        style
+                    }
+                })
+            },
         )
         .relative()
         .child(

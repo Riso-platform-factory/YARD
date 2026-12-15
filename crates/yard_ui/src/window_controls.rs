@@ -415,9 +415,17 @@ impl RenderOnce for WindowButtons {
         let supported = self.supported.unwrap_or_else(|| window.window_controls());
         let shown = shown_button_slots(&self.buttons, supported);
         let colors = cx.theme().colors();
+        let forced = crate::forced_colors_active(cx);
+        let highlight_text = crate::colors::overlay_palette(cx)
+            .map(|p| gpui::Hsla::from(p[5]))
+            .unwrap_or(colors.text);
         let (icon, icon_hover, icon_disabled, background_hover) = (
             colors.icon,
-            colors.icon_muted,
+            if forced {
+                highlight_text
+            } else {
+                colors.icon_muted
+            },
             colors.icon_disabled,
             colors.ghost_element_hover,
         );
@@ -457,6 +465,28 @@ impl RenderOnce for WindowButtons {
                     .rounded_2xl()
                     .w(LINUX_BUTTON_SIZE)
                     .h(LINUX_BUTTON_SIZE)
+                    .when(forced, |b| {
+                        b.text_color(if !enabled {
+                            icon_disabled
+                        } else if hovered {
+                            highlight_text
+                        } else {
+                            icon
+                        })
+                        .when(hovered, |b| b.border_1().border_color(highlight_text))
+                        .when(enabled, |b| {
+                            b.group_hover("window-button", |s| {
+                                s.text_color(highlight_text)
+                                    .border_1()
+                                    .border_color(highlight_text)
+                            })
+                            .group_active("window-button", |s| {
+                                s.text_color(highlight_text)
+                                    .border_b_2()
+                                    .border_color(highlight_text)
+                            })
+                        })
+                    })
                     .when(hovered, |this| this.bg(background_hover))
                     .when(enabled, |this| {
                         this.cursor_pointer()
@@ -644,6 +674,10 @@ impl RenderOnce for WindowsWindowButtons {
         let preview = self.preview;
         tracing::trace!(maximized, preview, "rendering windows caption buttons");
         let colors = cx.theme().colors();
+        let forced = crate::forced_colors_active(cx);
+        let highlight_text = crate::colors::overlay_palette(cx)
+            .map(|p| gpui::Hsla::from(p[5]))
+            .unwrap_or(colors.text);
         let (button_hover, button_active, text, text_disabled) = (
             colors.ghost_element_hover,
             colors.ghost_element_active,
@@ -660,14 +694,18 @@ impl RenderOnce for WindowsWindowButtons {
                     Kind::Restore | Kind::Maximize => window.is_resizable(),
                     Kind::Close => true,
                 };
-                let (hover_bg, hover_fg, active_bg, active_fg) = match kind {
-                    Kind::Close => (
-                        close_hover,
-                        cx.theme().status().error,
-                        close_hover.opacity(0.8),
-                        cx.theme().status().error,
-                    ),
-                    _ => (button_hover, text, button_active, text),
+                let (hover_bg, hover_fg, active_bg, active_fg) = if forced {
+                    (button_hover, highlight_text, button_active, highlight_text)
+                } else {
+                    match kind {
+                        Kind::Close => (
+                            close_hover,
+                            cx.theme().status().error,
+                            close_hover.opacity(0.8),
+                            cx.theme().status().error,
+                        ),
+                        _ => (button_hover, text, button_active, text),
+                    }
                 };
                 let button = match kind {
                     Kind::Minimize => WindowButton::Minimize,
@@ -701,7 +739,9 @@ impl RenderOnce for WindowsWindowButtons {
                 let custom_shape = shape.is_some();
                 h_flex()
                     .id((kind.windows_id(), slot))
-                    .when(custom_shape, |style| style.group("caption-button"))
+                    .when(custom_shape || forced, |style| {
+                        style.group("caption-button")
+                    })
                     .role(Role::Button)
                     .aria_label(window_button_a11y_label(button, maximized, cx))
                     .justify_center()
@@ -711,6 +751,18 @@ impl RenderOnce for WindowsWindowButtons {
                     .h_full()
                     // ui-rules: platform geometry for the native Windows caption glyph
                     .text_size(px(10.0))
+                    .when(forced, |b| {
+                        b.text_color(text)
+                            .when(hovered, |b| b.border_1().border_color(highlight_text))
+                            .when(enabled, |b| {
+                                b.group_hover("caption-button", |s| {
+                                    s.border_1().border_color(highlight_text)
+                                })
+                                .group_active("caption-button", |s| {
+                                    s.border_b_2().border_color(highlight_text)
+                                })
+                            })
+                    })
                     .when(!enabled, |style| style.text_color(text_disabled))
                     .when(hovered, |style| style.bg(hover_bg).text_color(hover_fg))
                     .when(enabled, |style| {

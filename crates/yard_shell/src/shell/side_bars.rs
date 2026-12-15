@@ -604,6 +604,7 @@ fn control(
 ) -> gpui::Stateful<Div> {
     let focus = control_focus(cx, &id);
     let handle = focus.handle.clone();
+    let paint_focus = handle.clone();
     let control = yard_ui::h_flex()
         .id(id.clone())
         .debug_selector(move || id.clone())
@@ -623,8 +624,31 @@ fn control(
         })
         .when_some(
             yard_ui::color("ghost_element_hover", cx),
-            |control, color| control.hover(|style| style.bg(color)),
+            |control, color| {
+                control.hover(|style| {
+                    let style = style.bg(color);
+                    if yard_ui::forced_colors_active(cx) {
+                        let style = style
+                            .text_color(yard_ui::color("border_selected", cx).unwrap())
+                            .border_1()
+                            .border_color(yard_ui::color("border_selected", cx).unwrap());
+                        if selected { style.border_l_2() } else { style }
+                    } else {
+                        style
+                    }
+                })
+            },
         )
+        .when(yard_ui::forced_colors_active(cx), |control| {
+            control
+                .text_color(
+                    yard_ui::color(if selected { "border_selected" } else { "text" }, cx).unwrap(),
+                )
+                .when(selected, |c| {
+                    c.border_l_2()
+                        .border_color(yard_ui::color("border_selected", cx).unwrap())
+                })
+        })
         .relative()
         // A fully clipped control leaves the tab order until it shows again.
         .track_focus(&focus.handle.clone().tab_stop(!focus.clipped.get()))
@@ -636,7 +660,29 @@ fn control(
                         redraw_bars(window, cx);
                     }
                 },
-                |_, (), _, _| {},
+                move |bounds, (), window, cx| {
+                    if yard_ui::forced_colors_active(cx)
+                        && paint_focus.is_focused(window)
+                        && window.last_input_was_keyboard()
+                    {
+                        let palette = yard_ui::palette(cx);
+                        let radius = yard_ui::Space::S2.rems(cx).to_pixels(window.rem_size());
+                        let line = gpui::px(1.); // ui-rules: 1 px focus strokes
+                        for (bounds, edge) in [
+                            (bounds, palette.text),
+                            (bounds.dilate(-line), palette.background),
+                        ] {
+                            window.paint_quad(gpui::quad(
+                                bounds,
+                                gpui::Corners::all(radius),
+                                palette.background.opacity(0.),
+                                line,
+                                edge,
+                                gpui::BorderStyle::Solid,
+                            ));
+                        }
+                    }
+                },
             )
             .absolute()
             .inset_0()

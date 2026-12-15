@@ -1701,11 +1701,14 @@ fn surface(
             let expandable = matches!(item.kind, ItemKind::Submenu(_)) && !submenu;
             let mut keys = shortcut(item, window, cx);
             let indicator = item_indicator(item);
-            let indicator_color = if item.disabled {
-                colors.icon_disabled
-            } else {
-                colors.icon_muted
-            };
+            let indicator_color =
+                if crate::forced_colors_active(cx) && !item.disabled && selected == Some(index) {
+                    gpui::Hsla::from(crate::colors::overlay_palette(cx).unwrap()[5])
+                } else if item.disabled {
+                    colors.icon_disabled
+                } else {
+                    colors.icon_muted
+                };
             let dropdown = menu.dropdown.is_some();
             let option_selector = dropdown.then(|| format!("MENU_ITEM-{}", item.label));
             let (mut leading, mut trailing) = if matches!(item.kind, ItemKind::Header) {
@@ -1827,8 +1830,43 @@ fn surface(
                         .px(padding)
                         .gap(gap)
                         .rounded_sm()
+                        .when(crate::forced_colors_active(cx), |row| {
+                            row.text_color(if item.disabled {
+                                colors.text_disabled
+                            } else if selected == Some(index) {
+                                gpui::Hsla::from(crate::colors::overlay_palette(cx).unwrap()[5])
+                            } else {
+                                colors.text
+                            })
+                            .when(item.selectable(), |row| {
+                                row.group("forced-menu")
+                                    .group_hover("forced-menu", |s| {
+                                        s.text_color(gpui::Hsla::from(
+                                            crate::colors::overlay_palette(cx).unwrap()[5],
+                                        ))
+                                    })
+                                    .group_active("forced-menu", |s| {
+                                        s.text_color(gpui::Hsla::from(
+                                            crate::colors::overlay_palette(cx).unwrap()[5],
+                                        ))
+                                        .border_b_2()
+                                        .border_color(colors.border_selected)
+                                    })
+                            })
+                        })
                         .when(selected == Some(index), |row| {
-                            row.bg(colors.ghost_element_selected)
+                            row.bg(colors.ghost_element_selected).when(
+                                crate::forced_colors_active(cx),
+                                |row| {
+                                    row.relative().child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .border_1()
+                                            .border_color(colors.border_selected),
+                                    )
+                                },
+                            )
                         })
                         .when(item.selectable(), |row| {
                             row.hover(|style| style.bg(colors.ghost_element_hover))

@@ -141,6 +141,11 @@ impl Tab {
         let icon_id = self.id.clone();
         let content = ui::h_flex()
             .gap_1()
+            .when(crate::forced_colors_active(cx), |content| {
+                content.text_color(gpui::Hsla::from(
+                    crate::colors::overlay_palette(cx).unwrap()[if self.selected { 5 } else { 1 }],
+                ))
+            })
             .children(self.icon.map(|icon| {
                 div()
                     .debug_selector(move || format!("ICON-{icon_id}"))
@@ -150,15 +155,20 @@ impl Tab {
                             .color(TextColor::Muted),
                     )
             }))
-            .child(
+            .child(if crate::forced_colors_active(cx) {
+                crate::Label::new(self.label.clone())
+                    .truncate()
+                    .into_any_element()
+            } else {
                 ui::Label::new(self.label.clone())
                     .single_line()
                     .color(if self.selected {
                         ui::Color::Default
                     } else {
                         ui::Color::Muted
-                    }),
-            );
+                    })
+                    .into_any_element()
+            });
         let close_selector = self.selectors.as_ref().map_or_else(
             || format!("CLOSE-{}", self.id),
             |(_, close)| close.to_string(),
@@ -246,7 +256,13 @@ impl Tab {
 
 impl RenderOnce for Tab {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let selected = self.selected;
         self.element(ui::TabPosition::First, 0, window.is_a11y_active(), cx)
+            .render(window, cx)
+            .when(crate::forced_colors_active(cx) && selected, |tab| {
+                let palette = crate::colors::overlay_palette(cx).unwrap();
+                tab.bg(palette[4]).border_b_2().border_color(palette[5])
+            })
     }
 }
 
@@ -269,6 +285,7 @@ impl RenderOnce for BarTab {
             self.tab_stop,
             self.tab.on_click.clone(),
         );
+        let selected = self.tab.selected;
         let tab = self
             .tab
             .element(self.position, self.index, window.is_a11y_active(), cx);
@@ -282,7 +299,14 @@ impl RenderOnce for BarTab {
                     window.prevent_default();
                 }
             })
-            .render(window, cx);
+            .render(window, cx)
+            .when(crate::forced_colors_active(cx), |tab| {
+                tab.when(selected, |t| {
+                    t.bg(crate::colors::overlay_palette(cx).unwrap()[4])
+                        .border_b_2()
+                        .border_color(crate::colors::overlay_palette(cx).unwrap()[5])
+                })
+            });
         div().relative().flex_none().child(tab).when(
             focus.is_focused(window) && window.last_input_was_keyboard(),
             |tab| tab.child(crate::button::focus_ring(cx)),

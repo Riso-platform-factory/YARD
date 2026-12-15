@@ -2,15 +2,19 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, AnyView, App, AppContext, Context, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Window, div,
+    ParentElement, Render, SharedString, Styled, Window, div,
 };
 
 /// A tooltip in Zed's layout, with optional action keys and detail.
 pub struct Tooltip {
     inner: gpui::Entity<ui::Tooltip>,
     private_selector: Option<&'static str>,
+    title: SharedString,
+    meta: Option<SharedString>,
+    key_binding: Option<ui::KeyBinding>,
 }
 
 impl Tooltip {
@@ -90,7 +94,7 @@ impl Tooltip {
                 None => ui::KeyBinding::for_action(action.as_ref(), cx),
             });
             let inner = cx.new(|_| {
-                let tooltip = ui::Tooltip::new(title.clone()).key_binding(key_binding);
+                let tooltip = ui::Tooltip::new(title.clone()).key_binding(key_binding.clone());
                 match meta.as_ref() {
                     Some(meta) => tooltip.meta(meta.clone()),
                     None => tooltip,
@@ -99,6 +103,9 @@ impl Tooltip {
             let view = cx.new(|_| Self {
                 inner,
                 private_selector,
+                title: title.clone(),
+                meta: meta.clone(),
+                key_binding,
             });
             tracing::debug!(
                 keys = keys.as_deref(),
@@ -111,7 +118,28 @@ impl Tooltip {
 }
 
 impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::forced_colors_active(cx) {
+            return div()
+                .when_some(self.private_selector, |tooltip, selector| {
+                    tooltip.debug_selector(move || selector.into())
+                })
+                .pl_2()
+                .pt_2p5()
+                .child(
+                    crate::raised_frame(crate::v_flex(), cx)
+                        .py_1()
+                        .px_2()
+                        .child(
+                            crate::h_flex()
+                                .gap_4()
+                                .child(crate::Label::new(self.title.clone()))
+                                .children(self.key_binding.clone()),
+                        )
+                        .children(self.meta.clone().map(crate::Label::caption)),
+                )
+                .into_any_element();
+        }
         if let Some(selector) = self.private_selector {
             div()
                 .debug_selector(move || selector.into())

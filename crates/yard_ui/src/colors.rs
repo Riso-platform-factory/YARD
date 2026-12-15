@@ -34,6 +34,11 @@ pub(crate) fn overlay_palette(cx: &App) -> Option<[Rgba; 8]> {
         .and_then(|overlay| (overlay.read)(cx))
 }
 
+/// Whether the current theme is drawing with the system contrast palette.
+pub fn forced_colors_active(cx: &App) -> bool {
+    overlay_palette(cx).is_some()
+}
+
 /// A literal color or a reference to another color id.
 #[derive(Clone, Copy)]
 pub enum Color {

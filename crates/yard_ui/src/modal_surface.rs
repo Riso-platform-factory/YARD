@@ -51,7 +51,14 @@ impl Styled for ModalSurface {
 impl RenderOnce for ModalSurface {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!("rendering modal surface");
-        let base = self.base.elevation_3(cx);
+        let mut base = self.base.elevation_3(cx);
+        if crate::forced_colors_active(cx) {
+            base.style().box_shadow = Some(Vec::new());
+            base = base
+                .border_1()
+                .border_color(crate::palette(cx).text)
+                .text_color(crate::palette(cx).text);
+        }
         match self.id {
             Some(id) => base.id(id).role(Role::Dialog).into_any_element(),
             None => base.into_any_element(),

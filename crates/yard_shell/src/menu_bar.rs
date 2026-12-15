@@ -576,16 +576,63 @@ fn button_element(
                     ),
                     |button, color| button.bg(color),
                 )
+                .when(yard_ui::forced_colors_active(cx), |button| {
+                    button.text_color(
+                        yard_ui::color(
+                            if disabled {
+                                "text_disabled"
+                            } else if open {
+                                "border_selected"
+                            } else {
+                                "text"
+                            },
+                            cx,
+                        )
+                        .unwrap(),
+                    )
+                })
                 .when(selected, |button| button.child(yard_ui::focus_ring(cx)))
                 .when(!disabled, |button| {
                     button
                         .when_some(
                             yard_ui::color("ghost_element_hover", cx),
-                            |button, color| button.hover(|style| style.bg(color)),
+                            |button, color| {
+                                button.hover(|style| {
+                                    let style = style.bg(color);
+                                    if yard_ui::forced_colors_active(cx) {
+                                        style
+                                            .text_color(
+                                                yard_ui::color("border_selected", cx).unwrap(),
+                                            )
+                                            .border_1()
+                                            .border_color(
+                                                yard_ui::color("border_selected", cx).unwrap(),
+                                            )
+                                    } else {
+                                        style
+                                    }
+                                })
+                            },
                         )
                         .when_some(
                             yard_ui::color("ghost_element_active", cx),
-                            |button, color| button.active(|style| style.bg(color)),
+                            |button, color| {
+                                button.active(|style| {
+                                    let style = style.bg(color);
+                                    if yard_ui::forced_colors_active(cx) {
+                                        style
+                                            .text_color(
+                                                yard_ui::color("border_selected", cx).unwrap(),
+                                            )
+                                            .border_b_2()
+                                            .border_color(
+                                                yard_ui::color("border_selected", cx).unwrap(),
+                                            )
+                                    } else {
+                                        style
+                                    }
+                                })
+                            },
                         )
                         .on_click(move |_, window, cx| {
                             click(Action::Click, "pointer", window, cx);

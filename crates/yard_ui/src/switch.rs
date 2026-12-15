@@ -111,7 +111,8 @@ impl RenderOnce for Switch {
         );
         let theme = cx.theme();
         let colors = theme.colors();
-        let (track, border) = if self.on {
+        let forced = crate::forced_colors_active(cx);
+        let (mut track, mut border) = if self.on {
             (
                 theme.status().info.opacity(0.4),
                 colors.text_accent.opacity(0.2),
@@ -119,8 +120,29 @@ impl RenderOnce for Switch {
         } else {
             (colors.element_disabled, colors.border)
         };
+        if forced {
+            track = if self.on && !self.disabled {
+                colors.element_selected
+            } else {
+                colors.element_background
+            };
+            border = if self.disabled {
+                colors.text_disabled
+            } else {
+                colors.text
+            };
+        }
+        let thumb = if forced {
+            if self.disabled {
+                colors.text_disabled
+            } else {
+                crate::colors::overlay_palette(cx).unwrap()[if self.on { 5 } else { 3 }].into()
+            }
+        } else {
+            colors.text
+        };
         let hover_opacity = if self.on { 0.16 } else { 0.05 };
-        let hover = track.blend(colors.text.opacity(
+        let mut hover = track.blend(colors.text.opacity(
             hover_opacity
                 * if theme.appearance().is_light() {
                     1.5
@@ -128,7 +150,12 @@ impl RenderOnce for Switch {
                     1.0
                 },
         ));
-        let thumb_opacity = if self.disabled {
+        if forced {
+            hover = colors.element_hover;
+        }
+        let thumb_opacity = if forced {
+            1.0
+        } else if self.disabled {
             0.2
         } else if self.on {
             1.0
@@ -190,6 +217,17 @@ impl RenderOnce for Switch {
             .track_focus(&focus)
             .group(group.clone())
             .relative()
+            .when(forced && enabled, |e| {
+                e.hover(|s| s.border_1().border_color(colors.text))
+                    .active(|s| s.border_b_2().border_color(colors.text))
+            })
+            .when(forced, |s| {
+                s.text_color(if control.disabled {
+                    colors.text_disabled
+                } else {
+                    colors.text
+                })
+            })
             .when(control.show_label, |switch| switch.gap_2())
             .when(enabled, |switch| {
                 let control = control.clone();
@@ -205,24 +243,35 @@ impl RenderOnce for Switch {
                     .when(on, |track| track.justify_end())
                     .rounded_full()
                     .px(DynamicSpacing::Base02.px(cx))
-                    .bg(track)
-                    .when(enabled, |track| {
+                    .when(!forced, |s| s.bg(track))
+                    .relative()
+                    .when(forced, |s| {
+                        s.text_color(thumb).child(forced_indicator_surface(
+                            track,
+                            border,
+                            gpui::px(1.), // ui-rules: 1 px control outline
+                        ))
+                    }) // ui-rules: 1 px control outline
+                    .when(enabled && !forced, |track| {
                         track.group_hover(group, |style| style.bg(hover))
                     })
-                    .border_1()
-                    .border_color(border)
+                    .when(!forced, |s| s.border_1().border_color(border))
                     .child(
                         div()
                             .size(DynamicSpacing::Base12.rems(cx))
                             .rounded_full()
-                            .bg(colors.text)
+                            .bg(thumb)
                             .opacity(thumb_opacity),
                     ),
             )
             .when(control.show_label, |switch| {
                 switch.child(div().debug_selector(|| "switch-label".into()).child(
                     crate::Label::new(control.label.clone()).when(control.disabled, |label| {
-                        label.color(crate::TextColor::Muted)
+                        label.color(if forced {
+                            crate::TextColor::Disabled
+                        } else {
+                            crate::TextColor::Muted
+                        })
                     }),
                 ))
             })
@@ -239,4 +288,27 @@ impl RenderOnce for Switch {
                 .child(switch),
         )
     }
+}
+
+fn forced_indicator_surface(
+    fill: gpui::Hsla,
+    border: gpui::Hsla,
+    width: gpui::Pixels,
+) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let radius = bounds.size.height / 2.;
+            window.paint_quad(gpui::quad(
+                bounds,
+                gpui::Corners::all(radius),
+                fill,
+                width,
+                border,
+                gpui::BorderStyle::Solid,
+            ));
+        },
+    )
+    .absolute()
+    .inset_0()
 }

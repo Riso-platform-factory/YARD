@@ -579,7 +579,33 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                         hover.filter(|_| row.kind != RowKind::Loading),
                         |row, color| row.hover(|style| style.bg(color)),
                     )
-                    .when(keyboard_active, |row| {
+                    .when(crate::forced_colors_active(cx), |row| {
+                        let fg = gpui::Hsla::from(crate::colors::overlay_palette(cx).unwrap()[5]);
+                        row.bg(if selected || keyboard_active {
+                            selected_bg.unwrap_or_default()
+                        } else {
+                            crate::palette(cx).background
+                        })
+                        .text_color(if selected || keyboard_active {
+                            fg
+                        } else {
+                            crate::palette(cx).text
+                        })
+                        .when(selected, |row| {
+                            row.bg(selected_bg.unwrap_or_default())
+                                .border_l_2()
+                                .border_color(fg)
+                        })
+                        .group("forced-tree")
+                        .group_hover("forced-tree", |s| {
+                            let style = s.text_color(fg).border_1().border_color(fg);
+                            if selected { style.border_l_2() } else { style }
+                        })
+                        .when(keyboard_active, |row| {
+                            row.child(crate::button::focus_ring(cx))
+                        })
+                    })
+                    .when(keyboard_active && !crate::forced_colors_active(cx), |row| {
                         let background = selected_bg
                             .filter(|_| selected)
                             .or(active_bg)

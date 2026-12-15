@@ -6,16 +6,17 @@ use crate::{Icon, IconId, IconName, IconSize, TextColor, icon::resolved_svg};
 use gpui::{
     A11ySubtreeBuilder, AnyView, App, Bounds, Div, Element, ElementId, FocusHandle,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
-    Pixels, Rems, RenderOnce, SharedString, Styled, Window,
+    Pixels, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, ActionData, Node, Role},
     div,
     prelude::FluentBuilder,
     rems,
 };
 use std::sync::Arc;
+use theme::ActiveTheme;
+use ui::LabelCommon;
 use ui::{
-    ButtonCommon, Clickable, Disableable, FixedWidth, LabelCommon, SelectableButton, Toggleable,
-    VisibleOnHover,
+    ButtonCommon, Clickable, Disableable, FixedWidth, SelectableButton, Toggleable, VisibleOnHover,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,12 +132,23 @@ pub(crate) fn control_focus(id: &ElementId, window: &mut Window, cx: &mut App) -
 
 #[doc(hidden)]
 pub fn focus_ring(cx: &App) -> Div {
+    let colors = crate::palette(cx);
     div()
         .absolute()
         .inset_0()
         .rounded_sm()
         .border_2()
-        .border_color(crate::palette(cx).border_focused)
+        .border_color(colors.border_focused)
+        .when(crate::forced_colors_active(cx), |ring| {
+            ring.border_1().border_color(colors.text).child(
+                div()
+                    .absolute()
+                    .inset(crate::Space::S2.rems(cx) / 2.)
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(colors.background),
+            )
+        })
 }
 
 pub(crate) fn with_focus_ring(
@@ -315,6 +327,8 @@ impl Button {
         let control = ButtonControl {
             inner: self.inner.track_focus(&focus).child(content),
             disabled: self.disabled,
+            style: self.style,
+            selected: self.toggled,
         };
         toolbar.wrap(with_focus_ring(
             decorate(control, window, cx),
@@ -335,6 +349,8 @@ impl RenderOnce for Button {
 pub(crate) struct ButtonControl {
     inner: ui::ButtonLike,
     disabled: bool,
+    style: ButtonStyle,
+    selected: bool,
 }
 
 impl ButtonControl {
@@ -358,8 +374,27 @@ impl ButtonControl {
 
 impl RenderOnce for ButtonControl {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let forced = crate::forced_colors_active(cx);
+        let forced_style =
+            forced.then(|| style_forced_button(self.style, self.disabled, self.selected, cx));
+        let mut element = self
+            .inner
+            .when(forced, |button| {
+                button
+                    .style(ui::ButtonStyle::Subtle)
+                    .selected_style(ui::ButtonStyle::Subtle)
+            })
+            .render(window, cx)
+            .into_element();
+        if let Some(apply_style) = forced_style {
+            let root = (&mut element as &mut dyn std::any::Any)
+                .downcast_mut::<gpui::Stateful<Div>>()
+                .expect("Zed button root");
+            apply_style(root);
+        }
+        // Preserve the concrete element so callers and GPUI can read its accessibility metadata.
         ButtonAccessibility {
-            element: self.inner.render(window, cx).into_element(),
+            element,
             disabled: self.disabled,
         }
     }
@@ -462,7 +497,17 @@ pub(crate) fn button_content(
         .child(
             ui::h_flex()
                 .justify_between()
-                .child(ui::Label::new(label).color(color)),
+                .child(if crate::forced_colors_active(cx) {
+                    crate::Label::new(label)
+                        .color(if color == ui::Color::Disabled {
+                            TextColor::Disabled
+                        } else {
+                            TextColor::Default
+                        })
+                        .into_any_element()
+                } else {
+                    ui::Label::new(label).color(color).into_any_element()
+                }),
         )
         .children(end)
 }
@@ -643,7 +688,19 @@ impl RenderOnce for IconButton {
                 std::convert::identity,
             ));
         if self.parent_focus {
-            return button.into_any_element();
+            return forced_button(
+                button
+                    .when(crate::forced_colors_active(cx), |b| {
+                        b.style(ui::ButtonStyle::Subtle)
+                            .selected_style(ui::ButtonStyle::Subtle)
+                    })
+                    .render(window, cx)
+                    .into_any_element(),
+                self.style,
+                self.disabled,
+                self.toggled,
+                cx,
+            );
         }
         let (focus, toolbar) = crate::toolbar::toolbar_control(
             self.focus
@@ -652,15 +709,107 @@ impl RenderOnce for IconButton {
             window,
             cx,
         );
-        let button = with_focus_ring(button.track_focus(&focus), &focus, window, cx)
-            .debug_selector(|| {
-                let id = self.icon.as_str();
-                match IconName::from_id(id) {
-                    Some(name) => format!("ICON-{name:?}"),
-                    None => format!("ICON-{id}"),
-                }
-            });
+        let button = forced_button(
+            button
+                .track_focus(&focus)
+                .when(crate::forced_colors_active(cx), |b| {
+                    b.style(ui::ButtonStyle::Subtle)
+                        .selected_style(ui::ButtonStyle::Subtle)
+                })
+                .render(window, cx)
+                .into_any_element(),
+            self.style,
+            self.disabled,
+            self.toggled,
+            cx,
+        );
+        let button = with_focus_ring(button, &focus, window, cx).debug_selector(|| {
+            let id = self.icon.as_str();
+            match IconName::from_id(id) {
+                Some(name) => format!("ICON-{name:?}"),
+                None => format!("ICON-{id}"),
+            }
+        });
         toolbar.wrap(button).into_any_element()
+    }
+}
+
+pub(crate) fn forced_button(
+    mut element: gpui::AnyElement,
+    style: ButtonStyle,
+    disabled: bool,
+    selected: bool,
+    cx: &App,
+) -> gpui::AnyElement {
+    if !crate::forced_colors_active(cx) {
+        return element;
+    }
+    // The pinned Zed button renders this root; retain its handlers and accessibility.
+    let target = element
+        .downcast_mut::<gpui::Stateful<Div>>()
+        .expect("Zed button root");
+    style_forced_button(style, disabled, selected, cx)(target);
+    element
+}
+
+fn style_forced_button(
+    style: ButtonStyle,
+    disabled: bool,
+    selected: bool,
+    cx: &App,
+) -> impl FnOnce(&mut gpui::Stateful<Div>) + use<> {
+    let theme = cx.theme().clone();
+    let palette = crate::colors::overlay_palette(cx).unwrap();
+    move |target| {
+        let mut button = std::mem::replace(target, div().id("forced-button-root"));
+        let c = theme.colors();
+        let filled = matches!(
+            style,
+            ButtonStyle::Filled | ButtonStyle::Outlined | ButtonStyle::Tinted(_)
+        );
+        let fg = if disabled {
+            c.text_disabled
+        } else if selected {
+            gpui::Hsla::from(palette[5])
+        } else if filled {
+            palette[3].into()
+        } else {
+            c.text
+        };
+        button = button.text_color(fg).bg(if selected && !disabled {
+            c.element_selected
+        } else if filled {
+            c.element_background
+        } else {
+            c.background
+        });
+        if filled || disabled {
+            button = button.border_1().border_color(fg);
+        }
+        if selected {
+            button = button.border_l_2().border_color(fg);
+        }
+        if !disabled {
+            let highlight_text = gpui::Hsla::from(palette[5]);
+            button = button
+                .focus_visible(|s| s.bg(c.element_hover).text_color(highlight_text))
+                .group_hover("", |s| {
+                    let style = s
+                        .visible()
+                        .bg(c.element_hover)
+                        .text_color(gpui::Hsla::from(palette[5]))
+                        .border_1()
+                        .border_color(gpui::Hsla::from(palette[5]));
+                    if selected { style.border_l_2() } else { style }
+                })
+                .group_active("", |s| {
+                    s.bg(c.element_active)
+                        .text_color(gpui::Hsla::from(palette[5]))
+                        .border_b_2()
+                        .border_color(gpui::Hsla::from(palette[5]))
+                });
+        }
+        *target = button;
     }
 }
 

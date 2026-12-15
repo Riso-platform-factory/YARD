@@ -92,6 +92,13 @@ impl RenderOnce for Modal {
             .when_some(name, |dialog, name| dialog.aria_label(name))
             .when_some(self.focus, |dialog, focus| dialog.track_focus(&focus))
             .elevation_3(cx)
+            .when(crate::forced_colors_active(cx), |mut surface| {
+                surface.style().box_shadow = Some(Vec::new());
+                surface
+                    .border_1()
+                    .border_color(crate::palette(cx).text)
+                    .text_color(crate::palette(cx).text)
+            })
             .w(self.width)
             .overflow_hidden()
             .when(has_header, |this| this.child(header.render(self.id, cx)))

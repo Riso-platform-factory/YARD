@@ -216,6 +216,13 @@ impl RenderOnce for Dropdown {
                     }
                 }
             });
+        let trigger = crate::button::forced_button(
+            trigger.render(window, cx).into_any_element(),
+            crate::ButtonStyle::Subtle,
+            !enabled,
+            expanded,
+            cx,
+        );
         let popup_view = Menu::render_dropdown(&focus, window, cx);
         div()
             .on_children_prepainted({

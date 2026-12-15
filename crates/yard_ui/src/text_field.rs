@@ -194,13 +194,19 @@ impl TextField {
 
     /// The shared frame for text editors that provide their own editing surface.
     pub fn frame(focused: bool, cx: &App) -> TextFieldFrame {
-        TextFieldFrame(Self::frame_with_error(focused, false, cx))
+        TextFieldFrame(Self::frame_with_error(focused, false, false, cx))
     }
 
-    fn frame_with_error(focused: bool, invalid: bool, cx: &App) -> Div {
+    fn frame_with_error(focused: bool, invalid: bool, disabled: bool, cx: &App) -> Div {
         let theme = cx.theme();
         let colors = theme.colors();
-        let border = if invalid {
+        let border = if crate::forced_colors_active(cx) {
+            if disabled {
+                colors.text_disabled
+            } else {
+                colors.text
+            }
+        } else if invalid {
             theme.status().error_border
         } else if focused {
             colors.border_focused
@@ -368,13 +374,30 @@ impl FieldChrome<'_> {
             error,
             disabled,
         } = self;
-        let frame =
-            TextField::frame_with_error(focus.is_focused(window) && !disabled, error.is_some(), cx)
-                .id("text-field-box")
-                .debug_selector(|| "text-field-box".into())
-                .child(editor);
+        let frame = TextField::frame_with_error(
+            focus.is_focused(window) && !disabled,
+            error.is_some(),
+            disabled,
+            cx,
+        )
+        .id("text-field-box")
+        .debug_selector(|| "text-field-box".into())
+        .child(editor);
         let frame = crate::text_input::context_menu::field_padding(frame, input, menu, cx);
+        let frame = frame.when(crate::forced_colors_active(cx), |frame| {
+            frame.when(
+                !disabled && focus.is_focused(window) && window.last_input_was_keyboard(),
+                |frame| frame.child(crate::button::focus_ring(cx)),
+            )
+        });
         v_flex()
+            .when(crate::forced_colors_active(cx), |field| {
+                field.text_color(if disabled {
+                    crate::color("text_disabled", cx).unwrap()
+                } else {
+                    crate::palette(cx).text
+                })
+            })
             .w_full()
             .gap_1()
             .when_some(label.clone(), |field, label| {

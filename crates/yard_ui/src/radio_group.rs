@@ -237,6 +237,10 @@ impl RenderOnce for RadioOption {
         );
         let theme = cx.theme();
         let colors = theme.colors();
+        let forced = crate::forced_colors_active(cx);
+        let button_text = crate::colors::overlay_palette(cx)
+            .map(|p| gpui::Hsla::from(p[3]))
+            .unwrap_or(colors.text);
         let selected = group.selected == Some(index);
         h_flex()
             .id(option.id.clone())
@@ -270,6 +274,11 @@ impl RenderOnce for RadioOption {
             })
             .gap(Space::S6.rems(cx))
             .relative()
+            .when(forced && enabled, |e| {
+                e.group("forced-radio")
+                    .hover(|s| s.border_1().border_color(colors.text))
+                    .active(|s| s.border_b_2().border_color(colors.text))
+            })
             .when(enabled, |element| {
                 element.cursor_pointer().on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -278,7 +287,7 @@ impl RenderOnce for RadioOption {
             })
             .when(!enabled, |element| {
                 element
-                    .opacity(0.5)
+                    .opacity(if forced { 1.0 } else { 0.5 })
                     .capture_any_mouse_down(|_, window, _| {
                         window.prevent_default();
                         tracing::trace!(
@@ -303,25 +312,103 @@ impl RenderOnce for RadioOption {
                     .flex_none()
                     .justify_center()
                     .rounded_full()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.element_background)
-                    .when(selected, |indicator| {
+                    .when(!forced, |i| i.border_1())
+                    .relative()
+                    .when(forced, |i| {
+                        i.child(forced_indicator_surface(
+                            if selected && enabled {
+                                colors.element_selected
+                            } else {
+                                colors.element_background
+                            },
+                            if enabled {
+                                button_text
+                            } else {
+                                colors.text_disabled
+                            },
+                            gpui::px(1.), // ui-rules: 1 px radio outline
+                        ))
+                    }) // ui-rules: 1 px radio outline
+                    .border_color(if forced {
+                        if enabled {
+                            button_text
+                        } else {
+                            colors.text_disabled
+                        }
+                    } else {
+                        colors.border
+                    })
+                    .bg(if forced && selected && enabled {
+                        colors.element_selected
+                    } else {
+                        colors.element_background
+                    })
+                    .when(forced && enabled, |indicator| {
                         indicator.child(
                             div()
-                                .size(Space::S8.rems(cx))
+                                .id("forced-radio-state")
+                                .absolute()
+                                .inset_0()
                                 .rounded_full()
-                                .bg(colors.text_accent),
+                                .group_hover("forced-radio", |s| {
+                                    s.border_1().border_color(if selected {
+                                        gpui::Hsla::from(
+                                            crate::colors::overlay_palette(cx).unwrap()[5],
+                                        )
+                                    } else {
+                                        button_text
+                                    })
+                                })
+                                .group_active("forced-radio", |s| s.border_b_2()),
                         )
+                    })
+                    .when(selected, |indicator| {
+                        indicator.child(div().size(Space::S8.rems(cx)).rounded_full().bg(
+                            if forced {
+                                if enabled {
+                                    gpui::Hsla::from(crate::colors::overlay_palette(cx).unwrap()[5])
+                                } else {
+                                    colors.text_disabled
+                                }
+                            } else {
+                                colors.text_accent
+                            },
+                        ))
                     }),
             )
-            .child(
-                Label::new(option.label.clone())
-                    .when(!enabled, |label| label.color(TextColor::Muted)),
-            )
+            .child(Label::new(option.label.clone()).when(!enabled, |label| {
+                label.color(if forced {
+                    TextColor::Disabled
+                } else {
+                    TextColor::Muted
+                })
+            }))
             .when(
                 enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
                 |element| element.child(crate::checkbox::control_row_focus_ring(cx)),
             )
     }
+}
+
+fn forced_indicator_surface(
+    fill: gpui::Hsla,
+    border: gpui::Hsla,
+    width: gpui::Pixels,
+) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let radius = bounds.size.height / 2.;
+            window.paint_quad(gpui::quad(
+                bounds,
+                gpui::Corners::all(radius),
+                fill,
+                width,
+                border,
+                gpui::BorderStyle::Solid,
+            ));
+        },
+    )
+    .absolute()
+    .inset_0()
 }

@@ -88,6 +88,11 @@ impl<E: Element<PrepaintState = Option<Hitbox>> + InteractiveElement> Element fo
                     Some((size, color)) => (size, color),
                     None => (&size, &color),
                 };
+                let color_field: &dyn Debug = if crate::forced_colors_active(cx) {
+                    &"system"
+                } else {
+                    color_field
+                };
                 tracing::trace!(
                     parent: None,
                     id = %self.id,

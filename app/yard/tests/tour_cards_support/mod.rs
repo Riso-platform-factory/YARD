@@ -5,7 +5,7 @@ pub mod window_bars_support;
 
 use gpui::{
     AnyWindowHandle, App, Background, Bounds, Element, FocusHandle, Hsla, IntoElement, Menu,
-    Pixels, RenderOnce, TestAppContext, VisualTestContext,
+    Pixels, Quad, RenderOnce, TestAppContext, VisualTestContext,
     accesskit::{Node, Role},
     px,
 };
@@ -18,11 +18,12 @@ use window_bars_support::{BODY, TextRecorder, bounds, draw, resize};
 use yard_product::Product;
 use yard_test::{TestApp, press_key};
 use yard_ui::{
-    A11yPreferences, ButtonSize, HeadlineSize, SectionHeader, TextColor,
+    A11yPreferences, ButtonSize, HeadlineSize, SectionHeader, Space, TextColor,
     set_system_a11y_preferences_for_test,
 };
 
 pub const ALL_TOUR_ENV_VARS: &[&str] = &[
+    "WINDOWS_FORCED_COLORS_TOUR",
     "CONTEXT_MENU_TOUR",
     "APP_MENU_BAR_TOUR",
     "FORM_CONTROLS_TOUR",
@@ -548,6 +549,10 @@ impl BootedTour {
             window.activate_window();
         });
         draw(window, &mut self.cx);
+        let blurred_baseline: Vec<Bounds<Pixels>> = focused_border_quads_in(&mut visual, within)
+            .into_iter()
+            .map(|(rect, _)| relative_rect(rect, within))
+            .collect();
         let expected_h = ButtonSize::Default.rems().to_pixels(px(16.));
         let mut seen_handles: Vec<FocusHandle> = Vec::new();
         let mut matched = 0usize;
@@ -561,7 +566,11 @@ impl BootedTour {
                 break;
             }
             seen_handles.push(handle);
-            let rings = focused_border_quads_in(&mut visual, within);
+            let rings = exclude_baseline_quads(
+                focused_border_quads_in(&mut visual, within),
+                within,
+                &blurred_baseline,
+            );
             if rings
                 .iter()
                 .any(|(rect, _)| approx(rect.size.height, expected_h))
@@ -804,6 +813,27 @@ pub fn tab_until_focused(
     false
 }
 
+fn relative_rect(rect: Bounds<Pixels>, reference: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(rect.origin - reference.origin, rect.size)
+}
+
+fn exclude_baseline_quads(
+    quads: Vec<(Bounds<Pixels>, Bounds<Pixels>)>,
+    reference: Bounds<Pixels>,
+    baseline: &[Bounds<Pixels>],
+) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
+    if baseline.is_empty() {
+        return quads;
+    }
+    quads
+        .into_iter()
+        .filter(|(rect, _)| {
+            let rel = relative_rect(*rect, reference);
+            !baseline.iter().any(|base| same_rect(*base, rel))
+        })
+        .collect()
+}
+
 fn union_quad_pair(
     quads: &[(Bounds<Pixels>, Bounds<Pixels>)],
 ) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
@@ -820,6 +850,34 @@ fn union_quad_pair(
         }
     }
     Some((unclipped, clipped))
+}
+
+fn union_quads_in_group(
+    quads: &[(Bounds<Pixels>, Bounds<Pixels>)],
+    group_rect: Bounds<Pixels>,
+) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+    let in_group: Vec<_> = quads
+        .iter()
+        .copied()
+        .filter(|(unclipped, _)| contains_rect(group_rect, *unclipped))
+        .collect();
+    union_quad_pair(&in_group)
+}
+
+fn focused_stop_in_groups(
+    quads: &[(Bounds<Pixels>, Bounds<Pixels>)],
+    groups: &[Bounds<Pixels>],
+) -> Option<(usize, Bounds<Pixels>, Bounds<Pixels>)> {
+    let mut matched: Option<(usize, Bounds<Pixels>, Bounds<Pixels>)> = None;
+    for (group_idx, &group_rect) in groups.iter().enumerate() {
+        if let Some((unclipped, clipped)) = union_quads_in_group(quads, group_rect) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some((group_idx, unclipped, clipped));
+        }
+    }
+    matched
 }
 
 #[derive(Clone)]
@@ -867,6 +925,10 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
         .iter()
         .map(|&(group_sel, _, _)| bounds(&mut visual, group_sel))
         .collect();
+    let blurred_baseline: Vec<Bounds<Pixels>> = focused_border_quads_in(&mut visual, card_tall)
+        .into_iter()
+        .map(|(rect, _)| relative_rect(rect, card_tall))
+        .collect();
 
     visual.update(|window, _| window.activate_window());
     draw(window, &mut tour.cx);
@@ -883,12 +945,12 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
             break;
         }
         seen_handles.push(handle.clone());
-        let quads = focused_border_quads_in(&mut visual, card_tall);
-        if let Some((stop_rect, _)) = union_quad_pair(&quads)
-            && let Some(group_idx) = groups_tall
-                .iter()
-                .position(|group_rect| contains_rect(*group_rect, stop_rect))
-        {
+        let quads = exclude_baseline_quads(
+            focused_border_quads_in(&mut visual, card_tall),
+            card_tall,
+            &blurred_baseline,
+        );
+        if let Some((group_idx, stop_rect, _)) = focused_stop_in_groups(&quads, &groups_tall) {
             stops.push(CardFocusStop {
                 handle,
                 group_idx,
@@ -947,12 +1009,19 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
             "{name}: pressing Tab in a {window_height} px window must reach target focus stop in {group_sel}",
         );
 
-        let focused_quads = focused_border_quads_in(&mut visual, short_region);
-        let (unclipped, clipped) = union_quad_pair(&focused_quads).unwrap_or_else(|| {
-            panic!(
-                "{name}: after Tabbing to a control below the fold in {group_sel} at {window_height} px height, its focus border must be painted inside viewport {short_region:?}",
-            )
-        });
+        let short_card_after = bounds(&mut visual, card_sel);
+        let group_after = bounds(&mut visual, group_sel);
+        let focused_quads = exclude_baseline_quads(
+            focused_border_quads_in(&mut visual, short_region),
+            short_card_after,
+            &blurred_baseline,
+        );
+        let (unclipped, clipped) = union_quads_in_group(&focused_quads, group_after)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{name}: after Tabbing to a control below the fold in {group_sel} at {window_height} px height, its focus border must be painted inside viewport {short_region:?} and group {group_after:?}",
+                )
+            });
         assert!(
             unclipped.top() >= short_region.top() - px(0.5)
                 && unclipped.bottom() <= short_region.bottom() + px(0.5)
@@ -960,7 +1029,6 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
             "{name}: focused control {unclipped:?} (clipped {clipped:?}) in {group_sel} must lie fully inside viewport {short_region:?}",
         );
 
-        let group_after = bounds(&mut visual, group_sel);
         let heading_after = bounds(&mut visual, heading_sel);
         assert!(
             contains_rect(short_region, heading_after) && contains_rect(short_region, group_after),
@@ -1019,12 +1087,19 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
         tab_until_focused(&mut visual, window, &mut tour.cx, "tab", &target.handle, 60),
         "{name}: pressing Tab in a {window_height} px fallback window must reach target focus stop in {group_sel}",
     );
-    let focused_quads = focused_border_quads_in(&mut visual, tiny_region);
-    let (unclipped, clipped) = union_quad_pair(&focused_quads).unwrap_or_else(|| {
-        panic!(
-            "{name}: at {window_height} px height (shorter than {group_sel}), Tabbing to a control below the fold must fall back to revealing the control inside viewport {tiny_region:?}",
-        )
-    });
+    let tiny_card_after = bounds(&mut visual, card_sel);
+    let group_after = bounds(&mut visual, group_sel);
+    let focused_quads = exclude_baseline_quads(
+        focused_border_quads_in(&mut visual, tiny_region),
+        tiny_card_after,
+        &blurred_baseline,
+    );
+    let (unclipped, clipped) =
+        union_quads_in_group(&focused_quads, group_after).unwrap_or_else(|| {
+            panic!(
+                "{name}: at {window_height} px height (shorter than {group_sel}), Tabbing to a control below the fold must fall back to revealing the control inside viewport {tiny_region:?} and group {group_after:?}",
+            )
+        });
     assert!(
         unclipped.top() >= tiny_region.top() - px(0.5)
             && unclipped.bottom() <= tiny_region.bottom() + px(0.5)
@@ -1038,19 +1113,100 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
     tour.resize_and_draw(1400., 2400.);
 }
 
+fn all_sides_bordered(quad: &Quad) -> bool {
+    quad.border_widths.top.as_f32() > 0.
+        && quad.border_widths.right.as_f32() > 0.
+        && quad.border_widths.bottom.as_f32() > 0.
+        && quad.border_widths.left.as_f32() > 0.
+}
+
+fn is_transparent_background(background: &Background) -> bool {
+    background.as_solid().is_some_and(|color| color.a <= 1e-3)
+}
+
 pub fn focused_border_quads_in(
     visual: &mut VisualTestContext,
     within: Bounds<Pixels>,
 ) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
     visual.update(|window, cx| {
-        let color: Hsla = yard_ui::color("border_focused", cx).expect("border_focused color");
         let scale = window.scale_factor();
         let to_px = |value: gpui::ScaledPixels| px(value.as_f32() / scale);
-        window
-            .painted_quads()
+        let quads = window.painted_quads();
+
+        if yard_ui::forced_colors_active(cx) {
+            // Under forced colors, border/border_focused/text all resolve to WindowText, so
+            // matching border_color alone mistakes static outlines (swatches, switches, text
+            // frames, callouts) for focus rings. Identify the two-stroke focus shape drawn
+            // by yard_ui::focus_ring: an outer WindowText stroke paired with a strictly inset
+            // inner Window stroke, both transparent-filled.
+            let palette = yard_ui::palette(cx);
+            let outer_color = palette.text;
+            let inner_color = palette.background;
+            let max_inset = Space::S2.rems(cx).to_pixels(window.rem_size()) + px(2.5);
+
+            let inner_rects: Vec<Bounds<Pixels>> = quads
+                .iter()
+                .filter_map(|quad| {
+                    if quad.border_color != inner_color
+                        || !all_sides_bordered(quad)
+                        || !is_transparent_background(&quad.background)
+                    {
+                        return None;
+                    }
+                    let rect =
+                        Bounds::new(quad.bounds.origin.map(to_px), quad.bounds.size.map(to_px));
+                    (rect.size.width > px(0.) && rect.size.height > px(0.)).then_some(rect)
+                })
+                .collect();
+
+            return quads
+                .into_iter()
+                .filter_map(|quad| {
+                    if quad.border_color != outer_color
+                        || !all_sides_bordered(&quad)
+                        || !is_transparent_background(&quad.background)
+                    {
+                        return None;
+                    }
+                    let unclipped =
+                        Bounds::new(quad.bounds.origin.map(to_px), quad.bounds.size.map(to_px));
+                    if unclipped.size.width <= px(0.)
+                        || unclipped.size.height <= px(0.)
+                        || !within.dilate(px(1.)).contains(&unclipped.center())
+                    {
+                        return None;
+                    }
+                    let has_inner_stroke = inner_rects.iter().any(|inner| {
+                        let dl = inner.left() - unclipped.left();
+                        let dr = unclipped.right() - inner.right();
+                        let dt = inner.top() - unclipped.top();
+                        let db = unclipped.bottom() - inner.bottom();
+                        dl > px(0.25)
+                            && dl <= max_inset
+                            && dr > px(0.25)
+                            && dr <= max_inset
+                            && dt > px(0.25)
+                            && dt <= max_inset
+                            && db > px(0.25)
+                            && db <= max_inset
+                            && (dl - dr).abs() <= px(1.5)
+                            && (dt - db).abs() <= px(1.5)
+                            && (dl - dt).abs() <= px(1.5)
+                    });
+                    if !has_inner_stroke {
+                        return None;
+                    }
+                    let clipped = quad.bounds.intersect(&quad.content_mask.bounds).map(to_px);
+                    Some((unclipped, clipped))
+                })
+                .collect();
+        }
+
+        let color: Hsla = yard_ui::color("border_focused", cx).expect("border_focused color");
+        quads
             .into_iter()
             .filter_map(|quad| {
-                if quad.border_color != color || quad.border_widths.top.as_f32() <= 0. {
+                if quad.border_color != color || !all_sides_bordered(&quad) {
                     return None;
                 }
                 let unclipped =
@@ -1151,6 +1307,10 @@ fn collect_neighbour_controls_in_tour(
         window.activate_window();
     });
     draw(window, &mut tour.cx);
+    let blurred_baseline: Vec<Bounds<Pixels>> = focused_border_quads_in(&mut visual, card)
+        .into_iter()
+        .map(|(rect, _)| relative_rect(rect, card))
+        .collect();
 
     let mut seen_handles: Vec<FocusHandle> = Vec::new();
     let mut discovered = Vec::new();
@@ -1164,7 +1324,11 @@ fn collect_neighbour_controls_in_tour(
             break;
         }
         seen_handles.push(handle);
-        let rings = focused_border_quads_in(&mut visual, card);
+        let rings = exclude_baseline_quads(
+            focused_border_quads_in(&mut visual, card),
+            card,
+            &blurred_baseline,
+        );
         if let Some(&(rect, _)) = rings
             .iter()
             .find(|(rect, _)| approx(rect.size.height, expected_h))

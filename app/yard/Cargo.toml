@@ -21,6 +21,7 @@ dev = [
     "dep:a11y_tour",
     "dep:autostart_tour",
     "dep:managed_config_tour",
+    "dep:windows_forced_colors_tour",
     "dep:background_jobs_tour",
     "dep:cache_tour",
     "dep:clipboard_dnd_tour",
@@ -88,6 +89,7 @@ toggle_tour = { path = "../../examples/toggle_tour", optional = true }
 a11y_prefs_tour = { path = "../../examples/a11y_prefs_tour", optional = true }
 a11y_tour = { path = "../../examples/a11y_tour", optional = true }
 autostart_tour = { path = "../../examples/autostart_tour", optional = true }
+windows_forced_colors_tour = { path = "../../examples/windows_forced_colors_tour", optional = true }
 managed_config_tour = { path = "../../examples/managed_config_tour", optional = true }
 background_jobs_tour = { path = "../../examples/background_jobs_tour", optional = true }
 cache_tour = { path = "../../examples/cache_tour", optional = true }

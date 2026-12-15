@@ -45,6 +45,10 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
         ("a11y_tour", init_a11y_tour),
         ("autostart_tour", autostart_tour::init),
         ("managed_config_tour", managed_config_tour::init),
+        (
+            "windows_forced_colors_tour",
+            windows_forced_colors_tour::init,
+        ),
         ("background_jobs_tour_peer", background_jobs_tour::peer),
         ("background_jobs_tour", background_jobs_tour::init),
         ("cache_tour", cache_tour::init),

@@ -9061,6 +9061,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9d782e804c2f632e395708e99a94275910eb9100b2114651e04744e9b125006"
 
 [[package]]
+name = "windows_forced_colors_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "yard_shell",
+ "yard_ui",
+]
+
+[[package]]
 name = "windows_i686_gnu"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9387,6 +9398,7 @@ dependencies = [
  "window_bars_tour",
  "window_options_tour",
  "window_tour",
+ "windows_forced_colors_tour",
  "yard_app",
  "yard_build_config",
  "yard_i18n",

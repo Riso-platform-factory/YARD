@@ -156,6 +156,17 @@ cases!(managed_config_tour, "MANAGED_CONFIG_TOUR",
     updates => "updates",
 );
 
+cases!(windows_forced_colors_tour, "WINDOWS_FORCED_COLORS_TOUR",
+    live => "live",
+    aquatic => "aquatic",
+    desert => "desert",
+    dusk => "dusk",
+    night_sky => "night-sky",
+    custom => "custom",
+    transition => "transition",
+    unavailable => "unavailable",
+);
+
 cases!(background_jobs_tour, "BACKGROUND_JOBS_TOUR",
     many => "many",
     progress => "progress",
@@ -436,6 +447,7 @@ fn every_registered_tour_has_a_text_id_test() {
         "a11y_tour",
         "autostart_tour",
         "managed_config_tour",
+        "windows_forced_colors_tour",
         "background_jobs_tour",
         "cache_tour",
         "clipboard_dnd_tour",

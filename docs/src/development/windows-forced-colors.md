@@ -48,7 +48,7 @@ The existing `a11y-preferences{source}`, `a11y-apply`, and `color-snapshot` grou
 
 ### The test extension
 
-`examples/windows_forced_colors_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `WINDOWS_FORCED_COLORS_TOUR` it does nothing. It never changes the Windows contrast theme: `live` only reads it, and the other cases feed fixed palettes (those of the four built-in themes, a custom one, and none) through the same path, on any system.
+`examples/windows_forced_colors_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `WINDOWS_FORCED_COLORS_TOUR` it does nothing. It never changes the Windows contrast theme: `live` only reads it, and the other cases feed fixed palettes (those of the four built-in themes, a custom one, and none) through the same path, on any system. A fixed palette replaces the system reader until the application quits. The tour's `case` field names the case the developer chose, so a fixed case such as `dusk` appears there; it is never a reading of the system's theme, and no other field or line names a contrast theme.
 
 | Case | What it shows |
 |---|---|

@@ -69,6 +69,8 @@ The existing `a11y-preferences{source}`, `a11y-apply`, and `color-snapshot` grou
 - **C:** the components' pairs and states.
 - **D:** the tour and the Windows runner checks.
 
+Done. YARD-testing's `windows-forced-colors` cases run the fixed palettes, `unavailable`, and `transition` on Linux and Windows. On the Windows runner, `live` switches Aquatic, Desert, Dusk, and Night sky, then no contrast theme, while the window stays open. In each, the eight swatches match an independent `GetSysColor` read, and so do an open menu and a focused, selected row. The runner then restores the original theme. A custom contrast theme, Narrator, and several windows on a real desktop remain hand tests. Two defects found on the runner are outside this slice. A close request right after a dismissed close-guard prompt is dropped (YARD#46). A UI Automation Invoke on a button scrolled out of view does nothing (YARD#47).
+
 ## Not in this slice
 
 - Native dialogs and the window frame Windows draws, a palette on macOS or Linux, a palette editor, and the theme's name.

@@ -209,7 +209,12 @@ impl RenderOnce for ListItem {
         let forced = crate::forced_colors_active(cx);
         let selected = self.selected;
         let disabled = self.disabled;
-        let mut inner = self.inner;
+        let mut inner = if forced {
+            // YARD supplies the forced-color hover, press, and selection styles.
+            self.inner.selectable(false)
+        } else {
+            self.inner
+        };
         let activate = self.on_click.filter(|_| !self.disabled);
         let on_click = activate.clone().map(|handler| {
             let id = self.id.clone();
@@ -368,9 +373,14 @@ fn forced_list_row(
                 .group("forced-list")
                 .group_hover("forced-list", |s| {
                     let style = s
-                        .text_color(crate::colors::overlay_palette(cx).unwrap()[5])
+                        .bg(if selected {
+                            crate::colors::overlay_palette(cx).unwrap()[4].into()
+                        } else {
+                            c.background
+                        })
+                        .text_color(fg)
                         .border_1()
-                        .border_color(crate::colors::overlay_palette(cx).unwrap()[5]);
+                        .border_color(fg);
                     if selected { style.border_l_2() } else { style }
                 })
                 .group_active("forced-list", |s| {

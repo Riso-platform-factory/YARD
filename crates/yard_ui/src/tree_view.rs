@@ -576,7 +576,9 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                         |row, color| row.bg(color),
                     )
                     .when_some(
-                        hover.filter(|_| row.kind != RowKind::Loading),
+                        hover.filter(|_| {
+                            row.kind != RowKind::Loading && !crate::forced_colors_active(cx)
+                        }),
                         |row, color| row.hover(|style| style.bg(color)),
                     )
                     .when(crate::forced_colors_active(cx), |row| {
@@ -598,7 +600,38 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                         })
                         .group("forced-tree")
                         .group_hover("forced-tree", |s| {
-                            let style = s.text_color(fg).border_1().border_color(fg);
+                            let text = if selected || keyboard_active {
+                                fg
+                            } else {
+                                crate::palette(cx).text
+                            };
+                            let style = s
+                                .bg(if selected || keyboard_active {
+                                    selected_bg.unwrap_or_default()
+                                } else {
+                                    crate::palette(cx).background
+                                })
+                                .text_color(text)
+                                .border_1()
+                                .border_color(text);
+                            if selected { style.border_l_2() } else { style }
+                        })
+                        .group_active("forced-tree", |s| {
+                            let text = if selected {
+                                fg
+                            } else {
+                                crate::palette(cx).text
+                            };
+                            let style = s
+                                .bg(if selected {
+                                    selected_bg.unwrap_or_default()
+                                } else {
+                                    crate::palette(cx).background
+                                })
+                                .text_color(text)
+                                .border_1()
+                                .border_b_2()
+                                .border_color(text);
                             if selected { style.border_l_2() } else { style }
                         })
                         .when(keyboard_active, |row| {

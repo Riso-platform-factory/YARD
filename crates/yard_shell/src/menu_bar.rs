@@ -1,8 +1,8 @@
 use gpui::{
     App, Bounds, DispatchPhase, Div, FocusHandle, Global, InputPreference, InteractiveElement,
-    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, OwnedMenu, OwnedMenuItem,
-    ParentElement, Pixels, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
-    WindowId,
+    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, OwnedMenu, OwnedMenuItem, ParentElement, Pixels, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowId,
     accesskit::{Action, HasPopup, Node, NodeId, Orientation, Role},
     canvas, div,
     prelude::FluentBuilder,
@@ -52,6 +52,7 @@ struct WindowBar {
     label: SharedString,
     focus: Option<FocusHandle>,
     entered: Option<Entered>,
+    mouse_exited: bool,
     alt_tap: bool,
     activation_alt: bool,
     tap_modifiers: Modifiers,
@@ -70,6 +71,7 @@ struct Button {
     overflow: bool,
     access_key: Option<MenuAccessKey>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    hovered: Rc<Cell<bool>>,
 }
 
 impl Button {
@@ -407,6 +409,22 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
             canvas(
                 |_, _, _| {},
                 |_, (), window, _| {
+                    window.on_mouse_event(|_: &MouseExitEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture
+                            && let Some(bar) = window_bar_mut(window, cx)
+                        {
+                            bar.mouse_exited = true;
+                            window.refresh();
+                        }
+                    });
+                    window.on_mouse_event(|_: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture
+                            && let Some(bar) = window_bar_mut(window, cx)
+                            && std::mem::take(&mut bar.mouse_exited)
+                        {
+                            window.refresh();
+                        }
+                    });
                     window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             pointer_down(event, window, cx);
@@ -465,6 +483,7 @@ fn buttons(titles: &[Button], label: &SharedString, collapsed: bool) -> Vec<Butt
             overflow: true,
             access_key: None,
             bounds: Rc::default(),
+            hovered: Rc::default(),
         }];
     }
     titles.to_vec()
@@ -484,6 +503,7 @@ fn title_buttons(menus: &[OwnedMenu]) -> Vec<Button> {
                 overflow: false,
                 access_key,
                 bounds: Rc::default(),
+                hovered: Rc::default(),
             }
         })
         .collect()
@@ -500,6 +520,15 @@ fn button_element(
 ) -> impl IntoElement + use<> {
     let selector = button.id.to_string();
     let open = button.is_open(window, cx);
+    // GPUI retains the last hit test after MouseExited, so gate its hover callback until reentry.
+    let mouse_exited = window_bar(window, cx).is_some_and(|bar| bar.mouse_exited);
+    // GPUI's platform hover-status callback refreshes the window, including on Windows mouse leave.
+    let hovered = button.hovered.get()
+        && window.is_window_hovered()
+        && !mouse_exited
+        && !window.last_input_was_keyboard();
+    let hover_state = button.hovered.clone();
+    let highlighted = open || hovered;
     let disabled = button.disabled;
     let overflow = button.overflow;
     let label = button.label.clone();
@@ -577,19 +606,35 @@ fn button_element(
                     |button, color| button.bg(color),
                 )
                 .when(yard_ui::forced_colors_active(cx), |button| {
-                    button.text_color(
-                        yard_ui::color(
-                            if disabled {
-                                "text_disabled"
-                            } else if open {
-                                "border_selected"
+                    // Keep the fill and foreground in the same rendered state after dismissal.
+                    button
+                        .bg(yard_ui::color(
+                            if highlighted && !disabled {
+                                "ghost_element_selected"
                             } else {
-                                "text"
+                                "background"
                             },
                             cx,
                         )
-                        .unwrap(),
-                    )
+                        .unwrap())
+                        .when(hovered && !disabled, |button| {
+                            button
+                                .border_1()
+                                .border_color(yard_ui::color("border_selected", cx).unwrap())
+                        })
+                        .text_color(
+                            yard_ui::color(
+                                if disabled {
+                                    "text_disabled"
+                                } else if highlighted {
+                                    "border_selected"
+                                } else {
+                                    "text"
+                                },
+                                cx,
+                            )
+                            .unwrap(),
+                        )
                 })
                 .when(selected, |button| button.child(yard_ui::focus_ring(cx)))
                 .when(!disabled, |button| {
@@ -597,21 +642,11 @@ fn button_element(
                         .when_some(
                             yard_ui::color("ghost_element_hover", cx),
                             |button, color| {
-                                button.hover(|style| {
-                                    let style = style.bg(color);
-                                    if yard_ui::forced_colors_active(cx) {
-                                        style
-                                            .text_color(
-                                                yard_ui::color("border_selected", cx).unwrap(),
-                                            )
-                                            .border_1()
-                                            .border_color(
-                                                yard_ui::color("border_selected", cx).unwrap(),
-                                            )
-                                    } else {
-                                        style
-                                    }
-                                })
+                                if yard_ui::forced_colors_active(cx) {
+                                    button
+                                } else {
+                                    button.hover(|style| style.bg(color))
+                                }
                             },
                         )
                         .when_some(
@@ -639,7 +674,14 @@ fn button_element(
                             cx.stop_propagation();
                         })
                         .on_hover(move |entered, window, cx| {
-                            if *entered && Menu::open_bar_id(window, cx).is_some() {
+                            hover_state.set(*entered);
+                            if yard_ui::forced_colors_active(cx) {
+                                window.refresh();
+                            }
+                            if *entered
+                                && !window_bar(window, cx).is_some_and(|bar| bar.mouse_exited)
+                                && Menu::open_bar_id(window, cx).is_some()
+                            {
                                 hover(Action::Expand, "hover", window, cx);
                             }
                         })

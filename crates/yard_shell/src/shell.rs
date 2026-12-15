@@ -9979,6 +9979,9 @@ impl Render for Shell {
             .grid_cols(1)
             .grid_rows(1)
             .font(yard_ui::ui_font(cx))
+            .when(yard_ui::forced_colors_active(cx), |root| {
+                root.text_color(yard_ui::color("text", cx).unwrap())
+            })
             .on_drop::<DraggedNode>(|dragged, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 refresh_after_drop(cx);

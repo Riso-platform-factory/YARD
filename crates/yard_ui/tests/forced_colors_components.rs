@@ -36,11 +36,12 @@ use gpui::{
 use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 use support::*;
 use yard_ui::{
-    A11yPreferences, Avatar, Button, ButtonStyle, CheckState, Checkbox, Dropdown, Icon, IconButton,
-    IconName, Image, ImageSource, Label, List, ListItem, Menu, Modal, ModalHeader, ModalSurface,
-    Popover, RadioGroup, RichText, Slider, Space, Switch, Tab, TabBar, TextField, TextInput, Toast,
-    ToastKind, ToastLayer, Tooltip, TreeChildren, TreeNode, TreeSelectionMode, TreeView,
-    WindowButtons, WindowsWindowButtons, default_button_layout,
+    A11yPreferences, ActionRow, Avatar, Button, ButtonStyle, Card, CheckState, Checkbox, Dropdown,
+    Headline, HeadlineSize, Icon, IconButton, IconName, Image, ImageSource, Label, List, ListItem,
+    Menu, Modal, ModalHeader, ModalSurface, Popover, RadioGroup, RichText, SectionHeader, Slider,
+    Space, Span, StatusLine, Switch, Tab, TabBar, TextField, TextInput, Toast, ToastKind,
+    ToastLayer, Tooltip, TreeChildren, TreeNode, TreeSelectionMode, TreeView, WindowButtons,
+    WindowsWindowButtons, default_button_layout,
     feedback::{Badge, Callout, Severity},
     h_flex,
     image::test_support::{ImageProbe, Paint},
@@ -1443,35 +1444,47 @@ fn list_items_and_tree_view_rows_keep_pairs_selection_shape_and_two_stroke_focus
             &format!("{palette_name}: resting ListItem icon"),
         );
 
-        // Hovered resting ListItem: Highlight bg, HighlightText label & icon, 4-sided hover outline!
+        // Hovered resting ListItem: keeps Window surface (never Highlight fill),
+        // WindowText label & icon, and a 4-sided hover outline!
+        let window_bg = role_bytes(roles, RoleSlot::Window);
         let hovered = harness.hover_box("list_resting");
+        let hover_fills = hovered.fills_in(rest_box);
+        assert!(
+            !hover_fills.iter().any(|&bg| hsla_bytes(bg) == highlight),
+            "{palette_name}: hovered unselected ListItem must not paint Highlight fill, got {:?}",
+            hover_fills
+                .iter()
+                .map(|&bg| hsla_bytes(bg))
+                .collect::<Vec<_>>()
+        );
         let hover_bg = assert_has_fill(
             &hovered,
             rest_box,
-            highlight,
-            &format!("{palette_name}: hovered ListItem bg"),
+            window_bg,
+            &format!("{palette_name}: hovered unselected ListItem bg"),
         );
         let hover_fg = assert_glyphs_color(
             &hovered,
             rest_box,
-            highlight_text,
-            &format!("{palette_name}: hovered ListItem label"),
+            window_text,
+            &format!("{palette_name}: hovered unselected ListItem label"),
         );
         assert_icons_color(
             &hovered,
             rest_box,
-            highlight_text,
-            &format!("{palette_name}: hovered ListItem icon"),
+            window_text,
+            &format!("{palette_name}: hovered unselected ListItem icon"),
         );
         assert!(
             hovered
                 .border_quads_in(rest_box)
                 .iter()
-                .any(|q| q.has_all_borders()),
-            "{palette_name}: hovered ListItem must paint a hover outline"
+                .any(|q| q.has_all_borders() && hsla_bytes(q.border_color) == window_text),
+            "{palette_name}: hovered unselected ListItem must paint a 4-sided WindowText hover outline, got {:?}",
+            hovered.border_quads_in(rest_box)
         );
         check_contrast_if_audited(
-            &format!("{palette_name}: ListItem hover label/Highlight"),
+            &format!("{palette_name}: ListItem hover label/Window"),
             roles,
             hover_fg,
             hover_bg,
@@ -1589,27 +1602,47 @@ fn list_items_and_tree_view_rows_keep_pairs_selection_shape_and_two_stroke_focus
             highlight_text,
             &format!("{palette_name}: TreeView selected row label"),
         );
-        // Hover unselected "Child Beta": Highlight bg, HighlightText label, hover outline!
+        // Hover unselected "Child Beta": keeps Window surface (never Highlight fill),
+        // WindowText label, and a 4-sided WindowText hover outline!
         let beta_pt = beta_band.center();
         let tree_hovered = harness.hover_point(beta_pt);
-        assert_has_fill(
-            &tree_hovered,
-            beta_band,
-            highlight,
-            &format!("{palette_name}: TreeView hovered row bg"),
+        let tree_hover_fills = tree_hovered.fills_in(beta_band);
+        assert!(
+            !tree_hover_fills
+                .iter()
+                .any(|&bg| hsla_bytes(bg) == highlight),
+            "{palette_name}: hovered unselected TreeView row must not paint Highlight fill, got {:?}",
+            tree_hover_fills
+                .iter()
+                .map(|&bg| hsla_bytes(bg))
+                .collect::<Vec<_>>()
         );
-        assert_glyphs_color(
+        let tree_hover_bg = assert_has_fill(
             &tree_hovered,
             beta_band,
-            highlight_text,
-            &format!("{palette_name}: TreeView hovered row label"),
+            window_bg,
+            &format!("{palette_name}: TreeView hovered unselected row bg"),
+        );
+        let tree_hover_fg = assert_glyphs_color(
+            &tree_hovered,
+            beta_band,
+            window_text,
+            &format!("{palette_name}: TreeView hovered unselected row label"),
         );
         assert!(
             tree_hovered
                 .border_quads_in(beta_band)
                 .iter()
-                .any(|q| q.has_all_borders()),
-            "{palette_name}: TreeView hovered row must paint a hover outline"
+                .any(|q| q.has_all_borders() && hsla_bytes(q.border_color) == window_text),
+            "{palette_name}: TreeView hovered unselected row must paint a 4-sided WindowText hover outline, got {:?}",
+            tree_hovered.border_quads_in(beta_band)
+        );
+        check_contrast_if_audited(
+            &format!("{palette_name}: TreeView hover label/Window"),
+            roles,
+            tree_hover_fg,
+            tree_hover_bg,
+            4.5,
         );
         assert!(
             has_selection_shape(
@@ -3628,7 +3661,6 @@ fn hovering_selected_rows_and_toggled_buttons_keeps_leading_rail_and_highlight_t
             });
 
         let resting = harness.draw();
-        let highlight_text = role_bytes(roles, RoleSlot::HighlightText);
         let mut failures = Vec::new();
 
         // 1. Hover toggled Button.
@@ -3667,13 +3699,24 @@ fn hovering_selected_rows_and_toggled_buttons_keeps_leading_rail_and_highlight_t
             &mut failures,
         );
 
-        // 4. Hover resting ListItem: outline on Highlight must also be HighlightText.
+        // 4. Hover resting ListItem: keeps Window surface with WindowText outline (never Highlight).
+        let highlight = role_bytes(roles, RoleSlot::Highlight);
+        let window_text = role_bytes(roles, RoleSlot::WindowText);
         let hovered_rest_list = harness.hover_box("list_resting");
         let rest_list_box = harness.box_bounds("list_resting");
+        if hovered_rest_list
+            .fills_in(rest_list_box)
+            .iter()
+            .any(|&bg| hsla_bytes(bg) == highlight)
+        {
+            failures.push(format!(
+                "{palette_name}: hovered resting ListItem must not fill with Highlight ({highlight:?})"
+            ));
+        }
         for quad in hovered_rest_list.border_quads_in(rest_list_box) {
-            if hsla_bytes(quad.border_color) != highlight_text {
+            if hsla_bytes(quad.border_color) != window_text {
                 failures.push(format!(
-                    "{palette_name}: hovered resting ListItem outline painted {:?} on Highlight, expected HighlightText ({highlight_text:?})",
+                    "{palette_name}: hovered resting ListItem outline painted {:?} on Window, expected WindowText ({window_text:?})",
                     hsla_bytes(quad.border_color),
                 ));
             }
@@ -3681,26 +3724,34 @@ fn hovering_selected_rows_and_toggled_buttons_keeps_leading_rail_and_highlight_t
 
         // 5. Select TreeView "Child Alpha", then hover it while selected.
         let tree_box = harness.box_bounds("tree");
-        let alpha_center = resting.text_bounds("Child Alpha").center();
-        let alpha_band = resting
-            .quads
-            .iter()
-            .filter(|q| {
-                q.bounds.contains(&alpha_center)
-                    && q.bounds.left() >= tree_box.left() - px(1.)
-                    && q.bounds.right() <= tree_box.right() + px(1.)
-                    && q.bounds.size.width >= tree_box.size.width - px(4.)
-                    && q.bounds.size.height < tree_box.size.height - px(4.)
-            })
-            .min_by(|a, b| {
-                a.bounds
-                    .size
-                    .height
-                    .as_f32()
-                    .total_cmp(&b.bounds.size.height.as_f32())
-            })
-            .expect("TreeView Child Alpha row band")
-            .bounds;
+        let tree_row_band = |scene: &SceneSnapshot, label: &str| {
+            let text_center = scene.text_bounds(label).center();
+            scene
+                .quads
+                .iter()
+                .filter(|q| {
+                    q.bounds.contains(&text_center)
+                        && q.bounds.left() >= tree_box.left() - px(1.)
+                        && q.bounds.right() <= tree_box.right() + px(1.)
+                        && q.bounds.size.width >= tree_box.size.width - px(4.)
+                        && q.bounds.size.height < tree_box.size.height - px(4.)
+                })
+                .min_by(|a, b| {
+                    a.bounds
+                        .size
+                        .height
+                        .as_f32()
+                        .total_cmp(&b.bounds.size.height.as_f32())
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{palette_name}: expected painted TreeView row quad for {label:?} inside {tree_box:?}"
+                    )
+                })
+                .bounds
+        };
+        let alpha_band = tree_row_band(&resting, "Child Alpha");
+        let beta_band = tree_row_band(&resting, "Child Beta");
         harness.mouse_down_at(alpha_band.center());
         harness.mouse_up_at(alpha_band.center());
         let hovered_tree_sel = harness.hover_point(alpha_band.center());
@@ -3713,6 +3764,35 @@ fn hovering_selected_rows_and_toggled_buttons_keeps_leading_rail_and_highlight_t
             &format!("{palette_name}: hovered selected TreeView row"),
             &mut failures,
         );
+
+        // 6. Hover unselected TreeView "Child Beta": keeps Window surface with WindowText outline (never Highlight).
+        let hovered_tree_rest = harness.hover_point(beta_band.center());
+        if hovered_tree_rest
+            .fills_in(beta_band)
+            .iter()
+            .any(|&bg| hsla_bytes(bg) == highlight)
+        {
+            failures.push(format!(
+                "{palette_name}: hovered unselected TreeView row must not fill with Highlight ({highlight:?})"
+            ));
+        }
+        let tree_rest_borders = hovered_tree_rest.border_quads_in(beta_band);
+        if !tree_rest_borders
+            .iter()
+            .any(|q| q.has_all_borders() && hsla_bytes(q.border_color) == window_text)
+        {
+            failures.push(format!(
+                "{palette_name}: hovered unselected TreeView row must paint a 4-sided WindowText ({window_text:?}) hover outline, got {tree_rest_borders:#?}"
+            ));
+        }
+        for quad in &tree_rest_borders {
+            if hsla_bytes(quad.border_color) != window_text {
+                failures.push(format!(
+                    "{palette_name}: hovered unselected TreeView row outline painted {:?} on Window, expected WindowText ({window_text:?})",
+                    hsla_bytes(quad.border_color),
+                ));
+            }
+        }
 
         assert!(
             failures.is_empty(),
@@ -4596,6 +4676,39 @@ fn pressed_then_dragged_outside_controls_keep_paired_fill_label_and_icon_colors(
                 .bounds
         };
 
+        let window_text = role_bytes(roles, RoleSlot::WindowText);
+        let check_pressed_tree_row_borders =
+            |scene: &SceneSnapshot,
+             row_band: Bounds<Pixels>,
+             ctx: &str,
+             failures: &mut Vec<String>| {
+                let borders = scene.border_quads_in(row_band);
+                if !borders
+                    .iter()
+                    .any(|q| q.has_all_borders() && hsla_bytes(q.border_color) == window_text)
+                {
+                    failures.push(format!(
+                        "{ctx}: expected a 4-sided WindowText ({window_text:?}) outline, got {:?}",
+                        summarize_borders(&borders),
+                    ));
+                }
+                if borders
+                    .iter()
+                    .any(|q| hsla_bytes(q.border_color) != window_text)
+                {
+                    failures.push(format!(
+                        "{ctx}: unselected row border must be WindowText ({window_text:?}), got {:?}",
+                        summarize_borders(&borders),
+                    ));
+                }
+                if !borders.iter().any(|q| q.max_border_width() >= 2.0) {
+                    failures.push(format!(
+                        "{ctx}: expected a >= 2px pressed edge, got {:?}",
+                        summarize_borders(&borders),
+                    ));
+                }
+            };
+
         for (row_label, expect_icon) in [("Root Branch", true), ("Child Beta", false)] {
             let row_band = tree_row_band(&resting, row_label);
             let press_pt = resting.text_bounds(row_label).center();
@@ -4604,37 +4717,38 @@ fn pressed_then_dragged_outside_controls_keep_paired_fill_label_and_icon_colors(
                 "{palette_name}: outside point must sit outside TreeView row {row_label:?}"
             );
             let pressed = harness.mouse_down_at(press_pt);
-            assert_has_fill(
+            let press_ctx = format!("{palette_name}: pressed TreeView row {row_label:?}");
+            check_unselected_tree_row_window_surface_and_text(
                 &pressed,
                 row_band,
-                highlight,
-                &format!("{palette_name}: pressed TreeView row {row_label:?} bg"),
+                roles,
+                expect_icon,
+                &press_ctx,
+                &mut all_failures,
             );
-            assert_glyphs_color(
-                &pressed,
-                row_band,
-                highlight_text,
-                &format!("{palette_name}: pressed TreeView row {row_label:?} label"),
-            );
-            if expect_icon {
-                assert_icons_color(
-                    &pressed,
-                    row_band,
-                    highlight_text,
-                    &format!("{palette_name}: pressed TreeView row {row_label:?} icon"),
-                );
-            }
+            check_pressed_tree_row_borders(&pressed, row_band, &press_ctx, &mut all_failures);
 
             let dragged_out = drag_pointer_while_pressed(&mut harness, outside_pt);
+            let drag_ctx =
+                format!("{palette_name}: pressed-then-dragged-outside TreeView row {row_label:?}");
             check_fill_label_icon_pair(
                 &dragged_out,
                 row_band,
                 roles,
                 false,
                 expect_icon,
-                &format!("{palette_name}: pressed-then-dragged-outside TreeView row {row_label:?}"),
+                &drag_ctx,
                 &mut all_failures,
             );
+            check_unselected_tree_row_window_surface_and_text(
+                &dragged_out,
+                row_band,
+                roles,
+                expect_icon,
+                &drag_ctx,
+                &mut all_failures,
+            );
+            check_pressed_tree_row_borders(&dragged_out, row_band, &drag_ctx, &mut all_failures);
             harness.mouse_up_at(outside_pt);
         }
 
@@ -4686,5 +4800,1090 @@ fn pressed_then_dragged_outside_controls_keep_paired_fill_label_and_icon_colors(
         all_failures.is_empty(),
         "pressed-then-dragged-outside color pair failures:\n{}",
         all_failures.join("\n"),
+    );
+}
+
+#[test]
+fn tour_card_painted_text_uses_only_opaque_palette_text_roles_without_root_text_color() {
+    type FieldSlot = Slot<Entity<TextField>>;
+
+    const SWATCH_LABELS: [&str; 8] = [
+        "Window",
+        "WindowText",
+        "ButtonFace",
+        "ButtonText",
+        "Highlight",
+        "HighlightText",
+        "GrayText",
+        "Hotlight",
+    ];
+
+    let mut failures = Vec::new();
+    for (palette_name, roles) in AUDITED_PALETTES {
+        let field_slot: FieldSlot = Rc::default();
+        let fs = field_slot.clone();
+
+        let mut harness = SceneHarness::open_forced_without_root_text_color(
+            roles,
+            size(px(1200.), px(1800.)),
+            move |bounds, window, cx| {
+                let input = fs
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| {
+                            let mut field = TextField::new(window, cx).label("Selected text");
+                            field.set_text("Selected text", cx);
+                            field.input().update(cx, |input, cx| {
+                                input.replace_and_mark_text_in_range(
+                                    Some(0..13),
+                                    "Selected text",
+                                    Some(0..8),
+                                    window,
+                                    cx,
+                                );
+                                input.unmark_text(window, cx);
+                            });
+                            field
+                        })
+                    })
+                    .clone();
+                let swatch_border =
+                    yard_ui::color("border", cx).unwrap_or_else(|| yard_ui::palette(cx).border);
+                let mut swatches = ActionRow::new();
+                for (index, label) in SWATCH_LABELS.into_iter().enumerate() {
+                    let swatch_color = role_rgba(
+                        roles,
+                        match index {
+                            0 => RoleSlot::Window,
+                            1 => RoleSlot::WindowText,
+                            2 => RoleSlot::ButtonFace,
+                            3 => RoleSlot::ButtonText,
+                            4 => RoleSlot::Highlight,
+                            5 => RoleSlot::HighlightText,
+                            6 => RoleSlot::GrayText,
+                            _ => RoleSlot::Hotlight,
+                        },
+                    );
+                    swatches = swatches.child(
+                        v_flex()
+                            .gap(Space::S4.rems(cx))
+                            .child(
+                                div()
+                                    .w(Space::S32.rems(cx))
+                                    .h(Space::S24.rems(cx))
+                                    .border_1()
+                                    .border_color(swatch_border)
+                                    .bg(swatch_color),
+                            )
+                            .child(Label::new(label)),
+                    );
+                }
+                let controls = v_flex()
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        ActionRow::new()
+                            .child(probe_box(
+                                bounds,
+                                "filled_btn",
+                                Button::new("fc-tour-filled", "Filled").style(ButtonStyle::Filled),
+                            ))
+                            .child(probe_box(
+                                bounds,
+                                "subtle_btn",
+                                Button::new("fc-tour-subtle", "Subtle").style(ButtonStyle::Subtle),
+                            )),
+                    )
+                    .child(probe_box(
+                        bounds,
+                        "selected_row",
+                        ListItem::new("fc-tour-selected")
+                            .toggle_state(true)
+                            .child(Label::new("Selected row")),
+                    ))
+                    .child(probe_box(
+                        bounds,
+                        "resting_row",
+                        ListItem::new("fc-tour-resting")
+                            .toggle_state(false)
+                            .child(Label::new("Resting row")),
+                    ))
+                    .child(Switch::new("fc-tour-switch", "Switch", true).on_toggle(|_, _, _| {}))
+                    .child(probe_box(
+                        bounds,
+                        "checkbox",
+                        Checkbox::new("fc-tour-checkbox", "Checkbox", CheckState::Checked)
+                            .on_change(|_, _, _| {}),
+                    ))
+                    .child(probe_box(bounds, "text_input", input))
+                    .child(probe_box(
+                        bounds,
+                        "link",
+                        RichText::new()
+                            .id("fc-tour-link")
+                            .span(Span::new("Example link").link("https://example.org")),
+                    ))
+                    .child(ActionRow::new().child(probe_box(
+                        bounds,
+                        "disabled_btn",
+                        Button::new("fc-tour-disabled", "Disabled").disabled(true),
+                    )))
+                    .child(Callout::new(
+                        "fc-tour-callout",
+                        Severity::Info,
+                        "Status keeps its icon and label",
+                    ))
+                    .child(
+                        Image::new(ImageSource::Bytes(RED_PNG.into()))
+                            .id("fc-tour-image")
+                            .size(Space::S48, Space::S48)
+                            .alt("Raster fixture"),
+                    );
+                Card::new()
+                    .child(Headline::new("Windows forced colors").size(HeadlineSize::Small))
+                    .child(
+                        v_flex()
+                            .gap(Space::S8.rems(cx))
+                            .child(SectionHeader::new("System palette"))
+                            .child(swatches)
+                            .child(StatusLine::new("Active system palette").id("fc-tour-status-0")),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(Space::S8.rems(cx))
+                            .child(SectionHeader::new("Control fixtures"))
+                            .child(controls)
+                            .child(
+                                StatusLine::new(
+                                    "Compare selection, disabled states, and unchanged image pixels.",
+                                )
+                                .id("fc-tour-status-1"),
+                            ),
+                    )
+                    .into_any_element()
+            },
+        );
+
+        let scene = harness.draw();
+        let window_text = role_bytes(roles, RoleSlot::WindowText);
+        let button_text = role_bytes(roles, RoleSlot::ButtonText);
+        let highlight_text = role_bytes(roles, RoleSlot::HighlightText);
+        let gray_text = role_bytes(roles, RoleSlot::GrayText);
+        let hotlight = role_bytes(roles, RoleSlot::Hotlight);
+        let valid_text_roles = [
+            window_text,
+            button_text,
+            highlight_text,
+            gray_text,
+            hotlight,
+        ];
+
+        assert!(
+            !scene.glyphs.is_empty(),
+            "{palette_name}: expected painted text glyphs on tour card"
+        );
+
+        // General audit: every painted text glyph on the tour card must be one of the
+        // palette's five text roles at full opacity (alpha == 255).
+        let mut bad_lines: Vec<(String, [u8; 4])> = Vec::new();
+        for glyph in &scene.glyphs {
+            let bytes = hsla_bytes(glyph.color);
+            let valid = is_opaque(glyph.color) && valid_text_roles.contains(&bytes);
+            if !valid
+                && !bad_lines
+                    .iter()
+                    .any(|(t, c)| t == &glyph.text && *c == bytes)
+            {
+                bad_lines.push((glyph.text.clone(), bytes));
+            }
+        }
+        for (text, bytes) in bad_lines {
+            failures.push(format!(
+                "{palette_name}: text {text:?} painted {bytes:?}, which is not an opaque palette text role (WindowText={window_text:?}, ButtonText={button_text:?}, HighlightText={highlight_text:?}, GrayText={gray_text:?}, Hotlight={hotlight:?})"
+            ));
+        }
+
+        // Targeted role checks for secondary/Window labels and paired controls.
+        let window_labels = [
+            "Windows forced colors",
+            "System palette",
+            "Window",
+            "WindowText",
+            "ButtonFace",
+            "ButtonText",
+            "Highlight",
+            "HighlightText",
+            "GrayText",
+            "Hotlight",
+            "Active system palette",
+            "Control fixtures",
+            "Subtle",
+            "Resting row",
+            "Checkbox",
+            "Status keeps its icon and label",
+            "Compare selection, disabled states, and unchanged image pixels.",
+        ];
+        for text in window_labels {
+            let glyphs = scene.glyphs_named(text);
+            if glyphs.is_empty() {
+                failures.push(format!("{palette_name}: missing glyphs for {text:?}"));
+                continue;
+            }
+            if let Some(bad) = glyphs.iter().find(|g| hsla_bytes(g.color) != window_text) {
+                failures.push(format!(
+                    "{palette_name}: Window label {text:?} painted {:?}, expected WindowText={window_text:?}",
+                    hsla_bytes(bad.color)
+                ));
+            }
+        }
+        for (box_name, expected, desc) in [
+            ("filled_btn", button_text, "Filled button (ButtonText)"),
+            (
+                "selected_row",
+                highlight_text,
+                "Selected row (HighlightText)",
+            ),
+            ("disabled_btn", gray_text, "Disabled button (GrayText)"),
+            ("link", hotlight, "Link (Hotlight)"),
+        ] {
+            let region = harness.box_bounds(box_name);
+            let glyphs = scene.glyphs_in(region);
+            if glyphs.is_empty() {
+                failures.push(format!("{palette_name}: missing glyphs in {desc}"));
+            } else if let Some(bad) = glyphs.iter().find(|g| hsla_bytes(g.color) != expected) {
+                failures.push(format!(
+                    "{palette_name}: {desc} text {:?} painted {:?}, expected {expected:?}",
+                    bad.text,
+                    hsla_bytes(bad.color)
+                ));
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "tour card painted text role failures:\n{}",
+        failures.join("\n"),
+    );
+}
+
+#[test]
+fn hovered_unselected_list_row_keeps_window_surface_outline_and_window_text() {
+    let mut failures = Vec::new();
+    for (palette_name, roles) in all_palettes() {
+        let mut harness =
+            SceneHarness::open_forced(roles, size(px(520.), px(240.)), |bounds, _, _| {
+                div()
+                    .w(px(320.))
+                    .child(
+                        List::new()
+                            .id("fc-hover-list")
+                            .child(probe_box(
+                                bounds,
+                                "selected_row",
+                                ListItem::new("fc-hover-sel")
+                                    .toggle_state(true)
+                                    .start_slot(Icon::new(IconName::Check))
+                                    .on_click(|_, _| {})
+                                    .child(Label::new("Selected row")),
+                            ))
+                            .child(probe_box(
+                                bounds,
+                                "resting_row",
+                                ListItem::new("fc-hover-rest")
+                                    .toggle_state(false)
+                                    .start_slot(Icon::new(IconName::Info))
+                                    .on_click(|_, _| {})
+                                    .child(Label::new("Resting row")),
+                            )),
+                    )
+                    .into_any_element()
+            });
+
+        let window_bg = role_bytes(roles, RoleSlot::Window);
+        let window_text = role_bytes(roles, RoleSlot::WindowText);
+        let highlight = role_bytes(roles, RoleSlot::Highlight);
+        let highlight_text = role_bytes(roles, RoleSlot::HighlightText);
+
+        let hovered = harness.hover_box("resting_row");
+        let rest_box = harness.box_bounds("resting_row");
+        let sel_box = harness.box_bounds("selected_row");
+
+        // Unselected hovered row: NO Highlight fill; keeps Window surface.
+        let rest_fills: Vec<[u8; 4]> = hovered
+            .fills_in(rest_box)
+            .into_iter()
+            .map(hsla_bytes)
+            .collect();
+        if rest_fills.contains(&highlight) {
+            failures.push(format!(
+                "{palette_name}: hovered unselected list row must not paint Highlight ({highlight:?}) fill, got {rest_fills:?}"
+            ));
+        }
+        if !rest_fills.contains(&window_bg) {
+            failures.push(format!(
+                "{palette_name}: hovered unselected list row must keep Window ({window_bg:?}) surface, got {rest_fills:?}"
+            ));
+        }
+
+        // Unselected hovered row: 4-sided hover outline in WindowText.
+        let rest_borders = hovered.border_quads_in(rest_box);
+        if !rest_borders
+            .iter()
+            .any(|q| q.has_all_borders() && hsla_bytes(q.border_color) == window_text)
+        {
+            failures.push(format!(
+                "{palette_name}: hovered unselected list row must paint a 4-sided WindowText ({window_text:?}) hover outline, got {rest_borders:#?}"
+            ));
+        }
+
+        // Unselected hovered row: text glyphs and icons stay WindowText at full opacity.
+        let rest_glyphs = hovered.glyphs_in(rest_box);
+        if rest_glyphs.is_empty() {
+            failures.push(format!(
+                "{palette_name}: missing glyphs in hovered unselected list row"
+            ));
+        } else if let Some(bad) = rest_glyphs
+            .iter()
+            .find(|g| hsla_bytes(g.color) != window_text)
+        {
+            failures.push(format!(
+                "{palette_name}: hovered unselected list row text {:?} painted {:?}, expected WindowText={window_text:?}",
+                bad.text,
+                hsla_bytes(bad.color)
+            ));
+        }
+        let rest_icons = hovered.icons_in(rest_box);
+        if rest_icons.is_empty() {
+            failures.push(format!(
+                "{palette_name}: missing icons in hovered unselected list row"
+            ));
+        } else if let Some(bad) = rest_icons
+            .iter()
+            .find(|i| hsla_bytes(i.color) != window_text)
+        {
+            failures.push(format!(
+                "{palette_name}: hovered unselected list row icon {:?} painted {:?}, expected WindowText={window_text:?}",
+                bad.svg_path,
+                hsla_bytes(bad.color)
+            ));
+        }
+
+        // Selected row keeps Highlight fill + HighlightText text.
+        assert_has_fill(
+            &hovered,
+            sel_box,
+            highlight,
+            &format!("{palette_name}: selected list row bg"),
+        );
+        assert_glyphs_color(
+            &hovered,
+            sel_box,
+            highlight_text,
+            &format!("{palette_name}: selected list row label"),
+        );
+    }
+
+    assert!(
+        failures.is_empty(),
+        "hovered unselected list row failures:\n{}",
+        failures.join("\n"),
+    );
+}
+
+#[test]
+fn hovered_unselected_tree_row_keeps_window_surface_outline_and_window_text() {
+    let mut failures = Vec::new();
+    for (palette_name, roles) in all_palettes() {
+        let tree_slot: Slot<Entity<TestTree>> = Rc::default();
+        let ts = tree_slot.clone();
+
+        let mut harness =
+            SceneHarness::open_forced(roles, size(px(520.), px(260.)), move |bounds, _, cx| {
+                let tree = ts
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| {
+                            let root = TreeNode {
+                                id: 1,
+                                label: "Root Branch".into(),
+                                data: (),
+                                children: TreeChildren::Loaded(vec![
+                                    TreeNode {
+                                        id: 2,
+                                        label: "Branch Alpha".into(),
+                                        data: (),
+                                        children: TreeChildren::Loaded(vec![TreeNode {
+                                            id: 4,
+                                            label: "Leaf Gamma".into(),
+                                            data: (),
+                                            children: TreeChildren::Leaf,
+                                        }]),
+                                    },
+                                    TreeNode {
+                                        id: 3,
+                                        label: "Child Beta".into(),
+                                        data: (),
+                                        children: TreeChildren::Leaf,
+                                    },
+                                ]),
+                            };
+                            let mut tv = TreeView::new("fc-hover-tree", vec![root], cx)
+                                .unwrap()
+                                .with_selection_mode(TreeSelectionMode::Single);
+                            tv.expand(&1, cx);
+                            tv
+                        })
+                    })
+                    .clone();
+
+                v_flex()
+                    .size_full()
+                    .items_start()
+                    .child(probe_box(
+                        bounds,
+                        "tree",
+                        div().w(px(320.)).h(px(200.)).child(tree),
+                    ))
+                    .into_any_element()
+            });
+
+        let window_bg = role_bytes(roles, RoleSlot::Window);
+        let window_text = role_bytes(roles, RoleSlot::WindowText);
+        let highlight = role_bytes(roles, RoleSlot::Highlight);
+        let highlight_text = role_bytes(roles, RoleSlot::HighlightText);
+
+        let resting = harness.draw();
+        let tree_box = harness.box_bounds("tree");
+        let tree_row_band = |scene: &SceneSnapshot, label: &str| {
+            let text_center = scene.text_bounds(label).center();
+            scene
+                .quads
+                .iter()
+                .filter(|q| {
+                    q.bounds.contains(&text_center)
+                        && q.bounds.left() >= tree_box.left() - px(1.)
+                        && q.bounds.right() <= tree_box.right() + px(1.)
+                        && q.bounds.size.width >= tree_box.size.width - px(4.)
+                        && q.bounds.size.height < tree_box.size.height - px(4.)
+                })
+                .min_by(|a, b| {
+                    a.bounds
+                        .size
+                        .height
+                        .as_f32()
+                        .total_cmp(&b.bounds.size.height.as_f32())
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{palette_name}: expected painted TreeView row quad for {label:?} inside {tree_box:?}"
+                    )
+                })
+                .bounds
+        };
+
+        // Select "Branch Alpha" by clicking its label (leaving it collapsed so its disclosure icon stays visible).
+        let alpha_click_pt = resting.text_bounds("Branch Alpha").center();
+        harness.mouse_down_at(alpha_click_pt);
+        let after_select = harness.mouse_up_at(alpha_click_pt);
+        let root_band = tree_row_band(&after_select, "Root Branch");
+        let alpha_band = tree_row_band(&after_select, "Branch Alpha");
+        let beta_band = tree_row_band(&after_select, "Child Beta");
+
+        let check_selected_unhovered =
+            |scene: &SceneSnapshot, context: &str, failures: &mut Vec<String>| {
+                let sel_fills: Vec<[u8; 4]> = scene
+                    .fills_in(alpha_band)
+                    .into_iter()
+                    .map(hsla_bytes)
+                    .collect();
+                if !sel_fills.contains(&highlight) {
+                    failures.push(format!(
+                        "{palette_name}: selected tree row ({context}) must keep Highlight ({highlight:?}) fill, got {sel_fills:?}"
+                    ));
+                }
+                let sel_glyphs = scene.glyphs_in(alpha_band);
+                if sel_glyphs.is_empty() {
+                    failures.push(format!(
+                        "{palette_name}: missing glyphs in selected tree row ({context})"
+                    ));
+                } else if let Some(bad) = sel_glyphs
+                    .iter()
+                    .find(|g| hsla_bytes(g.color) != highlight_text)
+                {
+                    failures.push(format!(
+                        "{palette_name}: selected tree row ({context}) text {:?} painted {:?}, expected HighlightText={highlight_text:?}",
+                        bad.text,
+                        hsla_bytes(bad.color)
+                    ));
+                }
+                let sel_icons = scene.icons_in(alpha_band);
+                if sel_icons.is_empty() {
+                    failures.push(format!(
+                        "{palette_name}: missing disclosure icon in selected tree row ({context})"
+                    ));
+                } else if let Some(bad) = sel_icons
+                    .iter()
+                    .find(|i| hsla_bytes(i.color) != highlight_text)
+                {
+                    failures.push(format!(
+                        "{palette_name}: selected tree row ({context}) icon {:?} painted {:?}, expected HighlightText={highlight_text:?}",
+                        bad.svg_path,
+                        hsla_bytes(bad.color)
+                    ));
+                }
+                let sel_borders = scene.border_quads_in(alpha_band);
+                let has_leading_border_rail = sel_borders.iter().any(|q| {
+                    q.border_widths[3] >= 1.5
+                        && q.border_widths[3] > q.border_widths[1]
+                        && hsla_bytes(q.border_color) == highlight_text
+                });
+                let has_leading_quad_rail = scene.quads_in(alpha_band).into_iter().any(|q| {
+                    q.solid_bg()
+                        .is_some_and(|fill| hsla_bytes(fill) == highlight_text)
+                        && q.bounds.size.width > px(0.)
+                        && q.bounds.size.width <= px(8.)
+                        && q.bounds.size.height >= alpha_band.size.height * 0.4
+                        && q.bounds.left() <= alpha_band.left() + px(6.)
+                });
+                if !has_leading_border_rail && !has_leading_quad_rail {
+                    failures.push(format!(
+                        "{palette_name}: selected tree row ({context}) lost its leading selection rail (borders={sel_borders:#?})"
+                    ));
+                }
+            };
+
+        // Hover unselected branch ("Root Branch", with disclosure icon) and unselected leaf ("Child Beta").
+        for (row_label, row_band, expect_icon) in [
+            ("Root Branch", root_band, true),
+            ("Child Beta", beta_band, false),
+        ] {
+            let hovered = harness.hover_point(row_band.center());
+
+            // Unselected hovered row: NO Highlight fill; keeps Window surface.
+            let fills: Vec<[u8; 4]> = hovered
+                .fills_in(row_band)
+                .into_iter()
+                .map(hsla_bytes)
+                .collect();
+            if fills.contains(&highlight) {
+                failures.push(format!(
+                    "{palette_name}: hovered unselected tree row {row_label:?} must not paint Highlight ({highlight:?}) fill, got {fills:?}"
+                ));
+            }
+            if !fills.contains(&window_bg) {
+                failures.push(format!(
+                    "{palette_name}: hovered unselected tree row {row_label:?} must keep Window ({window_bg:?}) surface, got {fills:?}"
+                ));
+            }
+
+            // Unselected hovered row: 4-sided hover outline in WindowText.
+            let borders = hovered.border_quads_in(row_band);
+            if !borders
+                .iter()
+                .any(|q| q.has_all_borders() && hsla_bytes(q.border_color) == window_text)
+            {
+                failures.push(format!(
+                    "{palette_name}: hovered unselected tree row {row_label:?} must paint a 4-sided WindowText ({window_text:?}) hover outline, got {borders:#?}"
+                ));
+            }
+
+            // Unselected hovered row: text glyphs and (on branch rows) icons stay WindowText.
+            let glyphs = hovered.glyphs_in(row_band);
+            if glyphs.is_empty() {
+                failures.push(format!(
+                    "{palette_name}: missing glyphs in hovered unselected tree row {row_label:?}"
+                ));
+            } else if let Some(bad) = glyphs.iter().find(|g| hsla_bytes(g.color) != window_text) {
+                failures.push(format!(
+                    "{palette_name}: hovered unselected tree row {row_label:?} text {:?} painted {:?}, expected WindowText={window_text:?}",
+                    bad.text,
+                    hsla_bytes(bad.color)
+                ));
+            }
+            if expect_icon {
+                let icons = hovered.icons_in(row_band);
+                if icons.is_empty() {
+                    failures.push(format!(
+                        "{palette_name}: missing disclosure icon in hovered unselected tree row {row_label:?}"
+                    ));
+                } else if let Some(bad) = icons.iter().find(|i| hsla_bytes(i.color) != window_text)
+                {
+                    failures.push(format!(
+                        "{palette_name}: hovered unselected tree row {row_label:?} icon {:?} painted {:?}, expected WindowText={window_text:?}",
+                        bad.svg_path,
+                        hsla_bytes(bad.color)
+                    ));
+                }
+            }
+
+            // Selected row stays Highlight + HighlightText + rail while another row is hovered.
+            check_selected_unhovered(
+                &hovered,
+                &format!("while hovering {row_label:?}"),
+                &mut failures,
+            );
+        }
+
+        // Hover selected "Branch Alpha": stays Highlight + HighlightText (label & icon) + rail + HighlightText outline.
+        let hovered_selected = harness.hover_point(alpha_band.center());
+        check_hovered_selected_rail_and_outline(
+            &hovered_selected,
+            alpha_band,
+            roles,
+            true,
+            true,
+            &format!("{palette_name}: hovered selected TreeView branch row"),
+            &mut failures,
+        );
+    }
+
+    assert!(
+        failures.is_empty(),
+        "hovered unselected tree row failures:\n{}",
+        failures.join("\n"),
+    );
+}
+
+type ColorBytes = [u8; 4];
+type BorderSummary = (ColorBytes, [f32; 4]);
+type TreeSlot = Slot<Entity<TestTree>>;
+type TreeRowFixture = (
+    SceneHarness,
+    Bounds<Pixels>,
+    Bounds<Pixels>,
+    Bounds<Pixels>,
+    Bounds<Pixels>,
+);
+
+fn summarize_borders(borders: &[&PaintedQuad]) -> Vec<BorderSummary> {
+    borders
+        .iter()
+        .map(|q| (hsla_bytes(q.border_color), q.border_widths))
+        .collect()
+}
+
+fn open_forced_tree_with_selected_branch(roles: Roles, palette_name: &str) -> TreeRowFixture {
+    let tree_slot: TreeSlot = Rc::default();
+    let ts = tree_slot.clone();
+
+    let mut harness =
+        SceneHarness::open_forced(roles, size(px(520.), px(260.)), move |bounds, _, cx| {
+            let tree = ts
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    cx.new(|cx| {
+                        let root = TreeNode {
+                            id: 1,
+                            label: "Root Branch".into(),
+                            data: (),
+                            children: TreeChildren::Loaded(vec![
+                                TreeNode {
+                                    id: 2,
+                                    label: "Branch Alpha".into(),
+                                    data: (),
+                                    children: TreeChildren::Loaded(vec![TreeNode {
+                                        id: 4,
+                                        label: "Leaf Gamma".into(),
+                                        data: (),
+                                        children: TreeChildren::Leaf,
+                                    }]),
+                                },
+                                TreeNode {
+                                    id: 3,
+                                    label: "Child Beta".into(),
+                                    data: (),
+                                    children: TreeChildren::Leaf,
+                                },
+                            ]),
+                        };
+                        let mut tv = TreeView::new("fc-press-tree", vec![root], cx)
+                            .unwrap()
+                            .with_selection_mode(TreeSelectionMode::Single);
+                        tv.expand(&1, cx);
+                        tv
+                    })
+                })
+                .clone();
+
+            v_flex()
+                .size_full()
+                .items_start()
+                .child(probe_box(
+                    bounds,
+                    "tree",
+                    div().w(px(320.)).h(px(200.)).child(tree),
+                ))
+                .into_any_element()
+        });
+
+    let resting = harness.draw();
+    let tree_box = harness.box_bounds("tree");
+    let row_band = |scene: &SceneSnapshot, label: &str| {
+        let text_center = scene.text_bounds(label).center();
+        scene
+            .quads
+            .iter()
+            .filter(|q| {
+                q.bounds.contains(&text_center)
+                    && q.bounds.left() >= tree_box.left() - px(1.)
+                    && q.bounds.right() <= tree_box.right() + px(1.)
+                    && q.bounds.size.width >= tree_box.size.width - px(4.)
+                    && q.bounds.size.height < tree_box.size.height - px(4.)
+            })
+            .min_by(|a, b| {
+                a.bounds
+                    .size
+                    .height
+                    .as_f32()
+                    .total_cmp(&b.bounds.size.height.as_f32())
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "{palette_name}: expected painted TreeView row quad for {label:?} inside {tree_box:?}"
+                )
+            })
+            .bounds
+    };
+
+    // Select "Branch Alpha" by clicking its label (leaving it collapsed so its disclosure icon stays visible).
+    let alpha_click_pt = resting.text_bounds("Branch Alpha").center();
+    harness.mouse_down_at(alpha_click_pt);
+    let after_select = harness.mouse_up_at(alpha_click_pt);
+    let root_band = row_band(&after_select, "Root Branch");
+    let alpha_band = row_band(&after_select, "Branch Alpha");
+    let beta_band = row_band(&after_select, "Child Beta");
+    (harness, tree_box, root_band, alpha_band, beta_band)
+}
+
+fn check_selected_tree_row_keeps_highlight_and_rail(
+    scene: &SceneSnapshot,
+    selected_band: Bounds<Pixels>,
+    roles: Roles,
+    context: &str,
+    failures: &mut Vec<String>,
+) {
+    let highlight = role_bytes(roles, RoleSlot::Highlight);
+    let highlight_text = role_bytes(roles, RoleSlot::HighlightText);
+
+    let fills: Vec<ColorBytes> = scene
+        .fills_in(selected_band)
+        .into_iter()
+        .map(hsla_bytes)
+        .collect();
+    if !fills.contains(&highlight) {
+        failures.push(format!(
+            "{context}: selected tree row must keep Highlight ({highlight:?}) fill, got {fills:?}"
+        ));
+    }
+
+    let glyphs = scene.glyphs_in(selected_band);
+    if glyphs.is_empty() {
+        failures.push(format!("{context}: missing glyphs in selected tree row"));
+    } else if let Some(bad) = glyphs
+        .iter()
+        .find(|g| hsla_bytes(g.color) != highlight_text)
+    {
+        failures.push(format!(
+            "{context}: selected tree row text {:?} painted {:?}, expected HighlightText={highlight_text:?}",
+            bad.text,
+            hsla_bytes(bad.color),
+        ));
+    }
+
+    let icons = scene.icons_in(selected_band);
+    if icons.is_empty() {
+        failures.push(format!(
+            "{context}: missing disclosure icon in selected tree row"
+        ));
+    } else if let Some(bad) = icons.iter().find(|i| hsla_bytes(i.color) != highlight_text) {
+        failures.push(format!(
+            "{context}: selected tree row icon {:?} painted {:?}, expected HighlightText={highlight_text:?}",
+            bad.svg_path,
+            hsla_bytes(bad.color),
+        ));
+    }
+
+    let borders = scene.border_quads_in(selected_band);
+    let has_leading_border_rail = borders.iter().any(|q| {
+        q.border_widths[3] >= 1.5
+            && q.border_widths[3] > q.border_widths[1]
+            && hsla_bytes(q.border_color) == highlight_text
+    });
+    let has_leading_quad_rail = scene.quads_in(selected_band).into_iter().any(|q| {
+        q.solid_bg()
+            .is_some_and(|fill| hsla_bytes(fill) == highlight_text)
+            && q.bounds.size.width > px(0.)
+            && q.bounds.size.width <= px(8.)
+            && q.bounds.size.height >= selected_band.size.height * 0.4
+            && q.bounds.left() <= selected_band.left() + px(6.)
+    });
+    if !has_leading_border_rail && !has_leading_quad_rail {
+        failures.push(format!(
+            "{context}: selected tree row lost its leading selection rail (borders={:?})",
+            summarize_borders(&borders),
+        ));
+    }
+}
+
+fn check_unselected_tree_row_window_surface_and_text(
+    scene: &SceneSnapshot,
+    row_band: Bounds<Pixels>,
+    roles: Roles,
+    expect_icon: bool,
+    context: &str,
+    failures: &mut Vec<String>,
+) {
+    let window_bg = role_bytes(roles, RoleSlot::Window);
+    let window_text = role_bytes(roles, RoleSlot::WindowText);
+    let highlight = role_bytes(roles, RoleSlot::Highlight);
+
+    let fills: Vec<ColorBytes> = scene
+        .fills_in(row_band)
+        .into_iter()
+        .map(hsla_bytes)
+        .collect();
+    if fills.contains(&highlight) {
+        failures.push(format!(
+            "{context}: unselected tree row must not paint Highlight ({highlight:?}) fill, got {fills:?}"
+        ));
+    }
+    if !fills.contains(&window_bg) {
+        failures.push(format!(
+            "{context}: unselected tree row must keep Window ({window_bg:?}) surface, got {fills:?}"
+        ));
+    }
+
+    let glyphs = scene.glyphs_in(row_band);
+    if glyphs.is_empty() {
+        failures.push(format!("{context}: missing glyphs in unselected tree row"));
+    } else if let Some(bad) = glyphs.iter().find(|g| hsla_bytes(g.color) != window_text) {
+        failures.push(format!(
+            "{context}: unselected tree row text {:?} painted {:?}, expected WindowText={window_text:?}",
+            bad.text,
+            hsla_bytes(bad.color),
+        ));
+    }
+
+    if expect_icon {
+        let icons = scene.icons_in(row_band);
+        if icons.is_empty() {
+            failures.push(format!(
+                "{context}: missing disclosure icon in unselected tree row"
+            ));
+        } else if let Some(bad) = icons.iter().find(|i| hsla_bytes(i.color) != window_text) {
+            failures.push(format!(
+                "{context}: unselected tree row icon {:?} painted {:?}, expected WindowText={window_text:?}",
+                bad.svg_path,
+                hsla_bytes(bad.color),
+            ));
+        }
+    }
+}
+
+#[test]
+fn pressed_unselected_tree_row_keeps_window_surface_window_text_pressed_edge_and_outline() {
+    let mut failures = Vec::new();
+    for (palette_name, roles) in all_palettes() {
+        let window_text = role_bytes(roles, RoleSlot::WindowText);
+        let highlight_text = role_bytes(roles, RoleSlot::HighlightText);
+
+        for (row_label, expect_icon) in [("Root Branch", true), ("Child Beta", false)] {
+            let (mut harness, _tree_box, root_band, alpha_band, beta_band) =
+                open_forced_tree_with_selected_branch(roles, palette_name);
+            let row_band = if expect_icon { root_band } else { beta_band };
+
+            let hovered = harness.hover_point(row_band.center());
+            let hover_sigs = border_signatures(&hovered, row_band);
+
+            // Mouse down without release on an unselected tree row.
+            let pressed = harness.mouse_down_at(row_band.center());
+            let ctx = format!("{palette_name}: pressed (mouse down without up) {row_label:?}");
+            check_unselected_tree_row_window_surface_and_text(
+                &pressed,
+                row_band,
+                roles,
+                expect_icon,
+                &ctx,
+                &mut failures,
+            );
+
+            let borders = pressed.border_quads_in(row_band);
+            if !borders
+                .iter()
+                .any(|q| q.has_all_borders() && hsla_bytes(q.border_color) == window_text)
+            {
+                failures.push(format!(
+                    "{ctx}: expected a 4-sided WindowText ({window_text:?}) outline during press, got {:?}",
+                    summarize_borders(&borders),
+                ));
+            }
+            if borders
+                .iter()
+                .any(|q| hsla_bytes(q.border_color) != window_text)
+            {
+                failures.push(format!(
+                    "{ctx}: pressed unselected row border must be WindowText ({window_text:?}), got {:?}",
+                    summarize_borders(&borders),
+                ));
+            }
+            let press_sigs = border_signatures(&pressed, row_band);
+            if press_sigs == hover_sigs {
+                failures.push(format!(
+                    "{ctx}: pressed edge ({press_sigs:?}) must differ from hover outline ({hover_sigs:?})"
+                ));
+            }
+            if !borders.iter().any(|q| q.max_border_width() >= 2.0) {
+                failures.push(format!(
+                    "{ctx}: expected a >= 2px pressed edge during mouse down, got {:?}",
+                    summarize_borders(&borders),
+                ));
+            }
+
+            // Selected row ("Branch Alpha") keeps Highlight + HighlightText + rail while another row is pressed.
+            check_selected_tree_row_keeps_highlight_and_rail(
+                &pressed,
+                alpha_band,
+                roles,
+                &format!("{palette_name}: while pressing unselected {row_label:?}"),
+                &mut failures,
+            );
+        }
+
+        // Pressing the already-selected row keeps Highlight + HighlightText + leading rail + pressed edge.
+        let (mut harness, _tree_box, _root_band, alpha_band, _beta_band) =
+            open_forced_tree_with_selected_branch(roles, palette_name);
+        let hovered_sel = harness.hover_point(alpha_band.center());
+        let hover_sel_sigs = border_signatures(&hovered_sel, alpha_band);
+        let pressed_sel = harness.mouse_down_at(alpha_band.center());
+        check_selected_tree_row_keeps_highlight_and_rail(
+            &pressed_sel,
+            alpha_band,
+            roles,
+            &format!("{palette_name}: pressing selected Branch Alpha"),
+            &mut failures,
+        );
+        let sel_borders = pressed_sel.border_quads_in(alpha_band);
+        if !sel_borders
+            .iter()
+            .any(|q| q.has_all_borders() && hsla_bytes(q.border_color) == highlight_text)
+        {
+            failures.push(format!(
+                "{palette_name}: pressed selected row must keep 4-sided HighlightText ({highlight_text:?}) outline, got {:?}",
+                summarize_borders(&sel_borders),
+            ));
+        }
+        let press_sel_sigs = border_signatures(&pressed_sel, alpha_band);
+        if press_sel_sigs == hover_sel_sigs {
+            failures.push(format!(
+                "{palette_name}: pressed selected row edge ({press_sel_sigs:?}) must differ from hover outline ({hover_sel_sigs:?})"
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "pressed unselected tree row failures:\n{}",
+        failures.join("\n"),
+    );
+}
+
+#[test]
+fn cancelled_tree_row_press_keeps_window_surface_and_preserves_selection() {
+    let mut failures = Vec::new();
+    for (palette_name, roles) in all_palettes() {
+        let window_text = role_bytes(roles, RoleSlot::WindowText);
+        let outside_pt = point(px(2.), px(2.));
+
+        for (row_label, expect_icon) in [("Root Branch", true), ("Child Beta", false)] {
+            let (mut harness, tree_box, root_band, alpha_band, beta_band) =
+                open_forced_tree_with_selected_branch(roles, palette_name);
+            assert!(
+                !tree_box.contains(&outside_pt),
+                "{palette_name}: outside point must sit outside tree bounds"
+            );
+            let row_band = if expect_icon { root_band } else { beta_band };
+
+            // 1. Mouse down on unselected row.
+            let pressed = harness.mouse_down_at(row_band.center());
+            check_unselected_tree_row_window_surface_and_text(
+                &pressed,
+                row_band,
+                roles,
+                expect_icon,
+                &format!("{palette_name}: cancelled press step 1 (down) on {row_label:?}"),
+                &mut failures,
+            );
+            check_selected_tree_row_keeps_highlight_and_rail(
+                &pressed,
+                alpha_band,
+                roles,
+                &format!("{palette_name}: cancelled press step 1 (down) on {row_label:?}"),
+                &mut failures,
+            );
+
+            // 2. Drag pointer outside the row while button is still held.
+            let dragged_out = drag_pointer_while_pressed(&mut harness, outside_pt);
+            let drag_ctx =
+                format!("{palette_name}: cancelled press step 2 (dragged out) on {row_label:?}");
+            check_unselected_tree_row_window_surface_and_text(
+                &dragged_out,
+                row_band,
+                roles,
+                expect_icon,
+                &drag_ctx,
+                &mut failures,
+            );
+            let drag_borders = dragged_out.border_quads_in(row_band);
+            if drag_borders
+                .iter()
+                .any(|q| hsla_bytes(q.border_color) != window_text)
+            {
+                failures.push(format!(
+                    "{drag_ctx}: dragged-out unselected row border must be WindowText ({window_text:?}), got {:?}",
+                    summarize_borders(&drag_borders),
+                ));
+            }
+            check_selected_tree_row_keeps_highlight_and_rail(
+                &dragged_out,
+                alpha_band,
+                roles,
+                &drag_ctx,
+                &mut failures,
+            );
+
+            // 3. Release mouse outside the row (cancelled press): returns to resting without outline; selection unchanged.
+            let released = harness.mouse_up_at(outside_pt);
+            let release_ctx = format!(
+                "{palette_name}: cancelled press step 3 (released outside) on {row_label:?}"
+            );
+            check_unselected_tree_row_window_surface_and_text(
+                &released,
+                row_band,
+                roles,
+                expect_icon,
+                &release_ctx,
+                &mut failures,
+            );
+            let release_borders = released.border_quads_in(row_band);
+            if !release_borders.is_empty() {
+                failures.push(format!(
+                    "{release_ctx}: released cancelled row must return to rest without borders, got {:?}",
+                    summarize_borders(&release_borders),
+                ));
+            }
+            check_selected_tree_row_keeps_highlight_and_rail(
+                &released,
+                alpha_band,
+                roles,
+                &release_ctx,
+                &mut failures,
+            );
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "cancelled tree row press failures:\n{}",
+        failures.join("\n"),
     );
 }

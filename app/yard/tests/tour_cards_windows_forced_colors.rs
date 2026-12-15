@@ -1441,3 +1441,71 @@ fn focus_detector_ignores_outlines_and_catches_missing_focus_rings() {
         );
     }
 }
+
+#[test]
+fn hovering_resting_list_row_on_tour_card_adds_outline_without_highlight_fill() {
+    let _lock = lock_tests();
+    let mut failures = Vec::new();
+
+    for fixed in &FIXED_CASES {
+        let opened = open_tour(BootOptions::new(Some(fixed.case)), |_| {});
+        let window_bg = role_bytes(fixed.roles, SystemColorRole::Window);
+        let window_text = role_bytes(fixed.roles, SystemColorRole::WindowText);
+        let highlight = role_bytes(fixed.roles, SystemColorRole::Highlight);
+        let highlight_text = role_bytes(fixed.roles, SystemColorRole::HighlightText);
+
+        let mut visual = opened.tour.visual();
+        let resting_rect = bounds(&mut visual, RESTING_ROW);
+        let selected_rect = bounds(&mut visual, SELECTED_ROW);
+
+        visual.simulate_mouse_move(resting_rect.center(), None, Default::default());
+        let quads = painted_quads(&mut visual);
+
+        let resting_quads = quads_in(&quads, resting_rect);
+        let resting_fills: Vec<[u8; 4]> = resting_quads
+            .iter()
+            .filter_map(|q| q.solid_bg().map(hsla_bytes))
+            .collect();
+        if resting_fills.contains(&highlight) {
+            failures.push(format!(
+                "{}: hovered resting row must not fill with Highlight ({highlight:?}), got fills {resting_fills:?}",
+                fixed.case
+            ));
+        }
+        if !resting_fills.contains(&window_bg) {
+            failures.push(format!(
+                "{}: hovered resting row must keep Window ({window_bg:?}) fill, got {resting_fills:?}",
+                fixed.case
+            ));
+        }
+        if !resting_quads
+            .iter()
+            .any(|q| q.has_all_borders() && hsla_bytes(q.border_color) == window_text)
+        {
+            failures.push(format!(
+                "{}: hovered resting row must paint a 4-sided WindowText ({window_text:?}) hover outline, got {resting_quads:#?}",
+                fixed.case
+            ));
+        }
+
+        // Selected row stays Highlight with HighlightText leading rail.
+        let selected_quads = quads_in(&quads, selected_rect);
+        if !has_fill_and_border(
+            &selected_quads,
+            highlight,
+            highlight_text,
+            LogicalQuad::has_left_border,
+        ) {
+            failures.push(format!(
+                "{}: selected row must keep Highlight ({highlight:?}) fill and HighlightText ({highlight_text:?}) rail",
+                fixed.case
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "hovered resting list row on tour card failures:\n{}",
+        failures.join("\n"),
+    );
+}

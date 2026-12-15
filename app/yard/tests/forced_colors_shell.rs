@@ -25,9 +25,9 @@ use contrast_support::contrast_ratio;
 use forced_colors_support::*;
 use gpui::{
     App, AppContext, Bounds, DismissEvent, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels, Quad,
-    Render, Rgba, Role, SharedString, StatefulInteractiveElement, Styled, TestAppContext,
-    VisualTestContext, div, point, px, size,
+    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    MouseExitEvent, Pixels, Quad, Render, Rgba, Role, SharedString, StatefulInteractiveElement,
+    Styled, TestAppContext, VisualTestContext, div, point, px, size,
 };
 use serde_json::json;
 use yard_app::{Bar, Bars, Click, Item, Page, PageBars, Side, SideBar, Tab, Tabs, View};
@@ -1006,4 +1006,552 @@ fn shell_open_bar_item_paints_highlight_text_on_highlight_and_hover_outline(
             failures.join("\n"),
         );
     }
+}
+
+#[derive(Clone, Debug)]
+struct LogicalUnderline {
+    bounds: Bounds<Pixels>,
+    color: Hsla,
+}
+
+fn draw_with_underlines(
+    visual: &mut VisualTestContext,
+) -> (Vec<LogicalQuad>, Vec<LogicalUnderline>) {
+    visual.update(|window, cx| {
+        clear_icon_draws_for_test(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let unscale = |v: gpui::ScaledPixels| px(v.as_f32() / scale);
+        let quads = window
+            .painted_quads()
+            .into_iter()
+            .map(|quad: Quad| LogicalQuad {
+                bounds: quad.bounds.map(unscale),
+                background: quad.background.as_solid(),
+                border_color: quad.border_color,
+                border_widths: [
+                    quad.border_widths.top.as_f32() / scale,
+                    quad.border_widths.right.as_f32() / scale,
+                    quad.border_widths.bottom.as_f32() / scale,
+                    quad.border_widths.left.as_f32() / scale,
+                ],
+            })
+            .collect();
+        let underlines = window
+            .painted_underlines()
+            .into_iter()
+            .map(|underline| LogicalUnderline {
+                bounds: underline.bounds.map(unscale),
+                color: underline.color,
+            })
+            .collect();
+        (quads, underlines)
+    })
+}
+
+fn check_menu_item_pair_after_close(
+    quads: &[LogicalQuad],
+    underlines: &[LogicalUnderline],
+    item_bounds: Bounds<Pixels>,
+    roles: Roles,
+    label: &str,
+    failures: &mut Vec<String>,
+) {
+    let window_bg = role_bytes(roles, SystemColorRole::Window);
+    let window_text = role_bytes(roles, SystemColorRole::WindowText);
+    let highlight = role_bytes(roles, SystemColorRole::Highlight);
+    let highlight_text = role_bytes(roles, SystemColorRole::HighlightText);
+
+    let local_quads = quads_in(quads, item_bounds);
+    let fills: Vec<[u8; 4]> = local_quads
+        .iter()
+        .filter_map(|q| q.solid_bg().map(hsla_bytes))
+        .collect();
+    let is_highlight = fills.contains(&highlight);
+    let (expected_fg, surface_bg) = if is_highlight {
+        (highlight_text, role_rgba(roles, SystemColorRole::Highlight))
+    } else {
+        if !fills.contains(&window_bg) {
+            failures.push(format!(
+                "{label}: expected Window ({window_bg:?}) or Highlight ({highlight:?}) fill, got {fills:?}"
+            ));
+        }
+        (window_text, role_rgba(roles, SystemColorRole::Window))
+    };
+
+    let local_underlines: Vec<&LogicalUnderline> = underlines
+        .iter()
+        .filter(|u| item_bounds.dilate(px(2.)).contains(&u.bounds.center()))
+        .collect();
+    if local_underlines.is_empty() {
+        failures.push(format!(
+            "{label}: expected an access-key underline inside File bounds {item_bounds:?} to observe label color"
+        ));
+    }
+    for underline in &local_underlines {
+        if hsla_bytes(underline.color) != expected_fg {
+            failures.push(format!(
+                "{label}: menu bar item text/underline painted {:?} on fills {fills:?}, expected {expected_fg:?} (Window={window_bg:?}, WindowText={window_text:?}, Highlight={highlight:?}, HighlightText={highlight_text:?})",
+                hsla_bytes(underline.color),
+            ));
+        } else if roles != SENTINELS {
+            let ratio = contrast_ratio(
+                Rgba::from(underline.color),
+                surface_bg,
+                role_rgba(roles, SystemColorRole::Window),
+            );
+            if ratio < 4.5 {
+                failures.push(format!(
+                    "{label}: menu bar item foreground/surface contrast {ratio:.3} < 4.5"
+                ));
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn shell_menu_bar_item_keeps_paired_text_after_closing_menu_by_pointer_and_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let mut failures = Vec::new();
+    for (palette_name, roles) in all_palettes() {
+        // 1. Pointer open -> Escape close (1st frame, 2nd frame, and after pointer moves away).
+        {
+            let mut app_cx = cx.new_app();
+            let (_app, mut visual, _fake) = boot_shell_app(&mut app_cx, Some(roles));
+            draw(&mut visual);
+            let file_btn = visual
+                .debug_bounds("app-menu-1")
+                .unwrap_or_else(|| panic!("{palette_name}: missing app-menu-1 (File) bounds"));
+
+            visual.simulate_mouse_move(
+                file_btn.center(),
+                None::<MouseButton>,
+                Modifiers::default(),
+            );
+            draw(&mut visual);
+            visual.simulate_click(file_btn.center(), Modifiers::default());
+            draw(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_some()),
+                "{palette_name}: clicking File must open its menu"
+            );
+            yard_test::press_key(&mut visual, "escape");
+            let (quads_after_esc, underlines_after_esc) = draw_with_underlines(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_none()),
+                "{palette_name}: Escape must close the File menu"
+            );
+            check_menu_item_pair_after_close(
+                &quads_after_esc,
+                &underlines_after_esc,
+                file_btn,
+                roles,
+                &format!("{palette_name}: pointer click + Escape (1st frame)"),
+                &mut failures,
+            );
+            let (quads_second, underlines_second) = draw_with_underlines(&mut visual);
+            check_menu_item_pair_after_close(
+                &quads_second,
+                &underlines_second,
+                file_btn,
+                roles,
+                &format!("{palette_name}: pointer click + Escape (2nd frame)"),
+                &mut failures,
+            );
+
+            visual.simulate_mouse_move(
+                point(px(2.), px(2.)),
+                None::<MouseButton>,
+                Modifiers::default(),
+            );
+            let (quads_moved, underlines_moved) = draw_with_underlines(&mut visual);
+            check_menu_item_pair_after_close(
+                &quads_moved,
+                &underlines_moved,
+                file_btn,
+                roles,
+                &format!("{palette_name}: pointer click + Escape + move away"),
+                &mut failures,
+            );
+        }
+
+        // 2. Pointer open -> pointer click on File to toggle closed, and pointer move away.
+        {
+            let mut app_cx = cx.new_app();
+            let (_app, mut visual, _fake) = boot_shell_app(&mut app_cx, Some(roles));
+            app_cx.update(|cx| yard_shell::set_menu_bar_always_underline(cx, true));
+            draw(&mut visual);
+            let file_btn = visual
+                .debug_bounds("app-menu-1")
+                .unwrap_or_else(|| panic!("{palette_name}: missing app-menu-1 (File) bounds"));
+
+            visual.simulate_mouse_move(
+                file_btn.center(),
+                None::<MouseButton>,
+                Modifiers::default(),
+            );
+            draw(&mut visual);
+            visual.simulate_click(file_btn.center(), Modifiers::default());
+            draw(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_some()),
+                "{palette_name}: clicking File must open its menu"
+            );
+            visual.simulate_click(file_btn.center(), Modifiers::default());
+            let (quads_toggled, underlines_toggled) = draw_with_underlines(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_none()),
+                "{palette_name}: second click on File must close its menu"
+            );
+            check_menu_item_pair_after_close(
+                &quads_toggled,
+                &underlines_toggled,
+                file_btn,
+                roles,
+                &format!("{palette_name}: pointer toggle close"),
+                &mut failures,
+            );
+
+            visual.simulate_mouse_move(
+                point(px(2.), px(2.)),
+                None::<MouseButton>,
+                Modifiers::default(),
+            );
+            let (quads_rest, underlines_rest) = draw_with_underlines(&mut visual);
+            check_menu_item_pair_after_close(
+                &quads_rest,
+                &underlines_rest,
+                file_btn,
+                roles,
+                &format!("{palette_name}: pointer toggle close + move away"),
+                &mut failures,
+            );
+        }
+
+        // 3. Pointer open -> click outside menu to close.
+        {
+            let mut app_cx = cx.new_app();
+            let (_app, mut visual, _fake) = boot_shell_app(&mut app_cx, Some(roles));
+            app_cx.update(|cx| yard_shell::set_menu_bar_always_underline(cx, true));
+            draw(&mut visual);
+            let file_btn = visual
+                .debug_bounds("app-menu-1")
+                .unwrap_or_else(|| panic!("{palette_name}: missing app-menu-1 (File) bounds"));
+
+            visual.simulate_mouse_move(
+                file_btn.center(),
+                None::<MouseButton>,
+                Modifiers::default(),
+            );
+            draw(&mut visual);
+            visual.simulate_click(file_btn.center(), Modifiers::default());
+            draw(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_some()),
+                "{palette_name}: clicking File must open its menu"
+            );
+            visual.simulate_click(point(px(600.), px(400.)), Modifiers::default());
+            let (quads_outside, underlines_outside) = draw_with_underlines(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_none()),
+                "{palette_name}: clicking outside must close the File menu"
+            );
+            check_menu_item_pair_after_close(
+                &quads_outside,
+                &underlines_outside,
+                file_btn,
+                roles,
+                &format!("{palette_name}: pointer open + click outside close"),
+                &mut failures,
+            );
+        }
+
+        // 4. Keyboard open (F10 -> Right -> Enter) -> Escape close.
+        {
+            let mut app_cx = cx.new_app();
+            let (_app, mut visual, _fake) = boot_shell_app(&mut app_cx, Some(roles));
+            draw(&mut visual);
+            let file_btn = visual
+                .debug_bounds("app-menu-1")
+                .unwrap_or_else(|| panic!("{palette_name}: missing app-menu-1 (File) bounds"));
+
+            yard_test::press_key(&mut visual, "f10");
+            draw(&mut visual);
+            yard_test::press_key(&mut visual, "right");
+            draw(&mut visual);
+            yard_test::press_key(&mut visual, "enter");
+            draw(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_some()),
+                "{palette_name}: F10 -> Right -> Enter must open File menu"
+            );
+            yard_test::press_key(&mut visual, "escape");
+            let (quads_kb, underlines_kb) = draw_with_underlines(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_none()),
+                "{palette_name}: Escape must close keyboard-opened File menu"
+            );
+            check_menu_item_pair_after_close(
+                &quads_kb,
+                &underlines_kb,
+                file_btn,
+                roles,
+                &format!("{palette_name}: keyboard F10 -> Right -> Enter -> Escape"),
+                &mut failures,
+            );
+        }
+
+        // 5. Keyboard access-key open (Alt+F) -> Escape close.
+        {
+            let mut app_cx = cx.new_app();
+            let (_app, mut visual, _fake) = boot_shell_app(&mut app_cx, Some(roles));
+            draw(&mut visual);
+            let file_btn = visual
+                .debug_bounds("app-menu-1")
+                .unwrap_or_else(|| panic!("{palette_name}: missing app-menu-1 (File) bounds"));
+
+            visual.simulate_modifiers_change(Modifiers::alt());
+            draw(&mut visual);
+            let alt_f = Keystroke {
+                modifiers: Modifiers::alt(),
+                key: "f".to_owned(),
+                key_char: Some("f".to_owned()),
+            };
+            visual.simulate_event(KeyDownEvent {
+                keystroke: alt_f.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            visual.simulate_event(gpui::KeyUpEvent { keystroke: alt_f });
+            visual.simulate_modifiers_change(Modifiers::default());
+            draw(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_some()),
+                "{palette_name}: Alt+F must open File menu"
+            );
+            yard_test::press_key(&mut visual, "escape");
+            let (quads_alt, underlines_alt) = draw_with_underlines(&mut visual);
+            assert!(
+                visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_none()),
+                "{palette_name}: Escape must close Alt+F File menu"
+            );
+            check_menu_item_pair_after_close(
+                &quads_alt,
+                &underlines_alt,
+                file_btn,
+                roles,
+                &format!("{palette_name}: keyboard Alt+F -> Escape"),
+                &mut failures,
+            );
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "menu bar item after close failures:\n{}",
+        failures.join("\n"),
+    );
+}
+
+type ColorBytes = [u8; 4];
+type BorderSummary = (ColorBytes, [f32; 4]);
+
+fn summarize_logical_borders(borders: &[&LogicalQuad]) -> Vec<BorderSummary> {
+    borders
+        .iter()
+        .map(|q| (hsla_bytes(q.border_color), q.border_widths))
+        .collect()
+}
+
+fn check_menu_item_at_rest(
+    quads: &[LogicalQuad],
+    underlines: &[LogicalUnderline],
+    item_bounds: Bounds<Pixels>,
+    roles: Roles,
+    label: &str,
+    failures: &mut Vec<String>,
+) {
+    let window_bg = role_bytes(roles, SystemColorRole::Window);
+    let window_text = role_bytes(roles, SystemColorRole::WindowText);
+    let highlight = role_bytes(roles, SystemColorRole::Highlight);
+
+    let local_quads = quads_in(quads, item_bounds);
+    let fills: Vec<ColorBytes> = local_quads
+        .iter()
+        .filter_map(|q| q.solid_bg().map(hsla_bytes))
+        .collect();
+    if fills.contains(&highlight) {
+        failures.push(format!(
+            "{label}: resting menu bar item must not paint Highlight ({highlight:?}) fill, got {fills:?}"
+        ));
+    }
+    if !fills.contains(&window_bg) {
+        failures.push(format!(
+            "{label}: resting menu bar item must paint Window ({window_bg:?}) fill, got {fills:?}"
+        ));
+    }
+
+    let borders: Vec<&LogicalQuad> = local_quads
+        .iter()
+        .copied()
+        .filter(|q| q.has_any_border())
+        .collect();
+    if !borders.is_empty() {
+        failures.push(format!(
+            "{label}: resting menu bar item must paint no hover outline, got {:?}",
+            summarize_logical_borders(&borders),
+        ));
+    }
+
+    let local_underlines: Vec<&LogicalUnderline> = underlines
+        .iter()
+        .filter(|u| item_bounds.dilate(px(2.)).contains(&u.bounds.center()))
+        .collect();
+    if local_underlines.is_empty() {
+        failures.push(format!(
+            "{label}: expected an access-key underline inside {item_bounds:?} to observe resting label color"
+        ));
+    }
+    for underline in &local_underlines {
+        if hsla_bytes(underline.color) != window_text {
+            failures.push(format!(
+                "{label}: resting menu bar item text/underline painted {:?}, expected WindowText ({window_text:?})",
+                hsla_bytes(underline.color),
+            ));
+        } else if roles != SENTINELS {
+            let ratio = contrast_ratio(
+                Rgba::from(underline.color),
+                role_rgba(roles, SystemColorRole::Window),
+                role_rgba(roles, SystemColorRole::Window),
+            );
+            if ratio < 4.5 {
+                failures.push(format!(
+                    "{label}: resting menu bar item foreground/Window contrast {ratio:.3} < 4.5"
+                ));
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn shell_menu_bar_item_clears_hover_on_mouse_exit(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for (palette_name, roles) in all_palettes() {
+        let mut app_cx = cx.new_app();
+        let (_app, mut visual, _fake) = boot_shell_app(&mut app_cx, Some(roles));
+        app_cx.update(|cx| yard_shell::set_menu_bar_always_underline(cx, true));
+        draw(&mut visual);
+
+        let file_btn = visual
+            .debug_bounds("app-menu-1")
+            .unwrap_or_else(|| panic!("{palette_name}: missing app-menu-1 (File) bounds"));
+
+        // Hover File so it enters the hovered state.
+        visual.simulate_mouse_move(file_btn.center(), None::<MouseButton>, Modifiers::default());
+        let hovered_quads = draw(&mut visual);
+        assert!(
+            quads_in(&hovered_quads, file_btn)
+                .iter()
+                .any(|q| q.has_all_borders()),
+            "{palette_name}: hovering File must paint a hover outline before mouse exit"
+        );
+
+        // Pointer leaves the window: GPUI retains the previous mouse_position,
+        // so the menu bar item must still return to rest (WindowText on Window, no outline).
+        visual.simulate_event(MouseExitEvent {
+            position: point(px(-10.), px(-10.)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        });
+        let (after_exit_quads, after_exit_underlines) = draw_with_underlines(&mut visual);
+        check_menu_item_at_rest(
+            &after_exit_quads,
+            &after_exit_underlines,
+            file_btn,
+            roles,
+            &format!("{palette_name}: File menu bar item after MouseExited"),
+            &mut failures,
+        );
+    }
+
+    assert!(
+        failures.is_empty(),
+        "menu bar item after MouseExited failures:\n{}",
+        failures.join("\n"),
+    );
+}
+
+#[gpui::test]
+fn shell_menu_bar_item_clears_hover_on_keyboard_navigation(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for (palette_name, roles) in all_palettes() {
+        let mut app_cx = cx.new_app();
+        let (_app, mut visual, _fake) = boot_shell_app(&mut app_cx, Some(roles));
+        app_cx.update(|cx| yard_shell::set_menu_bar_always_underline(cx, true));
+        draw(&mut visual);
+
+        let first_btn = visual
+            .debug_bounds("app-menu-0")
+            .unwrap_or_else(|| panic!("{palette_name}: missing app-menu-0 bounds"));
+        let file_btn = visual
+            .debug_bounds("app-menu-1")
+            .unwrap_or_else(|| panic!("{palette_name}: missing app-menu-1 (File) bounds"));
+
+        // Rest pointer on app-menu-0 so it is hovered.
+        visual.simulate_mouse_move(
+            first_btn.center(),
+            None::<MouseButton>,
+            Modifiers::default(),
+        );
+        let hovered_quads = draw(&mut visual);
+        assert!(
+            quads_in(&hovered_quads, first_btn)
+                .iter()
+                .any(|q| q.has_all_borders()),
+            "{palette_name}: hovering app-menu-0 must paint a hover outline before keyboard navigation"
+        );
+
+        // Navigate the menu bar by keyboard to File (app-menu-1) while the pointer stays on app-menu-0.
+        yard_test::press_key(&mut visual, "f10");
+        draw(&mut visual);
+        yard_test::press_key(&mut visual, "right");
+        let (nav_quads, nav_underlines) = draw_with_underlines(&mut visual);
+        assert_two_stroke_focus_ring(
+            &nav_quads,
+            file_btn,
+            roles,
+            &format!("{palette_name}: keyboard-selected File menu bar item"),
+        );
+        check_menu_item_at_rest(
+            &nav_quads,
+            &nav_underlines,
+            first_btn,
+            roles,
+            &format!("{palette_name}: hovered app-menu-0 after keyboard F10 -> Right to File"),
+            &mut failures,
+        );
+
+        // Open File by keyboard while the pointer still rests on app-menu-0.
+        yard_test::press_key(&mut visual, "enter");
+        let (open_quads, open_underlines) = draw_with_underlines(&mut visual);
+        assert!(
+            visual.update(|window, cx| yard_ui::Menu::open_bar_id(window, cx).is_some()),
+            "{palette_name}: Enter must open File menu"
+        );
+        check_menu_item_at_rest(
+            &open_quads,
+            &open_underlines,
+            first_btn,
+            roles,
+            &format!("{palette_name}: hovered app-menu-0 while File menu is open via keyboard"),
+            &mut failures,
+        );
+    }
+
+    assert!(
+        failures.is_empty(),
+        "menu bar item after keyboard navigation failures:\n{}",
+        failures.join("\n"),
+    );
 }

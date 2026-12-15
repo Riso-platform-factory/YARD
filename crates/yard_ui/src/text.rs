@@ -182,17 +182,26 @@ impl Label {
 impl RenderOnce for Label {
     // TODO(accessibility): Expose plain text to screen readers. Give labels stable ids that do not collide in loops.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = if crate::forced_colors_active(cx) {
-            ui::Color::Custom(
-                if self.color == TextColor::Disabled
-                    || (self.color == TextColor::Accent
-                        && window.text_style().color == crate::palette(cx).text)
-                {
-                    self.color.hsla(cx)
-                } else {
-                    window.text_style().color
-                },
-            )
+        let color = if let Some(roles) = crate::colors::overlay_palette(cx) {
+            let roles = crate::forced_colors::SystemPalette::from(roles);
+            let inherited = window.text_style().color;
+            ui::Color::Custom(if self.color == TextColor::Disabled {
+                roles.gray_text.into()
+            } else if [
+                roles.button_text,
+                roles.highlight_text,
+                roles.gray_text,
+                roles.hotlight,
+            ]
+            .into_iter()
+            .any(|role| inherited == role.into())
+            {
+                inherited
+            } else if self.color == TextColor::Accent {
+                roles.hotlight.into()
+            } else {
+                roles.window_text.into()
+            })
         } else {
             self.color.zed()
         };

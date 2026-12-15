@@ -758,19 +758,22 @@ struct Board {
     bounds: BoundsMap,
     root_focus: FocusHandle,
     body: RenderBody,
+    set_root_text_color: bool,
 }
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = (self.body)(&self.bounds, window, cx);
-        div()
+        let mut root = div()
             .id("forced-colors-board")
             .track_focus(&self.root_focus)
             .size_full()
             .bg(yard_ui::palette(cx).background)
-            .text_color(yard_ui::palette(cx).text)
-            .p_4()
-            .child(content)
+            .p_4();
+        if self.set_root_text_color {
+            root = root.text_color(yard_ui::palette(cx).text);
+        }
+        root.child(content)
             .child(yard_ui::render_menu_overlay(&self.root_focus, window, cx))
     }
 }
@@ -822,6 +825,15 @@ impl SceneHarness {
         viewport: Size<Pixels>,
         body: impl Fn(&BoundsMap, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
+        Self::open_with_options(mode, viewport, true, body)
+    }
+
+    fn open_with_options(
+        mode: &str,
+        viewport: Size<Pixels>,
+        set_root_text_color: bool,
+        body: impl Fn(&BoundsMap, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
         let settings = TempSettingsFile::write(mode);
         let text_system = Arc::new(RasterizingTextSystem::default());
         let atlas = Arc::new(RecordingAtlas::default());
@@ -864,6 +876,7 @@ impl SceneHarness {
                     bounds: board_bounds,
                     root_focus: cx.focus_handle(),
                     body,
+                    set_root_text_color,
                 })
             })
             .expect("open headless scene window");
@@ -899,6 +912,19 @@ impl SceneHarness {
         body: impl Fn(&BoundsMap, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         let mut harness = Self::open("dark", viewport, body);
+        harness.enable_forced_colors(roles);
+        harness
+    }
+
+    /// Opens a forced-colors scene whose root container mirrors `Shell::render`
+    /// by not injecting a test-only `.text_color(...)` override.
+    #[cfg(feature = "test-support")]
+    pub fn open_forced_without_root_text_color(
+        roles: Roles,
+        viewport: Size<Pixels>,
+        body: impl Fn(&BoundsMap, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        let mut harness = Self::open_with_options("dark", viewport, false, body);
         harness.enable_forced_colors(roles);
         harness
     }

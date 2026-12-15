@@ -114,8 +114,8 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
         assert_eq!(
             action_entries(&menu_entries(&menus[2])),
             vec![
-                MenuEntry::Action("Undo".to_owned(), "text_input::Undo", Some(MenuOsAction::Undo)),
-                MenuEntry::Action("Redo".to_owned(), "text_input::Redo", Some(MenuOsAction::Redo)),
+                MenuEntry::Action("Undo".to_owned(), "yard::Undo", Some(MenuOsAction::Undo)),
+                MenuEntry::Action("Redo".to_owned(), "yard::Redo", Some(MenuOsAction::Redo)),
                 MenuEntry::Action("Cut".to_owned(), "text_input::Cut", Some(MenuOsAction::Cut)),
                 MenuEntry::Action("Copy".to_owned(), "text_input::Copy", Some(MenuOsAction::Copy)),
                 MenuEntry::Action(
@@ -222,12 +222,12 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
             vec![
                 MenuEntry::Action(
                     "Hoàn tác".to_owned(),
-                    "text_input::Undo",
+                    "yard::Undo",
                     Some(MenuOsAction::Undo),
                 ),
                 MenuEntry::Action(
                     "Làm lại".to_owned(),
-                    "text_input::Redo",
+                    "yard::Redo",
                     Some(MenuOsAction::Redo),
                 ),
                 MenuEntry::Action("Cắt".to_owned(), "text_input::Cut", Some(MenuOsAction::Cut)),

@@ -85,6 +85,7 @@ impl Checkbox {
         }
         // TODO(form-controls): The pinned macOS adapter reports Mixed as checked.
         // Upgrade AccessKit with GPUI (stability roadmap S14).
+        // https://github.com/Riso-platform-factory/YARD/issues/60
         node.set_toggled(match self.state {
             CheckState::Unchecked => Toggled::False,
             CheckState::Checked => Toggled::True,

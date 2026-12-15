@@ -74,6 +74,7 @@ impl crate::Extension {
             let reason = match prompt.answers.get(index) {
                 None => Some("out-of-range"),
                 // TODO(prompt-cancel-default): a cancel-role default answer. Unblocked by a GPUI prompt that takes its default separately from its cancel button.
+                // https://github.com/Riso-platform-factory/YARD/issues/70
                 Some(button) if button.is_cancel() => Some("cancel-default"),
                 Some(_) => None,
             };

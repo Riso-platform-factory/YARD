@@ -11,6 +11,7 @@ impl Extension {
         menu: yard_ui::Menu,
     ) {
         // TODO(context-menu): support contributed items after #59 and #78.
+        // https://github.com/Riso-platform-factory/YARD/issues/55
         menu.open(window, cx, position);
     }
 }

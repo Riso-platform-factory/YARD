@@ -31,6 +31,7 @@ pub(super) fn record(label: Option<SharedString>, window: &mut Window) {
 /// assertions or the `test-support` feature; this does not inspect native AccessKit.
 // TODO(a11y-test-activation): Replace this render snapshot with live AccessKit
 // assertions once GPUI TestPlatform supports accessibility activation.
+// https://github.com/Riso-platform-factory/YARD/issues/49
 #[doc(hidden)]
 pub fn debug_main_landmark_label(window: &Window) -> Option<SharedString> {
     let window_id = window.window_handle().window_id();

@@ -9,6 +9,7 @@ use yard_ui::{Headline, HeadlineSize, StatusLine};
 // TestPlatform can activate accessibility. Until then inspect the real render
 // builder's Element properties, as the tour SectionHeader tests do. These
 // assertions cover node construction, not delivery to a native screen reader.
+// https://github.com/Riso-platform-factory/YARD/issues/49
 fn semantics(component: impl RenderOnce, cx: &mut TestAppContext) -> Option<Node> {
     let window = cx.open_window(size(px(500.), px(300.)), |_, cx| {
         yard_ui::init(cx);

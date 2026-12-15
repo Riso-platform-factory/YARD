@@ -315,6 +315,7 @@ impl Releases {
     ) -> NativeResult {
         // TODO(global-shortcuts-carbon-retry): retry when global-hotkey retains the
         // Carbon handle after a refused UnregisterEventHotKey call.
+        // https://github.com/Riso-platform-factory/YARD/issues/61
         let (result, retry) = info.in_scope(|| {
             info.release_with(W::CODE, cause, W::RETRY_RELEASE, || worker.unregister(id))
         });

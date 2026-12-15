@@ -342,6 +342,7 @@ fn paginate(
             return Ok(None);
         }
         // TODO(yard45): a single very long paragraph is wrapped and shaped without a cancel check, so it can still hold a cancel past the jobs' 10 s quit limit. Unblocked by checking cancel inside wrapping and shaping.
+        // https://github.com/Riso-platform-factory/YARD/issues/45
         wrap_paragraph(
             document,
             paragraph,
@@ -400,6 +401,10 @@ fn is_soft_space(grapheme: &str) -> bool {
     })
 }
 
+// TODO(printing-paragraph-shape-cache): PDF layout repeatedly shapes candidate lines in each
+// paragraph. Shape paragraphs once and derive line widths from cached glyph runs; this is
+// fixable now.
+// https://github.com/Riso-platform-factory/YARD/issues/44
 fn wrap_paragraph(
     document: &PrintDocument,
     paragraph: &str,

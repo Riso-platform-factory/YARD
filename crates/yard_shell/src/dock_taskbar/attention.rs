@@ -382,6 +382,7 @@ impl Attention {
         let task = cx.spawn(async move |cx| {
             // TODO(dock-attention-window-hook): Use an all-window activation hook in GPUI.
             // GPUI currently exposes window creation only through typed observers.
+            // https://github.com/Riso-platform-factory/YARD/issues/56
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))

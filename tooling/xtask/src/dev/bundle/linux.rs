@@ -225,6 +225,7 @@ fn bundle(
 // and arbitrary text cannot become part of the bundle's refusal event.
 // TODO(structured-config-errors): Have the reader return the field as data so this list goes away;
 // unblocked when yard_build_config/config is next changed.
+// https://github.com/Riso-platform-factory/YARD/issues/72
 fn config_refusal_field(reason: &str, config: &Path) -> &'static str {
     let production = super::repository().join(super::PRODUCTION_CONFIG);
     let detail = [config, production.as_path()].into_iter().find_map(|path| {

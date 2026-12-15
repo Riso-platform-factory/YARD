@@ -34,6 +34,7 @@ use {
 
 // TODO(release-updates): updates on Linux and Windows. The release-updates
 // slice unblocks them.
+// https://github.com/Riso-platform-factory/YARD/issues/15
 /// Why there are no updates on this system.
 #[cfg(not(target_os = "macos"))]
 pub(super) const NOT_ON_THIS_SYSTEM: &str =

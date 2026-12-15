@@ -68,6 +68,7 @@ pub fn layout_changed_with(
         // TODO(keyboard-layouts): map Linux layouts once GPUI's Linux mapper does (stability roadmap S14).
         // On Linux the pinned GPUI mapper is a dummy that reports no key
         // equivalents, so a layout change there never counts.
+        // https://github.com/Riso-platform-factory/YARD/issues/65
         layout.equivalents != equivalents
     };
     if !changed {

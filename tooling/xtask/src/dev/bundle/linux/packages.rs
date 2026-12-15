@@ -407,6 +407,7 @@ fn package_manifest(
     // TODO(linux-flatpak): Check real Depends/Requires, including dlopen-loaded
     // Wayland and Vulkan libraries, on the Linux runner in part D; automatic
     // ELF dependency discovery alone cannot establish runtime completeness.
+    // https://github.com/Riso-platform-factory/YARD/issues/67
     let mut metadata = toml::map::Map::new();
     metadata.insert(
         if deb { "deb" } else { "generate-rpm" }.into(),

@@ -136,6 +136,7 @@ pub fn json_schema(cx: &App) -> Value {
     let mut properties = Map::new();
     properties.insert("$schema".into(), json!({ "type": "string" }));
     // TODO(settings-ui): Describe the extensions section with dynamic keys. Generate a boolean description for each extension key.
+    // https://github.com/Riso-platform-factory/YARD/issues/71
     for section in descriptions(cx) {
         let mut schema = section.schema.clone();
         let prefix = format!("#/properties/{}", fragment_token(section.key));
@@ -251,6 +252,7 @@ impl SchemaDocument {
 
     fn write(self, path: &Path) -> io::Result<SchemaWrite> {
         // TODO(settings-ui): Add $schema to settings.json automatically. Decide whether YARD may write the reference into the user's file.
+        // https://github.com/Riso-platform-factory/YARD/issues/71
         let _group =
             tracing::info_span!("settings-schema-write", sections = self.sections).entered();
         let prepared = (|| {
@@ -385,6 +387,7 @@ pub fn settings_path(cx: &App) -> Option<PathBuf> {
 }
 
 // TODO(settings-ui): Preserve JSONC comments and trailing commas when reading and writing settings.json. Adopt the MIT-licensed jsonc-parser.
+// https://github.com/Riso-platform-factory/YARD/issues/71
 pub fn write_value(cx: &mut App, section: &str, field: &str, value: Value) -> WriteOutcome {
     if let Some(write) = descriptions(cx)
         .iter()

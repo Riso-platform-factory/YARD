@@ -272,6 +272,10 @@ impl Button {
         self.label.clone()
     }
 
+    // TODO(a11y-offscreen-button-invoke): Offscreen buttons lose accessibility Invoke through
+    // GPUI hit testing. Add direct AccessKit Click callbacks with disabled checks and existing
+    // event semantics; this is fixable now.
+    // https://github.com/Riso-platform-factory/YARD/issues/47
     pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.clickable = true;
         let id = self.id.clone();
@@ -372,6 +376,10 @@ impl ButtonControl {
     }
 }
 
+// TODO(accesskit-disabled-buttons-atspi): The pinned AccessKit adapter announces disabled
+// buttons as enabled on Linux even when their nodes are marked disabled. A compatible GPUI pin
+// carrying the corrected upstream AT-SPI mapping unblocks it.
+// https://github.com/Riso-platform-factory/YARD/issues/27
 impl RenderOnce for ButtonControl {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let forced = crate::forced_colors_active(cx);
@@ -630,6 +638,10 @@ impl IconButton {
         self
     }
 
+    // TODO(a11y-offscreen-button-invoke): Offscreen buttons lose accessibility Invoke through
+    // GPUI hit testing. Add direct AccessKit Click callbacks with disabled checks and existing
+    // event semantics; this is fixable now.
+    // https://github.com/Riso-platform-factory/YARD/issues/47
     pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.clickable = true;
         let id = self.id.clone();

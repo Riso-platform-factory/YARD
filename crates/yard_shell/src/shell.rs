@@ -10012,6 +10012,7 @@ impl Render for Shell {
 /// Handles `yard::Quit` for the whole application.
 pub fn handle_quit(cx: &mut App) {
     // TODO(close-guard-session-end): the Dock's Quit, logout, and shutdown end the application without running the close guards. Unblocked by a GPUI hook on each system (applicationShouldTerminate:, WM_QUERYENDSESSION, a session-end hook on Linux). See https://github.com/Riso-platform-factory/YARD/issues/17.
+    // https://github.com/Riso-platform-factory/YARD/issues/17
     set_app_action_handler(cx, |_: &Quit, cx| {
         if let Some(hook) = cx.try_global::<CloseRequestHook>() {
             (hook.quit)(cx);

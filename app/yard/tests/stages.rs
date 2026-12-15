@@ -168,6 +168,7 @@ fn ledger() -> BTreeMap<String, BTreeMap<String, Value>> {
 
 fn today() -> String {
     // TODO(stamp-date-portable): Stamping uses the Unix date command and fails on Windows. Replace it with a portable date source when making stamping work on Windows.
+    // https://github.com/Riso-platform-factory/YARD/issues/16
     let output = std::process::Command::new("date")
         .arg("+%F")
         .output()

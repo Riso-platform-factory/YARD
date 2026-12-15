@@ -37,6 +37,7 @@ impl Toolbar {
 
     pub(crate) fn navigation(bar: Stateful<Div>) -> impl IntoElement {
         // TODO(keyboard-navigation): make a toolbar one tab stop. Unblocked when GPUI lets an element set the tab stops of cached descendants.
+        // https://github.com/Riso-platform-factory/YARD/issues/66
         ToolbarElement::new(bar.role(Role::Toolbar))
     }
 }

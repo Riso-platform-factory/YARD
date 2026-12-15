@@ -16,6 +16,7 @@ pub fn register_catalogs(cx: &mut App) {
 pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
     let app_items = vec![
         // TODO(app-lifecycle): Add Services when GPUI can register the native submenu.
+        // https://github.com/Riso-platform-factory/YARD/issues/50
         #[cfg(target_os = "macos")]
         MenuItem::action(
             t_with(cx, "app.menu.hide_app", &[("name", product.name)]),

@@ -232,6 +232,10 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
+    // TODO(extension-test-kit-fake-http): Extension tests cannot inject a fake HTTP transport
+    // into the concrete client. Add an injectable Arc<dyn http_client::HttpClient> transport
+    // preserving policy and logging; this is fixable now.
+    // https://github.com/Riso-platform-factory/YARD/issues/21
     pub fn new(user_agent: &str, network: &NetworkSettings) -> Result<Self> {
         Self::new_with_managed_proxy(user_agent, network, false)
     }
@@ -589,6 +593,7 @@ fn build_client(
         // TODO(http-client-system-proxy): Linux desktop proxy settings, OS SOCKS proxies, and
         // PAC files are not read. macOS and Windows HTTP(S) system proxies come from reqwest.
         // See https://github.com/Riso-platform-factory/YARD/issues/18.
+        // https://github.com/Riso-platform-factory/YARD/issues/18
         let agent = std::str::from_utf8(user_agent.as_bytes())
             .expect("the user agent was constructed from a string");
         return ReqwestClient::proxy_and_user_agent(None, agent)

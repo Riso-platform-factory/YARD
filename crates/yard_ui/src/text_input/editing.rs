@@ -149,6 +149,7 @@ impl<'a> Boundaries<'a> {
     // Boundaries. A cursor over the whole text looks back only as far as the
     // segmentation rules need, never from the start of the text.
     // TODO(text-area): inside one long run of flags or combining characters, Unicode's rules look back over the run, so a move there costs the run's length. Index grapheme boundaries per revision if this matters in practice.
+    // https://github.com/Riso-platform-factory/YARD/issues/75
 
     /// The character boundary at or before `offset`.
     fn char_floor(&self, offset: usize) -> usize {

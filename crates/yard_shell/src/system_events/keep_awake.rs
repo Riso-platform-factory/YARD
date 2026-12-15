@@ -118,7 +118,9 @@ impl Drop for Assertion {
         )
         .entered();
         // TODO(system-events-portal-release): Await the Linux portal close when GPUI exposes it.
+        // https://github.com/Riso-platform-factory/YARD/issues/74
         // TODO(system-events-gpui-release-log): Redact release errors when GPUI returns them to callers.
+        // https://github.com/Riso-platform-factory/YARD/issues/73
         drop(self.guard.take());
     }
 }

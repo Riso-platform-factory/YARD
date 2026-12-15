@@ -108,6 +108,7 @@ impl ClipboardAdapter for SystemClipboard {
     fn supports_write(&self, kind: ClipboardKind) -> bool {
         // TODO(clipboard-files): file-list writes on every platform, file-list
         // reads on Linux, and Linux image writes. An upstream GPUI change unblocks it.
+        // https://github.com/Riso-platform-factory/YARD/issues/52
         match kind {
             ClipboardKind::Text => true,
             ClipboardKind::Image => cfg!(any(target_os = "macos", target_os = "windows")),
@@ -118,8 +119,14 @@ impl ClipboardAdapter for SystemClipboard {
     fn read(&self, cx: &App) -> Result<Option<ClipboardItem>, ClipboardRefusal> {
         // TODO(clipboard-typed-reads): request a specific representation from
         // the native clipboard. An upstream GPUI change unblocks it.
+        // https://github.com/Riso-platform-factory/YARD/issues/53
         // TODO(clipboard-bounded-reads): enforce limits during native clipboard
         // acquisition. An upstream GPUI change unblocks it.
+        // https://github.com/Riso-platform-factory/YARD/issues/54
+        // TODO(gpui-drop-clipboard-private-log): GPUI logs unknown clipboard format names and
+        // raw native errors before YARD can redact them. Upstream source redaction or a
+        // reviewed maintained GPUI patch unblocks private logs.
+        // https://github.com/Riso-platform-factory/YARD/issues/33
         Ok(cx.read_from_clipboard())
     }
 

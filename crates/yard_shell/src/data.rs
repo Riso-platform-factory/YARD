@@ -26,6 +26,7 @@ pub fn set_data_file(cx: &mut App, file: PathBuf) {
         // queued behind another process's lock can be cut off at quit. Unblocked by joining the
         // database thread after the application's run returns, in yard_app/startup.
         // See https://github.com/Riso-platform-factory/YARD/issues/3.
+        // https://github.com/Riso-platform-factory/YARD/issues/3
         cx.background_spawn(async move { database.flush() })
     })
     .detach();

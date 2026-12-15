@@ -196,6 +196,7 @@ impl Database {
         // TODO(data-store-read-pool): one thread runs every request in order, so reads wait behind
         // writes. Unblocked by read-only connections beside the writer, when an application's reads
         // wait behind its writes. See https://github.com/Riso-platform-factory/YARD/issues/5.
+        // https://github.com/Riso-platform-factory/YARD/issues/5
         if let Err(error) = thread::Builder::new()
             .name("yard-data".into())
             .spawn(move || {
@@ -665,6 +666,7 @@ fn run_extension<T>(
     // TODO(data-store-schema-cache): every request scans sqlite_schema and pragma_table_list,
     // which grows with the schema and runs on the single database thread. Unblocked by caching
     // the snapshot keyed by PRAGMA schema_version. See https://github.com/Riso-platform-factory/YARD/issues/4.
+    // https://github.com/Riso-platform-factory/YARD/issues/4
     let db = Db {
         connection,
         extension,

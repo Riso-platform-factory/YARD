@@ -140,6 +140,10 @@ impl FileDropTarget {
         current.upgrade()
     }
 
+    // TODO(gpui-drop-clipboard-private-log): GPUI logs refused drop URLs before YARD receives
+    // the event. Upstream source redaction or a reviewed maintained GPUI patch unblocks private
+    // logs.
+    // https://github.com/Riso-platform-factory/YARD/issues/33
     fn receive(&self, paths: Cow<'_, [PathBuf]>, mount: MountRef, cx: &mut Context<Self>) {
         let span = tracing::info_span!(
             "file-drop",

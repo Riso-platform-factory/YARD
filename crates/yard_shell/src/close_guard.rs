@@ -470,6 +470,10 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
         tracing::info_span!("window-close-request", window = id.as_u64())
     };
     let guards = cx.global_mut::<CloseGuards>();
+    // TODO(close-guard-pending-request): Close requests between native prompt dismissal and
+    // answer handling are dropped. Record and replay pending close intent after handling the
+    // answer; this is fixable now.
+    // https://github.com/Riso-platform-factory/YARD/issues/46
     if guards.quitting || (guarded && !guards.closing.insert(id)) {
         group.in_scope(|| tracing::info!("already in progress"));
         return;

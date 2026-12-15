@@ -653,6 +653,10 @@ impl TextInput {
     }
 
     #[doc(hidden)]
+    // TODO(text-input-atspi-text-runs): Value-only input nodes expose no AT-SPI text interface
+    // on Linux. Add text-run children and selection actions using the TextArea accessibility
+    // model; this is fixable now.
+    // https://github.com/Riso-platform-factory/YARD/issues/25
     pub fn a11y_node(&self) -> Node {
         let mut node = Node::new(self.a11y_role());
         node.set_label(self.accessible_name().to_string());
@@ -1746,6 +1750,10 @@ impl Render for TextInput {
             .when(
                 self.editable() && self.numeric_accessibility.is_none(),
                 |input| {
+                    // TODO(text-input-atspi-text-runs): Single-line inputs lack text-run
+                    // children and text selection actions for AT-SPI. Extend synthetic children
+                    // and wire text selection using the TextArea model; this is fixable now.
+                    // https://github.com/Riso-platform-factory/YARD/issues/25
                     input.on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
                         if let Some(ActionData::Value(value)) = data {
                             let _ = view.update(cx, |input, cx| {

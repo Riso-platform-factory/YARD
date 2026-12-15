@@ -46,6 +46,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
         move |_, window, cx| {
             let editor_ext = ext.clone();
             // TODO(settings-ui): Open settings in a separate window. Provide extension access to opening and managing a settings window.
+            // https://github.com/Riso-platform-factory/YARD/issues/71
             ext.toggle_modal(window, cx, move |window, cx| {
                 SettingsEditor::new(editor_ext, window, cx)
             });
@@ -472,6 +473,7 @@ impl SettingsEditor {
             }
             FieldKind::FileOnly => {
                 // TODO(settings-ui): Edit objects and arrays in the editor. Add schema-driven controls that validate and save structured values.
+                // https://github.com/Riso-platform-factory/YARD/issues/71
                 let ext = self.ext.clone();
                 let view = cx.weak_entity();
                 div()
@@ -748,6 +750,7 @@ impl Render for SettingsEditor {
         let width = rems(modal_width / window.rem_size());
         let compact = modal_width < rems(40.).to_pixels(yard_ui::ui_font_size(cx));
         // TODO(settings-ui): Search across sections. Add a query that filters described fields by title and help across all sections.
+        // https://github.com/Riso-platform-factory/YARD/issues/71
         let sections = yard_settings::described_sections(cx);
         let selected = sections
             .iter()

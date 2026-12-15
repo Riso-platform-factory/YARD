@@ -47,6 +47,7 @@ pub(super) fn select_candidate(
         || nonempty(session.wayland_display).is_some()
     {
         // TODO(global-shortcuts-wayland): use the consent-based portal when supported.
+        // https://github.com/Riso-platform-factory/YARD/issues/62
         return Err(Wayland);
     }
     if !(session_type.is_some_and(|value| value.eq_ignore_ascii_case("x11"))

@@ -117,6 +117,7 @@ impl PrintSystem {
             Self::MacOs => Some(PrintBackend::PdfKit),
             Self::Linux { portal: true } => Some(PrintBackend::Portal),
             // TODO(printing-windows): Add a native Windows print backend.
+            // https://github.com/Riso-platform-factory/YARD/issues/69
             Self::Linux { portal: false } | Self::Windows | Self::Other => None,
         }
     }

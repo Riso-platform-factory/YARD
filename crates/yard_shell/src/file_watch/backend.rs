@@ -38,6 +38,7 @@ impl Backend {
         // TODO(documents-watch-native-loss): notify at this pin can drop loss
         // signals or fail to start a watch silently. The periodic native check
         // reconciles file state until notify is fixed or YARD owns the backends.
+        // https://github.com/Riso-platform-factory/YARD/issues/58
         let watcher = match self.native.as_mut() {
             Some(watcher) => watcher,
             None => {

@@ -48,6 +48,7 @@ pub(super) fn record(id: GlobalElementId, text: SharedString, node: &Node, windo
 /// This records render properties even when headless GPUI cannot activate AccessKit.
 // TODO(a11y-test-activation): Assert the live AccessKit tree when TestPlatform
 // can activate accessibility, then remove this render-only snapshot seam.
+// https://github.com/Riso-platform-factory/YARD/issues/49
 #[doc(hidden)]
 pub fn debug_text_a11y_nodes(window: &Window) -> Vec<DebugTextA11yNode> {
     let window_id = window.window_handle().window_id();

@@ -16,6 +16,7 @@
 //! - Windows, Linux without a portal, and any other system: `Unavailable`, no
 //!   layout needed, no backend touched (`TODO(printing-windows)`). No fallback to
 //!   CUPS, a file, or a viewer: the export dialog and writer are never reached.
+//!   https://github.com/Riso-platform-factory/YARD/issues/69
 
 mod printing_print_support;
 

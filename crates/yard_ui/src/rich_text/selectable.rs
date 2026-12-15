@@ -900,6 +900,7 @@ impl Element for SelectableElement {
                                 .filter_map(|(row, fragment)| {
                                     // TODO(bidi-rtl): enable pointer links when #40 gives
                                     // non-forward rows reliable hit geometry.
+                                    // https://github.com/Riso-platform-factory/YARD/issues/51
                                     let pointer = layout.row_is_forward(row);
                                     let fragment = if pointer {
                                         fragment

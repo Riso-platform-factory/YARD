@@ -401,6 +401,7 @@ impl fmt::Debug for SystemRecentCall {
 #[doc(hidden)]
 pub fn set_system_recent_recorder(cx: &mut App, recorder: impl Fn(SystemRecentCall) + 'static) {
     // TODO(documents-system-recents): Connect this seam when GPUI supports app-scoped add and clear.
+    // https://github.com/Riso-platform-factory/YARD/issues/57
     if cx.is_test() {
         cx.global_mut::<Documents>()._system_recent_recorder = Some(Box::new(recorder));
     }

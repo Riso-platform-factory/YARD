@@ -33,6 +33,7 @@
 //! - Menu names:
 //!   - Native `OwnedMenu` (`cx.get_menus()`) keeps plain localized `"Undo"` / `"Redo"`
 //!     (`TODO(undo-menu-titles)`).
+//!     https://github.com/Riso-platform-factory/YARD/issues/76
 //!   - The drawn menu bar reads the pre-menu `origin` focus when opening and re-checks the target
 //!     when an item is chosen (a target gone or emptied by then does nothing).
 //!   - For an enabled bound stack entry with label key `label`, the drawn menu looks up
@@ -880,6 +881,7 @@ fn drawn_edit_menu_names_in_english_and_vietnamese_with_fallbacks_and_plain_nati
     close_edit_menu(&mut visual);
 
     // Native OwnedMenu always keeps plain "Undo" and "Redo" (TODO(undo-menu-titles)).
+    // https://github.com/Riso-platform-factory/YARD/issues/76
     cx.read(|cx| {
         let menus = cx.get_menus().expect("GPUI test platform exposes menus");
         let labels: Vec<String> = menus[0]

@@ -255,6 +255,7 @@ fn placed_card_main_landmark_uses_the_card_title() {
     // TODO(a11y-test-activation): Inspect yard-body's live AccessKit label once
     // GPUI TestPlatform can activate accessibility. Until then inspect the
     // real render snapshot; this does not verify native accessibility delivery.
+    // https://github.com/Riso-platform-factory/YARD/issues/49
     let shell: String = include_str!("../../../crates/yard_shell/src/shell.rs")
         .chars()
         .filter(|c| !c.is_whitespace())

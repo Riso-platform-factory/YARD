@@ -2,6 +2,7 @@
 //! no YARD source file may call GPUI's `add_recent_document` or any platform
 //! system recent-documents API while system recents are deferred
 //! (`TODO(documents-system-recents)`).
+//! https://github.com/Riso-platform-factory/YARD/issues/57
 
 use std::{
     fs,

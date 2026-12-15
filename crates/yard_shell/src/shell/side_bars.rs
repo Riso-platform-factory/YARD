@@ -1106,6 +1106,7 @@ pub(super) fn cycle(
             };
             // TODO(window-bars): GPUI does not expose paint bounds for arbitrary
             // focus handles inside contributed views. Check shell-tracked nodes.
+            // https://github.com/Riso-platform-factory/YARD/issues/77
             let clipped = window_state(cx)
                 .borrow()
                 .focus_handles

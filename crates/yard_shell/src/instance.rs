@@ -452,6 +452,7 @@ fn activate_main_window(cx: &mut App) {
     // `_NET_ACTIVE_WINDOW`, and on Wayland it asks for an `xdg_activation_v1`
     // token, granted only with a recent input serial. A GPUI that implements
     // `activate` on Linux unblocks it.
+    // https://github.com/Riso-platform-factory/YARD/issues/13
     cx.activate(true);
     tracing::debug!("activation requested");
 }

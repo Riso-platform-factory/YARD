@@ -182,6 +182,7 @@ impl Drop for Fixture {
 // accessibility. The pinned upstream code cannot activate it; see
 // crates/yard_ui/tests/card_scroll_a11y_reveal.rs. These headless assertions
 // check shared semantics and the actual rendered element selectors instead.
+// https://github.com/Riso-platform-factory/YARD/issues/49
 fn assert_managed_row_semantics(visual: &mut VisualTestContext, value: &str, message: &str) {
     let tree = visual
         .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))

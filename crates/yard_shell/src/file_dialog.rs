@@ -16,6 +16,7 @@ impl crate::Extension {
     /// Opens the system chooser. The callback receives the selected paths, or
     /// `None` if the request is refused or the dialog ends without a selection.
     // TODO(file-dialogs-filters): filters and a starting folder for choose_paths. Unblocked when GPUI's PathPromptOptions has them.
+    // https://github.com/Riso-platform-factory/YARD/issues/14
     pub fn choose_paths(
         &self,
         options: PathPromptOptions,
@@ -78,6 +79,7 @@ impl crate::Extension {
     ) -> impl Future<Output = Result<Option<PathBuf>, PrivateSaveDialogError>> + use<> {
         // TODO(file-dialog-private-log): GPUI may still log errors from its own dialog setup.
         // Windows GPUI canonicalizes and logs folder setup errors, so use its default folder.
+        // https://github.com/Riso-platform-factory/YARD/issues/59
         let directory = if cfg!(windows) {
             Path::new("")
         } else {
@@ -121,6 +123,10 @@ fn finish_dialog<T: 'static>(
         async move {
             let selection = match receiver.await {
                 Ok(Ok(Some(selection))) => {
+                    // TODO(file-dialog-wrapper-private-log): Dialog completion logs chosen
+                    // paths and raw native errors. Log only selection counts and classified
+                    // outcomes or errors; this is fixable now.
+                    // https://github.com/Riso-platform-factory/YARD/issues/41
                     let paths = as_paths(&selection);
                     tracing::debug!(count = paths.len() as u64, ?paths, "chosen");
                     Some(selection)

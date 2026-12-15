@@ -699,6 +699,7 @@ fn preview_resize(
     }
     // TODO(snap-hide-rounding): Roundoff can refuse reopening when the donor
     // has exactly the minimum room. A focused rounding fix unblocks it.
+    // https://github.com/Riso-platform-factory/YARD/issues/12
     if let Some((child, _)) = open
         && lengths[active.iter().position(|index| *index == child).unwrap()]
             < f32::from(start[child].min)

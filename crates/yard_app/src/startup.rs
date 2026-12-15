@@ -1066,6 +1066,7 @@ fn resolve_window_geometry(
         .or_else(|| cx.primary_display());
     // TODO(window-options-x11-workarea): Use _NET_WORKAREA once GPUI exposes it
     // or YARD can query it. The pinned X11 display reports the whole screen.
+    // https://github.com/Riso-platform-factory/YARD/issues/79
     let visible = cx
         .try_global::<VisibleAreaOverride>()
         .map(|area| area.0)
@@ -1201,6 +1202,7 @@ fn open_configured_window(
         .or_else(|| yard_shell::application_window_title(cx));
     // TODO(window-options-a11y-title): GPUI's accessibility activation snapshot
     // keeps the creation title. Update it after renames when GPUI supports it.
+    // https://github.com/Riso-platform-factory/YARD/issues/78
     if let Some(title) = opening_title
         && let Some(titlebar) = options.titlebar.as_mut()
     {
@@ -1209,6 +1211,10 @@ fn open_configured_window(
     if let Some(hook) = cx.try_global::<WindowCreationHook>() {
         (hook.0)(&options).map_err(|_| platform_refused())?;
     }
+    // TODO(gpui-x11-a11y-window-bounds): AT-SPI screen coordinates ignore moved X11 windows
+    // because GPUI never updates its native adapter bounds. Wiring window bounds updates inside
+    // GPUI unblocks correct coordinates.
+    // https://github.com/Riso-platform-factory/YARD/issues/30
     let window = cx
         .open_window(options, |window, cx| {
             yard_ui::follow_appearance(window, cx);

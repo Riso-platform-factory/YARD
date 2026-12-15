@@ -47,6 +47,10 @@ impl Extension {
         .entered();
         let url = check_url(url).inspect_err(refused)?;
         let host = url.host_str();
+        // TODO(gpui-open-url-private-log): GPUI logs the full URL when a Windows open fails
+        // before YARD can redact it. Source redaction in a compatible GPUI pin unblocks private
+        // failure logs.
+        // https://github.com/Riso-platform-factory/YARD/issues/31
         cx.open_url(url.as_str());
         tracing::debug!(host, "handed off");
         Ok(())
@@ -61,6 +65,14 @@ impl Extension {
         )
         .entered();
         let path = check_reveal(path).inspect_err(refused)?;
+        // TODO(gpui-windows-reveal-folder-selection): GPUI can reveal a folder on Windows
+        // without selecting it and returns no fallback result. Confirming the native path on
+        // Windows and correcting GPUI folder selection unblock it.
+        // https://github.com/Riso-platform-factory/YARD/issues/26
+        // TODO(extension-test-kit-open-recorder): Accepted reveals panic in GPUI TestPlatform
+        // instead of being recorded. Add a test-support recorder after path validation; this is
+        // fixable now.
+        // https://github.com/Riso-platform-factory/YARD/issues/20
         cx.reveal_path(&path);
         tracing::debug!("handed off");
         Ok(())
@@ -75,6 +87,10 @@ impl Extension {
         )
         .entered();
         let path = check_open(path).inspect_err(refused)?;
+        // TODO(extension-test-kit-open-recorder): Accepted file opens panic in GPUI
+        // TestPlatform instead of being recorded. Add a test-support recorder after path
+        // validation; this is fixable now.
+        // https://github.com/Riso-platform-factory/YARD/issues/20
         cx.open_with_system(&path);
         tracing::debug!("handed off");
         Ok(())
@@ -383,6 +399,7 @@ fn check_open(path: &Path) -> Result<PathBuf, ExternalOpenError> {
     let (resolved, metadata) = resolve_path(path)?;
     if !metadata.is_file() {
         // TODO(external-open-folder): open a folder in the file manager. Needs telling a macOS bundle from a folder (NSWorkspace isFilePackageAtPath:), YARD#19.
+        // https://github.com/Riso-platform-factory/YARD/issues/19
         return Err(NotAFile);
     }
     #[cfg(unix)]

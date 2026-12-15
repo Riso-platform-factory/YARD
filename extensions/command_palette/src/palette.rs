@@ -353,6 +353,7 @@ impl Render for CommandPalette {
         } else {
             // TODO(accessibility): Announce the highlighted command while typing.
             // Restructure the palette so the list is a descendant of the focused element.
+            // https://github.com/Riso-platform-factory/YARD/issues/48
             let selected = self.selected;
             let previous_focus = self.previous_focus.clone();
             let rows_data: Vec<(usize, SharedString, Box<dyn Action>)> = self

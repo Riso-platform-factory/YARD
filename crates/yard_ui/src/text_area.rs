@@ -91,8 +91,6 @@ pub(crate) mod actions {
 }
 use actions::*;
 
-// TODO(text-area): call `bind_text_area_keys` from `yard_app/startup` beside
-// `bind_text_input_keys`. Production cannot call dev code; promotion unblocks it.
 /// Registers the platform's multi-line editing keys in the `TextArea` context.
 pub fn bind_text_area_keys(cx: &mut App) {
     let mut bindings: Vec<(&str, Box<dyn gpui::Action>)> = vec![

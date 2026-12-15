@@ -417,6 +417,10 @@ impl NumberField {
             .flex_none()
             .justify_center()
             .child(Icon::new(icon).size(IconSize::Small).tint(color))
+            // TODO(accesskit-disabled-buttons-atspi): The pinned AccessKit adapter announces
+            // disabled buttons as enabled on Linux. A compatible GPUI pin carrying the
+            // corrected upstream AT-SPI mapping unblocks it.
+            // https://github.com/Riso-platform-factory/YARD/issues/27
             .when(disabled, |button| {
                 button.a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
             })
@@ -432,6 +436,7 @@ impl NumberField {
 }
 
 // TODO(locale-formats): the locale's decimal separator. Unblocked by #74.
+// https://github.com/Riso-platform-factory/YARD/issues/68
 fn parse(text: &str) -> Option<f64> {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     let mut dot = false;

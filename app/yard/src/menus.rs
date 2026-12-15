@@ -16,6 +16,7 @@ pub fn register_catalogs(cx: &mut App) {
 pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
     let app_items = vec![
         // TODO(app-lifecycle): Add Services when GPUI can register the native submenu.
+        // https://github.com/Riso-platform-factory/YARD/issues/50
         #[cfg(target_os = "macos")]
         MenuItem::action(
             t_with(cx, "app.menu.hide_app", &[("name", product.name)]),
@@ -46,6 +47,7 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
         ]),
         // TODO(undo-menu-titles): Name native undo and redo items once GPUI
         // exposes a menu presentation hook.
+        // https://github.com/Riso-platform-factory/YARD/issues/76
         Menu::new(t(cx, "app.menu.edit")).items(vec![
             MenuItem::os_action(t(cx, "app.menu.undo"), yard_shell::Undo, OsAction::Undo),
             MenuItem::os_action(t(cx, "app.menu.redo"), yard_shell::Redo, OsAction::Redo),

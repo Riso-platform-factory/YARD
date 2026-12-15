@@ -33,6 +33,7 @@ pub(crate) struct Source {
 }
 
 // TODO(gpui-active-status-after-close): This entry tolerates GPUI's active-status callback for an already closed window, on macOS and on Windows. Remove it when GPUI is bumped to a revision that drops the callback with the window.
+// https://github.com/Riso-platform-factory/YARD/issues/2
 pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
     KnownError {
         slug: "gpui-active-status-after-close",
@@ -46,6 +47,7 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
         tracking: None,
     },
     // TODO(gpui-hover-status-after-close): This entry tolerates GPUI's hover-status callback for an already closed window on Windows. Remove it when GPUI clears the hover-status callback with the window.
+    // https://github.com/Riso-platform-factory/YARD/issues/63
     KnownError {
         slug: "gpui-hover-status-after-close",
         target: "gpui::window",
@@ -58,6 +60,7 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
         tracking: Some("Riso-platform-factory/YARD#2"),
     },
     // TODO(gpui-windows-redraw-after-destroy): This entry tolerates GPUI's vsync thread redrawing a window that was just destroyed. Remove it when gpui_windows stops tracking a window once it destroys it.
+    // https://github.com/Riso-platform-factory/YARD/issues/64
     KnownError {
         slug: "gpui-windows-redraw-after-destroy",
         target: "gpui_windows::platform",
@@ -70,6 +73,7 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
         tracking: None,
     },
     // TODO(wgpu-gl-probe-without-drm): This entry tolerates EGL failing to start where there is no DRM device. Remove it when gpui_wgpu stops asking wgpu for the GL backend whenever Vulkan is available, or lets the application choose the backends.
+    // https://github.com/Riso-platform-factory/YARD/issues/9
     KnownError {
         slug: "wgpu-egl-initialize-without-drm",
         target: "wgpu_hal::gles::egl",
@@ -82,6 +86,7 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
         tracking: None,
     },
     // TODO(x11-no-xinput-pointer): This entry tolerates an X display without a pointer device. Remove it when gpui_linux logs a display without pointers below the error level.
+    // https://github.com/Riso-platform-factory/YARD/issues/10
     KnownError {
         slug: "gpui-x11-no-xinput-pointers",
         target: "gpui_linux::linux::x11::client",
@@ -95,6 +100,7 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
 ];
 
 // TODO(gpui-windows-toast-reentrancy): This entry tolerates GPUI reentering a borrowed App while posting or dismissing a toast. Remove it when GPUI moves the toast calls off the UI thread.
+// https://github.com/Riso-platform-factory/YARD/issues/1
 #[cfg_attr(
     not(any(test, target_os = "windows")),
     expect(

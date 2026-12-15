@@ -1,4 +1,4 @@
-//! #81 B acceptance tests for Pocket Tasks (`TODO(close-guard-revalidate)`):
+//! #81 B acceptance tests for Pocket Tasks revision-aware close guards:
 //! quitting with two windows and typing into an allowed window's draft while the
 //! other window's prompt is open must ask that window again.
 

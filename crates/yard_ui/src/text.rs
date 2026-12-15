@@ -181,6 +181,7 @@ impl Label {
 
 impl RenderOnce for Label {
     // TODO(accessibility): Expose plain text to screen readers. Give labels stable ids that do not collide in loops.
+    // https://github.com/Riso-platform-factory/YARD/issues/48
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = if let Some(roles) = crate::colors::overlay_palette(cx) {
             let roles = crate::forced_colors::SystemPalette::from(roles);

@@ -105,6 +105,9 @@ Every change to the YARD platform itself follows these steps in order. No step i
    - run `cargo run -p yard` and `cargo run -p yard dev`;
    - commit the promotion on its own.
 9. **What is deferred** gets a comment at its place: `// TODO(<slug>): <what is missing>. <what unblocks it>.` The slug names the work.
+   - Each slug has exactly one open GitHub issue, and the line right under every TODO links it: `// https://github.com/Riso-platform-factory/YARD/issues/<n>`.
+   - The issue says whether YARD can fix it now. If YARD cannot, the issue gives the full reason: upstream, a decision, or other work.
+   - When the work is done, the TODO and its link go, and the issue is closed.
 10. **When a feature is done** (committed, and again when promoted), sync three places in the same session:
     - **The docs:** the contract under `docs/src/development/`, its entry in `docs/src/SUMMARY.md`, and the row in `docs/src/development/platform-roadmap.md`.
     - **The wiki:** the [YARD wiki](https://github.com/Riso-platform-factory/YARD/wiki) (`YARD.wiki.git`) — update developer-facing pages (`Extension-API`, `Test`, `Create-an-App`, etc.) and `Roadmap`.

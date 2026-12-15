@@ -320,7 +320,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         );
         assert_no_warn_or_error(&trace.events_since(event_mark), "first registration");
 
-        // 2. Post notification: `notification{extension, tag, kind="show"}` with DEBUG `posted` carrying `title` and `actions`.
+        // 2. Post notification: `notification{extension, kind="show"}` with DEBUG `posted` carrying `actions` and no `title`.
         let span_mark = trace.span_mark();
         let event_mark = trace.event_mark();
         cx.update(|cx| {
@@ -352,7 +352,10 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         let show_span = &spans[0];
         assert_eq!(show_span.level, tracing::Level::INFO);
         assert_span_field(show_span, "extension", "alpha");
-        assert_span_field(show_span, "tag", "build");
+        assert!(
+            !show_span.fields.contains_key("tag"),
+            "notification groups must omit `tag`: {show_span:#?}"
+        );
         assert_span_field(show_span, "kind", "show");
         let events = trace.events_in_span(show_span.id);
         let posted = events
@@ -361,10 +364,9 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             .unwrap_or_else(|| {
                 panic!("expected DEBUG `posted` in notification show group: {events:#?}")
             });
-        assert_eq!(
-            posted.fields.get("title").map(String::as_str),
-            Some("Build finished"),
-            "expected `title=\"Build finished\"` on `posted` event: {posted:#?}"
+        assert!(
+            !posted.fields.contains_key("title"),
+            "`posted` must omit `title`: {posted:#?}"
         );
         assert_eq!(
             posted.fields.get("actions").map(String::as_str),
@@ -373,7 +375,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         );
         assert_no_warn_or_error(&trace.events_since(event_mark), "show_notification");
 
-        // 3. Dismiss notification: `notification{extension, tag, kind="dismiss"}` with DEBUG `dismissed`.
+        // 3. Dismiss notification: `notification{extension, kind="dismiss"}` with DEBUG `dismissed`.
         let span_mark = trace.span_mark();
         let event_mark = trace.event_mark();
         cx.update(|cx| {
@@ -388,7 +390,10 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         let dismiss_span = &spans[0];
         assert_eq!(dismiss_span.level, tracing::Level::INFO);
         assert_span_field(dismiss_span, "extension", "alpha");
-        assert_span_field(dismiss_span, "tag", "build");
+        assert!(
+            !dismiss_span.fields.contains_key("tag"),
+            "notification groups must omit `tag`: {dismiss_span:#?}"
+        );
         assert_span_field(dismiss_span, "kind", "dismiss");
         let events = trace.events_in_span(dismiss_span.id);
         assert!(
@@ -399,7 +404,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         );
         assert_no_warn_or_error(&trace.events_since(event_mark), "dismiss_notification");
 
-        // 4. Handled body response: `notification-response{extension, tag, action=""}` with DEBUG `handled` and handler line inside.
+        // 4. Handled body response: `notification-response{extension, action=""}` with DEBUG `handled` and handler line inside.
         let span_mark = trace.span_mark();
         let event_mark = trace.event_mark();
         cx.simulate_system_notification_response(SystemNotificationResponse {
@@ -416,7 +421,10 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         let body_span = &spans[0];
         assert_eq!(body_span.level, tracing::Level::INFO);
         assert_span_field(body_span, "extension", "alpha");
-        assert_span_field(body_span, "tag", "build");
+        assert!(
+            !body_span.fields.contains_key("tag"),
+            "notification groups must omit `tag`: {body_span:#?}"
+        );
         assert_span_field(body_span, "action", "");
         let events = trace.events_in_span(body_span.id);
         assert!(
@@ -434,7 +442,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         );
         assert_no_warn_or_error(&trace.events_since(event_mark), "handled body response");
 
-        // 5. Handled action response: `notification-response{extension, tag, action="open"}` with DEBUG `handled` and handler line inside.
+        // 5. Handled action response: `notification-response{extension, action="open"}` with DEBUG `handled` and handler line inside.
         let span_mark = trace.span_mark();
         let event_mark = trace.event_mark();
         cx.simulate_system_notification_response(SystemNotificationResponse {
@@ -451,7 +459,10 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         let action_span = &spans[0];
         assert_eq!(action_span.level, tracing::Level::INFO);
         assert_span_field(action_span, "extension", "alpha");
-        assert_span_field(action_span, "tag", "build");
+        assert!(
+            !action_span.fields.contains_key("tag"),
+            "notification groups must omit `tag`: {action_span:#?}"
+        );
         assert_span_field(action_span, "action", "open");
         let events = trace.events_in_span(action_span.id);
         assert!(
@@ -470,8 +481,8 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         assert_no_warn_or_error(&trace.events_since(event_mark), "handled action response");
 
         // 6. Unhandled response (extension with no handler) and unknown extension tags:
-        //    each opens `notification-response{extension, tag, action}` with INFO inside it and no WARN/ERROR.
-        for (label, response, expected_ext, expected_tag, expected_action) in [
+        //    each opens `notification-response{extension, action}` with INFO inside it and no WARN/ERROR.
+        for (label, response, expected_ext, expected_action) in [
             (
                 "extension without handler",
                 SystemNotificationResponse {
@@ -479,7 +490,6 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
                     action_id: None,
                 },
                 "quiet",
-                "ping",
                 "",
             ),
             (
@@ -489,7 +499,6 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
                     action_id: None,
                 },
                 "ghost",
-                "x",
                 "",
             ),
             (
@@ -499,7 +508,6 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
                     action_id: Some("open".into()),
                 },
                 "",
-                "orphan",
                 "open",
             ),
         ] {
@@ -516,7 +524,10 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             let unhandled_span = &spans[0];
             assert_eq!(unhandled_span.level, tracing::Level::INFO);
             assert_span_field(unhandled_span, "extension", expected_ext);
-            assert_span_field(unhandled_span, "tag", expected_tag);
+            assert!(
+                !unhandled_span.fields.contains_key("tag"),
+                "notification groups must omit `tag`: {unhandled_span:#?}"
+            );
             assert_span_field(unhandled_span, "action", expected_action);
             let in_group = trace.events_in_span(unhandled_span.id);
             assert!(
@@ -604,7 +615,10 @@ fn first_show_installs_response_handler_and_logs_info_in_group(cx: &mut TestAppC
         let response_span = &spans[0];
         assert_eq!(response_span.level, tracing::Level::INFO);
         assert_span_field(response_span, "extension", "alpha");
-        assert_span_field(response_span, "tag", "ping");
+        assert!(
+            !response_span.fields.contains_key("tag"),
+            "notification groups must omit `tag`: {response_span:#?}"
+        );
         assert_span_field(response_span, "action", "");
         let in_group = trace.events_in_span(response_span.id);
         assert!(

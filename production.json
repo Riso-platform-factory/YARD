@@ -133,7 +133,7 @@
   },
   "yard_log/diagnostic_log": {
     "files": {
-      "crates/yard_log/src/diagnostic_log.rs": "3b7e0d227a0b9928"
+      "crates/yard_log/src/diagnostic_log.rs": "05f236c7426ed6e7"
     },
     "promoted": "2026-12-15"
   },
@@ -141,7 +141,7 @@
     "files": {
       "crates/yard_log/src/lifecycle_trace.rs": "b4c19d1735171ed0",
       "crates/yard_log/src/lifecycle_trace/known_errors.rs": "a1afb77e302ea4f2",
-      "crates/yard_log/src/lifecycle_trace/lifecycle.rs": "91a5e0d86a09d3b8",
+      "crates/yard_log/src/lifecycle_trace/lifecycle.rs": "547abaa803a05cb8",
       "crates/yard_log/src/lifecycle_trace/record.rs": "ea754fdee914644c",
       "crates/yard_log/src/lifecycle_trace/writer.rs": "436e091b6110dd08"
     },
@@ -298,7 +298,7 @@
   },
   "yard_shell/clipboard": {
     "files": {
-      "crates/yard_shell/src/clipboard.rs": "81f1da10a9525dc5"
+      "crates/yard_shell/src/clipboard.rs": "c77e877590835c88"
     },
     "promoted": "2026-12-15"
   },
@@ -418,7 +418,7 @@
   },
   "yard_shell/notification": {
     "files": {
-      "crates/yard_shell/src/notification.rs": "e93c32a05b0e306d"
+      "crates/yard_shell/src/notification.rs": "4a4c69d6dc384392"
     },
     "promoted": "2026-12-15"
   },
@@ -634,7 +634,7 @@
   },
   "yard_ui/drag_drop": {
     "files": {
-      "crates/yard_ui/src/drag_drop.rs": "cb5c018fcef7f18e",
+      "crates/yard_ui/src/drag_drop.rs": "95fa64deb2ef189a",
       "crates/yard_ui/src/drag_drop/component.rs": "3c1c77544b9f8e06"
     },
     "promoted": "2026-12-15"

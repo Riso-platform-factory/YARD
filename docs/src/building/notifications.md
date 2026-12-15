@@ -33,4 +33,4 @@ There is no scheduling, sound, image, or badge (for a badge, see the roadmap's `
 
 ## Logging
 
-`notification{extension, tag, kind}`, `notification-handler-register{extension}`, and `notification-response{extension, tag, action}`. The title and tag reach the trace, so keep personal data out of them. The contract is [`os-notifications.md`](../development/os-notifications.md).
+`notification{extension, kind}`, `notification-handler-register{extension}`, and `notification-response{extension, action}`. YARD logs neither the title nor the tag, so they may hold a document's or a person's name; the body and the button labels are not logged either ([log-privacy](../development/log-privacy.md)). The contract is [`os-notifications.md`](../development/os-notifications.md).

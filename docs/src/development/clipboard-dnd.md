@@ -15,9 +15,9 @@ YARD uses GPUI's clipboard as it is at the pin and does not patch GPUI in this s
 - **Writing:** text on every system; PNG images on macOS and Windows; file lists nowhere (`TODO(clipboard-files)`). GPUI's write returns no status, so YARD can say that a value passed its checks and was handed to the system, not that the system accepted it.
 - **Reading:** GPUI returns one representation of what is on the clipboard, chosen by the system (macOS and Wayland prefer text, X11 an image); asking for another kind then gives nothing, even if the clipboard also holds it (`TODO(clipboard-typed-reads)`). Linux file-list reads are not supported by the pin.
 - **Size:** GPUI reads the whole clipboard item before YARD sees it; YARD's limits then refuse what is too large, but they cannot stop that first read (`TODO(clipboard-bounded-reads)`).
-- **GPUI's own logs** may contain a refused drop's URL, clipboard format names, or system error text; that is GPUI's logging, a known issue (YARD#33), not YARD's groups.
+- **GPUI's own logs** write a refused drop's URL (Linux) and unknown clipboard format names (Windows). YARD's log sinks withhold both and write a fixed line instead ([log-privacy](./log-privacy.md)); GPUI's error-kind lines are kept.
 
-An upstream GPUI change unblocks each of these.
+An upstream GPUI change unblocks each of the first three.
 
 ## The clipboard on the extension handle
 

@@ -37,8 +37,8 @@ ext.on_notification_response(cx, |response: gpui::SystemNotificationResponse, cx
 
 ## Logging
 
-- A lifecycle group `notification{extension, tag, kind}` (`kind` is `show` or `dismiss`) surrounds the call to GPUI. `debug`: `posted` with the title and the number of actions, or `dismissed` (the lifecycle trace is never stored).
-- A lifecycle group `notification-response{extension, tag, action}` (`action` is the button's id, or empty for the body) surrounds the extension's handler while it runs. `debug`: `handled`.
+- A lifecycle group `notification{extension, kind}` (`kind` is `show` or `dismiss`) surrounds the call to GPUI. `debug`: `posted` with the number of actions, or `dismissed`. The title and the tag are never logged ([log-privacy](./log-privacy.md)).
+- A lifecycle group `notification-response{extension, action}` (`action` is the button's id, or empty for the body) surrounds the extension's handler while it runs. `debug`: `handled`.
 - A lifecycle group `notification-handler-register{extension}` surrounds the registration. `debug`: `registered`.
 - `info`: a response for an extension that registered no handler, or whose tag names no extension (for example a notification left from an earlier run of another build).
 - `error`, also in the diagnostic log: a second handler for the same extension.

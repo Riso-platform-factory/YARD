@@ -69,6 +69,42 @@ pub(crate) fn is_http_stack(target: &str) -> bool {
     )
 }
 
+/// Private upstream record shapes shared by both sinks. Match the crate exactly,
+/// so unrelated dependency diagnostics retain their original text.
+#[derive(Clone, Copy)]
+pub(crate) enum PrivateRecord {
+    Drop = 0,
+    Clipboard = 1,
+}
+
+impl PrivateRecord {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Drop => "a dropped item was not a file (message withheld)",
+            Self::Clipboard => "the clipboard held a format YARD cannot read (names withheld)",
+        }
+    }
+}
+
+pub(crate) fn private_record(target: &str, message: &str) -> Option<PrivateRecord> {
+    let name = target.split_once("::").map_or(target, |(name, _)| name);
+    match name {
+        "gpui_linux"
+            if message.starts_with("Failed turn ") && message.ends_with(" into a file path") =>
+        {
+            Some(PrivateRecord::Drop)
+        }
+        "gpui_windows"
+            if message.starts_with("Try to paste with unsupported clipboard format: ") =>
+        {
+            Some(PrivateRecord::Clipboard)
+        }
+        _ => None,
+    }
+}
+
+static PRIVATE_DIAGNOSTIC: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+
 pub(crate) fn http_stack_message(error: bool) -> &'static str {
     if error {
         "HTTP stack error"
@@ -78,6 +114,23 @@ pub(crate) fn http_stack_message(error: bool) -> &'static str {
 }
 
 pub(crate) fn write_diagnostic(record: &log::Record<'_>) {
+    let target = record.target();
+    let name = target.split_once("::").map_or(target, |(name, _)| name);
+    if matches!(name, "gpui_linux" | "gpui_windows")
+        && let Some(shape) = private_record(target, &record.args().to_string())
+    {
+        if !PRIVATE_DIAGNOSTIC[shape as usize].swap(true, Ordering::Relaxed) {
+            write_diagnostic(
+                &log::Record::builder()
+                    .target(module_path!())
+                    .module_path(Some(module_path!()))
+                    .level(log::Level::Warn)
+                    .args(format_args!("{}", shape.message()))
+                    .build(),
+            );
+        }
+        return;
+    }
     if !keep(record) {
         log::Log::log(&zlog::Zlog {}, record);
     }

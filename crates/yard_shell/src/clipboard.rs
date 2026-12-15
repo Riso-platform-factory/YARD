@@ -123,10 +123,7 @@ impl ClipboardAdapter for SystemClipboard {
         // TODO(clipboard-bounded-reads): enforce limits during native clipboard
         // acquisition. An upstream GPUI change unblocks it.
         // https://github.com/Riso-platform-factory/YARD/issues/54
-        // TODO(gpui-drop-clipboard-private-log): GPUI logs unknown clipboard format names and
-        // raw native errors before YARD can redact them. Upstream source redaction or a
-        // reviewed maintained GPUI patch unblocks private logs.
-        // https://github.com/Riso-platform-factory/YARD/issues/33
+        // yard_log sink filters withhold GPUI clipboard format names.
         Ok(cx.read_from_clipboard())
     }
 

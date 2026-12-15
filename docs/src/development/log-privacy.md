@@ -8,7 +8,7 @@ Stability row S27 (design review finding Q2). The diagnostic log is written on e
 - **Refused drops on Linux:** GPUI logs `Failed turn {url:?} into a file path` at `error` when a dropped URL is not a file path, on X11 and on Wayland, before YARD sees the drop (`gpui_linux`, `x11/client.rs` and `wayland/client.rs`). An `error` record reaches the diagnostic log, so the URL is written to disk.
 - **Unknown clipboard formats on Windows:** a paste with an unsupported format logs `Try to paste with unsupported clipboard format: {id}, {name}.` at `warn` for each format on the clipboard (`gpui_windows`, `clipboard.rs`). Registered format names are chosen by other applications and can carry identifying text.
 
-Both are `TODO(gpui-drop-clipboard-private-log)`, [YARD#33](https://github.com/Riso-platform-factory/YARD/issues/33). GPUI's other clipboard and drop errors carry error kinds, not content (`Utf8Error`, pipe errors), and stay.
+Both were `TODO(gpui-drop-clipboard-private-log)`, [YARD#33](https://github.com/Riso-platform-factory/YARD/issues/33). GPUI's other clipboard and drop errors carry error kinds, not content (`Utf8Error`, pipe errors), and stay.
 
 ## Contract
 
@@ -17,7 +17,7 @@ Both are `TODO(gpui-drop-clipboard-private-log)`, [YARD#33](https://github.com/R
   - from `gpui_linux`, a message that starts with `Failed turn ` and ends with ` into a file path`: `a dropped item was not a file (message withheld)`;
   - from `gpui_windows`, a message that starts with `Try to paste with unsupported clipboard format: `: `the clipboard held a format YARD cannot read (names withheld)`.
 
-  The lifecycle trace applies the same rule to the same records.
+  The lifecycle trace applies the same rule to the same records. Each log has its own once-per-run flag. The replacement line goes through the log's filter like any other `warn` from `yard_log`, so a filter that hides those warnings hides it too; the private text is withheld either way.
 - Nothing else is filtered. Other GPUI lines keep their text, since most of them help diagnose a failure and do not carry user data. A new leaking line is handled the same way, by its shape, and listed in this file.
 
 ## Tests (before the code)

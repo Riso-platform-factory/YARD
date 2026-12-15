@@ -4,7 +4,7 @@ use super::{
     writer::Message,
 };
 use crate::diagnostic_log::{
-    http_stack_message, is_http_stack, is_suppressed_dependency, write_diagnostic,
+    http_stack_message, is_http_stack, is_suppressed_dependency, private_record, write_diagnostic,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -49,6 +49,7 @@ pub(crate) struct Lifecycle {
     /// The groups that have started and not ended.
     open: Mutex<BTreeSet<u64>>,
     finished: AtomicBool,
+    private_records: [AtomicBool; 2],
     /// Serializes record emission with the terminal run-end record.
     recording: Mutex<()>,
     known: &'static [KnownError],
@@ -64,6 +65,7 @@ impl Lifecycle {
             phase_severity: std::array::from_fn(|_| AtomicU8::new(0)),
             open: Mutex::new(BTreeSet::new()),
             finished: AtomicBool::new(false),
+            private_records: [const { AtomicBool::new(false) }; 2],
             recording: Mutex::new(()),
             tx,
             known,
@@ -301,11 +303,31 @@ where
         } else {
             event.record(&mut visitor);
         }
+        let mut level = *metadata.level();
+        let mut target = metadata.target();
+        if let Some(shape) = private_record(target, &visitor.message) {
+            if self.0.private_records[shape as usize].swap(true, Ordering::Relaxed) {
+                return;
+            }
+            if normalized.is_none() {
+                write_diagnostic(
+                    &log::Record::builder()
+                        .target(target)
+                        .level(log::Level::Warn)
+                        .args(format_args!("{}", visitor.message))
+                        .build(),
+                );
+            }
+            level = tracing::Level::WARN;
+            target = module_path!();
+            visitor.message = shape.message().into();
+            visitor.fields.clear();
+        }
         let _recording = self.0.recording.lock().unwrap();
         if self.0.finished.load(Ordering::Acquire) {
             return;
         }
-        let error = *metadata.level() == tracing::Level::ERROR;
+        let error = level == tracing::Level::ERROR;
         let known = if error {
             known_errors::find(
                 self.0.known,
@@ -327,8 +349,8 @@ where
         let line = |group| Record::Line {
             t: self.0.t(),
             group,
-            level: metadata.level().to_string(),
-            target: metadata.target().into(),
+            level: level.to_string(),
+            target: target.into(),
             message: visitor.message,
             known: known.map(|error| error.slug.into()),
             fields: visitor.fields,

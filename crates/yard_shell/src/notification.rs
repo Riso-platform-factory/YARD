@@ -23,18 +23,16 @@ impl crate::Extension {
         let _group = tracing::info_span!(
             "notification",
             extension = self.name.as_str(),
-            tag = notification.tag.as_ref(),
             kind = "show",
         )
         .entered();
         install(cx);
-        let title = notification.title.clone();
         let actions = notification.actions.len();
         cx.show_system_notification(SystemNotification {
             tag: format!("{}/{}", self.name, notification.tag).into(),
             ..notification
         });
-        tracing::debug!(title = title.as_ref(), actions, "posted");
+        tracing::debug!(actions, "posted");
     }
 
     /// Takes back this extension's notification with this tag.
@@ -42,7 +40,6 @@ impl crate::Extension {
         let _group = tracing::info_span!(
             "notification",
             extension = self.name.as_str(),
-            tag,
             kind = "dismiss",
         )
         .entered();
@@ -100,7 +97,6 @@ fn respond(response: SystemNotificationResponse, cx: &mut App) {
     let span = tracing::info_span!(
         "notification-response",
         extension = extension.as_str(),
-        tag = tag.as_str(),
         action,
     );
     // GPUI calls this outside an update, so the handler runs in one that

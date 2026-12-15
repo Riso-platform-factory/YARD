@@ -18,8 +18,10 @@ yard_shell = { workspace = true, default-features = false }
 yard_ui = { workspace = true, default-features = false }
 tasks = { package = "pocket_tasks_extension", path = "extensions/tasks", default-features = false }
 command_palette = { workspace = true, default-features = false }
+settings_editor = { workspace = true, default-features = false }
 
 [dev-dependencies]
+yard_settings = { workspace = true, default-features = false }
 gpui = { workspace = true, features = ["test-support"] }
 yard_test = { workspace = true, default-features = false }
 

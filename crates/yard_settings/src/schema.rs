@@ -251,8 +251,6 @@ impl SchemaDocument {
     }
 
     fn write(self, path: &Path) -> io::Result<SchemaWrite> {
-        // TODO(settings-ui): Add $schema to settings.json automatically. Decide whether YARD may write the reference into the user's file.
-        // https://github.com/Riso-platform-factory/YARD/issues/71
         let _group =
             tracing::info_span!("settings-schema-write", sections = self.sections).entered();
         let prepared = (|| {

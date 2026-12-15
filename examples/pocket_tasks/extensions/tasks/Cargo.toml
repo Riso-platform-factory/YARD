@@ -9,6 +9,7 @@ license.workspace = true
 gpui.workspace = true
 log.workspace = true
 serde.workspace = true
+schemars.workspace = true
 tracing.workspace = true
 yard_i18n = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false }

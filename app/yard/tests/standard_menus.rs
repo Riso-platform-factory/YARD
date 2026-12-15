@@ -149,12 +149,14 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                 "no top-level menu should be disabled"
             );
 
-            // 1. App menu: on macOS Hide/Hide Others/Show All and a separator before Quit.
+            // 1. App menu: Settings first, then platform actions and Quit.
             let app_entries = extract_entries(&menus[0], cx);
             #[cfg(target_os = "macos")]
             assert_eq!(
                 app_entries,
                 vec![
+                    action("Settings…", "settings_editor::Open", None, &["cmd-,"]),
+                    MenuEntry::Separator,
                     action(
                         format!("Hide {product_name}"),
                         "yard::HideApp",
@@ -171,18 +173,22 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                         &["cmd-q"],
                     ),
                 ],
-                "macOS App menu must have Hide/Hide Others/Show All, separator, then Quit"
+                "macOS App menu must start with Settings and a separator"
             );
             #[cfg(not(target_os = "macos"))]
             assert_eq!(
                 app_entries,
-                vec![action(
-                    format!("Quit {product_name}"),
-                    "yard::Quit",
-                    None,
-                    &["ctrl-q"],
-                )],
-                "non-macOS App menu must have Quit"
+                vec![
+                    action("Settings…", "settings_editor::Open", None, &["ctrl-,"]),
+                    MenuEntry::Separator,
+                    action(
+                        format!("Quit {product_name}"),
+                        "yard::Quit",
+                        None,
+                        &["ctrl-q"]
+                    ),
+                ],
+                "non-macOS App menu must have Settings, separator, then Quit"
             );
 
             // 2. File menu: New Window, Open Recent, Close Window.
@@ -415,6 +421,17 @@ fn sample_app_menus_translate_to_vietnamese_while_keeping_macos_window_name(
 
         // App menu keeps the product name.
         assert_eq!(vi_menus[0].0, product_name);
+        #[cfg(target_os = "macos")]
+        let settings_keys: &[&str] = &["cmd-,"];
+        #[cfg(not(target_os = "macos"))]
+        let settings_keys: &[&str] = &["ctrl-,"];
+        assert_eq!(
+            &vi_menus[0].1[..2],
+            &[
+                action("Cài đặt…", "settings_editor::Open", None, settings_keys),
+                MenuEntry::Separator,
+            ],
+        );
 
         // File, Edit, and View titles are translated into Vietnamese.
         for index in 1..=3 {
@@ -535,6 +552,17 @@ fn sample_app_boots_directly_into_vietnamese_menus_and_keeps_macos_window_name(
             let menus = cx.get_menus().expect("GPUI test platform exposes menus");
             assert_eq!(menus.len(), 5, "expected 5 standard menus");
             assert_eq!(menus[0].name.as_ref(), product_name);
+            #[cfg(target_os = "macos")]
+            let settings_keys: &[&str] = &["cmd-,"];
+            #[cfg(not(target_os = "macos"))]
+            let settings_keys: &[&str] = &["ctrl-,"];
+            assert_eq!(
+                &extract_entries(&menus[0], cx)[..2],
+                &[
+                    action("Cài đặt…", "settings_editor::Open", None, settings_keys),
+                    MenuEntry::Separator,
+                ],
+            );
             assert_ne!(menus[1].name.as_ref(), "File");
             assert_ne!(menus[2].name.as_ref(), "Edit");
             assert_ne!(menus[3].name.as_ref(), "View");

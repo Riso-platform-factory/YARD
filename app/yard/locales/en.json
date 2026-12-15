@@ -1,4 +1,5 @@
 {
+  "menu.settings": "Settings…",
   "menu.quit": "Quit {name}",
   "menu.file": "File",
   "menu.new_window": "New Window",

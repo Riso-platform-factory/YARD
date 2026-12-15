@@ -44,7 +44,8 @@ pub(super) fn localized_field_title(section: &str, field: &str, cx: &App) -> Sha
         ("theme", "ui_font_family") => t(cx, "settings_editor.field.theme.ui_font_family"),
         ("theme", "ui_font_size") => t(cx, "settings_editor.field.theme.ui_font_size"),
         ("theme", "ui_density") => t(cx, "settings_editor.field.theme.ui_density"),
-        _ => field_title(field).into(),
+        _ => yard_i18n::try_t(cx, &format!("{section}.settings.{field}.title"))
+            .unwrap_or_else(|| field_title(field).into()),
     }
 }
 
@@ -64,6 +65,10 @@ pub(super) fn field_help(
         ("theme", "ui_font_family") => t(cx, "settings_editor.help.theme.ui_font_family"),
         ("theme", "ui_font_size") => t(cx, "settings_editor.help.theme.ui_font_size"),
         ("theme", "ui_density") => t(cx, "settings_editor.help.theme.ui_density"),
-        _ => schema["description"].as_str()?.to_owned().into(),
+        _ => yard_i18n::try_t(cx, &format!("{section}.settings.{field}.help")).or_else(|| {
+            schema["description"]
+                .as_str()
+                .map(|help| help.to_owned().into())
+        })?,
     })
 }

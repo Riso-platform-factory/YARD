@@ -5430,6 +5430,7 @@ dependencies = [
  "log",
  "pocket_tasks_extension",
  "serde_json",
+ "settings_editor",
  "tempfile",
  "tracing",
  "yard_app",
@@ -5437,6 +5438,7 @@ dependencies = [
  "yard_i18n",
  "yard_paths",
  "yard_product",
+ "yard_settings",
  "yard_shell",
  "yard_test",
  "yard_ui",
@@ -5448,6 +5450,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "log",
+ "schemars",
  "serde",
  "tracing",
  "yard_i18n",

@@ -31,8 +31,11 @@ app/<name>/
   build.rs       one call: yard_build_config::build_script::run()
   product.toml   name, version, identifier, url_scheme, icon = "icon.png"
   icon.png       copied from --icon, or the neutral grey placeholder
-  src/main.rs    calls yard_app::run(yard_app::application!(), EXTENSIONS, menus::menus), starting with command_palette
-  src/menus.rs   application menus under the product's name
+  src/main.rs    calls yard_app::run_with_catalogs with the startup, the menus, and the app's catalogs
+  src/startup.rs EXTENSIONS: command_palette and settings_editor (to leave Settings out, remove its line, its dependency, and its menu item)
+  src/menus.rs   application menus under the product's name, Settings… first
+  locales/       the app's own strings in English and Vietnamese
+  tests/         a startup test that opens one window
   README.md      run, test, bundle commands and where to add extensions
   extensions/    empty folder for the application's own extensions (see Extensions)
 ```

@@ -100,6 +100,61 @@ fn north_star() -> NewAppArgs {
     }
 }
 
+#[test]
+fn new_app_depends_on_settings_editor() {
+    let temp = workspace();
+    let made = new_app(temp.path(), &north_star()).unwrap();
+    let source = fs::read_to_string(made.folder.join("Cargo.toml")).unwrap();
+    let manifest: toml::Table = toml::from_str(&source).unwrap();
+    let editor = manifest["dependencies"]
+        .get("settings_editor")
+        .expect("the starter must depend on settings_editor");
+    assert_eq!(
+        editor["workspace"].as_bool(),
+        Some(true),
+        "the starter must include settings_editor"
+    );
+}
+
+#[test]
+fn new_app_initializes_settings_editor() {
+    let temp = workspace();
+    let made = new_app(temp.path(), &north_star()).unwrap();
+    let source = fs::read_to_string(made.folder.join("src/startup.rs")).unwrap();
+    let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("(\"settings_editor\",settings_editor::init)"),
+        "EXTENSIONS must initialize settings_editor: {source}"
+    );
+}
+
+#[test]
+fn new_app_application_menu_includes_localized_settings_action() {
+    let temp = workspace();
+    let made = new_app(temp.path(), &north_star()).unwrap();
+    let source = fs::read_to_string(made.folder.join("src/menus.rs")).unwrap();
+    let app_items = source
+        .split("let app_items")
+        .nth(1)
+        .expect("application items");
+    let app_items = app_items.split("let window_menu").next().unwrap();
+    let compact: String = app_items.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("MenuItem::action(t(cx,\"app.menu.settings\"),settings_editor::Open"),
+        "application items must bind the Settings translation to settings_editor::Open: {source}"
+    );
+    assert!(source.contains("Menu::new(product.name).items(app_items)"));
+    for (locale, expected) in [("en", "Settings…"), ("vi", "Cài đặt…")] {
+        let source =
+            fs::read_to_string(made.folder.join(format!("locales/{locale}.json"))).unwrap();
+        let catalog: serde_json::Value = serde_json::from_str(&source).unwrap();
+        assert_eq!(
+            catalog["menu.settings"], expected,
+            "{locale} Settings label"
+        );
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Entry {
     Dir,

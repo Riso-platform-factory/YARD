@@ -17,6 +17,7 @@ yard_product = { workspace = true, default-features = false }
 yard_shell = { workspace = true, default-features = false }
 yard_ui = { workspace = true, default-features = false }
 command_palette = { workspace = true, default-features = false }
+settings_editor = { workspace = true, default-features = false }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

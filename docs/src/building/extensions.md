@@ -6,7 +6,7 @@ Platform extensions that ship with YARD (such as `command_palette`) live in `ext
 
 ## Application Extensions
 
-An application's own extensions live in `app/<name>/extensions/<extension>/`, one crate per folder. Because the workspace's `app/*` glob in the root `Cargo.toml` does not match nested directories, add each extension path to `workspace.members` (or add `"app/<name>/extensions/*"` to cover all of them). Then add the crate as a dependency in `app/<name>/Cargo.toml` and register its `init` function in `app/<name>/src/main.rs`.
+An application's own extensions live in `app/<name>/extensions/<extension>/`, one crate per folder. Because the workspace's `app/*` glob in the root `Cargo.toml` does not match nested directories, add each extension path to `workspace.members` (or add `"app/<name>/extensions/*"` to cover all of them). Then add the crate as a dependency in `app/<name>/Cargo.toml` and register its `init` function in `EXTENSIONS`, in `app/<name>/src/startup.rs`.
 
 ## Initialization and Namespaces
 
@@ -114,15 +114,21 @@ impl yard_settings::Settings for MySettings {
 }
 ```
 
-Register the section during `init`:
+Register the section during `init`. To let the user change it in Settings, register it as editable; this needs `serde::Serialize` and `schemars::JsonSchema` on the type, and each field's doc comment or catalog entry becomes its help text:
 
 ```rust
-ext.register_settings::<MySettings>(cx);
+ext.register_editable_settings::<MySettings>(cx);
 ```
+
+Settings shows a field's title and help from the extension's catalog, under `settings.<field>.title` and `settings.<field>.help` (for the extension `tasks`, the keys are `tasks.settings.show_done.title` and `tasks.settings.show_done.help`). Without them, it shows the field's name made readable and the doc comment from the schema.
+
+A section only read by code, never shown to the user, uses `ext.register_settings::<MySettings>(cx)` instead. End-app users change settings in the app's Settings (Cmd+, or Ctrl+,, or the application menu), never by editing `settings.json`.
+
 
 - `T::KEY` must equal the extension's name; otherwise registration is refused with an `ERROR`. Registering a duplicate section key logs an `ERROR` and retains the first registration.
 - Read the current value with `yard_settings::get::<MySettings>(cx) -> &MySettings`.
 - Observe live changes with `yard_settings::observe::<MySettings>(cx, |cx| { ... })` (returns a `gpui::Subscription`).
+- A section can refuse a value before it is written by implementing `Settings::validate`, which returns a catalog key for the editor to show ([proxy-credentials](../development/proxy-credentials.md)).
 - Update a single field and write `settings.json` atomically with `yard_settings::write::<MySettings>(cx, "limit", serde_json::json!(20))`. `write` requires `T: Settings + serde::Serialize` and validates that the field exists in serialized `T::default()` and deserializes cleanly before writing (see [Settings](../settings.md#live-reload-and-programmatic-writes)).
 
 ## Saved State

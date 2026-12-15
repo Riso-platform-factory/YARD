@@ -61,6 +61,56 @@ impl Settings for Sample {
     const KEY: &'static str = "sample";
 }
 
+#[gpui::test]
+fn writing_a_user_setting_does_not_add_schema(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("settings.json");
+    fs::write(
+        &path,
+        "{\n  \"sample\": {\n    \"preview\": false\n  }\n}\n",
+    )
+    .unwrap();
+    cx.update(|cx| {
+        init(cx);
+        load(cx, path.clone());
+        register::<Sample>(cx);
+        describe::<Sample>(cx);
+        assert_eq!(
+            write_value(cx, "sample", "preview", json!(true)),
+            WriteOutcome::Written
+        );
+    });
+    let written = fs::read_to_string(path).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(value["sample"]["preview"], true);
+    assert!(
+        value.get("$schema").is_none(),
+        "user files must not acquire $schema"
+    );
+}
+
+#[gpui::test]
+fn writing_a_user_setting_preserves_a_hand_written_schema(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("settings.json");
+    let before = "{\n  \"$schema\": \"https://example.test/my-settings.schema.json\",\n  \"sample\": {\n    \"preview\": false\n  },\n  \"unknown\": 7\n}\n";
+    fs::write(&path, before).unwrap();
+    cx.update(|cx| {
+        init(cx);
+        load(cx, path.clone());
+        register::<Sample>(cx);
+        describe::<Sample>(cx);
+        assert_eq!(
+            write_value(cx, "sample", "preview", json!(true)),
+            WriteOutcome::Written
+        );
+    });
+    assert_eq!(
+        fs::read(path).unwrap(),
+        before.replace("false", "true").as_bytes()
+    );
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 struct Plain {

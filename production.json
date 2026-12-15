@@ -10,13 +10,13 @@
     "files": {
       "extensions/settings_editor/src/editor.rs": "86e447719c38d3ba",
       "extensions/settings_editor/src/editor/fields.rs": "8478785272dbd83d",
-      "extensions/settings_editor/src/editor/labels.rs": "3e345f2b7b02f95c"
+      "extensions/settings_editor/src/editor/labels.rs": "4169c3d304132efe"
     },
     "promoted": "2026-12-15"
   },
   "yard/menus": {
     "files": {
-      "app/yard/src/menus.rs": "2c56cc8c784f7abd"
+      "app/yard/src/menus.rs": "f8b30db2ed05c1d7"
     },
     "promoted": "2026-12-15"
   },
@@ -261,7 +261,7 @@
   },
   "yard_settings/schema": {
     "files": {
-      "crates/yard_settings/src/schema.rs": "c825189da55ff7da"
+      "crates/yard_settings/src/schema.rs": "482a32f92a6a2d60"
     },
     "promoted": "2026-12-15"
   },

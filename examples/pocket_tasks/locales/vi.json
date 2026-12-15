@@ -1,4 +1,5 @@
 {
+  "menu.settings": "Cài đặt…",
   "menu.quit": "Thoát {name}",
   "menu.file": "Tệp",
   "menu.new_window": "Cửa sổ mới",

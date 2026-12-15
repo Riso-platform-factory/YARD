@@ -1,4 +1,6 @@
 {
+  "settings.show_done.title": "Show completed tasks",
+  "settings.show_done.help": "Include completed tasks in the task list.",
   "title": "Pocket Tasks",
   "input.label": "New task",
   "add": "Add",

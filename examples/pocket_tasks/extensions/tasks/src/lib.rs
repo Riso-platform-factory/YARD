@@ -3,7 +3,8 @@ mod store;
 
 use gpui::{App, AppContext, MenuItem, PromptButton, PromptLevel, WeakEntity};
 use panel::TaskPanel;
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use store::TaskList;
 use yard_i18n::t;
@@ -14,7 +15,7 @@ use yard_shell::{
 
 gpui::actions!(tasks, [Show]);
 
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(default)]
 struct TaskSettings {
     show_done: bool,
@@ -40,7 +41,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
         ext.register_strings(cx, locale, catalog)
             .expect("valid tasks catalog");
     }
-    ext.register_settings::<TaskSettings>(cx);
+    ext.register_editable_settings::<TaskSettings>(cx);
     ext.migrate_data(cx, store::MIGRATIONS);
 
     let model = cx.new(|cx| TaskList::new(ext.clone(), cx));

@@ -1,4 +1,6 @@
 {
+  "settings.show_done.title": "Hiện công việc đã hoàn thành",
+  "settings.show_done.help": "Hiển thị công việc đã hoàn thành trong danh sách.",
   "title": "Pocket Tasks",
   "input.label": "Công việc mới",
   "add": "Thêm",

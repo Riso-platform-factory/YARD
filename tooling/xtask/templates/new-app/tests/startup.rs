@@ -86,6 +86,8 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
         assert_eq!(
             menu_entries(&menus[0]),
             vec![
+                MenuEntry::Action("Settings…".to_owned(), "settings_editor::Open", None),
+                MenuEntry::Separator,
                 MenuEntry::Action(format!("Hide {product_name}"), "yard::HideApp", None),
                 MenuEntry::Action("Hide Others".to_owned(), "yard::HideOthers", None),
                 MenuEntry::Action("Show All".to_owned(), "yard::ShowAll", None),
@@ -96,11 +98,11 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
         #[cfg(not(target_os = "macos"))]
         assert_eq!(
             menu_entries(&menus[0]),
-            vec![MenuEntry::Action(
-                format!("Quit {product_name}"),
-                "yard::Quit",
-                None,
-            )],
+            vec![
+                MenuEntry::Action("Settings…".to_owned(), "settings_editor::Open", None),
+                MenuEntry::Separator,
+                MenuEntry::Action(format!("Quit {product_name}"), "yard::Quit", None),
+            ],
         );
 
         assert_eq!(
@@ -192,6 +194,8 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
         assert_eq!(
             menu_entries(&vi_menus[0]),
             vec![
+                MenuEntry::Action("Cài đặt…".to_owned(), "settings_editor::Open", None),
+                MenuEntry::Separator,
                 MenuEntry::Action(format!("Ẩn {product_name}"), "yard::HideApp", None),
                 MenuEntry::Action("Ẩn ứng dụng khác".to_owned(), "yard::HideOthers", None),
                 MenuEntry::Action("Hiện tất cả".to_owned(), "yard::ShowAll", None),
@@ -202,11 +206,11 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
         #[cfg(not(target_os = "macos"))]
         assert_eq!(
             menu_entries(&vi_menus[0]),
-            vec![MenuEntry::Action(
-                format!("Thoát {product_name}"),
-                "yard::Quit",
-                None,
-            )],
+            vec![
+                MenuEntry::Action("Cài đặt…".to_owned(), "settings_editor::Open", None),
+                MenuEntry::Separator,
+                MenuEntry::Action(format!("Thoát {product_name}"), "yard::Quit", None),
+            ],
         );
 
         assert_eq!(

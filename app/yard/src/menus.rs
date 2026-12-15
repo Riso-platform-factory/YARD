@@ -14,25 +14,38 @@ pub fn register_catalogs(cx: &mut App) {
 }
 
 pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
-    let app_items = vec![
-        // TODO(app-lifecycle): Add Services when GPUI can register the native submenu.
-        // https://github.com/Riso-platform-factory/YARD/issues/50
-        #[cfg(target_os = "macos")]
-        MenuItem::action(
-            t_with(cx, "app.menu.hide_app", &[("name", product.name)]),
-            yard_shell::HideApp,
-        ),
-        #[cfg(target_os = "macos")]
-        MenuItem::action(t(cx, "app.menu.hide_others"), yard_shell::HideOthers),
-        #[cfg(target_os = "macos")]
-        MenuItem::action(t(cx, "app.menu.show_all"), yard_shell::ShowAll),
-        #[cfg(target_os = "macos")]
-        MenuItem::separator(),
-        MenuItem::action(
-            t_with(cx, "app.menu.quit", &[("name", product.name)]),
-            yard_shell::Quit,
-        ),
-    ];
+    let app_items = {
+        let mut items = Vec::new();
+        if crate::startup::EXTENSIONS
+            .iter()
+            .any(|(name, _)| *name == "settings_editor")
+        {
+            items.extend([
+                MenuItem::action(t(cx, "app.menu.settings"), settings_editor::Open),
+                MenuItem::separator(),
+            ]);
+        }
+        items.extend([
+            // TODO(app-lifecycle): Add Services when GPUI can register the native submenu.
+            // https://github.com/Riso-platform-factory/YARD/issues/50
+            #[cfg(target_os = "macos")]
+            MenuItem::action(
+                t_with(cx, "app.menu.hide_app", &[("name", product.name)]),
+                yard_shell::HideApp,
+            ),
+            #[cfg(target_os = "macos")]
+            MenuItem::action(t(cx, "app.menu.hide_others"), yard_shell::HideOthers),
+            #[cfg(target_os = "macos")]
+            MenuItem::action(t(cx, "app.menu.show_all"), yard_shell::ShowAll),
+            #[cfg(target_os = "macos")]
+            MenuItem::separator(),
+            MenuItem::action(
+                t_with(cx, "app.menu.quit", &[("name", product.name)]),
+                yard_shell::Quit,
+            ),
+        ]);
+        items
+    };
     #[cfg(target_os = "macos")]
     let window_menu = Menu::new("Window");
     #[cfg(not(target_os = "macos"))]
@@ -136,6 +149,8 @@ mod tests {
             actual,
             vec![
                 vec![
+                    ("Settings…", "settings_editor::Open"),
+                    ("", ""),
                     #[cfg(target_os = "macos")]
                     ("Hide Example", "yard::HideApp"),
                     #[cfg(target_os = "macos")]

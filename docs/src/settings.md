@@ -2,6 +2,8 @@
 
 Application and extension settings live in a single JSON file, `settings.json`, inside the application's config directory (see [Product Config](./building/product-config.md#application-directories)). Settings are organized into named top-level sections and reload automatically when the file changes.
 
+The user changes settings inside the application, in Settings (Cmd+, on macOS, Ctrl+, on Windows and Linux, or the first item of the application menu), which the `settings_editor` extension provides. The file is the storage, not the interface: YARD never adds a `$schema` key to it, and the schema file it writes next to it is for developers and administrators.
+
 ## File Format
 
 `settings.json` is a plain JSON object (comments and trailing commas are not supported). Each top-level key corresponds to a registered settings section, such as `theme` or an extension's name:

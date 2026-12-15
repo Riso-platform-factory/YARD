@@ -904,6 +904,7 @@ const NEW_APP_DEPENDENCIES: &[&str] = &[
     "yard_product",
     "yard_shell",
     "command_palette",
+    "settings_editor",
     "yard_build_config",
     "yard_test",
 ];

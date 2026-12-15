@@ -167,13 +167,25 @@ fn ledger() -> BTreeMap<String, BTreeMap<String, Value>> {
 }
 
 fn today() -> String {
-    // TODO(stamp-date-portable): Stamping uses the Unix date command and fails on Windows. Replace it with a portable date source when making stamping work on Windows.
-    // https://github.com/Riso-platform-factory/YARD/issues/16
-    let output = std::process::Command::new("date")
-        .arg("+%F")
-        .output()
-        .expect("date runs");
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    // Promotion stamps use the UTC calendar date on every platform.
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock is after UNIX_EPOCH")
+        .as_secs()
+        / 86_400;
+    // Convert epoch days to the civil calendar using 400-year Gregorian eras.
+    let shifted = days as i64 + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = month_index + if month_index < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 #[test]
@@ -448,6 +460,10 @@ fn every_crate_passes_the_dev_feature_on() {
             "rule 5: {location}: dev must be on by default"
         );
         for dependency in package["dependencies"].as_array().unwrap() {
+            // A self dev-dependency is a test harness link and cannot forward its own dev feature.
+            if dependency["name"] == package["name"] {
+                continue;
+            }
             if !packages.iter().any(|other| {
                 other["name"] == dependency["name"]
                     && dependency["path"].as_str()
@@ -470,4 +486,90 @@ fn every_crate_passes_the_dev_feature_on() {
             );
         }
     }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_iso_date(text: &str) -> (i64, i64, i64) {
+    let bytes = text.as_bytes();
+    assert_eq!(bytes.len(), 10, "expected YYYY-MM-DD, got {text:?}");
+    assert_eq!(bytes[4], b'-', "expected YYYY-MM-DD, got {text:?}");
+    assert_eq!(bytes[7], b'-', "expected YYYY-MM-DD, got {text:?}");
+    assert!(
+        bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit()),
+        "expected ASCII digits in YYYY-MM-DD, got {text:?}"
+    );
+    let year: i64 = text[0..4].parse().unwrap();
+    let month: i64 = text[5..7].parse().unwrap();
+    let day: i64 = text[8..10].parse().unwrap();
+    assert!((1..=12).contains(&month), "invalid month in {text:?}");
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => unreachable!(),
+    };
+    assert!((1..=max_day).contains(&day), "invalid day in {text:?}");
+    (year, month, day)
+}
+
+#[test]
+fn stamp_date_is_formatted_in_rust_without_shelling_out_to_date() {
+    // Behavioural check: today() formats a valid YYYY-MM-DD date within +/- 1 day of UTC now
+    // (accepting either UTC or local calendar day).
+    let formatted = today();
+    let (year, month, day) = parse_iso_date(&formatted);
+    let utc_days = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock is after UNIX_EPOCH")
+        .as_secs()
+        / 86_400) as i64;
+    let stamp_days = days_from_civil(year, month, day);
+    assert!(
+        (stamp_days - utc_days).abs() <= 1,
+        "today() returned {formatted:?} (day {stamp_days}), expected within 1 day of UTC day {utc_days}"
+    );
+
+    // Source check: mutating PATH in-process is unsafe and races with parallel tests running cargo,
+    // so verify via the token stream that today() does not invoke Command and no Command::new("date")
+    // remains in app/yard/tests/stages.rs.
+    let source_path = repository().join("app/yard/tests/stages.rs");
+    let words = tokens(&fs::read_to_string(&source_path).expect("stages.rs can be read"));
+
+    let today_fn = words
+        .windows(2)
+        .position(|pair| pair == ["fn", "today"])
+        .expect("fn today exists in app/yard/tests/stages.rs");
+    let body_start = words[today_fn..]
+        .iter()
+        .position(|word| word == "{")
+        .map(|offset| today_fn + offset)
+        .expect("fn today has a body");
+    let body_end = through_group(&words, body_start, "{", "}");
+    let today_body = &words[body_start..body_end];
+    assert!(
+        !today_body.iter().any(|word| word == "Command"),
+        "fn today() must compute the stamp date in Rust instead of shelling out: {today_body:?}"
+    );
+
+    let date_literal = format!("\"da{}\"", "te");
+    let command_new_date = ["Command", ":", ":", "new", "(", date_literal.as_str(), ")"];
+    assert!(
+        !words
+            .windows(command_new_date.len())
+            .any(|window| window.iter().map(String::as_str).eq(command_new_date)),
+        "app/yard/tests/stages.rs must not contain a reachable Command::new(\"date\") call"
+    );
 }

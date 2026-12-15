@@ -123,12 +123,8 @@ fn finish_dialog<T: 'static>(
         async move {
             let selection = match receiver.await {
                 Ok(Ok(Some(selection))) => {
-                    // TODO(file-dialog-wrapper-private-log): Dialog completion logs chosen
-                    // paths and raw native errors. Log only selection counts and classified
-                    // outcomes or errors; this is fixable now.
-                    // https://github.com/Riso-platform-factory/YARD/issues/41
                     let paths = as_paths(&selection);
-                    tracing::debug!(count = paths.len() as u64, ?paths, "chosen");
+                    tracing::debug!(count = paths.len() as u64, outcome = "chosen", "chosen");
                     Some(selection)
                 }
                 Ok(Ok(None)) => {
@@ -136,7 +132,14 @@ fn finish_dialog<T: 'static>(
                     None
                 }
                 Ok(Err(error)) => {
-                    log::error!("could not show file dialog: {error}");
+                    match classify_private_save_error(error.as_ref()) {
+                        PrivateSaveDialogError::Unavailable => {
+                            log::warn!("could not show file dialog: unavailable");
+                        }
+                        PrivateSaveDialogError::Failed => {
+                            log::error!("could not show file dialog: failed");
+                        }
+                    }
                     None
                 }
                 Err(_) => {

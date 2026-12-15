@@ -69,10 +69,11 @@ impl Extension {
         // without selecting it and returns no fallback result. Confirming the native path on
         // Windows and correcting GPUI folder selection unblock it.
         // https://github.com/Riso-platform-factory/YARD/issues/26
-        // TODO(extension-test-kit-open-recorder): Accepted reveals panic in GPUI TestPlatform
-        // instead of being recorded. Add a test-support recorder after path validation; this is
-        // fixable now.
-        // https://github.com/Riso-platform-factory/YARD/issues/20
+        #[cfg(feature = "test-support")]
+        if record_external_open(cx, &path, true) {
+            tracing::debug!("handed off");
+            return Ok(());
+        }
         cx.reveal_path(&path);
         tracing::debug!("handed off");
         Ok(())
@@ -87,10 +88,11 @@ impl Extension {
         )
         .entered();
         let path = check_open(path).inspect_err(refused)?;
-        // TODO(extension-test-kit-open-recorder): Accepted file opens panic in GPUI
-        // TestPlatform instead of being recorded. Add a test-support recorder after path
-        // validation; this is fixable now.
-        // https://github.com/Riso-platform-factory/YARD/issues/20
+        #[cfg(feature = "test-support")]
+        if record_external_open(cx, &path, false) {
+            tracing::debug!("handed off");
+            return Ok(());
+        }
         cx.open_with_system(&path);
         tracing::debug!("handed off");
         Ok(())
@@ -585,6 +587,43 @@ fn executable_name(path: &Path) -> bool {
                 .iter()
                 .any(|blocked| extension.eq_ignore_ascii_case(blocked))
         })
+}
+
+/// An accepted native path handoff captured by the headless test platform.
+#[cfg(feature = "test-support")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExternalOpenCall {
+    Reveal(PathBuf),
+    Open(PathBuf),
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+pub(crate) struct ExternalOpenCalls(std::cell::RefCell<Vec<ExternalOpenCall>>);
+
+#[cfg(feature = "test-support")]
+impl gpui::Global for ExternalOpenCalls {}
+
+/// Drains accepted path handoffs for this test application.
+#[cfg(feature = "test-support")]
+pub fn take_external_open_calls(cx: &App) -> Vec<ExternalOpenCall> {
+    cx.try_global::<ExternalOpenCalls>()
+        .map(|calls| std::mem::take(&mut *calls.0.borrow_mut()))
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "test-support")]
+fn record_external_open(cx: &App, path: &Path, reveal: bool) -> bool {
+    if cx.is_test() {
+        let call = if reveal {
+            ExternalOpenCall::Reveal(path.to_path_buf())
+        } else {
+            ExternalOpenCall::Open(path.to_path_buf())
+        };
+        cx.global::<ExternalOpenCalls>().0.borrow_mut().push(call);
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]

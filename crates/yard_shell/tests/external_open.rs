@@ -1,7 +1,9 @@
 use gpui::TestAppContext;
 use std::fs;
 use std::path::{Path, PathBuf};
-use yard_shell::{Extension, ExternalOpenError, MAX_URL_LEN};
+use yard_shell::{
+    Extension, ExternalOpenCall, ExternalOpenError, MAX_URL_LEN, take_external_open_calls,
+};
 
 fn extension(cx: &mut TestAppContext) -> Extension {
     cx.update(|cx| Extension::new(cx, "tour").unwrap())
@@ -624,6 +626,11 @@ fn refused_paths_for_reveal_and_open_return_expected_variant(cx: &mut TestAppCon
         "open_path({root:?}) must refuse a filesystem root"
     );
     assert_error_hides_input(ExternalOpenError::InvalidPath, &root.to_string_lossy(), &[]);
+    assert_eq!(
+        cx.read(take_external_open_calls),
+        Vec::new(),
+        "refused paths must not be recorded"
+    );
 }
 
 #[gpui::test]
@@ -1004,4 +1011,194 @@ fn open_path_refuses_folders_and_executables(cx: &mut TestAppContext) {
             );
         }
     }
+
+    assert_eq!(
+        cx.read(take_external_open_calls),
+        Vec::new(),
+        "refused folders and executables must not be recorded"
+    );
+}
+
+fn expected_canonical(path: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(path).unwrap();
+    #[cfg(windows)]
+    {
+        if let Some(stripped) = canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            return PathBuf::from(stripped);
+        }
+    }
+    canonical
+}
+
+fn expected_reveal(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(text) = path.to_str().filter(|text| text.contains('/')) {
+        return PathBuf::from(text.replace('/', "\\"));
+    }
+    path.to_path_buf()
+}
+
+fn write_plain_text(path: &Path) {
+    fs::write(path, "plain text").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}
+
+#[gpui::test]
+fn accepted_reveal_path_succeeds_in_tests_without_panicking(cx: &mut TestAppContext) {
+    let ext = extension(cx);
+    let dir = tempfile::tempdir().unwrap();
+
+    let file = dir.path().join("notes.txt");
+    write_plain_text(&file);
+
+    let folder = dir.path().join("subfolder");
+    fs::create_dir(&folder).unwrap();
+
+    let script = dir.path().join("probe.sh");
+    fs::write(&script, "#!/bin/sh\necho hi\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let missing = dir.path().join("missing.txt");
+
+    assert_eq!(cx.read(|cx| ext.reveal_path(&file, cx)), Ok(()));
+    assert_eq!(
+        cx.read(|cx| ext.reveal_path(&missing, cx)),
+        Err(ExternalOpenError::NotFound)
+    );
+    assert_eq!(cx.read(|cx| ext.reveal_path(&folder, cx)), Ok(()));
+    assert_eq!(cx.read(|cx| ext.reveal_path(&script, cx)), Ok(()));
+
+    assert_eq!(
+        cx.read(take_external_open_calls),
+        vec![
+            ExternalOpenCall::Reveal(expected_reveal(&file)),
+            ExternalOpenCall::Reveal(expected_reveal(&folder)),
+            ExternalOpenCall::Reveal(expected_reveal(&script)),
+        ]
+    );
+    assert_eq!(
+        cx.read(take_external_open_calls),
+        Vec::new(),
+        "take_external_open_calls must drain the recorder"
+    );
+}
+
+#[gpui::test]
+fn accepted_open_path_succeeds_in_tests_without_panicking(cx: &mut TestAppContext) {
+    let ext = extension(cx);
+    let dir = tempfile::tempdir().unwrap();
+
+    let file = dir.path().join("notes.txt");
+    write_plain_text(&file);
+    let folder = dir.path().join("subfolder");
+    fs::create_dir(&folder).unwrap();
+
+    assert_eq!(cx.read(|cx| ext.open_path(&file, cx)), Ok(()));
+    assert_eq!(
+        cx.read(|cx| ext.open_path(&folder, cx)),
+        Err(ExternalOpenError::NotAFile)
+    );
+
+    let canonical_file = expected_canonical(&file);
+    #[cfg(unix)]
+    let expected = {
+        use std::os::unix::fs::symlink;
+        let target = dir.path().join("target.txt");
+        write_plain_text(&target);
+        let link = dir.path().join("alias.txt");
+        symlink(&target, &link).unwrap();
+        assert_eq!(cx.read(|cx| ext.open_path(&link, cx)), Ok(()));
+        let canonical_target = expected_canonical(&target);
+        assert_ne!(link, canonical_target);
+        vec![
+            ExternalOpenCall::Open(canonical_file),
+            ExternalOpenCall::Open(canonical_target),
+        ]
+    };
+    #[cfg(not(unix))]
+    let expected = vec![ExternalOpenCall::Open(canonical_file)];
+
+    assert_eq!(cx.read(take_external_open_calls), expected);
+    assert_eq!(
+        cx.read(take_external_open_calls),
+        Vec::new(),
+        "take_external_open_calls must drain the recorder"
+    );
+}
+
+#[gpui::test]
+fn external_open_recorder_preserves_order_kinds_normalized_paths_and_drains(
+    cx: &mut TestAppContext,
+) {
+    let ext = extension(cx);
+    let dir = tempfile::tempdir().unwrap();
+
+    let first = dir.path().join("first.txt");
+    write_plain_text(&first);
+    let second = dir.path().join("second.txt");
+    write_plain_text(&second);
+    let folder = dir.path().join("folder");
+    fs::create_dir(&folder).unwrap();
+    let missing = dir.path().join("missing.txt");
+    let script = dir.path().join("run.sh");
+    fs::write(&script, "#!/bin/sh\necho hi\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    assert_eq!(cx.read(take_external_open_calls), Vec::new());
+
+    assert_eq!(cx.read(|cx| ext.reveal_path(&first, cx)), Ok(()));
+    assert_eq!(
+        cx.read(|cx| ext.open_path(&folder, cx)),
+        Err(ExternalOpenError::NotAFile)
+    );
+    assert_eq!(cx.read(|cx| ext.open_path(&first, cx)), Ok(()));
+    assert_eq!(
+        cx.read(|cx| ext.open_path(&script, cx)),
+        Err(ExternalOpenError::Executable)
+    );
+    assert_eq!(
+        cx.read(|cx| ext.reveal_path(&missing, cx)),
+        Err(ExternalOpenError::NotFound)
+    );
+    assert_eq!(cx.read(|cx| ext.reveal_path(&folder, cx)), Ok(()));
+
+    let mut expected = vec![
+        ExternalOpenCall::Reveal(expected_reveal(&first)),
+        ExternalOpenCall::Open(expected_canonical(&first)),
+        ExternalOpenCall::Reveal(expected_reveal(&folder)),
+    ];
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let alias = dir.path().join("second-link.txt");
+        symlink(&second, &alias).unwrap();
+        assert_eq!(cx.read(|cx| ext.open_path(&alias, cx)), Ok(()));
+        assert_eq!(cx.read(|cx| ext.reveal_path(&alias, cx)), Ok(()));
+        expected.push(ExternalOpenCall::Open(expected_canonical(&second)));
+        expected.push(ExternalOpenCall::Reveal(expected_reveal(&alias)));
+    }
+
+    assert_eq!(cx.read(take_external_open_calls), expected);
+    assert_eq!(cx.read(take_external_open_calls), Vec::new());
+
+    // Subsequent accepted calls are recorded cleanly after a drain.
+    assert_eq!(cx.read(|cx| ext.open_path(&second, cx)), Ok(()));
+    assert_eq!(
+        cx.read(take_external_open_calls),
+        vec![ExternalOpenCall::Open(expected_canonical(&second))]
+    );
+    assert_eq!(cx.read(take_external_open_calls), Vec::new());
 }

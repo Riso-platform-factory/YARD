@@ -15,28 +15,28 @@ Status is one of: done, in progress, planned (with a contract ready when one is 
 | # | Slug | What it adds | Who has it | Size | Needs | Status |
 |---|---|---|---|---|---|---|
 | 1 | `packaging` | The release system's first slice ([release-system.md](./release-system.md)): `cargo xtask bundle` (`macos`, `linux`, `windows`) makes an installable app from `product.toml` alone (macOS `.app`, `.zip`, and `.dmg`, Linux `.tar.gz`, Windows Inno Setup installer and `.zip`), signed with the developer's identity when configured (Developer ID with notarization, Authenticode); the app runs on the three with drawn window controls, its URL scheme, and one instance | Zed's `bundle-mac`, `bundle-linux`, `bundle-windows.ps1` | L | none | done: bundles for macOS, Linux, and Windows from `product.toml` ([packaging](./packaging.md)) |
-| 2 | `ci` | `cargo xtask workflows` generates `ci.yml`, checked against the code, run on macOS, Linux, and Windows runners | Zed's `cargo xtask workflows` | M | packaging | deferred |
-| 3 | `release-local` | `[release]` with its targets; `cargo xtask release plan` and `build`, `--dry-run`, `manifest.json` | cargo-dist, GoReleaser | M | ci | deferred |
-| 4 | `release-workflow` | The generated `release.yml`: plan, CI, a build per system, a GitHub draft, announce | cargo-dist, Zed's `release.yml` | M | release-local | deferred |
-| 5 | `release-updates` | `[release.pages]`, `[release.updates]`, the signed `latest.json` written last, pruning, re-runs; installed copies update themselves on the three systems | Tauri, Velopack, Zed's `auto_update` | L | release-workflow | deferred |
-| 6 | `channels` | Preview derived from a pre-release version: its own name, identifier, scheme, and folders | Zed's release channels, electron-builder | M | release-updates | deferred |
-| 7 | `release-hosts` | `s3`, `ssh`, `command`, and the destination trait | GoReleaser, electron-builder | M | release-updates | deferred |
+| 2 | `ci` | `cargo xtask workflows` generates `ci.yml`, checked against the code, run on macOS, Linux, and Windows runners | Zed's `cargo xtask workflows` | M | packaging | deferred: nothing is released (decision of 15 December 2026) |
+| 3 | `release-local` | `[release]` with its targets; `cargo xtask release plan` and `build`, `--dry-run`, `manifest.json` | cargo-dist, GoReleaser | M | ci | deferred: nothing is released |
+| 4 | `release-workflow` | The generated `release.yml`: plan, CI, a build per system, a GitHub draft, announce | cargo-dist, Zed's `release.yml` | M | release-local | deferred: nothing is released |
+| 5 | `release-updates` | `[release.pages]`, `[release.updates]`, the signed `latest.json` written last, pruning, re-runs; installed copies update themselves on the three systems | Tauri, Velopack, Zed's `auto_update` | L | release-workflow | deferred: nothing is released |
+| 6 | `channels` | Preview derived from a pre-release version: its own name, identifier, scheme, and folders | Zed's release channels, electron-builder | M | release-updates | deferred: nothing is released |
+| 7 | `release-hosts` | `s3`, `ssh`, `command`, and the destination trait | GoReleaser, electron-builder | M | release-updates | deferred: nothing is released |
 | 8 | `new-app` | `cargo xtask new-app --name --identifier`: makes the developer's own application in `app/<name>/`, beside the sample, which stays YARD's fixture; the startup and build script live in `yard_app` and `yard_build_config`, and `cargo xtask bundle` packages the application it is given | `create-tauri-app`, `dx new`, `flutter create` | M | none | done |
 | 9 | `upstream-updates` | A documented and scripted way for an application made from the template to take later YARD fixes: an `upstream` remote and a merge on a review branch, with how the root `Cargo.toml` and `Cargo.lock` are merged | every framework ships itself as versioned packages | M | new-app | done: [upstream-updates](./upstream-updates.md) |
 | 10 | `file-dialogs` | Open and save dialogs through the extension handle, wrapping GPUI's `prompt_for_paths` and `prompt_for_new_path`, with logging | Tauri dialog plugin, Electron `dialog` | S | none | done: [file-dialogs](./file-dialogs.md) |
 | 11 | `os-notifications` | Notifications in the OS's notification centre when the window is not in front, through the handle | Tauri notification plugin, Electron notifications | S–M | none | done: [os-notifications](./os-notifications.md) |
-| 12 | `crash-reports` | Native crash dumps beside the panic log, and an opt-in "send report" at the next start | Electron `crashReporter`; Zed's `crashes` (reference only) | M | telemetry-consent | planned |
-| 13 | `api-docs` | `cargo doc` of the public engine APIs published to GitHub Pages by CI, linked from the wiki | Tauri, Electron, Dioxus API references | S | ci | planned; waits for `ci` |
+| 12 | `crash-reports` | Native crash dumps beside the panic log, and an opt-in "send report" at the next start | Electron `crashReporter`; Zed's `crashes` (reference only) | M | telemetry-consent | deferred: nothing is released, so there is no one to send reports to |
+| 13 | `api-docs` | `cargo doc` of the public engine APIs published to GitHub Pages by CI, linked from the wiki | Tauri, Electron, Dioxus API references | S | ci | deferred: `ci` is deferred |
 | 14 | `extension-toggle` | A settings section that turns a compiled-in extension off without a rebuild, keeping the user's layout around it ([contract](./extension-toggle.md)) | Zed's extension settings | M | none | done: [extension-toggle](./extension-toggle.md) |
 | 15 | `secrets` | An extension keeps a secret in the OS's store of credentials (the state roadmap's `secrets`, by need until now) | Tauri Stronghold, Electron `safeStorage` | S | none | done: [secrets](./secrets.md) |
-| 16 | `telemetry-consent` | An opt-in setting and a first-run question for usage and error reports, honoured by every engine that would send anything | Zed's opt-in telemetry | M | none | planned |
+| 16 | `telemetry-consent` | An opt-in setting and a first-run question for usage and error reports, honoured by every engine that would send anything | Zed's opt-in telemetry | M | none | deferred: nothing is released |
 | 17 | `tray` | A menu-bar item with a menu built from actions | Tauri system tray, Electron `Tray` | M | none | done: [tray](./tray.md) |
 | 18 | `autostart` | Start at login, through the handle (`SMAppService`) | Tauri autostart, Electron login items | S | packaging | done: [autostart](./autostart.md) |
 | 19 | `accessibility` | Roles and labels on `yard_ui`'s components through GPUI's AccessKit support, checked with VoiceOver | Electron, Flutter, AccessKit | M | none | done: [accessibility](./accessibility.md) |
 | 20 | `settings-ui` | A settings editor and a JSON schema of the declared sections for completion in an editor | Zed's settings UI | M | none | done: [settings-ui](./settings-ui.md) |
 | 21 | `i18n` | A string catalog, and the UI kit and menus taking keys instead of literal strings | Flutter, Dioxus, Project Fluent | M–L | none | done: [i18n](./i18n.md) |
 | 22 | `universal-binary` | `cargo xtask bundle macos` builds arm64 and x86_64 and joins them with `lipo` | Tauri, Electron | S | none | done: [universal-binary](./universal-binary.md) |
-| 23 | `mac-app-store` | A sandboxed build with entitlements and a `.pkg`, without the updater | Tauri, Electron | L | packaging | deferred: needs an Apple Developer account |
+| 23 | `mac-app-store` | A sandboxed build with entitlements and a `.pkg`, without the updater | Tauri, Electron | L | packaging | deferred: no Apple Developer account will be bought |
 | 24 | `data-store` | A queryable store for an application's own data (records, lists, history), beside the node state and the key-value store: one database per application in the data directory, each extension in its own tables, migrations declared by each extension, work off the UI thread, logged as every engine; on a permissively licensed crate (Zed's `db` and `sqlez` are GPL, so only their design is followed; [contract](./data-store.md)) | Zed's `db` (reference only), Tauri SQL plugin, Electron apps with SQLite | M–L | none | done: [data-store](./data-store.md) |
 | 25 | `close-guard` | Lets extensions mark a window as having unsaved work (updating macOS's edited indicator) and veto or prompt the user before closing a window or quitting the application | Electron `close`/`before-quit`, Tauri `CloseRequested`, Qt `closeEvent`, Zed workspace close confirmation | M | none | done: [close-guard](./close-guard.md) |
 | 26 | `http-client` | Exposes a shared, logged HTTP client to extensions and `yard_update` wired to `rustls-platform-verifier` (OS/corporate root CAs) and proxy settings (`HTTP_PROXY`/`NO_PROXY` and a `network` settings section) | Electron `net`/proxy, Tauri HTTP plugin, Qt `QNetworkAccessManager`, Zed `reqwest_client` + `http_client_tls` | M | none | done: [http-client](./http-client.md) |
@@ -89,9 +89,9 @@ Status is one of: done, in progress, planned (with a contract ready when one is 
 
 ## Next
 
-Nothing is queued: every planned feature waits for a decision.
+Nothing is queued here: the work continues in the [stability roadmap](./stability-roadmap.md).
 
-#40 `bidi-rtl` waits for GPUI. The release slices (#2–#7) and #23 are deferred; #12, #13, and #16 wait until they are taken up.
+#40 `bidi-rtl` waits for GPUI. On 15 December 2026 the user decided that nothing is released and no developer account is bought, so the release slices (#2–#7), #12, #13, #16, and #23 are deferred.
 
 ## Not planned
 

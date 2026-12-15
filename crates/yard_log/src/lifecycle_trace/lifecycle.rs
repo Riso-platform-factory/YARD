@@ -185,8 +185,6 @@ struct GroupData {
 
 pub(crate) struct LifecycleLayer(pub(crate) Arc<Lifecycle>);
 
-// TODO(lifecycle-recorded-fields): Fields set with Span::record after span creation never reach the trace because this layer has no on_record. Add on_record handling and trace records for field updates when supporting recorded fields.
-// https://github.com/Riso-platform-factory/YARD/issues/8
 impl<S> Layer<S> for LifecycleLayer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
@@ -235,6 +233,32 @@ where
         span.extensions_mut().insert(GroupData {
             id,
             severity: AtomicU8::new(0),
+        });
+    }
+
+    fn on_record(&self, id: &Id, values: &tracing::span::Record<'_>, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else { return };
+        if is_http_stack(span.metadata().target()) {
+            return;
+        }
+        let _recording = self.0.recording.lock().unwrap();
+        if self.0.finished.load(Ordering::Acquire) {
+            return;
+        }
+        let extensions = span.extensions();
+        let Some(data) = extensions.get::<GroupData>() else {
+            return;
+        };
+        let mut visitor = Fields::default();
+        values.record(&mut visitor);
+        self.0.send(Record::Line {
+            t: self.0.t(),
+            group: data.id,
+            level: tracing::Level::DEBUG.to_string(),
+            target: span.metadata().target().into(),
+            message: "fields recorded".into(),
+            known: None,
+            fields: visitor.fields,
         });
     }
 

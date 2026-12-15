@@ -2,18 +2,26 @@
 
 ## Goal
 
-Phase 2 (the [platform roadmap](./platform-roadmap.md)) gives YARD its features. Phase 3 makes it a base that other people can build an application on without being broken by every change.
+Phase 2 (the [platform roadmap](./platform-roadmap.md)) gives YARD its features. Phase 3 makes it a base an application can be built on without losing its user's work or being broken by every change.
 
-The rows come from an independent architecture review: the small engines are well made, but a base for someone else's application also needs a stable surface, a shell that is not one large module with an implicit "current window", and checks as wide as they look.
+The first rows came from an independent architecture review. A second review of the whole design (15 December 2026) added rows and changed the order. Its finding ids (R1, D2, P1, and so on) are in the "Review" column.
+
+## Decisions (15 December 2026)
+
+- **No release.** The first application is built locally and used to find and fix YARD's bugs. Nothing is published, signed, or updated automatically.
+- **No paid developer accounts**, for Apple or for Windows. No notarization, Developer ID, or store submission.
+- **YARD-testing runs Linux and Windows only.** macOS is checked on the lead's machine.
+- **Work safety before restructuring.** Saved data, in-app Settings, and privacy come before the shell split. S2 is no longer a prerequisite of S3, S8, or S9.
 
 ## How this roadmap is followed
 
-- **Order:** rows run in the order of the table. The reviewer's order is:
-  1. the licence notice first;
-  2. then the shell and its API, before any application is written on the current shape;
-  3. then versions, because the first tag should be of the API YARD means to keep.
-
-  The persistence and verification rows can run beside them.
+- **Order:** rows run in waves:
+  1. **Wave 0–1:** the first batch of fixable YARD issues, then S24 to S27, S10, and S19. When this wave is done, the first local end-app starts; the waves after it run beside that app.
+  2. **Wave 2:** the remaining batches of fixable issues, with S33 and S34.
+  3. **Wave 3, the user's work:** S9, S28, S3, S4, S6, S29 to S32, S11.
+  4. **Wave 4, checks:** S17, S20 to S23, S18.
+  5. **Wave 5, structure:** S2, S5, S8, S12, S13, S14, S35 to S37.
+  6. **Deferred while nothing is released:** S15, S16, S38 to S42.
 - **Process:** each row follows Workflow B in `AGENTS.md`.
 - **Refactors:** a refactor that only moves code is stamped as moved once `S12` lands. Until then, it is shown to the user as a move.
 
@@ -25,22 +33,45 @@ Status is one of the statuses of the platform roadmap.
 |---|---|---|---|---|---|---|
 | S1 | `gpl-notice` | Says on the first page of the builder's docs, and in the generated application's `README.md`, that an application built on YARD is GPL-3.0-or-later while `yard_ui` links Zed's `ui` and `theme`. | §5.1 | S | none | done |
 | S2 | `shell-split` | Splits the part `yard_shell/shell` (about 13,000 lines) along the seams it already has: registry, window state, layout runtime, containers (split, tabs, drag and drop), item slots, routing (URLs, files), stores (state file, extension store), and the extension handle. Each becomes a part of its own. No behaviour changes. | §1.1 | L | none | planned |
-| S3 | `explicit-window` | Every per-window call takes the window (`&Window`, or a `WindowHandle` in async code): `set_props`, `remove`, `move_node`, `set_hidden`, zoom, `node_bounds`, `is_hidden`, and the rest. The ambient "current window" becomes private to code that runs inside a window callback. | §2.1 | L | S2 | planned |
+| S3 | `explicit-window` | Every per-window call takes the window (`&Window`, or a `WindowHandle` in async code): `set_props`, `remove`, `move_node`, `set_hidden`, zoom, `node_bounds`, `is_hidden`, and the rest. The ambient "current window" becomes private to code that runs inside a window callback. | §2.1, A1 | L | none | planned |
 | S4 | `api-results` | Layout and registration calls return `Result<_, LayoutError>` and keep their logging. Typed ids at the public surface (`NodeId`, `ComponentId`, `SlotName`). One reserved-name list, checked when an extension is created (adding `update`, `theme`, `accessibility`, `language`). One namespacing rule for components, nodes, items, views, and pages. `yard_settings::try_get` beside `get`. | §2.2, §2.3, §2.6 | M | S3 | planned |
 | S5 | `extension-crate` | Moves the extension handle to a small crate (`yard_extension`, with a public `name()`), and the OS services (tray, autostart, secrets, notifications, external open, single instance) to `yard_os`. Each adds its methods through an extension trait. `yard_shell` keeps windows and layout, and `yard_update` no longer depends on the whole shell. | §1.2, §1.3 | L | S2 | planned |
 | S6 | `per-window-contributions` | A bar item's text and visibility can differ per window. View, item, and page texts take a closure or a catalog key, so they follow a live language switch. | §2.4, §6 | M | S3 | planned |
-| S8 | `layout-compaction` | Compacts the saved layout's operation log on save. It drops operations on removed nodes, keeps the last props per key, and cancels hide/show pairs. The write moves off the UI thread. The retired-anchor replay becomes migration step 1→2, and the shim in the shell goes. | §3.1 | M | S2 | planned |
-| S9 | `save-queue` | One save-queue type for the session, the state file, and the extension stores. Node state goes inside each window's session entry, or the windows get a stable id. Pending writes are joined after the run returns, not inside GPUI's 200 ms quit window. | §3.2 | M | S2 | planned |
-| S10 | `data-folder-lock` | An advisory lock in the data folder on every system. A second process on the same folder forwards and exits, or runs with saved files read-only. macOS has no single-instance guard today. | §3.3 | M | none | planned |
-| S11 | `settings-lenient` | Parses `settings.json` and `keymap.json` as JSON with comments and trailing commas, as Zed does. Shows a toast when the file cannot be read. Watches the file instead of polling. Plans the layer model (defaults, managed policy, user) that #36 `managed-config` needs. | §3.4 | M | none | planned |
+| S8 | `layout-compaction` | Compacts the saved layout's operation log on save. It drops operations on removed nodes, keeps the last props per key, and keeps hide and show operations whose replay changes the result. Compaction is accepted only when replay gives the same layout. The write moves off the UI thread. The retired-anchor replay becomes migration step 1→2, and the shim in the shell goes. | §3.1, D6 | M | S9 | planned |
+| S9 | `save-queue` | One save-queue type for the session, the state file, and the extension stores. Quit waits for the pending writes and checks their results before the system ends the process; a failed write keeps the app open with a retry. Joining after the run returns is not enough: AppKit does not run code after its event loop on a normal quit. | §3.2, D2 | M | none | planned |
+| S10 | `data-folder-lock` | An advisory lock in the data folder on every system. The lock is taken before migrations, log setup, and extensions start. A second process on the same folder forwards its request and exits; there is no shared read-only mode. macOS has no single-instance guard today. | §3.3, D1 | M | none | planned |
+| S11 | `settings-lenient` | Parses `settings.json` and `keymap.json` as JSON with comments and trailing commas, as Zed does. Shows a toast when the file cannot be read. Watches the file instead of polling. In-app repair moves to S33. Keeping comments when the app writes the file waits for a workflow that needs it. | §3.4 | M | none | planned |
 | S12 | `ledger-coverage` | `production.json` also fingerprints each crate's `Cargo.toml`, `build.rs`, assets, and locales, plus the templates and `Cargo.lock`. A stamp can record "moved, content unchanged". The staging indirections left in production code are removed: the `dead_code` allowances, the type-erased HTTP slot, `run_with_preparation`, and the dev hooks in crate roots. Promotion gains a step that removes them. | §4.3, §4.5, §4.6 | M | none | planned |
 | S13 | `tooling-stage` | `tooling/` has no stage: the stage check skips it, and `xtask`'s code moves out of `dev/` and drops its `dev` feature. | §4.4 | S | none | planned |
 | S14 | `zed-pin-procedure` | Writes the procedure for moving the GPUI/Zed pin, and runs it once: move the pin, fix `yard_ui`, walk the "waits on GPUI" list, and run the three systems. The pinned revision goes into the ledger. Theme keys that use Zed's internal names in users' files get a YARD name. | §5.2, §5.3 | L | S12 | planned |
-| S15 | `release-tags` | Tags releases. `cargo xtask update` takes the newest tag by default. A changelog has a "breaking" section per tag. Public APIs of `yard_shell`, `yard_app`, and `yard_ui` are marked stable or unstable in rustdoc, with unstable items behind a feature. A `yard_app::prelude` re-exports the GPUI types an application needs. | §8.1 | M | S3, S4 | planned |
-| S16 | `standalone-app` | A second shape for an application: its own repository, depending on YARD's crates by git tag, beside today's copy of the monorepo. | §8.2 | M | S15 | planned |
+| S15 | `release-tags` | Tags releases. `cargo xtask update` takes the newest tag by default. A changelog has a "breaking" section per tag. Public APIs of `yard_shell`, `yard_app`, and `yard_ui` are marked stable or unstable in rustdoc, with unstable items behind a feature. A `yard_app::prelude` re-exports the GPUI types an application needs. | §8.1 | M | S3, S4 | deferred: nothing is released |
+| S16 | `standalone-app` | A second shape for an application: its own repository, depending on YARD's crates by git tag, beside today's copy of the monorepo. | §8.2 | M | S15 | deferred: nothing is released |
 | S17 | `three-system-checks` | Runner checks on Linux and Windows in the public YARD-testing repository (macOS on the lead's machine): build, `cargo test -p yard_shell`, start the sample, open and close a window, a native probe of the window chrome per system, and a two-process test for saved files. | §7.3 | M | none | in progress |
 | S18 | `logging-tests-merge` | Moves logging tests onto `capture_trace` and merges them into one test binary per crate. They assert on group names, fields, and levels, not on message text. | §7.2 | M | none | planned |
 | S19 | `docs-drift` | Brings the docs back in line with the code: `getting-started.md` and the template, closing the last window on macOS, the crate list, and the store's unsupported-version rule. Opening a window no longer panics on a bad saved display. | §3.5, §8.4 | S | none | planned |
+| S20 | `runner-all-features` | The features checked once in the backfill join the list run on every push, on Linux and Windows. Results are written back to their issues. | — | M | none | planned |
+| S21 | `runner-visual-checks` | Runner checks read text colour and contrast in screenshots, not only logs and single pixels: one helper for every tour. | — | M | none | planned |
+| S22 | `hand-tests-to-runner` | Every hand-test item the runner can do becomes a runner case. Only what needs a real desktop stays with a person. | — | M | none | planned |
+| S23 | `wayland-runner` | One Linux job runs a small set of cases under a headless Wayland compositor. | — | M | none | planned |
+| S24 | `starter-tests` | The starter's tests compare the current action names (`yard::Undo`). The test that generates, builds, and tests a new app runs instead of being ignored. | Q1 | S | none | planned |
+| S25 | `starter-settings` | A new app and Pocket Tasks include the settings editor, removable, with a Settings menu entry and Cmd/Ctrl+,. Pocket Tasks registers one editable setting. User settings files no longer get a `$schema` key. | P2 | M | none | planned |
+| S26 | `proxy-credentials` | The proxy setting refuses a URL with a username or password. A saved value that has one is found and never shown. | P1 | M | none | planned |
+| S27 | `log-privacy` | Notification titles and tags stay out of logs. Dependency log lines that carry a dropped URL are filtered. Checked with fake private strings in the real log file. | Q2 | S | none | planned |
+| S28 | `window-identity` | Session and state use durable window ids in one snapshot, not matching by position. Old files that do not match keep their originals and drop the uncertain links. | D3 | L | S9 | planned |
+| S29 | `schema-handle` | A data handle is bound to its declared schema, version 0 included, and checks the stored version before use. The migration result reaches the app. | D4 | M | none | planned |
+| S30 | `save-failure-visible` | A store that cannot be written (newer file, failed backup, corruption) reports a read-only state to the app and the user instead of looking saved. Backups do not overwrite each other. | D5 | M | none | planned |
+| S31 | `required-extensions` | The disable list cannot remove a required extension. Dependencies are checked before initialization, with a recovery start. | A2 | M | none | planned |
+| S32 | `name-preflight` | Every extension's claimed names (settings, catalogs, `update` and `updates`, prefixes) are checked before any initializer runs, with structured errors. | A3 | M | none | planned |
+| S33 | `settings-sources` | The editor knows where each value comes from: an override or the default, valid or not, locked and why. Reset follows the override; an optional boolean can follow the system; a broken section is repaired in the app without touching other values. | P3 | M | none | planned |
+| S34 | `settings-screen-reader` | Settings fields expose their help, errors, and invalid state to screen readers. Linux gets text runs and selection. The palette announces its highlighted command. | U1 | L | none | planned |
+| S35 | `app-locales` | The app declares the languages it supports. One extension's catalog no longer offers its language for the whole app. | U2 | M | none | planned |
+| S36 | `extension-colors-forced` | Extension colours come in foreground and background pairs under forced colours, and meaning never rests on colour alone. | U3 | M | none | planned |
+| S37 | `profile-identity` | Data folders follow the product identifier, not its display name, so a rename keeps the data. | R3 | L | none | planned |
+| S38 | `update-publisher-check` | The macOS updater checks the publisher's code requirement, not only a valid signature. A feed without a verifier only notifies. | R1 | L | none | deferred: nothing is released; done first if the updater is ever turned on |
+| S39 | `update-restart-guard` | Restart after an update goes through the close guard, as Quit does. | R2 | M | none | deferred: only reachable from the updater's toast |
+| S40 | `update-setting-truth` | The update setting shows only when an updater runs, and turning it off stops it. | P4 | M | none | deferred: nothing is released |
+| S41 | `release-features` | A release build uses the app's own features and the lock file, and writes a build manifest. | R4 | M | none | deferred: nothing is released |
+| S42 | `required-policy` | Managed policy can be required for chosen operations, and a policy that cannot be read is reported. | P5 | M | none | deferred: no managed deployment |
 
 ## Not in scope
 
@@ -49,7 +80,7 @@ Status is one of the statuses of the platform roadmap.
 
 ## Source
 
-The full review is kept outside the repository, with the lead. Each row's "Review" column names its section. Findings the review marked "well designed" are not rows. They include:
+Both reviews are kept outside the repository, with the lead. Each row's "Review" column names its section or finding id. Findings the review marked "well designed" are not rows. They include:
 - atomic writes;
 - the never-overwrite-a-newer-file rule;
 - the migration engine;

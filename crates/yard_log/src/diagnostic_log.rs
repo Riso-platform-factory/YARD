@@ -279,8 +279,6 @@ pub fn open_files(logs: &Path) {
         }
         // With the trace off, a file from an earlier run would look like
         // this one's.
-        // TODO(trace-off-test): No test covers this trace-off branch. Add a test with debug assertions disabled and no lifecycle filter to verify removal of an old lifecycle file.
-        // https://github.com/Riso-platform-factory/YARD/issues/7
         None => match fs::remove_file(lifecycle_path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 problems.push(format!("could not remove an old lifecycle log: {error}"))

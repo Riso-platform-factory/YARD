@@ -164,6 +164,7 @@ windows = { workspace = true, features = [
 global-hotkey = { version = "0.11", default-features = false }
 
 [dev-dependencies]
+yard_shell = { workspace = true, default-features = false, features = ["test-support"] }
 lopdf = { version = "0.44", default-features = false }
 tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

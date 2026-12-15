@@ -9635,6 +9635,7 @@ dependencies = [
  "yard_paths",
  "yard_product",
  "yard_settings",
+ "yard_shell",
  "yard_state",
  "yard_test",
  "yard_ui",

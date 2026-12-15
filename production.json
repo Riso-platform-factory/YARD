@@ -133,7 +133,7 @@
   },
   "yard_log/diagnostic_log": {
     "files": {
-      "crates/yard_log/src/diagnostic_log.rs": "e92eaf1237347cb2"
+      "crates/yard_log/src/diagnostic_log.rs": "3b7e0d227a0b9928"
     },
     "promoted": "2026-12-15"
   },
@@ -141,7 +141,7 @@
     "files": {
       "crates/yard_log/src/lifecycle_trace.rs": "b4c19d1735171ed0",
       "crates/yard_log/src/lifecycle_trace/known_errors.rs": "a1afb77e302ea4f2",
-      "crates/yard_log/src/lifecycle_trace/lifecycle.rs": "a0b68dd3bad8296c",
+      "crates/yard_log/src/lifecycle_trace/lifecycle.rs": "91a5e0d86a09d3b8",
       "crates/yard_log/src/lifecycle_trace/record.rs": "ea754fdee914644c",
       "crates/yard_log/src/lifecycle_trace/writer.rs": "436e091b6110dd08"
     },
@@ -359,13 +359,13 @@
   },
   "yard_shell/external_open": {
     "files": {
-      "crates/yard_shell/src/external_open.rs": "12e3fa4902219d7b"
+      "crates/yard_shell/src/external_open.rs": "efcc2edbc1b8027e"
     },
     "promoted": "2026-12-15"
   },
   "yard_shell/file_dialog": {
     "files": {
-      "crates/yard_shell/src/file_dialog.rs": "fcfa9770eed2ab81"
+      "crates/yard_shell/src/file_dialog.rs": "a00f79fbfb61c82b"
     },
     "promoted": "2026-12-15"
   },
@@ -468,7 +468,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "bf20f18e1e139723",
+      "crates/yard_shell/src/shell.rs": "d2b3824704adc38f",
       "crates/yard_shell/src/shell/debug.rs": "98c86de9ae28c733",
       "crates/yard_shell/src/shell/items.rs": "4a21241b19f30fd7",
       "crates/yard_shell/src/shell/pages.rs": "b8dd1a52fc96da8a",
@@ -571,13 +571,13 @@
   },
   "yard_ui/axis": {
     "files": {
-      "crates/yard_ui/src/axis.rs": "809dc15c754fb829"
+      "crates/yard_ui/src/axis.rs": "63160ee7ab078a7c"
     },
     "promoted": "2026-12-15"
   },
   "yard_ui/button": {
     "files": {
-      "crates/yard_ui/src/button.rs": "5edafb4dd8751ba9"
+      "crates/yard_ui/src/button.rs": "1903e616c169256c"
     },
     "promoted": "2026-12-15"
   },

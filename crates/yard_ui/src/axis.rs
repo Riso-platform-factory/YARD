@@ -17,6 +17,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
+const REOPEN_TOLERANCE: f64 = 1.0 / 256.0;
+
 const DIVIDER_SIZE: Pixels = px(1.); // ui-rules: 1 px pane divider
 const HANDLE_HITBOX_SIZE: Pixels = px(4.); // ui-rules: platform resize hit geometry
 
@@ -697,14 +699,16 @@ fn preview_resize(
             break;
         }
     }
-    // TODO(snap-hide-rounding): Roundoff can refuse reopening when the donor
-    // has exactly the minimum room. A focused rounding fix unblocks it.
-    // https://github.com/Riso-platform-factory/YARD/issues/12
-    if let Some((child, _)) = open
-        && lengths[active.iter().position(|index| *index == child).unwrap()]
-            < f32::from(start[child].min)
-    {
-        return start.to_vec();
+    if let Some((child, _)) = open {
+        let position = active.iter().position(|index| *index == child).unwrap();
+        let minimum = f32::from(start[child].min);
+        if f64::from(minimum) - f64::from(lengths[position]) > REOPEN_TOLERANCE {
+            return start.to_vec();
+        }
+        // Snap receiver accumulation within the fixed reopen tolerance to the minimum.
+        if (f64::from(minimum) - f64::from(lengths[position])).abs() <= REOPEN_TOLERANCE {
+            lengths[position] = minimum;
+        }
     }
     let weight: f32 = active
         .iter()
@@ -738,6 +742,19 @@ fn preview_resize(
             }
             size => size,
         };
+    }
+    if open.is_some() {
+        // Preferred fixed sizes can shrink successfully; check resolved lengths.
+        let (resolved, _) = child_lengths(&result, length);
+        if resolved.iter().copied().map(f64::from).sum::<f64>() - f64::from(length)
+            > REOPEN_TOLERANCE
+            || result.iter().zip(&resolved).any(|(child, actual)| {
+                !child.collapsed
+                    && f64::from(f32::from(child.min)) - f64::from(*actual) > REOPEN_TOLERANCE
+            })
+        {
+            return start.to_vec();
+        }
     }
     result
 }

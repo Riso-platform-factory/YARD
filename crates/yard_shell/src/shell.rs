@@ -6446,6 +6446,10 @@ impl Extension {
 
     /// Creates a handle, reserving its color namespace during startup even if disabled.
     pub fn new_for_startup(cx: &mut App, name: &str, enabled: bool) -> Option<Extension> {
+        #[cfg(feature = "test-support")]
+        if cx.is_test() {
+            cx.default_global::<crate::external_open::ExternalOpenCalls>();
+        }
         if name == "yard" {
             log::error!("yard is the shell's own namespace");
             return None;

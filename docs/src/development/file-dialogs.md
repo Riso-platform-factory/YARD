@@ -26,10 +26,10 @@ ext.choose_new_path(&directory, Some("Untitled.txt"), cx, |path: Option<PathBuf>
 ## Logging
 
 - A lifecycle group `file-dialog{extension, kind}` (`kind` is `open` or `save`; `open` adds `files`, `directories`, `multiple`) surrounds the dialog from the call until the callback has run. The waiting is spawned with `.instrument(span)`, so its lines stay in the group.
-- `debug`: `shown`, then `chosen` with the number of paths and the paths themselves (the lifecycle trace is never stored).
+- `debug`: `shown`, then `chosen` with the number of paths and `outcome = "chosen"`. No chosen path is logged.
 - `info`: `cancelled` (the user's own choice), and the refusal of `files` and `directories` both `false`.
 - `warn`: files and folders asked together on a system that cannot mix them.
-- `error`, also in the diagnostic log: the system could not show the dialog (for example no file chooser portal on Linux), with GPUI's message. The diagnostic log never holds a chosen path. On Windows, GPUI also answers with an error when the window that owns the dialog closes before or while it is shown; that is logged as `error` too, since telling it apart would mean matching GPUI's message.
+- The system could not show the dialog, also in the diagnostic log, classified and without GPUI's message (which can hold a path): `warn` `could not show file dialog: unavailable` when Linux has no file chooser portal, and `error` `could not show file dialog: failed` otherwise. No log holds a chosen path. On Windows, GPUI also answers with an error when the window that owns the dialog closes before or while it is shown; that is logged as `error` too, since telling it apart would mean matching GPUI's message.
 
 ## Parts
 

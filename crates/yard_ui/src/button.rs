@@ -12,12 +12,15 @@ use gpui::{
     prelude::FluentBuilder,
     rems,
 };
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
+
 use theme::ActiveTheme;
 use ui::LabelCommon;
 use ui::{
     ButtonCommon, Clickable, Disableable, FixedWidth, SelectableButton, Toggleable, VisibleOnHover,
 };
+
+type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonStyle {
@@ -176,6 +179,7 @@ pub struct Button {
     layer: Option<ElevationIndex>,
     disabled: bool,
     clickable: bool,
+    click_handler: Option<ClickHandler>,
     toggled: bool,
 }
 
@@ -194,6 +198,7 @@ impl Button {
             layer: None,
             disabled: false,
             clickable: false,
+            click_handler: None,
             toggled: false,
         }
     }
@@ -272,12 +277,10 @@ impl Button {
         self.label.clone()
     }
 
-    // TODO(a11y-offscreen-button-invoke): Offscreen buttons lose accessibility Invoke through
-    // GPUI hit testing. Add direct AccessKit Click callbacks with disabled checks and existing
-    // event semantics; this is fixable now.
-    // https://github.com/Riso-platform-factory/YARD/issues/47
     pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.clickable = true;
+        let callback = Rc::new(callback);
+        self.click_handler = Some(callback.clone());
         let id = self.id.clone();
         self.inner = self.inner.on_click(move |_, window, cx| {
             let _group = tracing::debug_span!("button-click", id = %id).entered();
@@ -329,7 +332,9 @@ impl Button {
             cx,
         );
         let control = ButtonControl {
-            inner: self.inner.track_focus(&focus).child(content),
+            inner: a11y_click(self.inner, self.click_handler, self.disabled, self.id)
+                .track_focus(&focus)
+                .child(content),
             disabled: self.disabled,
             style: self.style,
             selected: self.toggled,
@@ -537,6 +542,7 @@ pub struct IconButton {
     layer: Option<ElevationIndex>,
     disabled: bool,
     clickable: bool,
+    click_handler: Option<ClickHandler>,
     toggled: bool,
 }
 
@@ -558,6 +564,7 @@ impl IconButton {
             layer: None,
             disabled: false,
             clickable: false,
+            click_handler: None,
             toggled: false,
         }
     }
@@ -638,12 +645,10 @@ impl IconButton {
         self
     }
 
-    // TODO(a11y-offscreen-button-invoke): Offscreen buttons lose accessibility Invoke through
-    // GPUI hit testing. Add direct AccessKit Click callbacks with disabled checks and existing
-    // event semantics; this is fixable now.
-    // https://github.com/Riso-platform-factory/YARD/issues/47
     pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.clickable = true;
+        let callback = Rc::new(callback);
+        self.click_handler = Some(callback.clone());
         let id = self.id.clone();
         self.inner = self.inner.on_click(move |_, window, cx| {
             let _group = tracing::debug_span!("button-click", id = %id).entered();
@@ -685,20 +690,24 @@ impl RenderOnce for IconButton {
         };
         let size = self.icon_size.rems().to_pixels(window.rem_size());
         let bytes = self.icon.bytes(cx);
-        let button = self
-            .inner
-            .when(self.shape == IconButtonShape::Square, |button| {
-                let square = self.icon_size.zed().square(window, cx);
-                button.width(square).height(square.into())
-            })
-            .child(resolved_svg(
-                self.icon.clone(),
-                bytes,
-                size,
-                color,
-                None,
-                std::convert::identity,
-            ));
+        let button = a11y_click(
+            self.inner,
+            self.click_handler,
+            self.disabled,
+            self.id.clone(),
+        )
+        .when(self.shape == IconButtonShape::Square, |button| {
+            let square = self.icon_size.zed().square(window, cx);
+            button.width(square).height(square.into())
+        })
+        .child(resolved_svg(
+            self.icon.clone(),
+            bytes,
+            size,
+            color,
+            None,
+            std::convert::identity,
+        ));
         if self.parent_focus {
             return forced_button(
                 button
@@ -823,6 +832,25 @@ fn style_forced_button(
         }
         *target = button;
     }
+}
+
+fn a11y_click(
+    button: ui::ButtonLike,
+    handler: Option<ClickHandler>,
+    disabled: bool,
+    id: ElementId,
+) -> ui::ButtonLike {
+    let Some(handler) = handler else {
+        return button;
+    };
+    button.on_a11y_action(Action::Click, move |_, window, cx| {
+        if disabled {
+            tracing::trace!(reason = "disabled", "button action refused");
+            return;
+        }
+        let _group = tracing::debug_span!("button-click", id = %id).entered();
+        handler(window, cx);
+    })
 }
 
 #[cfg(test)]

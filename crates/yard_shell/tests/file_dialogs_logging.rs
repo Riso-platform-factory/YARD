@@ -605,12 +605,35 @@ fn file_dialogs_log_groups_and_outcomes_at_the_expected_levels(cx: &mut TestAppC
             .all(|(level, _)| !matches!(level, log::Level::Warn | log::Level::Error)),
         "expected no WARN or ERROR diagnostic records, got: {diagnostics:#?}"
     );
-    for path in ["/tmp/alpha.txt", "/tmp/beta.txt", "/tmp/exports/output.txt"] {
+    for needle in [
+        "/tmp/alpha.txt",
+        "alpha.txt",
+        "/tmp/beta.txt",
+        "beta.txt",
+        "/tmp/exports/output.txt",
+        "output.txt",
+    ] {
         assert!(
             diagnostics
                 .iter()
-                .all(|(_, message)| !message.contains(path)),
-            "diagnostic log must never hold a chosen path ({path}): {diagnostics:#?}"
+                .all(|(_, message)| !message.contains(needle)),
+            "diagnostic log must never hold a chosen path ({needle}): {diagnostics:#?}"
+        );
+        assert!(
+            captured
+                .spans
+                .values()
+                .all(|span| span.fields.values().all(|value| !value.contains(needle))),
+            "lifecycle trace spans must never hold a chosen path ({needle}): {:#?}",
+            captured.spans
+        );
+        assert!(
+            captured.events.iter().all(|event| {
+                !event.message.contains(needle)
+                    && event.fields.values().all(|value| !value.contains(needle))
+            }),
+            "lifecycle trace events must never hold a chosen path ({needle}): {:#?}",
+            captured.events
         );
     }
 }

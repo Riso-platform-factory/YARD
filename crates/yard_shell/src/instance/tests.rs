@@ -371,16 +371,57 @@ fn a_full_queue_refuses_the_hand_off_in_time() {
 }
 
 #[test]
+fn dropping_a_listener_does_not_block_and_removes_its_socket() {
+    let home = home();
+    let Instance::Listening(first) = check_in(&home, &[]) else {
+        panic!("the first start listens");
+    };
+    let (done, finished) = std::sync::mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        drop(first);
+        done.send(()).unwrap();
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("dropping the listener does not wait for its receiver thread");
+    dropper.join().unwrap();
+    assert!(!home.socket.exists());
+}
+
+#[test]
+fn dropping_a_listener_leaves_a_replacement_socket_alone() {
+    let home = home();
+    let Instance::Listening(first) = check_in(&home, &[]) else {
+        panic!("the first start listens");
+    };
+    let first_id = SocketId::of(&fs::symlink_metadata(&home.socket).unwrap());
+    fs::remove_file(&home.socket).unwrap();
+    let Instance::Listening(second) = check_in(&home, &[]) else {
+        panic!("another start listens at the same path");
+    };
+    let second_id = SocketId::of(&fs::symlink_metadata(&home.socket).unwrap());
+    assert_ne!(first_id, second_id);
+
+    drop(first);
+    assert_eq!(
+        SocketId::of(&fs::symlink_metadata(&home.socket).unwrap()),
+        second_id
+    );
+    assert!(matches!(check_in(&home, &[]), Instance::Forwarded));
+
+    drop(second);
+    assert!(!home.socket.exists());
+}
+
+#[test]
 fn quitting_waits_for_a_start_that_holds_the_lock() {
     let home = home();
     let Instance::Listening(first) = check_in(&home, &[]) else {
         panic!("the first start listens");
     };
-    let id = SocketId::of(&fs::symlink_metadata(&home.socket).unwrap());
-    drop(first);
     let held = take_lock(&home.lock, own_uid()).unwrap();
     std::thread::scope(|scope| {
-        let quit = scope.spawn(|| remove_own_socket(&home.socket, &home.lock, id));
+        let quit = scope.spawn(move || drop(first));
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(
             home.socket.exists(),

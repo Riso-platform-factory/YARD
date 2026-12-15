@@ -77,6 +77,10 @@ fn init(cx: &mut App, _: &Extension) {
 - Reopening (the Dock on macOS, a second launch elsewhere) brings back the last closed window, or a new one.
 - With no window, `yard_shell::dispatch_action` and application-level actions (`NewWindow`, `Quit`) still work.
 
+## One Copy per Profile
+
+One process owns a profile (its settings, saved data, and logs) at a time. On Linux and Windows a second launch hands its files and URLs to the running copy. When it cannot, or on macOS when the binary is started directly, the second copy says `<Name> is already running` and exits without touching the profile ([data-folder-lock](../development/data-folder-lock.md)). To run two copies side by side, give each its own profile with `<PREFIX>_HOME`.
+
 ## Logging
 
 `close-guard-register{extension}`, `window-edited{window, extension, edited}`, `window-close-request{window, intent}` (with a `debug` `revision changed` when a window is asked again), `app-quit{windows}`, `last-window-policy-set{policy}`, `keep-alive-set{extension, keep_alive}`, `last-window-closed`, and `app-reopen`. The contracts are [`close-guard.md`](../development/close-guard.md), [`prompt-and-close-guard.md`](../development/prompt-and-close-guard.md), and [`app-lifecycle.md`](../development/app-lifecycle.md).

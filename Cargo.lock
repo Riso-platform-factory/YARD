@@ -9405,6 +9405,7 @@ dependencies = [
  "yard_app",
  "yard_build_config",
  "yard_i18n",
+ "yard_paths",
  "yard_product",
  "yard_shell",
  "yard_test",
@@ -9561,6 +9562,7 @@ name = "yard_paths"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "libc",
  "log",
  "tempfile",
  "tracing",

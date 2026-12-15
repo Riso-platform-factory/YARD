@@ -9,6 +9,7 @@ license.workspace = true
 default = ["dev"]
 dev = [
     "yard_app/dev",
+    "yard_paths/dev",
     "yard_product/dev",
     "yard_shell/dev",
     "command_palette/dev",
@@ -136,6 +137,7 @@ window_options_tour = { path = "../../examples/window_options_tour", optional = 
 window_tour = { path = "../../examples/window_tour", optional = true }
 
 [dev-dependencies]
+yard_paths = { workspace = true, default-features = false }
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 log.workspace = true

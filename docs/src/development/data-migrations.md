@@ -61,7 +61,7 @@ pub fn load<T>(
      - If a step or the decode fails, the result is `MigrationFailed`, not writable, and the file and its folder are untouched.
      - On success, the original bytes are written to `<file>.v<from>.bak` (atomically, through `yard_paths`), and then the migrated file replaces the original, also atomically. If `<file>.v<from>.bak` already exists, it is kept as it is. If the backup cannot be written, the original is not replaced: the value is still used, the result is not writable, and the next start tries again. If the backup is written but replacing the original fails, the result is `Migrated`, the value is still used, and the result is not writable.
   6. **Current:** a `version` equal to `current` decodes. A decode failure is `Corrupt`, as in 3.
-- **One writer.** YARD runs one instance per data folder, so nothing else writes a backup between the check for an existing `.v<n>.bak` and the write. The backup is not published with a no-clobber rename.
+- **One writer.** YARD runs one process per data folder, enforced by the profile lock ([data-folder-lock](./data-folder-lock.md)), so nothing else writes a backup between the check for an existing `.v<n>.bak` and the write. The backup is not published with a no-clobber rename.
 - **Backups** sit beside the file and end in `.bak`, never `.json`, so code that lists `layouts/` or `store/` never mistakes one for a file. They are never pruned: a format changes rarely.
 
 ### Logging

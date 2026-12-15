@@ -284,6 +284,19 @@ fn run_application(
         app.url_scheme,
         &std::env::current_dir().unwrap_or_default(),
     );
+    // Statics are not dropped: ownership lasts through shutdown and log flushing.
+    static PROFILE_LOCK: std::sync::OnceLock<yard_paths::ProfileLock> = std::sync::OnceLock::new();
+    match yard_paths::take_profile_lock(&paths) {
+        Ok(lock) => {
+            let _ = PROFILE_LOCK.set(lock);
+        }
+        Err(yard_paths::ProfileLockError::Unavailable(_)) => {}
+        Err(yard_paths::ProfileLockError::Held) => {
+            #[cfg(not(target_os = "macos"))]
+            drop(instance);
+            already_running(app);
+        }
+    }
     prepare(product);
     open_log_files(&paths);
     let extensions = extensions.to_vec();
@@ -327,6 +340,88 @@ fn run_application(
         start_update_check(cx, app, updater);
         yard_log::startup_finished();
     });
+}
+
+/// A refusal has no shell, profile settings, extensions, or session observers.
+fn already_running(app: Application) -> ! {
+    use gpui::AppContext;
+    eprintln!("{} is already running", app.product.name);
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if std::env::var_os("ZED_HEADLESS").is_some()
+        || ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .all(|name| std::env::var_os(name).is_none_or(|value| value.is_empty()))
+    {
+        yard_log::exit(1);
+    }
+    // This process only shows the refusal. GPUI can panic while connecting
+    // inside run(), as well as in its factory; an unavailable desktop must
+    // exit with the refusal status without invoking the normal panic reporter.
+    std::panic::set_hook(Box::new(|_| yard_log::exit(1)));
+    let native = gpui_platform::current_platform(false);
+    let platform = gpui::Application::with_platform(native).with_assets(yard_ui::Assets);
+    platform.run(move |cx| {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if cx.compositor_name() == "headless" {
+            yard_log::exit(1);
+        }
+        // Only an in-memory settings store is needed for system-language lookup.
+        yard_settings::init(cx);
+        yard_i18n::init(cx);
+        for (locale, catalog) in [
+            ("en", include_str!("../locales/en.json")),
+            ("vi", include_str!("../locales/vi.json")),
+        ] {
+            let _ = yard_i18n::register(cx, "yard_app", locale, catalog);
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            yard_ui::init(cx);
+            yard_shell::install_prompt_renderer(cx);
+        }
+        let args = [("name", app.product.name)];
+        let title = yard_i18n::t_with(cx, "yard_app.already_running", &args);
+        let detail = yard_i18n::t_with(cx, "yard_app.already_running_detail", &args);
+        let ok = yard_i18n::t(cx, "yard_app.ok");
+        cx.on_window_closed(|_, _| yard_log::exit(1)).detach();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                gpui::size(px(420.), px(160.)),
+                cx,
+            ))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(title.clone()),
+                ..Default::default()
+            }),
+            app_id: Some(app.product.identifier.to_owned()),
+            ..Default::default()
+        };
+        let window = cx.open_window(options, |_, cx| cx.new(|_| gpui::EmptyView));
+        let Ok(window) = window else {
+            yard_log::exit(1);
+        };
+        let result = window.update(cx, |_, window, cx| {
+            window.activate_window();
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                &title,
+                Some(&detail),
+                &[gpui::PromptButton::ok(ok)],
+                cx,
+            )
+        });
+        let Ok(answer) = result else {
+            yard_log::exit(1);
+        };
+        cx.activate(true);
+        cx.spawn(async move |_| {
+            let _ = answer.await;
+            yard_log::exit(1);
+        })
+        .detach();
+    });
+    yard_log::exit(1)
 }
 
 /// Starts both logs and opens their files in the product's logs directory,

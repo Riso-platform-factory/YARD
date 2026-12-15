@@ -1,0 +1,5 @@
+{
+  "already_running": "{name} is already running",
+  "already_running_detail": "Quit the other copy of {name}, then open it again.",
+  "ok": "OK"
+}

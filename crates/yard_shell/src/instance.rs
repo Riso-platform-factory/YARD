@@ -489,9 +489,20 @@ mod unix {
     #[derive(Debug)]
     pub(super) struct Listener {
         requests: UnboundedReceiver<Vec<u8>>,
+        cleanup: SocketCleanup,
+    }
+
+    #[derive(Debug)]
+    struct SocketCleanup {
         path: PathBuf,
         lock: PathBuf,
         id: SocketId,
+    }
+
+    impl Drop for SocketCleanup {
+        fn drop(&mut self) {
+            remove_own_socket(&self.path, &self.lock, self.id);
+        }
     }
 
     impl Listener {
@@ -661,9 +672,11 @@ mod unix {
         Instance::Listening(InstanceListener {
             inner: Listener {
                 requests,
-                path: socket.to_owned(),
-                lock: lock.to_owned(),
-                id,
+                cleanup: SocketCleanup {
+                    path: socket.to_owned(),
+                    lock: lock.to_owned(),
+                    id,
+                },
             },
         })
     }
@@ -848,15 +861,11 @@ mod unix {
     }
 
     pub(super) fn serve(cx: &mut App, listener: Listener, scheme: &str) {
-        let Listener {
-            requests,
-            path,
-            lock,
-            id,
-        } = listener;
+        let Listener { requests, cleanup } = listener;
         handle_instance_requests(cx, requests, scheme);
+        let mut cleanup = Some(cleanup);
         cx.on_app_quit(move |_| {
-            remove_own_socket(&path, &lock, id);
+            drop(cleanup.take());
             async {}
         })
         .detach();
@@ -1003,6 +1012,8 @@ mod windows {
 
     #[derive(Debug)]
     pub(super) struct Listener {
+        // TODO(windows-listener-teardown): A refused start keeps its pipe and mutex until it exits, so a third start's request is read and dropped. Cancel the pending ConnectNamedPipe and release the mutex on drop.
+        // https://github.com/Riso-platform-factory/YARD/issues/80
         pub(super) requests: UnboundedReceiver<Vec<u8>>,
     }
 

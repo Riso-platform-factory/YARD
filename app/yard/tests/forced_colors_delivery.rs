@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Delivery tests for windows-forced-colors (#52) part A: the palette in the
 //! snapshot `yard_ui/a11y_preferences` delivers, through a fake `GetSysColor`
 //! so they run on every system.

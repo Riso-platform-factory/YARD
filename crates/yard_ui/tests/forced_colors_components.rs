@@ -1,4 +1,4 @@
-#![cfg(all(feature = "dev", feature = "test-support"))]
+#![cfg(feature = "test-support")]
 //! Component acceptance tests for windows-forced-colors (#52) part C:
 //! pairs (`Highlight`/`HighlightText`, `ButtonFace`/`ButtonText`,
 //! `Window`/`WindowText`), two-stroke focus visual (`WindowText` outside,

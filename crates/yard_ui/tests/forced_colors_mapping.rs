@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Mapping tests for `yard_ui/forced_colors` (windows-forced-colors #52, part B):
 //! every YARD UI theme color token maps to its exact system color role from
 //! `docs/src/development/windows-forced-colors.md`, status colors become

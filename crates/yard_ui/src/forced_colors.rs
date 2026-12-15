@@ -125,6 +125,7 @@ pub fn active_palette(cx: &App) -> Option<SystemPalette> {
     crate::a11y_preferences::active_system_palette(cx).map(Into::into)
 }
 
+#[cfg(feature = "test-support")]
 pub fn set_system_forced_colors_for_test(cx: &mut App, mut source: impl PaletteSource + 'static) {
     crate::a11y_preferences::set_palette_reader(cx, move |flag| {
         read_palette(flag, &mut source).map(|p| p.map(Into::into))

@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Logging tests for windows-forced-colors (#52) part B: the existing
 //! `a11y-apply` and `color-snapshot` groups record the overlay with fixed
 //! fields (`forced_colors = true|false`), and no line, group field, or

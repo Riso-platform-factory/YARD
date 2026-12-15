@@ -16,7 +16,6 @@ pub(crate) use customizations::parse_hex;
 
 use crate::theme_catalog::{Catalog, ThemeEntry};
 
-// Installed by the dev entry point; production has no overlay provider.
 pub(crate) struct ThemeOverlay {
     pub read: fn(&App) -> Option<[Rgba; 8]>,
     pub resolve: fn(&str, [Rgba; 8]) -> Option<Hsla>,
@@ -24,7 +23,6 @@ pub(crate) struct ThemeOverlay {
 }
 impl Global for ThemeOverlay {}
 
-#[allow(dead_code)] // Installed only by the dev part.
 pub(crate) fn install_overlay(cx: &mut App, overlay: ThemeOverlay) {
     cx.set_global(overlay);
 }

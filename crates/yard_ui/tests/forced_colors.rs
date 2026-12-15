@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Source tests for `yard_ui/forced_colors` (windows-forced-colors #52, part A):
 //! decoding a `COLORREF` (black, white, each channel), the eight roles and
 //! their `GetSysColor` indices, and reading a palette through a fake source:

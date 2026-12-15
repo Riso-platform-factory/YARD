@@ -29,7 +29,7 @@ use std::{
     },
 };
 
-#[cfg(all(feature = "dev", feature = "test-support"))]
+#[cfg(feature = "test-support")]
 use yard_ui::{
     A11yPreferences,
     forced_colors::{PaletteSource, SystemColorRole, decode_colorref},
@@ -177,13 +177,13 @@ pub fn assert_contrast(foreground: Hsla, surface: Hsla, root: Rgba, minimum: f64
     );
 }
 
-#[cfg(all(feature = "dev", feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn colorref(rgb: u32) -> u32 {
     let [_, r, g, b] = rgb.to_be_bytes();
     u32::from_le_bytes([r, g, b, 0])
 }
 
-#[cfg(all(feature = "dev", feature = "test-support"))]
+#[cfg(feature = "test-support")]
 fn sys_slot(role: SystemColorRole) -> usize {
     match role {
         SystemColorRole::Window => 0,
@@ -197,11 +197,11 @@ fn sys_slot(role: SystemColorRole) -> usize {
     }
 }
 
-#[cfg(all(feature = "dev", feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[derive(Clone)]
 pub struct FakePalette(Rc<RefCell<Roles>>);
 
-#[cfg(all(feature = "dev", feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl FakePalette {
     pub fn new(roles: Roles) -> Self {
         Self(Rc::new(RefCell::new(roles)))
@@ -212,7 +212,7 @@ impl FakePalette {
     }
 }
 
-#[cfg(all(feature = "dev", feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl PaletteSource for FakePalette {
     fn read_color(&mut self, role: SystemColorRole) -> Result<u32, &'static str> {
         let _ = decode_colorref(0);
@@ -812,7 +812,7 @@ pub struct SceneHarness {
     scale: Arc<Mutex<f32>>,
     last_scene: Arc<Mutex<SceneSnapshot>>,
     _settings: TempSettingsFile,
-    #[cfg(all(feature = "dev", feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     palette: Option<FakePalette>,
 }
 
@@ -885,14 +885,14 @@ impl SceneHarness {
             scale,
             last_scene,
             _settings: settings,
-            #[cfg(all(feature = "dev", feature = "test-support"))]
+            #[cfg(feature = "test-support")]
             palette: None,
         };
         harness.draw();
         harness
     }
 
-    #[cfg(all(feature = "dev", feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn open_forced(
         roles: Roles,
         viewport: Size<Pixels>,
@@ -903,7 +903,7 @@ impl SceneHarness {
         harness
     }
 
-    #[cfg(all(feature = "dev", feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn enable_forced_colors(&mut self, roles: Roles) {
         let palette = match &self.palette {
             Some(existing) => {
@@ -933,7 +933,7 @@ impl SceneHarness {
         self.draw();
     }
 
-    #[cfg(all(feature = "dev", feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn disable_forced_colors(&mut self) {
         self.cx.update(|cx| {
             set_system_a11y_preferences_for_test(

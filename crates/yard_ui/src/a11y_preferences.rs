@@ -208,9 +208,7 @@ fn wait_for_first_read(cx: &mut App) {
     cx.global_mut::<Provider>().first_read_timeout = Some(timeout);
 }
 
-// The production part owns only the delivery contract. The dev reader is
-// installed by the dev entry point, so production never depends on dev code.
-#[allow(dead_code)] // Used by the dev reader; absent from production-only builds.
+#[cfg(any(windows, feature = "test-support"))]
 pub(crate) fn set_palette_reader(
     cx: &mut App,
     reader: impl FnMut(Option<bool>) -> Result<Option<Palette>, &'static str> + 'static,
@@ -218,7 +216,6 @@ pub(crate) fn set_palette_reader(
     cx.default_global::<Provider>().palette_reader = Some(Box::new(reader));
 }
 
-#[allow(dead_code)] // Consumed by the dev overlay boundary.
 pub(crate) fn active_system_palette(cx: &App) -> Option<Palette> {
     let provider = cx.try_global::<Provider>()?;
     if !provider.started || !contrast_requested(cx) {

@@ -1,11 +1,9 @@
 //! The UI boundary, theme colors, and fonts.
 
-#[cfg(feature = "dev")]
-mod dev;
-#[cfg(all(feature = "dev", feature = "test-support"))]
-pub use dev::set_system_forced_colors_for_test;
-#[cfg(feature = "dev")]
-pub use dev::{forced_colors, init};
+pub mod forced_colors;
+pub use forced_colors::init;
+#[cfg(feature = "test-support")]
+pub use forced_colors::set_system_forced_colors_for_test;
 
 mod a11y_preferences;
 mod axis;
@@ -76,8 +74,6 @@ pub use colors::{
     high_contrast, register_colors, register_window_bar_colors, set_high_contrast,
 };
 pub use data_table::*;
-#[cfg(not(feature = "dev"))]
-pub use date_pickers::init;
 pub use date_pickers::{
     DateConstraints, DatePicker, DateRange, DateRangePicker, TimeConstraints, TimePicker,
 };

@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Contrast tests for windows-forced-colors (#52) part B: every text-on-surface
 //! and border-on-surface pair produced by the theme overlay meets the WCAG AA
 //! contrast requirements from `a11y_contrast_aa` across all four built-in

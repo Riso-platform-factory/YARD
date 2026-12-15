@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Logging tests for windows-forced-colors (#52) part A: the palette read
 //! inside the existing `a11y-preferences{source}` group with fixed fields
 //! only, one `WARN` per kind of failure, and no color value, Windows theme

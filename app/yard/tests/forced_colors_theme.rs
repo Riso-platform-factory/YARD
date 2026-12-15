@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Theme overlay, precedence, and live-update acceptance tests for
 //! windows-forced-colors (#52) part B, through the running `yard` application
 //! and public `yard_ui` APIs.

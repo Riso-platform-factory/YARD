@@ -1,4 +1,3 @@
-#![cfg(feature = "dev")]
 //! Shell and command-palette acceptance tests for windows-forced-colors (#52)
 //! part C: the shell's tabs, sidebar controls, app menu bar, and the command
 //! palette's active search match keep required system color pairs, distinct

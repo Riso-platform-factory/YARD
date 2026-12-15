@@ -59,7 +59,7 @@ The existing `a11y-preferences{source}`, `a11y-apply`, and `color-snapshot` grou
 
 ## Stages
 
-- **New part,** written in `src/dev/` and promoted after review: `yard_ui/forced_colors` (the palette, its mapping to the theme, and the native reader).
+- **New part,** written in `src/dev/` and promoted after review: `yard_ui/forced_colors` (the palette, its mapping to the theme, and the native reader). Promoted: production builds install the reader and the overlay in `yard_ui::init`; the test source `set_system_forced_colors_for_test` exists only with `test-support`.
 - **Production parts changed,** stamped after review: `yard_ui/a11y_preferences` (the wake signals and the palette in the snapshot), `yard_ui/theme_setting` and `yard_ui/colors` (the overlay and its precedence), the components that pair foreground and background (`yard_ui/button`, `yard_ui/menu`, `yard_ui/switch`, `yard_ui/text_input`, `yard_ui/icon`, `yard_ui/window_controls`, the raised frame) and the shell's rows and tabs, and `yard_ui`'s `Cargo.toml` feature.
 
 ## Parts

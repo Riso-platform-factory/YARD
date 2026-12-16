@@ -1403,11 +1403,24 @@ fn deb_stages_fixture_license_file_and_metadata() {
             .is_some_and(|c| !c.trim().is_empty()),
         "deb metadata must define copyright"
     );
-    assert_eq!(
-        deb.get("depends").and_then(toml::Value::as_str),
-        Some("$auto"),
-        "deb metadata must keep depends = \"$auto\""
-    );
+    let depends = deb.get("depends").and_then(toml::Value::as_str).unwrap();
+    let dependencies: Vec<&str> = depends
+        .split(',')
+        .filter_map(|entry| entry.split_whitespace().next())
+        .collect();
+    for required in [
+        "$auto",
+        "libwayland-client0",
+        "libwayland-cursor0",
+        "libwayland-egl1",
+        "libvulkan1",
+        "libegl1",
+    ] {
+        assert!(
+            dependencies.contains(&required),
+            "deb metadata omits {required}: {depends}"
+        );
+    }
 
     // Fixture license_file is staged and wired into [package.metadata.deb].license-file.
     let license_entry = deb

@@ -137,6 +137,7 @@ pub struct Label {
     color: TextColor,
     truncate: bool,
     underline: Option<Range<usize>>,
+    id: Option<gpui::ElementId>,
 }
 
 impl Label {
@@ -154,7 +155,16 @@ impl Label {
             color: TextColor::default(),
             truncate: false,
             underline: None,
+            id: None,
         }
+    }
+
+    pub fn id(mut self, id: impl std::hash::Hash) -> Self {
+        use std::hash::Hasher;
+        let mut hash = std::hash::DefaultHasher::new();
+        id.hash(&mut hash);
+        self.id = Some(hash.finish().into());
+        self
     }
 
     pub(crate) fn truncate(mut self) -> Self {
@@ -180,8 +190,6 @@ impl Label {
 }
 
 impl RenderOnce for Label {
-    // TODO(accessibility): Expose plain text to screen readers. Give labels stable ids that do not collide in loops.
-    // https://github.com/Riso-platform-factory/YARD/issues/48
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = if let Some(roles) = crate::colors::overlay_palette(cx) {
             let roles = crate::forced_colors::SystemPalette::from(roles);
@@ -207,7 +215,8 @@ impl RenderOnce for Label {
             self.color.zed()
         };
         tracing::trace!(size = ?self.size, color = ?self.color, "rendering label");
-        if let Some(range) = self.underline {
+        let text = self.text.clone();
+        let element = if let Some(range) = self.underline {
             let underline = UnderlineStyle {
                 color: Some(color.color(cx)),
                 thickness: px(1.), // ui-rules: 1 px text underline
@@ -232,6 +241,17 @@ impl RenderOnce for Label {
                 label = label.single_line().truncate();
             }
             label.into_any_element()
+        };
+        if let Some(id) = self.id {
+            TextAccessibility {
+                element,
+                id,
+                text,
+                role: gpui::accesskit::Role::Label,
+            }
+            .into_any_element()
+        } else {
+            element
         }
     }
 }

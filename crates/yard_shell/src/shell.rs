@@ -6493,6 +6493,14 @@ impl Extension {
         })
     }
 
+    pub(crate) fn context_menu_owner_enabled(&self, cx: &App, owner: &str) -> bool {
+        cx.global::<Registry>().extensions.contains_key(owner)
+    }
+
+    pub(crate) fn context_menu_enabled(&self, cx: &App) -> bool {
+        cx.global::<Registry>().extensions.contains_key(&self.name)
+    }
+
     pub(crate) fn registration_order(&self, cx: &App) -> usize {
         cx.global::<Registry>().extensions[&self.name]
     }

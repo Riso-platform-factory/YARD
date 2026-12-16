@@ -39,6 +39,7 @@ pub struct NumberField {
     error: Option<SharedString>,
     value: f64,
     draft: String,
+    decimal: SharedString,
     bounds: Option<(f64, f64)>,
     step: f64,
     large_step: Option<f64>,
@@ -97,6 +98,7 @@ impl NumberField {
             error: None,
             value: 0.,
             draft: "0".into(),
+            decimal: yard_i18n::decimal_separator(cx),
             bounds: None,
             step: 1.,
             large_step: None,
@@ -210,7 +212,7 @@ impl NumberField {
     }
 
     fn formatted(&self) -> String {
-        format!("{:.*}", self.precision, self.value())
+        format!("{:.*}", self.precision, self.value()).replace('.', &self.decimal)
     }
 
     fn write_value(&mut self, cx: &mut Context<Self>) {
@@ -240,7 +242,7 @@ impl NumberField {
         if !self.editable() {
             return;
         }
-        let parsed = parse(self.input.read(cx).text());
+        let parsed = parse_locale(self.input.read(cx).text(), &self.decimal);
         let _span = tracing::info_span!("number-field-commit", id = ?self.id).entered();
         tracing::debug!(
             valid = parsed.is_some(),
@@ -376,7 +378,7 @@ impl NumberField {
             Action::SetValue => {
                 let value = match data {
                     Some(ActionData::NumericValue(value)) if value.is_finite() => Some(value),
-                    Some(ActionData::Value(value)) => parse(&value),
+                    Some(ActionData::Value(value)) => parse_locale(&value, &self.decimal),
                     _ => None,
                 };
                 if let Some(value) = value {
@@ -435,8 +437,13 @@ impl NumberField {
     }
 }
 
-// TODO(locale-formats): the locale's decimal separator. Unblocked by #74.
-// https://github.com/Riso-platform-factory/YARD/issues/68
+fn parse_locale(text: &str, separator: &str) -> Option<f64> {
+    if separator != "." && text.contains('.') {
+        return None;
+    }
+    parse(&text.replace(separator, "."))
+}
+
 fn parse(text: &str) -> Option<f64> {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     let mut dot = false;
@@ -455,6 +462,11 @@ fn parse(text: &str) -> Option<f64> {
 
 impl Render for NumberField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let decimal = yard_i18n::decimal_separator(cx);
+        if self.decimal != decimal && !self.focus.is_focused(window) {
+            self.decimal = decimal;
+            self.write_value(cx);
+        }
         if !self.initialized {
             self.initialized = true;
             self.write_value(cx);

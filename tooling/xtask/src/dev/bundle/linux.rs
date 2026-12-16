@@ -174,10 +174,10 @@ fn bundle(
 
     tracing::debug!("config");
     let product = read_product(&config, options.dev, true).inspect_err(|failure| {
-        *config_field = config_refusal_field(&failure.reason, &config);
+        *config_field = failure.field.unwrap_or("config");
     })?;
     package_checks(&config, &product, PackageSystem::Linux, arch).map_err(|reason| {
-        *config_field = config_refusal_field(&reason, &config);
+        *config_field = package_refusal_field(&product);
         Failure::new("config", reason)
     })?;
     let metainfo = render_metainfo(&product).map_err(|reason| {
@@ -217,101 +217,6 @@ fn bundle(
         )
     });
     interrupted_at_end(result, interrupt)
-}
-
-// The reader returns text, not a structured error. Strip only an exact known
-// config path, then inspect the leading field slot (never quoted values later
-// in the reason). Return only static schema names: unknown keys, paths, values,
-// and arbitrary text cannot become part of the bundle's refusal event.
-// TODO(structured-config-errors): Have the reader return the field as data so this list goes away;
-// unblocked when yard_build_config/config is next changed.
-// https://github.com/Riso-platform-factory/YARD/issues/72
-fn config_refusal_field(reason: &str, config: &Path) -> &'static str {
-    let production = super::repository().join(super::PRODUCTION_CONFIG);
-    let detail = [config, production.as_path()].into_iter().find_map(|path| {
-        reason
-            .strip_prefix(&format!("product config {}: ", path.display()))
-            .or_else(|| reason.strip_prefix(&format!("{}: ", path.display())))
-    });
-    let Some(detail) = detail else {
-        return "config";
-    };
-    let field = detail
-        .strip_prefix("unknown key ")
-        .or_else(|| detail.strip_prefix("--dev requires a "))
-        .unwrap_or(detail)
-        .strip_prefix('`')
-        .and_then(|detail| detail.split_once('`').map(|(field, _)| field))
-        .unwrap_or_else(|| detail.split_whitespace().next().unwrap_or("config"));
-    // Prefer the most specific known field. Dynamic keys (including language
-    // tags and unknown keys) are represented by their enclosing schema field.
-    const FIELDS: &[&str] = &[
-        "name",
-        "version",
-        "identifier",
-        "url_scheme",
-        "icon",
-        "update_url",
-        "file_types",
-        "release",
-        "release.linux",
-        "release.linux.comment",
-        "release.linux.categories",
-        "release.linux.metainfo",
-        "release.linux.network",
-        "release.linux.license",
-        "release.linux.license_file",
-        "release.linux.description",
-        "release.linux.maintainer",
-        "release.macos",
-        "release.macos.dmg",
-        "release.macos.universal",
-        "release.macos.entitlements",
-        "release.macos.signing",
-        "release.macos.signing.identity",
-        "release.macos.signing.notarize",
-        "release.windows",
-        "release.windows.signing",
-        "release.windows.signing.timestamp_url",
-        "release.windows.msix",
-        "release.windows.msix.identity_name",
-        "release.windows.msix.publisher",
-        "release.windows.msix.publisher_display_name",
-        "release.windows.msix.version",
-        "permissions",
-        "permissions.macos",
-        "permissions.macos.development_region",
-        "permissions.macos.usage_descriptions",
-        "permissions.macos.localizations",
-        "permissions.macos.resource_access",
-        "permissions.macos.usage_descriptions.NSCameraUsageDescription",
-        "permissions.macos.usage_descriptions.NSMicrophoneUsageDescription",
-        "permissions.macos.usage_descriptions.NSLocationUsageDescription",
-        "permissions.macos.usage_descriptions.NSContactsUsageDescription",
-        "permissions.macos.usage_descriptions.NSCalendarsFullAccessUsageDescription",
-        "permissions.macos.usage_descriptions.NSCalendarsWriteOnlyAccessUsageDescription",
-        "permissions.macos.usage_descriptions.NSCalendarsUsageDescription",
-        "permissions.macos.usage_descriptions.NSPhotoLibraryUsageDescription",
-        "permissions.macos.usage_descriptions.NSPhotoLibraryAddUsageDescription",
-        "permissions.macos.usage_descriptions.NSBluetoothAlwaysUsageDescription",
-        "permissions.macos.usage_descriptions.NSLocalNetworkUsageDescription",
-        "permissions.macos.usage_descriptions.NSScreenCaptureUsageDescription",
-        "permissions.macos.usage_descriptions.NSAudioCaptureUsageDescription",
-        "permissions.macos.usage_descriptions.NSAppleEventsUsageDescription",
-        "permissions.macos.usage_descriptions.NSSpeechRecognitionUsageDescription",
-        "permissions.macos.usage_descriptions.NSMotionUsageDescription",
-    ];
-    FIELDS
-        .iter()
-        .copied()
-        .filter(|known| {
-            field == *known
-                || field
-                    .strip_prefix(known)
-                    .is_some_and(|tail| tail.starts_with(['.', '[']))
-        })
-        .max_by_key(|known| known.len())
-        .unwrap_or("config")
 }
 
 /// The steps that work in the staging folder: the icons, the bundle, and the
@@ -810,3 +715,15 @@ case ":${PATH:-}:" in
     ;;
 esac
 "##;
+
+fn package_refusal_field(product: &BuildConfig) -> &'static str {
+    if !super::is_path_component(&product.name) {
+        "name"
+    } else if !super::is_path_component(&product.version) {
+        "version"
+    } else if product.identifier.len() + ".desktop".len() > super::FILE_NAME_LIMIT {
+        "identifier"
+    } else {
+        "name"
+    }
+}

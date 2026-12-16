@@ -1566,10 +1566,11 @@ fn assert_rpm_license_asset(
 
 fn assert_deb_auto_depends(manifest: &toml::Value) {
     let deb = &manifest["package"]["metadata"]["deb"];
-    assert_eq!(
-        deb.get("depends").and_then(toml::Value::as_str),
-        Some("$auto"),
-        "Debian manifest must keep depends = \"$auto\":\n{manifest}"
+    assert!(
+        deb.get("depends")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|depends| depends.split(',').any(|entry| entry.trim() == "$auto")),
+        "Debian manifest must retain automatic dependencies: {manifest}"
     );
 }
 
@@ -3742,6 +3743,28 @@ fn deb_package_passes_dpkg_deb_inspection_when_tools_installed() {
     .expect("real cargo-deb packaging should succeed");
 
     let deb_path = &bundled.package.0;
+    let dependencies = Command::new(&dpkg_deb)
+        .args(["-f"])
+        .arg(deb_path)
+        .arg("Depends")
+        .output()
+        .expect("dpkg-deb must expose generated Depends");
+    assert!(dependencies.status.success());
+    let dependencies = String::from_utf8_lossy(&dependencies.stdout);
+    for required in [
+        "libwayland-client0",
+        "libwayland-cursor0",
+        "libwayland-egl1",
+        "libvulkan1",
+        "libegl1",
+    ] {
+        assert!(
+            dependencies
+                .split(',')
+                .any(|entry| entry.split_whitespace().next() == Some(required)),
+            "generated Depends omits {required}: {dependencies}"
+        );
+    }
     let contents = Command::new(&dpkg_deb)
         .arg("-c")
         .arg(deb_path)
@@ -3857,6 +3880,27 @@ fn rpm_package_passes_rpm_inspection_when_tools_installed() {
     .expect("real cargo-generate-rpm packaging should succeed");
 
     let rpm_path = &bundled.package.0;
+    let dependencies = Command::new(&rpm)
+        .arg("-qpR")
+        .arg(rpm_path)
+        .output()
+        .expect("rpm must expose generated Requires");
+    assert!(dependencies.status.success());
+    let dependencies = String::from_utf8_lossy(&dependencies.stdout);
+    for required in [
+        "libwayland-client.so.0",
+        "libwayland-cursor.so.0",
+        "libwayland-egl.so.1",
+        "libvulkan.so.1",
+        "libEGL.so.1",
+    ] {
+        assert!(
+            dependencies
+                .lines()
+                .any(|line| line.trim() == required || line.starts_with(&format!("{required}("))),
+            "generated Requires omits {required}: {dependencies}"
+        );
+    }
     let contents = Command::new(&rpm)
         .arg("-qlp")
         .arg(rpm_path)
@@ -3913,4 +3957,96 @@ fn rpm_package_passes_rpm_inspection_when_tools_installed() {
         headers.contains(PLANTED_MAINTAINER_NAME) || !headers.is_empty(),
         "rpm -qip output should be non-empty"
     );
+}
+
+type DependencyManifest = Arc<Mutex<Option<toml::Value>>>;
+
+fn runtime_manifest(format: LinuxFormat) -> toml::Value {
+    let temp = tempdir();
+    let config = write_full_product_config(&temp.path().join("cfg"), "Runtime Test", "1.0.0");
+    let host = host_with_tools(temp.path(), &["cargo-deb", "cargo-generate-rpm"]);
+    let captured: DependencyManifest = Arc::new(Mutex::new(None));
+    let slot = captured.clone();
+    let mut runner = PackageRunner::new(temp.path());
+    runner.on_tool = Some(Box::new(move |recorded| {
+        let path = if recorded.program == "cargo-deb" {
+            resolve_arg_path(
+                recorded,
+                flag_value(&recorded.args, "--manifest-path", None).unwrap(),
+            )
+        } else {
+            resolve_arg_path(
+                recorded,
+                flag_value(&recorded.args, "--package", Some("-p")).unwrap(),
+            )
+            .join("Cargo.toml")
+        };
+        *slot.lock().unwrap() =
+            Some(toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap());
+    }));
+    bundle_linux_package(
+        &package_args(format, &config, &temp.path().join("out")),
+        &host,
+        &Interrupt::default(),
+        &mut runner,
+    )
+    .unwrap();
+    captured
+        .lock()
+        .unwrap()
+        .take()
+        .expect("packaging tool received manifest")
+}
+
+#[test]
+fn deb_explicitly_requires_dlopen_wayland_vulkan_and_egl_and_keeps_elf_discovery() {
+    let manifest = runtime_manifest(LinuxFormat::Deb);
+    assert_deb_auto_depends(&manifest);
+    let depends = manifest["package"]["metadata"]["deb"]["depends"]
+        .as_str()
+        .unwrap();
+    let names: Vec<&str> = depends
+        .split(',')
+        .map(|entry| entry.split_whitespace().next().unwrap())
+        .collect();
+    for required in [
+        "libwayland-client0",
+        "libwayland-cursor0",
+        "libwayland-egl1",
+        "libvulkan1",
+        "libegl1",
+    ] {
+        assert!(
+            names.contains(&required),
+            "missing runtime package {required}: {depends}"
+        );
+    }
+}
+
+#[test]
+fn rpm_explicitly_requires_dlopen_sonames() {
+    let manifest = runtime_manifest(LinuxFormat::Rpm);
+    let requires = manifest["package"]["metadata"]["generate-rpm"]
+        .get("requires")
+        .expect("dlopen dependencies need explicit RPM requires")
+        .as_table()
+        .unwrap();
+    assert!(
+        requires.contains_key("libEGL.so.1()(64bit)"),
+        "missing 64-bit EGL capability: {requires:?}"
+    );
+    for required in [
+        "libwayland-client.so.0",
+        "libwayland-cursor.so.0",
+        "libwayland-egl.so.1",
+        "libvulkan.so.1",
+        "libEGL.so.1",
+    ] {
+        assert!(
+            requires
+                .keys()
+                .any(|name| name == required || name.starts_with(&format!("{required}("))),
+            "missing runtime SONAME {required}: {requires:?}"
+        );
+    }
 }

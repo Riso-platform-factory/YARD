@@ -117,7 +117,7 @@ const ICON: &str = "identifier = \"com.example.sample\"\nicon = \"icon.png\"\n";
 
 /// The error for the config, which names the file and the key.
 fn refused((_folder, path): (TempDir, PathBuf), key: &str) -> String {
-    let error = yard_build_config::read(&path).unwrap_err();
+    let error = yard_build_config::read(&path).unwrap_err().to_string();
     assert!(
         error.contains(&path.display().to_string()) && error.contains(&format!("`{key}`")),
         "{error}"
@@ -325,6 +325,30 @@ fn a_version_that_is_not_semantic_is_refused_only_with_an_update_url() {
         config.update_url.as_deref(),
         Some("https://releases.example.com/latest.json")
     );
+}
+
+#[test]
+fn invalid_semantic_version_exposes_the_version_schema_field() {
+    let (_folder, path) = config_with_version(
+        &format!("{ICON}update_url = \"https://releases.example.com/latest.json\"\n"),
+        &png(512, 512),
+        "not-semver",
+    );
+    let error = yard_build_config::read(&path).unwrap_err();
+    assert_eq!(error.field(), "version", "{error}");
+    assert!(error.to_string().contains("semantic version"));
+}
+
+#[test]
+fn missing_entitlements_exposes_the_full_schema_field() {
+    let (_folder, path) = config_with_scheme(
+        ICON,
+        Some(&png(512, 512)),
+        "url_scheme = \"sample\"\n[release.macos]\nentitlements = \"missing.plist\"\n",
+    );
+    let error = yard_build_config::read(&path).unwrap_err();
+    assert_eq!(error.field(), "release.macos.entitlements", "{error}");
+    assert!(error.to_string().contains("missing or not a file"));
 }
 
 #[test]

@@ -834,7 +834,7 @@ fn a_bad_config_is_refused_with_the_config_readers_message() {
         assert_eq!(failure.step, "config");
         assert_eq!(
             failure.reason,
-            yard_build_config::read(&config).unwrap_err()
+            yard_build_config::read(&config).unwrap_err().to_string()
         );
         support::assert_only_metadata(&runner);
     }

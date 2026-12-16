@@ -90,7 +90,7 @@ cargo xtask bundle linux --format rpm
 Runs on Linux hosts only, with `cargo-deb` or `cargo-generate-rpm` on `PATH`. Builds the application as the tarball does and packages it as `<out>/<name>_<version>_<arch>.deb` or `<out>/<name>-<version>-1.<arch>.rpm`, printing `sha256 <hex>` and the path. It needs `license`, `license_file`, and `description` (or `comment`) in `[release.linux]`, and for the `.deb` also `maintainer`.
 
 - The binary is in `/usr/bin` and the metadata in `/usr/share`, with no `install.sh`. The licence is `/usr/share/licenses/<name>/LICENSE`, and in the `.deb` also `/usr/share/doc/<name>/copyright`. The third-party notices are in `/usr/share/doc/<name>/`.
-- The dependencies are the libraries the binary links, found by the package tool. Libraries GPUI loads at run time (`libwayland-client`, `libvulkan`) are not declared.
+- The dependencies are the libraries the binary links, found by the package tool, plus the libraries GPUI loads at run time, declared explicitly: on Debian `libwayland-client0`, `libwayland-cursor0`, `libwayland-egl1`, `libvulkan1`, and `libegl1` (beside the automatic `$auto`), and on RPM the matching 64-bit capabilities (`libwayland-client.so.0()(64bit)`, `libwayland-cursor.so.0`, `libwayland-egl.so.1`, `libvulkan.so.1`, `libEGL.so.1`). A failed product check names the `product.toml` field it is about.
 - The package manager installs, upgrades, and removes the application. Packages are not signed.
 
 `examples/linux_packaging_fixture/` is a complete example, with the commands and what to look for in each format.

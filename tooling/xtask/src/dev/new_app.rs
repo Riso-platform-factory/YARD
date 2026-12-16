@@ -322,7 +322,7 @@ fn check_product(
     let product_path = format!("{prefix}product.toml");
     let default_icon = format!("{prefix}icon.png");
     let product = yard_build_config::read(&file).map_err(|reason| {
-        let reason = use_display_path(reason, &file, Path::new(&product_path));
+        let reason = use_display_path(reason.to_string(), &file, Path::new(&product_path));
         let detail = reason
             .strip_prefix(format!("product config {product_path}: `").as_str())
             .and_then(|detail| detail.split_once('`'));
@@ -528,6 +528,7 @@ fn refusal(reason: impl Into<String>) -> Failure {
     Failure {
         step: "arguments",
         reason: reason.into(),
+        field: None,
     }
 }
 
@@ -535,6 +536,7 @@ fn filesystem(path: &Path, error: impl std::fmt::Display) -> Failure {
     Failure {
         step: "filesystem",
         reason: format!("{}: {error}", path.display()),
+        field: None,
     }
 }
 

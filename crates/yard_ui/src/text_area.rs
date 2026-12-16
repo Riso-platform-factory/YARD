@@ -537,7 +537,13 @@ impl TextArea {
         self.layout.as_ref().map_or(0, |layout| layout.wrap_visits)
     }
 
-    /// The bytes examined by grapheme boundary work for points, in total.
+    /// Bytes segmented to construct revision indexes, separate from cursor traversal.
+    #[doc(hidden)]
+    pub fn grapheme_index_bytes_scanned(&self) -> usize {
+        self.editing.grapheme_index_bytes_scanned()
+    }
+
+    /// Bytes examined by uncached grapheme cursor traversal, in total.
     #[doc(hidden)]
     pub fn grapheme_bytes_scanned(&self) -> usize {
         self.editing.grapheme_bytes_scanned()

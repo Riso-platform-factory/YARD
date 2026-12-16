@@ -2,7 +2,7 @@
 //! Pure state: nothing here knows about windows or layout.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     ops::Range,
     time::{Duration, Instant},
 };
@@ -132,6 +132,8 @@ impl Selection {
 pub(crate) struct Boundaries<'a> {
     text: &'a str,
     scanned: Option<&'a Cell<usize>>,
+    cache: Option<&'a OnceCell<Vec<usize>>>,
+    indexed: Option<&'a Cell<usize>>,
 }
 
 impl<'a> Boundaries<'a> {
@@ -139,6 +141,8 @@ impl<'a> Boundaries<'a> {
         Self {
             text,
             scanned: None,
+            cache: None,
+            indexed: None,
         }
     }
 
@@ -146,10 +150,22 @@ impl<'a> Boundaries<'a> {
         self.text.len()
     }
 
-    // Boundaries. A cursor over the whole text looks back only as far as the
-    // segmentation rules need, never from the start of the text.
-    // TODO(text-area): inside one long run of flags or combining characters, Unicode's rules look back over the run, so a move there costs the run's length. Index grapheme boundaries per revision if this matters in practice.
-    // https://github.com/Riso-platform-factory/YARD/issues/75
+    fn cached(&self) -> Option<&[usize]> {
+        self.cache.map(|cache| {
+            cache
+                .get_or_init(|| {
+                    if let Some(indexed) = self.indexed {
+                        indexed.set(indexed.get() + self.text.len());
+                    }
+                    self.text
+                        .grapheme_indices(true)
+                        .map(|(at, _)| at)
+                        .chain([self.text.len()])
+                        .collect()
+                })
+                .as_slice()
+        })
+    }
 
     /// The character boundary at or before `offset`.
     fn char_floor(&self, offset: usize) -> usize {
@@ -170,6 +186,10 @@ impl<'a> Boundaries<'a> {
     }
 
     pub(crate) fn grapheme_boundary(&self, offset: usize) -> usize {
+        if let Some(points) = self.cached() {
+            let i = points.partition_point(|at| *at <= offset.min(self.text.len()));
+            return points[i.saturating_sub(1)];
+        }
         if offset >= self.text.len() {
             return self.text.len();
         }
@@ -188,6 +208,10 @@ impl<'a> Boundaries<'a> {
     }
 
     pub(crate) fn previous_grapheme(&self, offset: usize) -> usize {
+        if let Some(points) = self.cached() {
+            let i = points.partition_point(|at| *at < offset.min(self.text.len()));
+            return points[i.saturating_sub(1)];
+        }
         // Past the end, the last grapheme start is the previous one.
         let offset = offset.min(self.text.len());
         let at = self.char_floor(offset);
@@ -204,6 +228,10 @@ impl<'a> Boundaries<'a> {
         previous
     }
     pub(crate) fn next_grapheme(&self, offset: usize) -> usize {
+        if let Some(points) = self.cached() {
+            let i = points.partition_point(|at| *at <= offset);
+            return points.get(i).copied().unwrap_or(self.text.len());
+        }
         if offset >= self.text.len() {
             return self.text.len();
         }
@@ -278,6 +306,7 @@ impl<'a> Boundaries<'a> {
 /// selection inside a grapheme; keyboard and mouse movement use its boundaries.
 pub(crate) struct Editing {
     text: String,
+    graphemes: OnceCell<Vec<usize>>,
     selection: Selection,
     /// Text the IME is still composing.
     marked: Option<Range<usize>>,
@@ -296,12 +325,14 @@ pub(crate) struct Editing {
     /// The bytes grapheme boundary work has examined, for the text area's
     /// work counters.
     grapheme_scanned: Cell<usize>,
+    grapheme_indexed: Cell<usize>,
 }
 
 impl Editing {
     pub(crate) fn new() -> Self {
         Self {
             text: String::new(),
+            graphemes: OnceCell::new(),
             selection: Selection::default(),
             marked: None,
             undo: Vec::new(),
@@ -311,6 +342,7 @@ impl Editing {
             limit: None,
             history_bytes: 0,
             grapheme_scanned: Cell::new(0),
+            grapheme_indexed: Cell::new(0),
         }
     }
 
@@ -377,6 +409,7 @@ impl Editing {
         *self = Self {
             limit: self.limit,
             grapheme_scanned: Cell::new(self.grapheme_scanned.get()),
+            grapheme_indexed: Cell::new(self.grapheme_indexed.get()),
             ..Self::new()
         };
         self.text = text;
@@ -393,12 +426,18 @@ impl Editing {
     pub(crate) fn boundaries(&self) -> Boundaries<'_> {
         Boundaries {
             scanned: Some(&self.grapheme_scanned),
+            cache: Some(&self.graphemes),
+            indexed: Some(&self.grapheme_indexed),
             ..Boundaries::new(&self.text)
         }
     }
 
-    /// The bytes grapheme boundary work has examined, in total, as estimated
-    /// by `scanned`.
+    /// Bytes segmented to build revision indexes.
+    pub(crate) fn grapheme_index_bytes_scanned(&self) -> usize {
+        self.grapheme_indexed.get()
+    }
+
+    /// Bytes examined by uncached cursor traversal, estimated by `scanned`.
     pub(crate) fn grapheme_bytes_scanned(&self) -> usize {
         self.grapheme_scanned.get()
     }
@@ -545,6 +584,7 @@ impl Editing {
             });
         // Joining the typing before it needs no copy of the value.
         let before = (!composing && !joins_typing && changed).then(|| self.snapshot());
+        self.graphemes.take();
         self.text.replace_range(range.clone(), new_text);
         let cursor = range.start + new_text.len();
         self.selection.move_to(cursor);
@@ -592,6 +632,7 @@ impl Editing {
         let range = range
             .or(self.marked.clone())
             .unwrap_or_else(|| self.selection());
+        self.graphemes.take();
         self.text.replace_range(range.clone(), new_text);
         let end = range.start + new_text.len();
         self.selection.select(match selected {
@@ -617,6 +658,7 @@ impl Editing {
             .take()
             .map(|marked| shift(marked.start)..shift(marked.end));
         let cursor = range.start;
+        self.graphemes.take();
         self.text.replace_range(range, "");
         self.move_to(cursor);
     }
@@ -627,6 +669,7 @@ impl Editing {
             return false;
         };
         let changed = self.text != before.text;
+        self.graphemes.take();
         self.text = before.text;
         self.selection = before.selection;
         self.marked = None;
@@ -656,6 +699,7 @@ impl Editing {
         let Some(target) = from.pop() else {
             return false;
         };
+        self.graphemes.take();
         let current = Snapshot {
             text: std::mem::replace(&mut self.text, target.text),
             selection: std::mem::replace(&mut self.selection, target.selection),

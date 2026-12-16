@@ -1,5 +1,6 @@
 //! The `[release]` tables: how each system's package is signed and wrapped.
 
+use super::{ConfigError, schema_field};
 use std::path::{Path, PathBuf};
 
 mod linux;
@@ -77,11 +78,14 @@ impl<'a> Table<'a> {
         name: String,
         value: &'a toml::Value,
         keys: &[&str],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, ConfigError> {
         let table = value.as_table().ok_or_else(|| {
-            format!(
-                "product config {}: `{name}` must be a table",
-                file.display()
+            ConfigError::new(
+                schema_field(&name),
+                format!(
+                    "product config {}: `{name}` must be a table",
+                    file.display()
+                ),
             )
         })?;
         if let Some(key) = table
@@ -89,9 +93,12 @@ impl<'a> Table<'a> {
             .filter(|key| !keys.contains(&key.as_str()))
             .min()
         {
-            return Err(format!(
-                "product config {}: unknown key `{name}.{key}`",
-                file.display()
+            return Err(ConfigError::new(
+                schema_field(&name),
+                format!(
+                    "product config {}: unknown key `{name}.{key}`",
+                    file.display()
+                ),
             ));
         }
         Ok(Self { file, name, table })
@@ -101,27 +108,30 @@ impl<'a> Table<'a> {
         format!("{}.{key}", self.name)
     }
 
-    fn table(&self, key: &str, keys: &[&str]) -> Result<Option<Table<'a>>, String> {
+    fn table(&self, key: &str, keys: &[&str]) -> Result<Option<Table<'a>>, ConfigError> {
         self.table
             .get(key)
             .map(|value| Table::new(self.file, self.key(key), value, keys))
             .transpose()
     }
 
-    fn bool(&self, key: &str, default: bool) -> Result<bool, String> {
+    fn bool(&self, key: &str, default: bool) -> Result<bool, ConfigError> {
         match self.table.get(key) {
             None => Ok(default),
             Some(value) => value.as_bool().ok_or_else(|| {
-                format!(
-                    "product config {}: `{}` must be true or false",
-                    self.file.display(),
-                    self.key(key)
+                ConfigError::new(
+                    schema_field(&self.key(key)),
+                    format!(
+                        "product config {}: `{}` must be true or false",
+                        self.file.display(),
+                        self.key(key)
+                    ),
                 )
             }),
         }
     }
 
-    fn string(&self, key: &str) -> Result<Option<String>, String> {
+    fn string(&self, key: &str) -> Result<Option<String>, ConfigError> {
         let Some(value) = self.table.get(key) else {
             return Ok(None);
         };
@@ -129,17 +139,23 @@ impl<'a> Table<'a> {
             .as_str()
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| {
-                format!(
-                    "product config {}: `{}` must be a non-empty string",
-                    self.file.display(),
-                    self.key(key)
+                ConfigError::new(
+                    schema_field(&self.key(key)),
+                    format!(
+                        "product config {}: `{}` must be a non-empty string",
+                        self.file.display(),
+                        self.key(key)
+                    ),
                 )
             })?;
         if value.contains(['\r', '\n']) {
-            return Err(format!(
-                "product config {}: `{}` must not contain line breaks",
-                self.file.display(),
-                self.key(key)
+            return Err(ConfigError::new(
+                schema_field(&self.key(key)),
+                format!(
+                    "product config {}: `{}` must not contain line breaks",
+                    self.file.display(),
+                    self.key(key)
+                ),
             ));
         }
         Ok(Some(value.to_owned()))
@@ -151,7 +167,7 @@ impl<'a> Table<'a> {
 pub(super) fn read(
     path: &Path,
     release: Option<&toml::Value>,
-) -> Result<(MacosRelease, WindowsRelease, LinuxRelease), String> {
+) -> Result<(MacosRelease, WindowsRelease, LinuxRelease), ConfigError> {
     let file = path.display();
     let Some(release) = release else {
         return Ok(Default::default());
@@ -185,9 +201,12 @@ pub(super) fn read(
         }
         if let Some(signing) = table.table("signing", &["identity", "notarize"])? {
             let identity = signing.string("identity")?.ok_or_else(|| {
-                format!(
-                    "product config {file}: `{}` must be a non-empty string",
-                    signing.key("identity")
+                ConfigError::new(
+                    "release.macos.signing.identity",
+                    format!(
+                        "product config {file}: `{}` must be a non-empty string",
+                        signing.key("identity")
+                    ),
                 )
             })?;
             macos.signing = Some(MacosSigning {
@@ -210,9 +229,12 @@ pub(super) fn read(
         )? {
             let required = |key| {
                 msix.string(key)?.ok_or_else(|| {
-                    format!(
-                        "product config {file}: `{}` must be a non-empty string",
-                        msix.key(key)
+                    ConfigError::new(
+                        schema_field(&msix.key(key)),
+                        format!(
+                            "product config {file}: `{}` must be a non-empty string",
+                            msix.key(key)
+                        ),
                     )
                 })
             };
@@ -222,9 +244,9 @@ pub(super) fn read(
                 publisher_display_name: required("publisher_display_name")?,
                 version: msix.string("version")?,
             };
-            config
-                .validate()
-                .map_err(|reason| format!("product config {file}: {reason}"))?;
+            config.validate_config().map_err(|reason| {
+                ConfigError::new(reason.field(), format!("product config {file}: {reason}"))
+            })?;
             windows.msix = Some(config);
         }
         if let Some(signing) = table.table("signing", &["timestamp_url"])? {
@@ -234,16 +256,22 @@ pub(super) fn read(
             match super::split_url(&timestamp_url) {
                 Ok(("http" | "https", _)) => {}
                 Ok(_) => {
-                    return Err(format!(
-                        "product config {file}: `{}` {timestamp_url:?} must be an http:// or \
+                    return Err(ConfigError::new(
+                        "release.windows.signing.timestamp_url",
+                        format!(
+                            "product config {file}: `{}` {timestamp_url:?} must be an http:// or \
                      https:// URL",
-                        signing.key("timestamp_url")
+                            signing.key("timestamp_url")
+                        ),
                     ));
                 }
                 Err(reason) => {
-                    return Err(format!(
-                        "product config {file}: `{}` {timestamp_url:?} {reason}",
-                        signing.key("timestamp_url")
+                    return Err(ConfigError::new(
+                        "release.windows.signing.timestamp_url",
+                        format!(
+                            "product config {file}: `{}` {timestamp_url:?} {reason}",
+                            signing.key("timestamp_url")
+                        ),
                     ));
                 }
             }
@@ -255,12 +283,19 @@ pub(super) fn read(
 
 /// The entitlements file, relative to the config, made absolute and
 /// canonical as the icon is.
-fn entitlements_path(path: &Path, table: &Table, entitlements: &str) -> Result<PathBuf, String> {
+fn entitlements_path(
+    path: &Path,
+    table: &Table,
+    entitlements: &str,
+) -> Result<PathBuf, ConfigError> {
     let file = path.display();
     let key = table.key("entitlements");
     if Path::new(entitlements).is_absolute() {
-        return Err(format!(
-            "product config {file}: `{key}` {entitlements:?} must be relative to the config file"
+        return Err(ConfigError::new(
+            "release.macos.entitlements",
+            format!(
+                "product config {file}: `{key}` {entitlements:?} must be relative to the config file"
+            ),
         ));
     }
     let joined = path.parent().unwrap_or(Path::new("")).join(entitlements);
@@ -269,9 +304,12 @@ fn entitlements_path(path: &Path, table: &Table, entitlements: &str) -> Result<P
         .ok()
         .filter(|canonical| canonical.is_file())
         .ok_or_else(|| {
-            format!(
-                "product config {file}: `{key}` {} is missing or not a file",
-                joined.display()
+            ConfigError::new(
+                "release.macos.entitlements",
+                format!(
+                    "product config {file}: `{key}` {} is missing or not a file",
+                    joined.display()
+                ),
             )
         })
 }
@@ -289,7 +327,16 @@ impl MsixConfig {
     /// Validates values even when constructed directly rather than read from TOML.
     /// Errors name the field, without echoing its value.
     pub fn validate(&self) -> Result<(), String> {
-        let invalid = |key| format!("`release.windows.msix.{key}` is invalid");
+        self.validate_config().map_err(Into::into)
+    }
+
+    fn validate_config(&self) -> Result<(), ConfigError> {
+        let invalid = |key| {
+            ConfigError::new(
+                schema_field(&format!("release.windows.msix.{key}")),
+                format!("`release.windows.msix.{key}` is invalid"),
+            )
+        };
         for (key, value) in [
             ("identity_name", &self.identity_name),
             ("publisher", &self.publisher),

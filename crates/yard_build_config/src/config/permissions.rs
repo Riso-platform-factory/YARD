@@ -76,20 +76,29 @@ const USAGE_KEYS: &[&str] = &[
     "NSMotionUsageDescription",
 ];
 
+use super::{ConfigError, schema_field};
+
 struct Reader<'a>(&'a Path);
 
 impl Reader<'_> {
-    fn error(&self, field: &str, reason: &str) -> String {
-        format!("product config {}: `{field}` {reason}", self.0.display())
+    fn error(&self, field: &str, reason: &str) -> ConfigError {
+        ConfigError::new(
+            schema_field(field),
+            format!("product config {}: `{field}` {reason}", self.0.display()),
+        )
     }
 
-    fn table<'a>(&self, field: &str, value: &'a toml::Value) -> Result<&'a toml::Table, String> {
+    fn table<'a>(
+        &self,
+        field: &str,
+        value: &'a toml::Value,
+    ) -> Result<&'a toml::Table, ConfigError> {
         value
             .as_table()
             .ok_or_else(|| self.error(field, "must be a table"))
     }
 
-    fn keys(&self, field: &str, table: &toml::Table, allowed: &[&str]) -> Result<(), String> {
+    fn keys(&self, field: &str, table: &toml::Table, allowed: &[&str]) -> Result<(), ConfigError> {
         if let Some(key) = table
             .keys()
             .filter(|key| !allowed.contains(&key.as_str()))
@@ -105,7 +114,7 @@ impl Reader<'_> {
         field: &str,
         value: &toml::Value,
         base: Option<&BTreeMap<String, String>>,
-    ) -> Result<BTreeMap<String, String>, String> {
+    ) -> Result<BTreeMap<String, String>, ConfigError> {
         let table = self.table(field, value)?;
         self.keys(field, table, USAGE_KEYS)?;
         table.iter().map(|(key, value)| {
@@ -127,7 +136,7 @@ pub(super) fn read(
     path: &Path,
     value: Option<&toml::Value>,
     custom_entitlements: bool,
-) -> Result<MacosPermissions, String> {
+) -> Result<MacosPermissions, ConfigError> {
     let mut result = MacosPermissions::default();
     let Some(value) = value else {
         return Ok(result);

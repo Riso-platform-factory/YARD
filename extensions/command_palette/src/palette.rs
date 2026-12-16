@@ -168,6 +168,8 @@ struct CommandPalette {
     commands: Vec<CommandEntry>,
     matches: Vec<usize>,
     selected: usize,
+    accessible_options: Vec<(usize, SharedString)>,
+    accessible_selected: Option<usize>,
     scroll_handle: UniformListScrollHandle,
     dispatched: bool,
     _input_subscription: Subscription,
@@ -209,6 +211,8 @@ impl CommandPalette {
             commands,
             matches,
             selected: 0,
+            accessible_options: Vec::new(),
+            accessible_selected: None,
             scroll_handle: UniformListScrollHandle::new(),
             dispatched: false,
             _input_subscription: subscription,
@@ -344,6 +348,27 @@ fn row_content(readable: SharedString, hint: KeyHint) -> gpui::Div {
 
 impl Render for CommandPalette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let options: Vec<_> = self
+            .matches
+            .iter()
+            .map(|&index| (index, self.commands[index].readable.clone()))
+            .collect();
+        let selected = self.matches.get(self.selected).copied();
+        if self.accessible_options != options || self.accessible_selected != selected {
+            self.accessible_options.clone_from(&options);
+            self.accessible_selected = selected;
+            self.input.update(cx, |input, cx| {
+                input.set_accessible_options(options.clone(), selected);
+                cx.notify();
+            });
+        }
+        let status = options.is_empty().then(|| t(cx, "command_palette.empty"));
+        self.input
+            .update(cx, |input, _| input.set_accessible_status(status));
+        let palette = cx.weak_entity();
+        cx.default_global::<PaletteAccessibility>()
+            .0
+            .insert(window.window_handle().window_id(), palette);
         let count = self.matches.len();
         let body = if count == 0 {
             List::new()
@@ -351,9 +376,6 @@ impl Render for CommandPalette {
                 .empty_message(t(cx, "command_palette.empty"))
                 .into_any_element()
         } else {
-            // TODO(accessibility): Announce the highlighted command while typing.
-            // Restructure the palette so the list is a descendant of the focused element.
-            // https://github.com/Riso-platform-factory/YARD/issues/48
             let selected = self.selected;
             let previous_focus = self.previous_focus.clone();
             let rows_data: Vec<(usize, SharedString, Box<dyn Action>)> = self
@@ -467,4 +489,20 @@ impl Render for CommandPalette {
                     .child(body),
             )
     }
+}
+
+#[derive(Default)]
+struct PaletteAccessibility(
+    std::collections::HashMap<gpui::WindowId, gpui::WeakEntity<CommandPalette>>,
+);
+impl Global for PaletteAccessibility {}
+
+/// The search input's current production accessibility payload.
+pub fn palette_input_a11y_nodes(window: &Window, cx: &App) -> Option<gpui::accesskit::TreeUpdate> {
+    let palette = cx
+        .try_global::<PaletteAccessibility>()?
+        .0
+        .get(&window.window_handle().window_id())?
+        .upgrade()?;
+    palette.read(cx).input.read(cx).accessible_nodes()
 }

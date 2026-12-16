@@ -164,6 +164,7 @@ const INTERRUPTED: &str = "interrupted";
 pub struct Failure {
     pub step: &'static str,
     pub reason: String,
+    pub field: Option<&'static str>,
 }
 
 impl Failure {
@@ -171,6 +172,7 @@ impl Failure {
         Self {
             step,
             reason: reason.to_string(),
+            field: None,
         }
     }
 
@@ -1418,13 +1420,19 @@ fn is_windows_file_name(value: &str) -> bool {
 /// scheme, compared without case, and with `linux` also its Linux `<name>`.
 fn read_product(config: &Path, dev: bool, linux: bool) -> Result<BuildConfig, Failure> {
     let refuse = |reason: String| Failure::new("config", reason);
-    let product = yard_build_config::read(config).map_err(refuse)?;
+    let structured = |error: yard_build_config::ConfigError| {
+        let field = error.field();
+        let mut failure = Failure::new("config", error);
+        failure.field = Some(field);
+        failure
+    };
+    let product = yard_build_config::read(config).map_err(structured)?;
     if dev {
         // A review bundle must never take the real product's name,
         // directories, identifier, or URL scheme; macOS compares these
         // without case.
         let production =
-            yard_build_config::read(&repository().join(PRODUCTION_CONFIG)).map_err(refuse)?;
+            yard_build_config::read(&repository().join(PRODUCTION_CONFIG)).map_err(structured)?;
         let file_names = (
             yard_product::file_name(&product.name),
             yard_product::file_name(&production.name),
@@ -1441,10 +1449,12 @@ fn read_product(config: &Path, dev: bool, linux: bool) -> Result<BuildConfig, Fa
         }
         for (key, value, real) in pairs {
             if value.to_lowercase() == real.to_lowercase() {
-                return Err(refuse(format!(
+                let mut failure = refuse(format!(
                     "{}: --dev requires a `{key}` different from the production product's",
                     config.display()
-                )));
+                ));
+                failure.field = Some(key);
+                return Err(failure);
             }
         }
     }

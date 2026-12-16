@@ -144,7 +144,7 @@ let size = cx.new(|cx| {
 - **Typing is free.** Intermediate text (`""`, `"-"`, `"1."`) can be typed without the field fighting it.
   - **Committing:** on `enter` (also `Confirmed`) or when focus leaves, the text is parsed and clamped to the range. A valid number becomes the value; anything else reverts the text to the last value.
   - **Changed:** `Changed` is emitted when the value changes, never per keystroke.
-- **Number format:** parsing and formatting use an ASCII `.` as the decimal point, with an optional sign. No grouping, no exponent, no expression. `TODO(locale-formats)`: the locale's decimal separator, with #74.
+- **Number format:** parsing and formatting use the locale's decimal separator (for example `,` in Vietnamese), in the field and its accessible value, with an optional sign. No grouping, no exponent, no expression; in a `,` locale a typed `.` is refused.
 - **Keys** (in the `NumberField` context, through `yard_keymap`):
   - `up` and `down` step by `step`;
   - `pageup` and `pagedown` step by `large_step`;

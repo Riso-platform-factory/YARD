@@ -81,7 +81,7 @@ fn yard() -> PathBuf {
 /// Asserts that reading fails naming the file and the exact field `key` in
 /// backticks.
 fn refused((_folder, path): (TempDir, PathBuf), key: &str) -> String {
-    let error = yard_build_config::read(&path).unwrap_err();
+    let error = yard_build_config::read(&path).unwrap_err().to_string();
     assert!(
         error.contains(&path.display().to_string()),
         "error should name the config file {path:?}: {error}"

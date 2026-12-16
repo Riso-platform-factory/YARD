@@ -18,7 +18,7 @@ The research behind this contract is kept by the lead. Its sources:
   - no popup flag on submenu rows;
   - no type-ahead.
 
-  `Dropdown` keeps its current menu in this slice (`TODO(context-menu)`: move `Dropdown` onto `yard_ui::Menu`, which also closes its two TODOs).
+  `Dropdown` keeps its own menu.
 
 ## The menu
 
@@ -102,7 +102,7 @@ The selected row scrolls into view in a long menu.
 - It returns to the element that had it when the menu closes by `escape`, by running an item, or by `tab`.
 - A click outside leaves focus where the click put it.
 
-**Extension-level:** `ext.show_context_menu(window, cx, position, menu)` opens a menu in the window's overlay, for a view that draws its own targets. Contributed menu items, where one extension adds to another's menu, are not in this slice (`TODO(context-menu)`, with #59 and #78).
+**Extension-level:** `ext.show_context_menu(window, cx, position, menu)` opens a menu in the window's overlay, for a view that draws its own targets. Contributed menu items, where one extension adds items to another's menu, merge in a stable order; an extension removes only its own items, and an extension turned off at startup contributes nothing.
 
 ## The text inputs' default menu
 

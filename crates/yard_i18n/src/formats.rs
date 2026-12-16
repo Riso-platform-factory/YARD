@@ -166,3 +166,15 @@ fn list(language: Language<'_>, items: &[&str]) -> SharedString {
         },
     )
 }
+
+/// The locale's decimal separator, without grouping or sign symbols.
+pub fn decimal_separator(cx: &App) -> SharedString {
+    let mut value = Decimal::from(1);
+    value.multiply_pow10(-1);
+    let formatted = format_number(cx, value);
+    formatted
+        .chars()
+        .filter(|c| !c.is_numeric() && *c != '\u{61c}' && *c != '\u{200e}' && *c != '\u{200f}')
+        .collect::<String>()
+        .into()
+}

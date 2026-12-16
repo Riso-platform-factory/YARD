@@ -105,9 +105,8 @@ GPUI's test window does not build the tree at `ddb90e5`, so a `TestAppContext` t
 
 ## Not in this slice
 
-- **Disabled state:** GPUI's elements have no `aria_disabled` at `ddb90e5`, so a disabled button is announced as enabled. `TODO(accessibility)`, unblocked by a GPUI update that adds it.
-- **The palette's highlighted command is not announced while typing.** Focus stays in the input, which is not an ancestor of the list, and GPUI's `aria_active_descendant` needs that. `TODO(accessibility)`, unblocked by restructuring the palette.
+- **Disabled state:** GPUI's elements have no `aria_disabled` at `ddb90e5`, so a disabled button is announced as enabled. `TODO(accesskit-disabled-buttons-atspi)`, unblocked by a GPUI update that adds it.
 - **The text inside an input** (caret, selection, words) is not exposed. Zed has not done it for its editor either. On Linux this also means a text input has no AT-SPI text interface, so a screen reader cannot read or set its text there; macOS and Windows expose its value ([YARD#25](https://github.com/Riso-platform-factory/YARD/issues/25)).
-- **Plain text.** A `Label` or `Headline` has no id and no role, so text drawn with it is not in the tree: a screen reader reads a control's name, but not a paragraph beside it or a status bar's text. Zed's `ui` labels have the same gap at `ddb90e5`. `TODO(accessibility)`, unblocked by giving labels stable ids without colliding in loops.
+- **Plain text.** A `Label` or `Headline` without an id is not in the tree, as before. Give it `.id(...)` to publish it as text with a stable node, for a paragraph or a status bar's text a screen reader should read. The command palette's input publishes the highlighted command and a polite "no matches" status as it changes.
 - **Headings, live regions other than toasts, and tooltips.**
 - **A check that every focusable element has a role,** as a debug assertion. GPUI already logs it once per element.

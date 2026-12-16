@@ -1204,13 +1204,20 @@ fn resolve_window_geometry(
         .and_then(|id| cx.find_display(id))
         .or(active_display)
         .or_else(|| cx.primary_display());
-    // TODO(window-options-x11-workarea): Use _NET_WORKAREA once GPUI exposes it
-    // or YARD can query it. The pinned X11 display reports the whole screen.
-    // https://github.com/Riso-platform-factory/YARD/issues/79
     let visible = cx
         .try_global::<VisibleAreaOverride>()
         .map(|area| area.0)
-        .or_else(|| display.as_ref().map(|display| display.visible_bounds()));
+        .or_else(|| {
+            display.as_ref().map(|display| {
+                platform_visible_bounds(
+                    cx,
+                    display.as_ref(),
+                    placement
+                        .map(|bounds| bounds.get_bounds().origin)
+                        .or(active_bounds.map(|bounds| bounds.origin)),
+                )
+            })
+        });
     let requested_size = initial
         .or(active_bounds.map(|bounds| bounds.size))
         .or_else(|| {
@@ -1397,3 +1404,231 @@ impl gpui::Global for WindowCreationHook {}
 pub(crate) struct VisibleAreaOverride(pub(crate) Bounds<Pixels>);
 
 impl gpui::Global for VisibleAreaOverride {}
+
+/// Intersects physical EWMH work-area coordinates with a logical display.
+pub fn x11_work_area_bounds(
+    display: Bounds<Pixels>,
+    work_area: Option<[i64; 4]>,
+    scale: f32,
+) -> Bounds<Pixels> {
+    let Some([x, y, width, height]) = work_area else {
+        return display;
+    };
+    if !scale.is_finite() || scale <= 0. || width <= 0 || height <= 0 {
+        return display;
+    }
+    let left = (x as f32 / scale).max(f32::from(display.origin.x));
+    let top = (y as f32 / scale).max(f32::from(display.origin.y));
+    let right =
+        ((x as f32 + width as f32) / scale).min(f32::from(display.origin.x + display.size.width));
+    let bottom =
+        ((y as f32 + height as f32) / scale).min(f32::from(display.origin.y + display.size.height));
+    if right <= left || bottom <= top {
+        return display;
+    }
+    Bounds::new(
+        point(px(left), px(top)),
+        gpui::size(px(right - left), px(bottom - top)),
+    )
+}
+
+/// Selects a monitor using half-open logical bounds and applies the desktop work area.
+pub fn x11_monitor_work_area(
+    monitors: &[Bounds<Pixels>],
+    work_area: Bounds<Pixels>,
+    position: gpui::Point<Pixels>,
+) -> Bounds<Pixels> {
+    let monitor = monitors
+        .iter()
+        .find(|bounds| {
+            position.x >= bounds.origin.x
+                && position.y >= bounds.origin.y
+                && position.x < bounds.origin.x + bounds.size.width
+                && position.y < bounds.origin.y + bounds.size.height
+        })
+        .or_else(|| monitors.first());
+    let Some(monitor) = monitor else {
+        return work_area;
+    };
+    let left = monitor.origin.x.max(work_area.origin.x);
+    let top = monitor.origin.y.max(work_area.origin.y);
+    let right =
+        (monitor.origin.x + monitor.size.width).min(work_area.origin.x + work_area.size.width);
+    let bottom =
+        (monitor.origin.y + monitor.size.height).min(work_area.origin.y + work_area.size.height);
+    if right <= left || bottom <= top {
+        return *monitor;
+    }
+    Bounds::new(point(left, top), gpui::size(right - left, bottom - top))
+}
+
+/// Matches pinned GPUI selection: a nonempty Wayland display takes precedence.
+#[doc(hidden)]
+pub fn x11_session(wayland_display: Option<&str>, display: Option<&str>) -> bool {
+    !wayland_display.is_some_and(|value| !value.is_empty())
+        && display.is_some_and(|value| !value.is_empty())
+}
+
+/// One X root, with physical geometry and its GPUI logical scale.
+#[doc(hidden)]
+pub struct X11Screen {
+    pub root: u32,
+    pub screen_number: u32,
+    pub scale: f32,
+    pub bounds: Bounds<Pixels>,
+    pub monitors: Vec<Bounds<Pixels>>,
+    pub work_area: Option<[i64; 4]>,
+}
+
+/// Selects by GPUI screen number, then converts and intersects its geometry.
+#[doc(hidden)]
+pub fn x11_screen_work_area(
+    screens: &[X11Screen],
+    selected_display: u32,
+    position: gpui::Point<Pixels>,
+) -> (Bounds<Pixels>, f32) {
+    let Some(screen) = screens
+        .iter()
+        .find(|screen| screen.screen_number == selected_display)
+    else {
+        return (Bounds::default(), 1.);
+    };
+    let scale = if screen.scale.is_finite() && screen.scale > 0. {
+        screen.scale
+    } else {
+        1.
+    };
+    let logical = |bounds: Bounds<Pixels>| Bounds::new(bounds.origin / scale, bounds.size / scale);
+    let bounds = logical(screen.bounds);
+    let monitors: Vec<_> = screen.monitors.iter().copied().map(logical).collect();
+    let work_area = x11_work_area_bounds(bounds, screen.work_area, scale);
+    (x11_monitor_work_area(&monitors, work_area, position), scale)
+}
+
+fn platform_visible_bounds(
+    cx: &App,
+    display: &dyn gpui::PlatformDisplay,
+    position: Option<gpui::Point<Pixels>>,
+) -> Bounds<Pixels> {
+    let bounds = display.visible_bounds();
+    let _ = (cx, position);
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if x11_session(
+        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+        std::env::var("DISPLAY").ok().as_deref(),
+    ) && let Some(area) = x11_work_area(cx, display.id(), position.unwrap_or(bounds.center()))
+    {
+        return area;
+    }
+    bounds
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn x11_work_area(
+    cx: &App,
+    selected_display: DisplayId,
+    position: gpui::Point<Pixels>,
+) -> Option<Bounds<Pixels>> {
+    use x11rb::{
+        connection::Connection,
+        protocol::{
+            randr::ConnectionExt as _,
+            xproto::{AtomEnum, ConnectionExt},
+        },
+    };
+    // DISPLAY selects the connection, but its default screen must not select
+    // geometry for a window restored on a different GPUI display.
+    let (connection, _) = x11rb::connect(None).ok()?;
+    let displays = cx.displays();
+    let selected_display = u32::try_from(u64::from(selected_display)).ok()?;
+    let atom = |name: &[u8]| {
+        connection
+            .intern_atom(true, name)
+            .ok()?
+            .reply()
+            .ok()
+            .map(|reply| reply.atom)
+    };
+    let desktop_atom = atom(b"_NET_CURRENT_DESKTOP");
+    let work_area_atom = atom(b"_NET_WORKAREA");
+    let property = |root, atom: Option<u32>| -> Option<Vec<u32>> {
+        let reply = connection
+            .get_property(false, root, atom?, AtomEnum::CARDINAL, 0, 4096)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(reply.value32()?.collect())
+    };
+    let screens: Vec<_> = connection
+        .setup()
+        .roots
+        .iter()
+        .enumerate()
+        .map(|(index, screen)| {
+            let root = screen.root;
+            let area = (|| {
+                let desktop = *property(root, desktop_atom)?.first()? as usize;
+                let values = property(root, work_area_atom)?;
+                let offset = desktop.checked_mul(4)?;
+                let area = values.get(offset..offset.checked_add(4)?)?;
+                Some([
+                    area[0] as i32 as i64,
+                    area[1] as i32 as i64,
+                    area[2] as i64,
+                    area[3] as i64,
+                ])
+            })();
+            // GPUI already resolved its scale policy. Match each physical root to
+            // that same screen's logical bounds rather than the default root.
+            let scale = displays
+                .iter()
+                .find(|display| u64::from(display.id()) == index as u64)
+                .map(|display| {
+                    screen.width_in_pixels as f32 / f32::from(display.bounds().size.width)
+                })
+                .unwrap_or(1.);
+            let monitors = connection
+                .randr_get_screen_resources_current(root)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .map(|resources| {
+                    resources
+                        .crtcs
+                        .into_iter()
+                        .filter_map(|crtc| {
+                            let info = connection
+                                .randr_get_crtc_info(crtc, resources.config_timestamp)
+                                .ok()?
+                                .reply()
+                                .ok()?;
+                            (info.width > 0 && info.height > 0).then(|| {
+                                Bounds::new(
+                                    point(px(info.x as f32), px(info.y as f32)),
+                                    gpui::size(px(info.width as f32), px(info.height as f32)),
+                                )
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            X11Screen {
+                root,
+                screen_number: index as u32,
+                scale,
+                bounds: Bounds::new(
+                    point(px(0.), px(0.)),
+                    gpui::size(
+                        px(screen.width_in_pixels as f32),
+                        px(screen.height_in_pixels as f32),
+                    ),
+                ),
+                monitors,
+                work_area: area,
+            }
+        })
+        .collect();
+    screens
+        .iter()
+        .find(|screen| screen.screen_number == selected_display)?;
+    Some(x11_screen_work_area(&screens, selected_display, position).0)
+}

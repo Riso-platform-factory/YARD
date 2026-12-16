@@ -13,7 +13,7 @@ The research behind this contract is kept by the lead. Its sources:
 - Minimum and initial size are set when a window is created; GPUI has no call to change the minimum later, so YARD's sizes are creation-only.
 - GPUI has no "always on top" for a normal window. YARD sets it through the native window handle: an AppKit window level on macOS, `HWND_TOPMOST` on Windows, and `_NET_WM_STATE_ABOVE` on X11 when the window manager supports it. Wayland's protocol has no such request, so there, and on X11 without it, it is reported unavailable, never faked.
 - On X11 at the pin, a full-screen window reports ordinary bounds; YARD asks `is_fullscreen()` itself when it saves placement.
-- On X11 at the pin, the visible area of a display is the whole screen (panels are not subtracted), so fitting there uses the whole screen (`TODO(window-options-x11-workarea)`: the work area from `_NET_WORKAREA`, unblocked by a GPUI change or a YARD query).
+- On X11, YARD queries the selected screen's monitors (RandR) and `_NET_WORKAREA` itself, because GPUI's display is the whole X screen; an initial window is fitted inside the work area of the monitor that contains it. An empty `WAYLAND_DISPLAY` with `DISPLAY` set counts as X11, as GPUI decides.
 - The edited marker is drawn only by macOS (the dot in the close button); other systems show none, as today.
 
 ## Sizes

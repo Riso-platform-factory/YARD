@@ -81,10 +81,10 @@ fn package(
         runner,
     )?;
     let product = read_product(&config, options.dev, true).inspect_err(|failure| {
-        *field = config_refusal_field(&failure.reason, &config);
+        *field = failure.field.unwrap_or("config");
     })?;
     package_checks(&config, &product, PackageSystem::Linux, arch).map_err(|reason| {
-        *field = config_refusal_field(&reason, &config);
+        *field = package_refusal_field(&product);
         Failure::new("config", reason)
     })?;
     let name = yard_product::file_name(&product.name);
@@ -399,15 +399,26 @@ fn package_manifest(
             "copyright".into(),
             product.linux.maintainer.clone().unwrap().into(),
         );
-        settings.insert("depends".into(), "$auto".into());
+        settings.insert(
+            "depends".into(),
+            "$auto, libwayland-client0, libwayland-cursor0, libwayland-egl1, libvulkan1, libegl1"
+                .into(),
+        );
     } else {
         settings.insert("version".into(), product.version.clone().into());
         settings.insert("summary".into(), description.clone().into());
+        let requires: toml::map::Map<String, toml::Value> = [
+            "libwayland-client.so.0",
+            "libwayland-cursor.so.0",
+            "libwayland-egl.so.1",
+            "libvulkan.so.1",
+            "libEGL.so.1",
+        ]
+        .into_iter()
+        .map(|name| (format!("{name}()(64bit)"), "*".into()))
+        .collect();
+        settings.insert("requires".into(), requires.into());
     }
-    // TODO(linux-flatpak): Check real Depends/Requires, including dlopen-loaded
-    // Wayland and Vulkan libraries, on the Linux runner in part D; automatic
-    // ELF dependency discovery alone cannot establish runtime completeness.
-    // https://github.com/Riso-platform-factory/YARD/issues/67
     let mut metadata = toml::map::Map::new();
     metadata.insert(
         if deb { "deb" } else { "generate-rpm" }.into(),

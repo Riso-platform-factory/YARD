@@ -352,6 +352,10 @@ impl NumericAccessibility {
 
 /// A borderless single-line input with selection, clipboard, undo and IME composition.
 pub struct TextInput {
+    accessible_options: Vec<(usize, SharedString)>,
+    accessible_selected: Option<usize>,
+    accessible_status: Option<SharedString>,
+    accessible_snapshot: Rc<RefCell<Option<gpui::accesskit::TreeUpdate>>>,
     pub(crate) spelling: EditorSpellcheck,
     focus: FocusHandle,
     pub(crate) menu: crate::text_input::context_menu::Options,
@@ -388,6 +392,26 @@ impl Focusable for TextInput {
 }
 
 impl TextInput {
+    /// Exposes selectable results as children of this focused search control.
+    pub fn set_accessible_options(
+        &mut self,
+        options: Vec<(usize, SharedString)>,
+        selected: Option<usize>,
+    ) {
+        self.accessible_options = options;
+        self.accessible_selected = selected;
+    }
+
+    /// Sets a stable polite status for this control's result set.
+    pub fn set_accessible_status(&mut self, status: Option<SharedString>) {
+        self.accessible_status = status;
+    }
+
+    /// Snapshot of the payload consumed by the production publishing callback.
+    pub fn accessible_nodes(&self) -> Option<gpui::accesskit::TreeUpdate> {
+        self.accessible_snapshot.borrow().clone()
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = vec![
@@ -424,6 +448,10 @@ impl TextInput {
             }
         });
         Self {
+            accessible_options: Vec::new(),
+            accessible_selected: None,
+            accessible_status: None,
+            accessible_snapshot: Rc::default(),
             focus,
             menu: Default::default(),
             editing: Editing::new(),
@@ -1723,6 +1751,8 @@ impl Render for TextInput {
             };
         }
         let view = cx.weak_entity();
+        let options = self.accessible_options.clone();
+        let selected = self.accessible_selected;
         let input = div()
             .id(ElementId::View(cx.entity_id()))
             .key_context(KEY_CONTEXT)
@@ -1868,7 +1898,7 @@ impl Render for TextInput {
         .when(self.show_focus_ring && !self.disabled && self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
             input.child(crate::button::focus_ring(cx))
         });
-        if self.is_disabled() {
+        let editor = if self.is_disabled() {
             editor
         } else {
             crate::text_input::context_menu::editor_menu(
@@ -1878,6 +1908,14 @@ impl Render for TextInput {
                 Self::prepare_menu,
                 cx,
             )
+        };
+        InputAccessibility {
+            element: editor,
+            options,
+            selected,
+            status: self.accessible_status.clone(),
+            snapshot: self.accessible_snapshot.clone(),
+            node_id: gpui::accesskit::NodeId(0),
         }
     }
 }
@@ -1885,6 +1923,166 @@ impl Render for TextInput {
 fn single_line(text: &str) -> String {
     text.replace("\r\n", " ")
         .replace(['\r', '\n', '\t', '\u{0085}', '\u{2028}', '\u{2029}'], " ")
+}
+
+// Delegates the input element and records the same nodes passed to GPUI.
+struct InputAccessibility<E> {
+    element: E,
+    options: Vec<(usize, SharedString)>,
+    selected: Option<usize>,
+    status: Option<SharedString>,
+    snapshot: Rc<RefCell<Option<gpui::accesskit::TreeUpdate>>>,
+    node_id: gpui::accesskit::NodeId,
+}
+impl<E: Element> IntoElement for InputAccessibility<E> {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl<E: Element> Element for InputAccessibility<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+    fn id(&self) -> Option<ElementId> {
+        self.element.id()
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.element.source_location()
+    }
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        // GlobalElementId hashes its cached path hash, which GPUI also uses as NodeId.
+        if let Some(id) = id {
+            use std::hash::{Hash, Hasher};
+            #[derive(Default)]
+            struct NodeIdHasher(u64);
+            impl Hasher for NodeIdHasher {
+                fn finish(&self) -> u64 {
+                    self.0
+                }
+                fn write(&mut self, _: &[u8]) {
+                    unreachable!("GPUI hashes its cached u64")
+                }
+                fn write_u64(&mut self, value: u64) {
+                    self.0 = value;
+                }
+            }
+            let mut hash = NodeIdHasher::default();
+            id.hash(&mut hash);
+            self.node_id = gpui::accesskit::NodeId(hash.finish());
+        }
+        self.element.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let prepaint = self
+            .element
+            .prepaint(id, inspector_id, bounds, layout, window, cx);
+        let mut parent = Node::new(self.element.a11y_role().unwrap_or(Role::TextInput));
+        self.element.write_a11y_info(&mut parent);
+        let scale = window.scale_factor();
+        parent.set_bounds(gpui::accesskit::Rect {
+            x0: (f32::from(bounds.origin.x) * scale) as f64,
+            y0: (f32::from(bounds.origin.y) * scale) as f64,
+            x1: (f32::from(bounds.origin.x + bounds.size.width) * scale) as f64,
+            y1: (f32::from(bounds.origin.y + bounds.size.height) * scale) as f64,
+        });
+        // Prepare one payload; both native publication and headless inspection consume it.
+        let mut nodes = Vec::new();
+        let mut children = Vec::new();
+        for (key, label) in &self.options {
+            let id = self.synthetic_node_id(("search-option", key));
+            let mut node = Node::new(Role::ListBoxOption);
+            node.set_label(label.as_str());
+            node.set_selected(self.selected == Some(*key));
+            if self.selected == Some(*key) {
+                parent.set_active_descendant(id);
+            }
+            children.push(id);
+            nodes.push((id, node));
+        }
+        if let Some(status) = &self.status {
+            let id = self.synthetic_node_id("search-status");
+            let mut node = Node::new(Role::Status);
+            node.set_label(status.as_str());
+            node.set_live(gpui::accesskit::Live::Polite);
+            node.set_live_atomic();
+            children.push(id);
+            nodes.push((id, node));
+        }
+        parent.set_children(children);
+        nodes.push((self.node_id, parent));
+        *self.snapshot.borrow_mut() = Some(gpui::accesskit::TreeUpdate {
+            nodes,
+            tree: None,
+            tree_id: gpui::accesskit::TreeId::ROOT,
+            focus: self.node_id,
+        });
+        prepaint
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.element.a11y_role()
+    }
+    fn write_a11y_info(&self, node: &mut Node) {
+        self.element.write_a11y_info(node);
+    }
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut gpui::A11ySubtreeBuilder,
+    ) {
+        self.element.a11y_synthetic_children(prepaint, builder);
+        if let Some(tree) = self.snapshot.borrow().as_ref() {
+            for (id, node) in &tree.nodes {
+                if *id == self.node_id {
+                    if let Some(active) = node.active_descendant() {
+                        builder.parent_node().set_active_descendant(active);
+                    }
+                } else {
+                    builder.push_child(*id, node.clone());
+                }
+            }
+        }
+    }
+}
+
+impl<E> InputAccessibility<E> {
+    // Mirrors GPUI's documented synthetic-child identity derivation.
+    fn synthetic_node_id(&self, key: impl std::hash::Hash) -> gpui::accesskit::NodeId {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::hash::DefaultHasher::new();
+        self.node_id.0.hash(&mut hash);
+        key.hash(&mut hash);
+        gpui::accesskit::NodeId(hash.finish())
+    }
 }
 
 #[cfg(test)]

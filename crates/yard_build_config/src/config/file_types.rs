@@ -1,3 +1,4 @@
+use super::ConfigError;
 use std::{collections::BTreeSet, path::Path};
 
 /// One document type the product declares to the operating system.
@@ -25,14 +26,17 @@ pub enum FileRank {
     Alternate,
 }
 
-pub(super) fn read(path: &Path, value: Option<&toml::Value>) -> Result<Vec<FileType>, String> {
+pub(super) fn read(path: &Path, value: Option<&toml::Value>) -> Result<Vec<FileType>, ConfigError> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
     let file = path.display();
-    let entries = value
-        .as_array()
-        .ok_or_else(|| format!("product config {file}: `file_types` must be an array of tables"))?;
+    let entries = value.as_array().ok_or_else(|| {
+        ConfigError::new(
+            "file_types",
+            format!("product config {file}: `file_types` must be an array of tables"),
+        )
+    })?;
     let mut extensions = BTreeSet::new();
     let mut mime_types = BTreeSet::new();
     entries
@@ -41,10 +45,10 @@ pub(super) fn read(path: &Path, value: Option<&toml::Value>) -> Result<Vec<FileT
         .map(|(index, value)| {
             let entry = format!("file_types[{index}]");
             let table = value.as_table().ok_or_else(|| {
-                format!("product config {file}: `{entry}` must be a table")
+                ConfigError::new("file_types", format!("product config {file}: `{entry}` must be a table"))
             })?;
             let error = |key: &str, reason: &str| {
-                format!("product config {file}: `{entry}.{key}` {reason}")
+                ConfigError::new("file_types", format!("product config {file}: `{entry}.{key}` {reason}"))
             };
             if let Some(key) = table
                 .keys()

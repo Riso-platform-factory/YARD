@@ -13,7 +13,11 @@ Platform features are tracked in the [Platform Roadmap](./platform-roadmap.md).
 | Files | `yard_paths` | Platform directories, `<NAME>_HOME`, file names, and atomic writes | production |
 | Startup | `yard_app` | Initialization sequence: logs, single instance, engines, extensions, session restore, updates; the sample `app/yard` keeps only its composition (application value and extensions) | production |
 | Layout | `yard_layout`, `yard_shell` | Per-window component tree, splits, tabs, drag-and-drop, sizing, snap-hide, contexts, item slots, named layouts, user layers | production |
-| Settings | `yard_settings` | Typed JSON sections in `settings.json`, extension sections, live reload, atomic writes | production |
+| Settings | `yard_settings`, `extensions/settings_editor` | Typed JSON sections in `settings.json`, extension sections, live reload, atomic writes, value checks before writing, and the in-app Settings editor | production |
+| Data | `yard_data`, `yard_migrate` | The application's SQLite database (one owner thread, per-extension tables and migrations) and versioned migrations of the saved JSON files | production |
+| Network | `yard_http` | The shared HTTP client (system certificates, proxy setting), WebSocket and server-sent events | production |
+| Translations | `yard_i18n` | String catalogs per extension, the app's languages, live language switch, locale formats | production |
+| Testing | `yard_test` | Headless test kit for extensions: a booted test app, log and trace capture | production |
 | Theme | `yard_ui` | Colors, system appearance, user themes, UI font, UI density, theme list | production |
 | UI kit | `yard_ui` | Base components wrapped from Zed's `ui` and GPUI, plus `examples/ui_gallery` | core components in production; additional components by need |
 | Keymap | `yard_keymap`, `yard_shell`, `extensions/command_palette` | Focus, directional focus, actions, default keys, extension actions, `keymap.json` with live reload, command palette | production |

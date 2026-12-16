@@ -1,10 +1,12 @@
 # data-migrations: saved files survive format changes
 
-YARD saves six kinds of JSON files for the user: `layout.json`, `layouts/<name>.json`, `session.json`, `window.json`, `state.json`, and `store/<extension>.json`. Each has `"version": 1`, but nothing reads another version. Today a file from a newer version (after a downgrade) or a corrupt file is replaced by defaults, and the defaults are written over it:
+YARD saves six kinds of JSON files for the user: `layout.json`, `layouts/<name>.json`, `session.json`, `window.json`, `state.json`, and `store/<extension>.json`. Each has `"version": 1`. Before this slice nothing read another version: a file from a newer version (after a downgrade) or a corrupt file was replaced by defaults, and the defaults were written over it:
 
 - `session.json` within 100 ms of startup;
 - `state.json` on quit;
 - the others on their next save.
+
+All six formats now go through `yard_migrate`: a newer, unreadable, or failed-migration file is left untouched and saving it is off for the run, and a corrupt file is moved to `<file>.corrupt.bak` before fresh defaults may be saved.
 
 The rows that change the window's frame (#44, #53, #54) can change these formats. This slice makes every such change safe: an old file is migrated, with a backup, and a file YARD cannot read is never overwritten.
 
@@ -59,7 +61,7 @@ pub fn load<T>(
   4. **Newer:** a `version` above `current` is `Newer`, not writable, and the file is untouched.
   5. **Migrated:** a `version` below `current` runs the steps from that version, then sets `version` to `current`, then decodes.
      - If a step or the decode fails, the result is `MigrationFailed`, not writable, and the file and its folder are untouched.
-     - On success, the original bytes are written to `<file>.v<from>.bak` (atomically, through `yard_paths`), and then the migrated file replaces the original, also atomically. If `<file>.v<from>.bak` already exists, it is kept as it is. If the backup cannot be written, the original is not replaced: the value is still used, the result is not writable, and the next start tries again. If the backup is written but replacing the original fails, the result is `Migrated`, the value is still used, and the result is not writable.
+     - On success, the original bytes are written to `<file>.v<from>.bak` (atomically, through `yard_paths`), and then the migrated file replaces the original, also atomically, but only if the original still holds the bytes that were loaded; otherwise the migrated value is used in memory and saving is off for the run. If `<file>.v<from>.bak` already exists, it is kept as it is. If the backup cannot be written, the original is not replaced: the value is still used, the result is not writable, and the next start tries again. If the backup is written but replacing the original fails, the result is `Migrated`, the value is still used, and the result is not writable.
   6. **Current:** a `version` equal to `current` decodes. A decode failure is `Corrupt`, as in 3.
 - **One writer.** YARD runs one process per data folder, enforced by the profile lock ([data-folder-lock](./data-folder-lock.md)), so nothing else writes a backup between the check for an existing `.v<n>.bak` and the write. The backup is not published with a no-clobber rename.
 - **Backups** sit beside the file and end in `.bak`, never `.json`, so code that lists `layouts/` or `store/` never mistakes one for a file. They are never pruned: a format changes rarely.

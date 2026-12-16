@@ -804,7 +804,12 @@ fn init_app(
         let app = startup_window_defaults(app);
         if let Some(saved) = yard_shell::kept_session_window(cx) {
             tracing::debug!("restoring last window");
-            open_session_window(cx, app, &saved, Some(reopen_paths.window_file()));
+            if open_session_window(cx, app, &saved, Some(reopen_paths.window_file())).is_err() {
+                let window = open_window(cx, app, None, None);
+                let _ = window.update(cx, |_, window, cx| {
+                    yard_shell::track_window_bounds(window, cx, reopen_paths.window_file());
+                });
+            }
         } else {
             tracing::debug!("opening default window");
             open_new_window(cx, app, &reopen_paths, WindowDefaults::DEFAULT, None)
@@ -939,26 +944,35 @@ fn app_icon(png: &[u8]) -> Option<Arc<image::RgbaImage>> {
 /// as soon as the first window is open.
 pub fn open_initial_windows(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
     let app = startup_window_defaults(app);
-    let session = yard_shell::saved_session(cx, &paths.session_file());
-    yard_shell::track_session(cx, paths.session_file());
-    let windows = match session {
-        Some(windows) => {
-            let mut opened = Vec::with_capacity(windows.len());
-            for (index, saved) in windows.iter().enumerate() {
-                let window_file = (index == 0).then(|| paths.window_file());
-                opened.push(open_session_window(cx, app, saved, window_file));
-                if index == 0 {
+    let session = yard_shell::restore_session(cx, paths.session_file());
+    let mut windows = Vec::new();
+    let restoring = session.is_some();
+    if let Some(saved_windows) = session {
+        windows.reserve(saved_windows.len());
+        for saved in &saved_windows {
+            let first = windows.is_empty();
+            let window_file = first.then(|| paths.window_file());
+            if let Ok(window) = open_session_window(cx, app, saved, window_file) {
+                windows.push(window);
+                if first {
                     yard_shell::files_ready(cx);
                 }
+            } else {
+                yard_shell::discard_next_window_state(cx);
             }
-            opened
         }
-        None => {
-            let window = open_window(cx, app, Some(paths.window_file()), None);
-            yard_shell::files_ready(cx);
-            vec![window]
+    }
+    if windows.is_empty() {
+        // A fresh fallback must bypass window.json as well as session placement.
+        let window = open_window(cx, app, (!restoring).then(|| paths.window_file()), None);
+        if restoring {
+            let _ = window.update(cx, |_, window, cx| {
+                yard_shell::track_window_bounds(window, cx, paths.window_file());
+            });
         }
-    };
+        windows.push(window);
+        yard_shell::files_ready(cx);
+    }
     yard_shell::show_saved_files_warning(cx, &windows, paths.data_dir().to_path_buf());
 }
 
@@ -1014,17 +1028,36 @@ fn open_session_window(
     app: Application,
     saved: &yard_shell::SessionWindow,
     window_file: Option<PathBuf>,
-) -> gpui::AnyWindowHandle {
-    open_configured_window(
+) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
+    match open_configured_window(
         cx,
         app,
-        window_file,
+        window_file.clone(),
         None,
         WindowDefaults::DEFAULT,
         Some(saved),
         None,
-    )
-    .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name))
+    ) {
+        Ok(window) => Ok(window),
+        Err(_) => {
+            yard_shell::session_restore_failed(cx);
+            let mut defaults = saved.clone();
+            defaults.bounds = None;
+            defaults.display = None;
+            let window = open_configured_window(
+                cx,
+                app,
+                window_file,
+                None,
+                WindowDefaults::DEFAULT,
+                Some(&defaults),
+                None,
+            )?;
+            tracing::warn!("a saved window could not be opened; opened with default bounds");
+            log::warn!("a saved window could not be opened; opened with default bounds");
+            Ok(window)
+        }
+    }
 }
 
 /// Why an application window could not be opened.

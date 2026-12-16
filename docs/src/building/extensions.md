@@ -133,7 +133,7 @@ A section only read by code, never shown to the user, uses `ext.register_setting
 
 ## Saved State
 
-YARD offers two persistence mechanisms for extensions in the data directory. Application startup configures their paths with `yard_shell::set_state_file(cx, path)` and `yard_shell::set_store_dir(cx, dir)`.
+YARD offers three persistence mechanisms for extensions in the data directory: per-node state, a private JSON key-value store, and the application's SQLite database ([Storing Data](./storing-data.md)). Application startup configures their paths with `yard_shell::set_state_file`, `yard_shell::set_store_dir`, and `yard_shell::set_data_file`.
 
 ### Per-Node State (`state.json`)
 
@@ -177,8 +177,8 @@ ext.register_state::<MyView>(cx, "my_ext.card");
 }
 ```
 
-- Call `yard_shell::state_changed(cx)` whenever the view's persistent state changes. Saves are debounced by `300ms` with a maximum wait of `2s` during continuous edits, written asynchronously on the background executor, and flushed once more on quit (and when closing the last window).
-- If `state.json` is unreadable, malformed, or uses an unsupported version, YARD logs a `WARN` and starts without saved state.
+- Call `yard_shell::state_changed(cx)` whenever the view's persistent state changes. Saves are debounced by `300ms` with a maximum wait of `2s` during continuous edits, written asynchronously on the background executor, and flushed once more on quit. Closing the last window while the application stays running captures that window's state and queues a debounced save.
+- If `state.json` is unreadable or from a newer version, YARD logs a `WARN`, starts without saved state, and leaves the file untouched for the run. A corrupt file is moved to `state.json.corrupt.bak` first; fresh state is saved only if that worked ([data-migrations](../development/data-migrations.md)).
 - On startup, `restore_state` is called once when the node's view is first created if the saved entry matches the node's current component ID. Views opened in a new window (`yard::NewWindow`) or recreated after removal start from their defaults.
 - If a component's registered `NodeState` view type does not match the created view's concrete type, YARD logs an `ERROR` once per node and skips saving and restoring state for it.
 - Built-in view state for `yard.tabs` (`selected`) and `yard.window` (`zoomed`) uses the same mechanism in `state.json`. A saved tab selection that is hidden, empty, or gone falls back to the first shown tab; an invalid saved zoom target is cleared.
@@ -208,7 +208,7 @@ Each store file (`<data>/store/<extension>.json`) uses format version `1` and wr
 - Keys must be non-empty strings (empty keys are refused with an `INFO` log).
 - Each extension can read and write only its own file.
 - The file is read lazily on first access, debounced with the same `300ms` / `2s` burst policy on writes, and flushed on quit.
-- A missing store file starts empty. A broken, unreadable, or unsupported-version file logs a `WARN` and starts empty, and the next save can replace it.
+- A missing store file starts empty. A newer or unreadable file logs a `WARN`, starts empty in memory, and is left untouched for the run. A corrupt file is moved to `.corrupt.bak`, and fresh saves are allowed only if that worked.
 
 ### Cache Folder (`<cache>/<extension>/`)
 

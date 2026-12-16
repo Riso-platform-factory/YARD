@@ -35,7 +35,7 @@ Each open window owns its own [layout](./layout.md) tree, user layers, active [n
 - Open a new window with `cmd-shift-n` (macOS), `ctrl-shift-n` (Linux and Windows), **File > New Window**, or the [Command Palette](./command-palette.md) (`yard::NewWindow`).
 - The composition root registers how new windows are opened via `yard_shell::set_window_opener(cx, open)`. If `yard::NewWindow` runs with no opener registered, it is refused with a once-only `WARN`.
 - A new window starts with the default layout (`yard.default`) and an empty user layer.
-- Closing a window drops its views and state. Closing the last open window quits the application. Any shell call that requires an open window after the last one closes is refused with an `INFO` log (`no window`).
+- Closing a window drops its views. Closing the last open window keeps its session and node state; the application then stays running by default on macOS and quits on Linux and Windows, unless the application's last-window policy or an extension's keep-alive says otherwise, and reopening restores that window ([Windows and Quitting](./building/windows-and-quitting.md#after-the-last-window)). Any shell call that requires an open window while none is open is refused with an `INFO` log (`no window`).
 
 ## Window Bounds and Session Restore
 

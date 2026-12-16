@@ -152,6 +152,29 @@ pub fn saved_session(cx: &App, file: &Path) -> Option<Vec<SessionWindow>> {
     Some(windows)
 }
 
+/// Loads the startup session and retains its original bytes before any migration.
+pub fn restore_session(cx: &mut App, file: PathBuf) -> Option<Vec<SessionWindow>> {
+    let original = std::fs::read(&file).ok();
+    cx.default_global::<SavedFiles>();
+    let windows = saved_session(cx, &file);
+    cx.default_global::<Session>().0.borrow_mut().original = original;
+    track_session(cx, file);
+    windows
+}
+
+/// Preserves the startup file before the next save after a restore failure.
+pub fn session_restore_failed(cx: &App) {
+    if let Some(session) = cx.try_global::<Session>() {
+        let mut state = session.0.borrow_mut();
+        if let Some(original) = state.original.take() {
+            *state
+                .failed_backup
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(original);
+        }
+    }
+}
+
 fn restore_display(displays: &[Rc<dyn PlatformDisplay>], saved: Option<&str>) -> Option<DisplayId> {
     let saved = saved?;
     let display = displays.iter().find(|display| {
@@ -221,6 +244,10 @@ struct KeptWindow {
 struct SessionState {
     /// The file the session is kept in, once `track_session` names it.
     file: Option<PathBuf>,
+    /// Startup bytes retained until the first restore failure.
+    original: Option<Vec<u8>>,
+    /// A failed restore is backed up once, under the write sequence lock.
+    failed_backup: Arc<Mutex<Option<Vec<u8>>>>,
     /// Every open shell window, in the order it opened.
     windows: Vec<AnyWindowHandle>,
     /// Each open window's bounds and screen UUID at its last change, for
@@ -485,10 +512,14 @@ fn write(cx: &mut App) -> Option<Task<()>> {
         windows,
     })
     .expect("the session encodes as JSON");
-    let (sequence, written) = {
+    let (sequence, written, failed_backup) = {
         let mut state = cx.global::<Session>().0.borrow_mut();
         state.sequence += 1;
-        (state.sequence, state.written.clone())
+        (
+            state.sequence,
+            state.written.clone(),
+            state.failed_backup.clone(),
+        )
     };
     Some(
         cx.background_executor().spawn(
@@ -497,6 +528,15 @@ fn write(cx: &mut App) -> Option<Task<()>> {
                 if *written > sequence {
                     tracing::debug!("skipped: a newer save is written");
                     return;
+                }
+                let mut backup = failed_backup.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(original) = backup.as_ref() {
+                    let mut name = file.file_name().unwrap_or_default().to_os_string();
+                    name.push(".failed.bak");
+                    if write_atomic(&file.with_file_name(name), original).is_err() {
+                        return;
+                    }
+                    backup.take();
                 }
                 if write_atomic(&file, &bytes).is_ok() {
                     tracing::debug!("saved");

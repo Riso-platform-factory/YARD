@@ -49,6 +49,7 @@
   - [Log Privacy](./development/log-privacy.md)
   - [Starter Settings](./development/starter-settings.md)
   - [Data Folder Lock](./development/data-folder-lock.md)
+  - [Docs Drift and Restore](./development/docs-drift.md)
   - [Extension Toggle](./development/extension-toggle.md)
   - [Data Store](./development/data-store.md)
   - [Close Guard](./development/close-guard.md)

@@ -175,10 +175,10 @@ See [Getting Started](docs/src/getting-started.md) and [Extensions](docs/src/bui
 
 | Path | Role |
 |---|---|
-| `crates/` | Core platform engines (`yard_product`, `yard_build_config`, `yard_paths`, `yard_log`, `yard_settings`, `yard_layout`, `yard_state`, `yard_data`, `yard_http`, `yard_keymap`, `yard_ui`, `yard_shell`, `yard_update`, `yard_app`, `yard_test`) |
-| `extensions/` | Platform extensions shipped with YARD (`command_palette`) |
+| `crates/` | Core platform engines (`yard_product`, `yard_build_config`, `yard_paths`, `yard_log`, `yard_settings`, `yard_layout`, `yard_state`, `yard_data`, `yard_http`, `yard_i18n`, `yard_migrate`, `yard_keymap`, `yard_ui`, `yard_shell`, `yard_update`, `yard_app`, `yard_test`) |
+| `extensions/` | Platform extensions shipped with YARD (`command_palette`, `settings_editor`) |
 | `app/yard/` | Sample application and composition root (`app/yard/src/dev/review.rs` stages parts under review) |
-| `examples/` | Interactive tour extensions exercising each engine through the running app |
+| `examples/` | Interactive tour and test crates exercising each engine through the running app, and `pocket_tasks`, a standalone worked example application |
 | `tooling/xtask/` | Workspace automation (`new-app`, `bundle`, `update`) |
 
 ### Production Engines
@@ -189,8 +189,9 @@ See [Getting Started](docs/src/getting-started.md) and [Extensions](docs/src/bui
 | **Paths & Logging** | `yard_paths`, `yard_log` | Platform directories, `<NAME>_HOME`, atomic file writes, diagnostic logs, JSONL lifecycle traces |
 | **UI & Theming** | `yard_ui` | Sole GPL boundary to Zed's `ui`/`theme` crates; components, icons, fonts, themes, window chrome |
 | **Layout & Shell** | `yard_layout`, `yard_shell` | Component trees, splits/tabs, windows, session restore, modals/toasts, close guard, file dialogs, notifications, tray, autostart, secrets, external open, URL routing |
-| **Settings & Keymap** | `yard_settings`, `yard_keymap`, `command_palette` | Typed `settings.json` sections, `keymap.json` with live reload, directional focus, command palette |
-| **Persistence & Network** | `yard_state`, `yard_data`, `yard_http`, `yard_update` | Node/extension state, SQLite database with migrations, shared TLS/proxy HTTP client, macOS updater |
+| **Settings & Keymap** | `yard_settings`, `settings_editor`, `yard_keymap`, `command_palette` | Typed `settings.json` sections, the in-app Settings editor, `keymap.json` with live reload, directional focus, command palette |
+| **Persistence & Network** | `yard_state`, `yard_data`, `yard_migrate`, `yard_http`, `yard_update` | Node/extension state, SQLite database with migrations, versioned migrations of saved JSON files, shared TLS/proxy HTTP client, macOS updater |
+| **Translations** | `yard_i18n` | String catalogs per extension, live language switch, locale formats |
 | **Startup & Testing** | `yard_app`, `yard_test` | Application boot sequence and headless GPUI test harness |
 
 ### Stages: Production and Dev

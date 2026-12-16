@@ -14,7 +14,7 @@ type Observer = dyn Fn(&WindowOptions);
 #[derive(Default)]
 struct CreationControls {
     observer: RefCell<Option<Box<Observer>>>,
-    refuse: Cell<bool>,
+    refuse: Cell<usize>,
 }
 
 struct CreationControlsGlobal(Rc<CreationControls>);
@@ -33,7 +33,9 @@ fn creation_controls(cx: &mut App) -> Rc<CreationControls> {
             if let Some(observer) = controls.observer.borrow().as_ref() {
                 observer(options);
             }
-            if controls.refuse.replace(false) {
+            let remaining = controls.refuse.get();
+            if remaining > 0 {
+                controls.refuse.set(remaining - 1);
                 return Err(WindowOpenError::Platform);
             }
             Ok(())
@@ -53,8 +55,14 @@ pub fn observe_window_creation(cx: &mut App, observe: impl Fn(&WindowOptions) + 
 /// Makes the next YARD window creation return a platform refusal.
 #[doc(hidden)]
 pub fn refuse_window_creation(cx: &mut App) {
+    refuse_window_creations(cx, 1);
+}
+
+/// Makes the next `count` YARD window creations return a platform refusal.
+#[doc(hidden)]
+pub fn refuse_window_creations(cx: &mut App, count: usize) {
     if cx.is_test() {
-        creation_controls(cx).refuse.set(true);
+        creation_controls(cx).refuse.set(count);
     }
 }
 

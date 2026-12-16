@@ -1,8 +1,8 @@
 # app-lifecycle: staying alive without windows, reopening, and standard menus
 
-Today YARD quits on every system when the last window closes (`yard_app/startup`, `cx.on_window_closed`), and it never handles a click on the Dock icon. GPUI itself never quits on its own, so this is YARD's choice to make.
+Before this slice YARD quit on every system when the last window closed, never handled a click on the Dock icon, and the sample and new apps had no standard Edit and Window menus. GPUI itself never quits on its own, so this is YARD's choice to make.
 
-On macOS an application normally stays alive after its last window closes, and a click on the Dock icon opens a window again. A tray application (#17) must stay alive on every system. The standard macOS Edit and Window menus are also missing from the sample app and from new apps.
+On macOS an application normally stays alive after its last window closes, and a click on the Dock icon opens a window again. A tray application (#17) must stay alive on every system. YARD now does both by default and gives the sample and new apps the standard menus.
 
 ## Design
 
@@ -30,7 +30,7 @@ ext.set_keep_alive(true, cx);
   - `PlatformDefault`: stay alive on macOS, quit on Linux and Windows. It is the default.
   - `Quit`: always quit.
   - `KeepAlive`: always stay alive.
-- **`Extension::set_keep_alive(bool, cx)`:** while any extension keeps the app alive, closing the last window does not quit, whatever the policy. A tray extension sets it after `set_tray` succeeds and clears it on `remove_tray`. So a Linux desktop without a tray never keeps an invisible process.
+- **`Extension::set_keep_alive(bool, cx)`:** while any extension keeps the app alive, closing the last window does not quit, whatever the policy. A tray extension sets it after `set_tray` succeeds and clears it on `remove_tray`, so a tray extension alone never keeps an invisible process on a desktop without a tray. The application's policy, or another extension's keep-alive, can still keep a windowless process running.
 - **The policy is set in Rust, not in `product.toml`:** it is behavior at runtime, not packaging.
 
 ### What happens

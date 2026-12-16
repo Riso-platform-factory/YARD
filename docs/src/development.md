@@ -4,10 +4,10 @@ This section is for contributors working on YARD itself. See `AGENTS.md` at the 
 
 ## Workspace Layout
 
-- `crates/`: core platform engines (`yard_product`, `yard_build_config`, `yard_paths`, `yard_log`, `yard_settings`, `yard_layout`, `yard_state`, `yard_keymap`, `yard_ui`, `yard_shell`, `yard_update`, and `yard_app`).
-- `extensions/`: platform extensions shipped with YARD (`command_palette`).
+- `crates/`: core platform engines (`yard_product`, `yard_build_config`, `yard_paths`, `yard_log`, `yard_settings`, `yard_layout`, `yard_state`, `yard_data`, `yard_http`, `yard_i18n`, `yard_migrate`, `yard_keymap`, `yard_ui`, `yard_shell`, `yard_update`, `yard_app`, and the test kit `yard_test`).
+- `extensions/`: platform extensions shipped with YARD (`command_palette` and `settings_editor`).
 - `app/yard/`: the sample application and composition root, plus `app/yard/src/dev/review.rs` for staging parts under review.
-- `examples/`: test extensions that exercise engines through the running application (`layout_tour`, `layout_guest`, `layout_inspector`, `keys_tour`, `settings_tour`, `theme_tour`, `window_tour`, `ui_gallery`, `log_tour`, `screenshot`). Example crates have no stage and are never included in production.
+- `examples/`: tour and test crates that exercise engines through the running application (one per feature, such as `layout_tour`, `keys_tour`, `ui_gallery`, and `log_tour`), and `pocket_tasks`, a standalone worked example application for builders. Example crates have no stage and are never included in production.
 - `tooling/xtask/`: workspace automation (`cargo xtask new-app`, `cargo xtask bundle`, and `cargo xtask update`).
 
 ## Workspace Ownership

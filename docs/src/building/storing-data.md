@@ -39,7 +39,7 @@ fn add(ext: &Extension, cx: &App, text: String) -> Task<Result<usize, DataError>
 
 ## What the Database Refuses
 
-Each extension reaches only its own `"<extension>.*"` objects. Statements that would cross that line are refused: another extension's tables, schema tables, `ATTACH`, `PRAGMA`, `VACUUM`, transaction statements, and virtual tables. A corrupt or unreadable file is never replaced. There is no shared table, encryption, backup, or down migration.
+Each extension reaches only its own `"<extension>.*"` objects. Statements that would cross that line are refused: another extension's tables and rows, writes to the schema tables, `ATTACH`, `PRAGMA`, `VACUUM`, transaction statements, and virtual tables. The schema itself (`sqlite_master`) is readable, so other extensions' table definitions are visible, never their rows. A corrupt or unreadable file is never replaced. There is no shared table, encryption, backup, or down migration.
 
 ## Logging
 

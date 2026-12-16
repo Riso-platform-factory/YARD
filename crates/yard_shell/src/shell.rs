@@ -9115,6 +9115,14 @@ fn read_state_file(cx: &App, file: &Path) -> Vec<WindowStates> {
     loaded.value.unwrap_or_default()
 }
 
+/// Discards the pending node state of a saved window that could not be opened.
+pub fn discard_next_window_state(cx: &mut App) {
+    if cx.try_global::<StateFile>().is_some() {
+        cx.global_mut::<StateFile>().pending.pop_front();
+        tracing::debug!("discarded skipped window state");
+    }
+}
+
 fn state_window_opened(
     cx: &mut App,
     handle: gpui::AnyWindowHandle,

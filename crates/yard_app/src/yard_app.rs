@@ -6,6 +6,7 @@ pub use startup::*;
 mod window_creation;
 pub use window_creation::{
     install_options_opener, observe_window_creation, override_visible_area, refuse_window_creation,
+    refuse_window_creations,
 };
 
 #[cfg(feature = "dev")]

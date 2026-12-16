@@ -1,6 +1,6 @@
 # close-guard: asking before a window closes or the application quits
 
-An application made from YARD edits things: a note, a form, a document. Today a window closes as soon as the user asks. The application quits when its last window closes or on Cmd+Q / Ctrl+Q, and no extension is asked first, so unsaved work is lost.
+An application made from YARD edits things: a note, a form, a document. Before this slice a window closed as soon as the user asked, and the application quit on Cmd+Q / Ctrl+Q without asking any extension, so unsaved work was lost. Window closes and YARD's Quit now run the registered guards; after an allowed close of the last window, the last-window policy and keep-alive decide whether the application quits ([app-lifecycle](./app-lifecycle.md)).
 
 This slice lets an extension do two things:
 
@@ -66,7 +66,7 @@ ext.set_window_edited(window, true, cx);
   - A window closed during the pass is skipped, not counted as a cancel. A guard's `Wait` task still runs to its end first, so a save is never cut off. A prompt whose window goes away stops waiting for its answer, and the window counts as gone: a native prompt (the macOS sheet) is never answered once its window is closed.
   - A window opened during the pass gets its guards too: the pass checks the open windows again until none is left unchecked, at most 8 rounds. After that the quit is cancelled with an `info` `windows keep opening`.
   - Only when every window allowed does YARD call `cx.quit()`, and the session keeps every window as today.
-- **The last window.** Closing it runs the guards once with `CloseWindow`. When they allow, the application quits as today, without asking again.
+- **The last window.** Closing it runs the guards once with `CloseWindow`. When they allow, the window closes without asking again, and the application quits only when its last-window policy and keep-alive allow it.
 - **One at a time.** A second close request for a window whose guards are still running is ignored with an `info`, and so is a second quit. A quit while a window's close guards run is ignored with an `info` `a close is in progress`. Nothing stacks two prompts.
 - **An extension turned off** in the settings (extension-toggle) registers no guard.
 
@@ -104,7 +104,7 @@ The change goes through production parts, as `extension-toggle` did: the close r
   - one guard each of `Allow`, `Cancel`, `Prompt` answered with each button, and `Wait` true and false;
   - two extensions' guards, in order, the first cancelling;
   - quit with two windows, the second cancelling: both stay;
-  - the last window allowed: the application quits once, with no second pass;
+  - the last window allowed: with the `Quit` policy and no keep-alive, the application quits once, with no second pass; with the macOS default or `KeepAlive`, it stays running;
   - a repeated request while a prompt is open: one prompt;
   - `set_window_edited` from two extensions: the combined state and the calls to GPUI;
   - a second guard of the same extension refused;

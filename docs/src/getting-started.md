@@ -32,6 +32,7 @@ app/<name>/
   product.toml   name, version, identifier, url_scheme, icon = "icon.png"
   icon.png       copied from --icon, or the neutral grey placeholder
   src/main.rs    calls yard_app::run_with_catalogs with the startup, the menus, and the app's catalogs
+  src/lib.rs     exports menus and startup for the binary and the tests
   src/startup.rs EXTENSIONS: command_palette and settings_editor (to leave Settings out, remove its line, its dependency, and its menu item)
   src/menus.rs   application menus under the product's name, Settings… first
   locales/       the app's own strings in English and Vietnamese

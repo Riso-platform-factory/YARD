@@ -402,7 +402,7 @@
       "crates/yard_shell/src/global_shortcuts/logging.rs": "56ba8864a5453a87",
       "crates/yard_shell/src/global_shortcuts/system.rs": "4a2e3f68de1c002d",
       "crates/yard_shell/src/global_shortcuts/system/desktop.rs": "a0405f298a2ef1b3",
-      "crates/yard_shell/src/global_shortcuts/system/portal.rs": "b17afdbaf65f1f4e",
+      "crates/yard_shell/src/global_shortcuts/system/portal.rs": "92b0a4288d9f3fcc",
       "crates/yard_shell/src/global_shortcuts/system/windows.rs": "7d92955af083c4b5",
       "crates/yard_shell/src/global_shortcuts/system/x11.rs": "7ab55a7a2458199a"
     },

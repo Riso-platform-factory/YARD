@@ -339,7 +339,12 @@ async fn session(
             let _: OwnedObjectPath = proxy
                 .call(
                     "BindShortcuts",
-                    &(path, &shortcuts, "", options(&format!("{token}bind"))),
+                    &(
+                        path,
+                        shortcuts.as_slice(),
+                        "",
+                        options(&format!("{token}bind")),
+                    ),
                 )
                 .await
                 .map_err(|_| FAILED)?;

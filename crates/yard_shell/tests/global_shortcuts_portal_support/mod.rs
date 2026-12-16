@@ -4,13 +4,14 @@
 //! and capability/CreateSession deadline; consent has no deadline.
 #![allow(dead_code)]
 
-use futures::FutureExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::TestAppContext;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     io::{BufRead as _, BufReader},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 use yard_shell::{
@@ -100,6 +101,8 @@ pub enum CloseMode {
 pub type CloseObserver = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 pub struct Seen {
+    pub calls: Vec<(String, String)>,
+    pub pending_requests: HashSet<String>,
     pub creates: Vec<Call>,
     pub binds: Vec<Call>,
     pub closed_requests: Vec<String>,
@@ -116,6 +119,27 @@ pub struct Seen {
     pub on_session_close: Option<CloseObserver>,
 }
 pub type State = Arc<Mutex<Seen>>;
+thread_local! {
+    static DIAGNOSTICS: RefCell<Vec<Weak<Mutex<Seen>>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn dump_diagnostics() {
+    DIAGNOSTICS.with(|states| {
+        for state in states.borrow().iter().filter_map(Weak::upgrade) {
+            let state = state.lock().unwrap();
+            eprintln!("portal calls (received order):");
+            for (method, path) in &state.calls {
+                eprintln!("{method} {path}");
+            }
+            eprintln!("portal pending request paths:");
+            let mut paths: Vec<_> = state.pending_requests.iter().collect();
+            paths.sort();
+            for path in paths {
+                eprintln!("{path}");
+            }
+        }
+    });
+}
 struct Request(State, String);
 #[zbus::interface(name = "org.freedesktop.portal.Request")]
 impl Request {
@@ -123,6 +147,9 @@ impl Request {
         let hang = {
             let mut state = self.0.lock().unwrap();
             state.closed_requests.push(self.1.clone());
+            if !state.hang_requests {
+                state.pending_requests.remove(&self.1);
+            }
             state.hang_requests
         };
         if hang {
@@ -198,12 +225,17 @@ impl Portal {
         #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
-        if self.silent_create {
-            return futures::future::pending().await;
-        }
         let sender = header.sender().unwrap().as_str();
         let request = path("request", sender, &string(&options, "handle_token"));
         let session = path("session", sender, &string(&options, "session_handle_token"));
+        self.state
+            .lock()
+            .unwrap()
+            .pending_requests
+            .insert(request.to_string());
+        if self.silent_create {
+            return futures::future::pending().await;
+        }
         conn.object_server()
             .at(
                 request.clone(),
@@ -241,6 +273,11 @@ impl Portal {
             header.sender().unwrap().as_str(),
             &string(&options, "handle_token"),
         );
+        self.state
+            .lock()
+            .unwrap()
+            .pending_requests
+            .insert(request.to_string());
         conn.object_server()
             .at(
                 request.clone(),
@@ -263,6 +300,12 @@ impl Portal {
 pub struct Fake {
     pub conn: Connection,
     pub state: State,
+    monitor: futures::future::AbortHandle,
+}
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.monitor.abort();
+    }
 }
 impl Fake {
     pub async fn new(bus: &PrivateBus, version: u32, silent_create: bool) -> Self {
@@ -281,8 +324,44 @@ impl Fake {
             .build()
             .await
             .unwrap();
+        let mut messages = zbus::MessageStream::from(&conn);
+        let observed = state.clone();
+        let (monitor, registration) = futures::future::AbortHandle::new_pair();
+        conn.executor()
+            .spawn(
+                async move {
+                    let _ = futures::future::Abortable::new(
+                        async move {
+                            while let Some(Ok(message)) = messages.next().await {
+                                let header = message.header();
+                                if header.message_type() != zbus::message::Type::MethodCall {
+                                    continue;
+                                }
+                                if let (Some(method), Some(path)) = (header.member(), header.path())
+                                {
+                                    let mut state = observed.lock().unwrap();
+                                    state.calls.push((method.to_string(), path.to_string()));
+                                }
+                            }
+                        },
+                        registration,
+                    )
+                    .await;
+                },
+                "fake portal calls",
+            )
+            .detach();
+        DIAGNOSTICS.with(|states| {
+            let mut states = states.borrow_mut();
+            states.retain(|state| state.strong_count() > 0);
+            states.push(Arc::downgrade(&state));
+        });
         conn.request_name(SERVICE).await.unwrap();
-        Self { conn, state }
+        Self {
+            conn,
+            state,
+            monitor,
+        }
     }
     pub async fn created(&self, call: &Call) {
         // Creation can happen after a timed-out client's speculative Close.
@@ -342,6 +421,11 @@ impl Fake {
         .await;
     }
     async fn response(&self, call: &Call, code: u32, results: Options) {
+        self.state
+            .lock()
+            .unwrap()
+            .pending_requests
+            .remove(call.request.as_str());
         self.conn
             .emit_signal(
                 None::<&str>,
@@ -469,7 +553,10 @@ pub fn wait(cx: &mut TestAppContext, mut ready: impl FnMut() -> bool) {
         if ready() {
             return;
         }
-        assert!(Instant::now() < deadline, "portal test timed out");
+        if Instant::now() >= deadline {
+            dump_diagnostics();
+            panic!("portal test timed out");
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
 }

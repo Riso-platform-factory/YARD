@@ -1,7 +1,9 @@
 //! YARD#19: the existing open_path API opens a plain directory, canonically.
 
 use gpui::TestAppContext;
-use yard_shell::{Extension, ExternalOpenCall, ExternalOpenError, take_external_open_calls};
+#[cfg(target_os = "macos")]
+use yard_shell::ExternalOpenError;
+use yard_shell::{Extension, ExternalOpenCall, take_external_open_calls};
 
 #[gpui::test]
 fn plain_folder_is_opened_instead_of_revealed(cx: &mut TestAppContext) {

@@ -124,6 +124,24 @@ impl Drop for WindowsFontCleanup {
 pub fn set_windows_print_hooks(cx: &mut App, hooks: Arc<dyn WindowsPrintHooks>) {
     cx.default_global::<Printing>().windows_hooks = Some(hooks);
 }
+
+pub(super) fn available(window: AnyWindowHandle, cx: &AsyncApp) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    cx.update(|cx| {
+        if cx.default_global::<Printing>().windows_hooks.is_some() {
+            return true;
+        }
+        window
+            .update(cx, |_, window, _| {
+                matches!(
+                    HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()),
+                    Ok(RawWindowHandle::Win32(_))
+                )
+            })
+            .unwrap_or(false)
+    })
+}
 #[doc(hidden)]
 pub type WindowsLayoutGlyph = (u16, f32, f32);
 #[doc(hidden)]

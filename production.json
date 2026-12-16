@@ -441,12 +441,12 @@
   "yard_shell/printing": {
     "files": {
       "crates/yard_shell/src/printing.rs": "4a0d045038af7783",
-      "crates/yard_shell/src/printing/print.rs": "78e8635b3038a2e8",
+      "crates/yard_shell/src/printing/print.rs": "7b2060655c9ef880",
       "crates/yard_shell/src/printing/print/linux.rs": "f41044d6037973e5",
       "crates/yard_shell/src/printing/print/linux/wayland.rs": "3b866fab140ad8ad",
       "crates/yard_shell/src/printing/print/macos.rs": "99c6058d0ceb25a4",
       "crates/yard_shell/src/printing/print/portal.rs": "5ad57d01212ea157",
-      "crates/yard_shell/src/printing/print/windows.rs": "d42bcf5220a5e76f",
+      "crates/yard_shell/src/printing/print/windows.rs": "3520ba1d43395f31",
       "crates/yard_shell/src/printing/writer.rs": "a0c3b87be6fb24ac",
       "crates/yard_shell/src/printing/writer/unix.rs": "8c4b3de05c075142",
       "crates/yard_shell/src/printing/writer/windows.rs": "bfd415c6702729bb"

@@ -291,7 +291,9 @@ impl Ready {
         }
         #[cfg(windows)]
         if backend == PrintBackend::Windows {
-            return Ok(Self::Windows);
+            return windows::available(window, cx)
+                .then_some(Self::Windows)
+                .ok_or(PrintOutcome::Unavailable);
         }
         if backend == PrintBackend::Portal {
             return portal::prepare(window, cx).await.map(Self::Portal);

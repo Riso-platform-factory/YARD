@@ -269,7 +269,7 @@ async fn independent_sessions_close_on_drop_close_and_quit(cx: &mut TestAppConte
             .lock()
             .unwrap()
             .closed_sessions
-            .contains(second_bind.session.as_str())
+            .contains(&second_bind.session.to_string())
     );
     let third = request(cx, &ext, "third");
     let third_bind = fake.bind(cx, 2).await;
@@ -339,10 +339,18 @@ async fn unanswered_create_disconnects_after_failure_without_affecting_keeper(
     );
     {
         let state = fake.state.lock().unwrap();
-        assert!(state.closed_requests.contains(create.request.as_str()));
-        assert!(!state.closed_requests.contains(keeper_bind.request.as_str()));
+        assert!(state.closed_requests.contains(&create.request.to_string()));
+        assert!(
+            !state
+                .closed_requests
+                .contains(&keeper_bind.request.to_string())
+        );
         assert!(state.open_sessions.contains(keeper_bind.session.as_str()));
-        assert!(!state.closed_sessions.contains(keeper_bind.session.as_str()));
+        assert!(
+            !state
+                .closed_sessions
+                .contains(&keeper_bind.session.to_string())
+        );
     }
     assert!(
         dbus.name_has_owner(keeper_client.as_str().try_into().unwrap())

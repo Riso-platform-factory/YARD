@@ -18,9 +18,9 @@
 //! every test behind one lock under `tracing::subscriber::with_default` so no parallel
 //! test can race on tracing's callsite interest cache.
 
-use gpui::{
-    AnyWindowHandle, TestAppContext, VisualTestContext, WindowHandle, WindowOptions, px, size,
-};
+#[cfg(target_os = "macos")]
+use gpui::VisualTestContext;
+use gpui::{AnyWindowHandle, TestAppContext, WindowHandle, WindowOptions, px, size};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, Once},

@@ -1,7 +1,7 @@
 use serde_json::{Number, Value};
 use std::collections::HashSet;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FieldKind {
     Switch,
     Choice(Vec<String>),
@@ -257,4 +257,85 @@ pub fn parse_number(text: &str, kind: &FieldKind) -> Result<Value, NumberError> 
         return Err(AboveMaximum);
     }
     Ok(Value::Number(Number::from_f64(number).ok_or(NotANumber)?))
+}
+
+/// Classify the complete shape before exposing any structured editing controls.
+pub(super) fn supported_shape(root: &Value, schema: &Value) -> bool {
+    // Annotations do not change a scalar's accepted values (theme suggestions
+    // attach descriptions to the same schema used for additional keys).
+    fn scalar_schema(schema: &Value) -> Value {
+        let mut schema = schema.clone();
+        if let Some(properties) = schema.as_object_mut() {
+            for annotation in ["title", "description", "default", "examples", "$comment"] {
+                properties.remove(annotation);
+            }
+        }
+        schema
+    }
+    fn check(root: &Value, schema: &Value, top_level: bool) -> bool {
+        if field_control(root, schema).kind != FieldKind::FileOnly {
+            return true;
+        }
+        match schema["type"].as_str() {
+            Some("array") => schema
+                .get("items")
+                .is_some_and(|item| field_control(root, item).kind != FieldKind::FileOnly),
+            Some("object") => {
+                if let Some(item) = schema
+                    .get("additionalProperties")
+                    .filter(|item| item.is_object())
+                {
+                    field_control(root, item).kind != FieldKind::FileOnly
+                        && schema["properties"].as_object().is_none_or(|properties| {
+                            properties.is_empty()
+                                || (top_level
+                                    && properties.values().all(|property| {
+                                        scalar_schema(property) == scalar_schema(item)
+                                    }))
+                        })
+                } else {
+                    schema["properties"].as_object().is_some_and(|properties| {
+                        properties
+                            .values()
+                            .all(|property| check(root, property, false))
+                    }) && schema
+                        .get("additionalProperties")
+                        .is_none_or(|extra| extra == &Value::Bool(false))
+                }
+            }
+            _ => false,
+        }
+    }
+    check(root, schema, true)
+}
+
+/// A schema may suggest scalar map keys while allowing complex pattern values.
+/// Such saved values still take the file-only path, never a raw JSON editor.
+pub(super) fn supported_value(root: &Value, schema: &Value, value: &Value) -> bool {
+    if !supported_shape(root, schema) {
+        return false;
+    }
+    if field_control(root, schema).kind != FieldKind::FileOnly {
+        return !value.is_array() && !value.is_object();
+    }
+    match schema["type"].as_str() {
+        Some("array") => value.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .all(|item| !item.is_array() && !item.is_object())
+        }),
+        Some("object") if schema["additionalProperties"].is_object() => {
+            value.as_object().is_some_and(|items| {
+                items
+                    .values()
+                    .all(|item| !item.is_array() && !item.is_object())
+            })
+        }
+        Some("object") => schema["properties"].as_object().is_some_and(|properties| {
+            properties
+                .iter()
+                .all(|(name, child)| supported_value(root, child, &value[name]))
+        }),
+        _ => false,
+    }
 }

@@ -384,6 +384,12 @@ impl Editing {
     pub(crate) fn set_upstream(&mut self, upstream: bool) {
         self.selection.set_upstream(upstream);
     }
+    pub(crate) fn committed_text(&self) -> &str {
+        self.composition
+            .as_ref()
+            .map_or(self.text(), |before| before.text.as_str())
+    }
+
     pub(crate) fn text(&self) -> &str {
         &self.text
     }

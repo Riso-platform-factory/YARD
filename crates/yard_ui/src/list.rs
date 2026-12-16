@@ -263,7 +263,7 @@ impl RenderOnce for ListItem {
             if focus.is_focused(window) && window.last_input_was_keyboard() {
                 row = row.child(crate::button::focus_ring(cx));
             }
-            row.into_any_element()
+            crate::a11y_producer::produce(row, |_, _, _, _| Vec::new()).into_any_element()
         } else {
             if let Some(role) = self.aria_role {
                 inner = inner.aria_role(role);

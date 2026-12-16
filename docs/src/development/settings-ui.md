@@ -2,6 +2,8 @@
 
 In production. The sample application starts the editor with the command palette; `settings_editor` is a platform extension in `extensions/`.
 
+Later rows changed parts of this design. [settings-page](./settings-page.md) (S33) makes Settings a page in the main window instead of a modal, gives lists, maps, and objects their own controls instead of "Edit in settings.json", and adds search, value sources, and repair. [settings-screen-reader](./settings-screen-reader.md) (S34) gives every field its help and errors for screen readers. Where this page differs, those pages are current.
+
 An application made with YARD keeps its settings in one `settings.json`, with one section per extension (`docs/src/settings.md`). A user changes them today by editing that file, without help.
 
 This slice adds two things:

@@ -1,0 +1,112 @@
+#[path = "support/contracts.rs"]
+mod support;
+// Exercise the real palette without adding a crate dependency to settings_editor.
+#[allow(dead_code)]
+#[allow(
+    clippy::module_inception,
+    reason = "the included crate root declares its own palette module"
+)]
+#[path = "../../command_palette/src/command_palette.rs"]
+mod palette;
+
+use gpui::TestAppContext;
+use support::Fixture;
+
+#[gpui::test]
+fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut TestAppContext) {
+    let mut f = Fixture::with(cx, "{}", |cx| {
+        let ext = yard_shell::Extension::new(cx, "command_palette").unwrap();
+        palette::init(cx, &ext);
+    });
+    // A second window must remain on its previous page.
+    let other = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    f.visual.update(|window, cx| {
+        window.activate_window();
+        window.focus(&f.previous, cx);
+    });
+    f.open();
+    let page = f.visual.read(yard_shell::open_pages);
+    assert_eq!(page.len(), 1);
+    assert!(
+        !f.visual
+            .update(|window, cx| yard_shell::has_modal(window, cx))
+    );
+    let tree = f.tree();
+    // TODO(a11y-headless-capture): also assert GPUI's tree focus points to this production NodeId.
+    // https://github.com/Riso-platform-factory/YARD/issues/82
+    let search_id = support::control_id(&tree, "Search settings", gpui::Role::TextInput);
+    assert!(f.visual.update(|window, cx| {
+        settings_editor::debug_control_focus(window, cx, "settings-search")
+            .unwrap()
+            .is_focused(window)
+    }));
+    let search = &tree
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == search_id)
+        .unwrap()
+        .1;
+    assert_eq!(search.role(), gpui::Role::TextInput);
+    assert_eq!(search.label(), Some("Search settings"));
+    assert_eq!(search.value(), Some(""));
+    assert!(search.text_selection().is_some());
+    assert!(search.supports_action(gpui::accesskit::Action::ReplaceSelectedText));
+    f.search("folders");
+    f.open();
+    assert_eq!(f.visual.read(yard_shell::open_pages), page);
+    assert_eq!(
+        support::control_id(&f.tree(), "Search settings", gpui::Role::TextInput),
+        search_id,
+        "reuse the search control"
+    );
+    support::assert_native_focus(&mut f, "settings-search");
+    f.visual.simulate_keystrokes("escape");
+    f.draw();
+    assert!(f.visual.read(yard_shell::open_pages).is_empty());
+    assert!(f.visual.update(|window, _| f.previous.is_focused(window)));
+    f.visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    });
+    f.draw();
+    assert_eq!(f.visual.read(yard_shell::open_pages), page);
+    assert_eq!(
+        support::control_id(&f.tree(), "Search settings", gpui::Role::TextInput),
+        search_id
+    );
+    support::assert_native_focus(&mut f, "settings-search");
+    f.visual.simulate_keystrokes("escape");
+    f.draw();
+    f.visual.dispatch_action(palette::Toggle);
+    f.draw();
+    f.visual.simulate_input("Settings");
+    f.draw();
+    f.visual.simulate_keystrokes("enter");
+    f.draw();
+    assert_eq!(f.visual.read(yard_shell::open_pages), page);
+    assert_eq!(
+        support::control_id(&f.tree(), "Search settings", gpui::Role::TextInput),
+        search_id
+    );
+    support::assert_native_focus(&mut f, "settings-search");
+    f.click("settings-close");
+    assert!(f.visual.read(yard_shell::open_pages).is_empty());
+    assert!(f.visual.update(|window, _| f.previous.is_focused(window)));
+    let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
+    other.update(|window, _| window.activate_window());
+    assert!(other.read(yard_shell::open_pages).is_empty());
+    assert!(
+        other
+            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
+            .is_none()
+    );
+    assert_eq!(
+        cx.windows().len(),
+        2,
+        "Settings uses the active existing window"
+    );
+}

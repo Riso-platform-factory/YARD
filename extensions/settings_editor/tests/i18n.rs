@@ -344,7 +344,8 @@ fn settings_editor_opens_in_vietnamese_and_switches_live_to_english_without_reop
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, &mut cx, 2);
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
         "settings editor modal is open"
     );
     click(&mut visual, "section:sample");
@@ -389,7 +390,8 @@ fn settings_editor_opens_in_vietnamese_and_switches_live_to_english_without_reop
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
         "settings editor remains open across live language change"
     );
 
@@ -516,7 +518,8 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, &mut cx, 2);
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
         "settings editor modal is open"
     );
 
@@ -538,7 +541,8 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
         "settings editor stays open across live switch on language section"
     );
 
@@ -574,7 +578,8 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
         "settings editor stays open across live switch on theme section"
     );
 
@@ -674,7 +679,8 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, &mut cx, 2);
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
         "settings editor modal is open"
     );
 
@@ -683,10 +689,21 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
 
     assert_eq!(
         created_inputs.borrow().len(),
-        1,
-        "network section creates one TextInput for network.proxy"
+        2,
+        "the page creates its search input and one field input for network.proxy"
     );
-    let proxy_input = created_inputs.borrow()[0].clone();
+    let proxy_inputs: Vec<_> = created_inputs
+        .borrow()
+        .iter()
+        .filter(|input| input.read_with(&cx, |input, _| input.text() == initial_proxy))
+        .cloned()
+        .collect();
+    assert_eq!(
+        proxy_inputs.len(),
+        1,
+        "exactly one input edits network.proxy"
+    );
+    let proxy_input = proxy_inputs[0].clone();
     proxy_input.read_with(&cx, |input, _| assert_eq!(input.text(), initial_proxy));
     assert_eq!(
         text_input_accessible_name(&proxy_input, window, &mut cx),
@@ -707,13 +724,14 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
     draw_frames(window, &mut cx, 1);
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
         "settings editor stays open across live language switch"
     );
     assert_eq!(
         created_inputs.borrow().len(),
-        1,
-        "live language switch must retain the existing TextInput instead of recreating it"
+        2,
+        "live language switch retains both search and field inputs instead of recreating them"
     );
     proxy_input.read_with(&cx, |input, _| assert_eq!(input.text(), updated_proxy));
     assert_eq!(
@@ -730,8 +748,8 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
     draw_frames(window, &mut cx, 1);
     assert_eq!(
         created_inputs.borrow().len(),
-        1,
-        "second live language switch still retains the same TextInput"
+        2,
+        "second live language switch still retains both search and field inputs"
     );
     assert_eq!(
         text_input_accessible_name(&proxy_input, window, &mut cx),

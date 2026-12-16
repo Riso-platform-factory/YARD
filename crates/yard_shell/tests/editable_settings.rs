@@ -158,7 +158,9 @@ fn matching_extension_name_describes_the_section_while_refused_one_does_not(
         guest.register_editable_settings::<Sample>(cx);
         assert_unregistered::<Sample>(cx);
         assert!(
-            yard_settings::described_sections(cx).is_empty(),
+            yard_settings::described_sections(cx)
+                .iter()
+                .all(|s| s.key != "sample"),
             "refused registration must not describe the section"
         );
 
@@ -177,9 +179,13 @@ fn matching_extension_name_describes_the_section_while_refused_one_does_not(
             }
         );
         let described = yard_settings::described_sections(cx);
-        assert_eq!(described.len(), 1);
-        assert_eq!(described[0].key, "sample");
-        assert_eq!(described[0].title.as_ref(), "Test section");
+        assert_eq!(described.len(), 2);
+        assert_eq!(
+            described.iter().filter(|s| s.key == "extensions").count(),
+            1
+        );
+        let sample = described.iter().find(|s| s.key == "sample").unwrap();
+        assert_eq!(sample.title.as_ref(), "Test section");
         assert!(
             yard_settings::json_schema(cx)["properties"]
                 .get("sample")

@@ -3,6 +3,7 @@
 use crate::{
     Icon, IconName, IconSize, Menu, TextColor, button::button_content, menu::DropdownAnchor,
 };
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, ElementId, Entity, FocusHandle, Global, InteractiveElement, IntoElement, MouseButton,
     ParentElement, RenderOnce, Role, SharedString, Styled, Window, div,
@@ -42,6 +43,9 @@ pub struct Dropdown {
     on_select: Option<OnSelect>,
     dismiss_on_theme_list_change: bool,
     initially_open: bool,
+    description: Option<SharedString>,
+    invalid: bool,
+    focus: Option<FocusHandle>,
 }
 
 impl Dropdown {
@@ -59,7 +63,20 @@ impl Dropdown {
             on_select: None,
             dismiss_on_theme_list_change: false,
             initially_open: false,
+            description: None,
+            invalid: false,
+            focus: None,
         }
+    }
+
+    pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
+        self.description = description;
+        self.invalid = invalid;
+        self
+    }
+    pub fn with_focus_handle(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
     }
 
     /// Closes the popup when the available themes change.
@@ -139,7 +156,9 @@ impl RenderOnce for Dropdown {
             .cloned();
         let enabled = !self.options.is_empty() && self.on_select.is_some();
         let (focus, toolbar) = crate::toolbar::toolbar_control(
-            crate::button::control_focus(&id, window, cx),
+            self.focus
+                .clone()
+                .unwrap_or_else(|| crate::button::control_focus(&id, window, cx)),
             enabled,
             window,
             cx,
@@ -162,6 +181,8 @@ impl RenderOnce for Dropdown {
         let expanded = Menu::dropdown_is_open(&focus, window, cx);
         let label = self.label.clone();
         let initially_open = self.initially_open;
+        let description = self.description.clone();
+        let invalid = self.invalid;
         let open = Rc::new({
             let bounds = bounds.clone();
             let focus = focus.clone();
@@ -192,6 +213,9 @@ impl RenderOnce for Dropdown {
         let trigger = ui::ButtonLike::new(id.clone())
             .aria_role(Role::ComboBox)
             .aria_label(label)
+            .when_some(description, |control, description| {
+                control.aria_description(description)
+            })
             .aria_value(selected.unwrap_or_default())
             .aria_expanded(expanded)
             .child(content)
@@ -216,13 +240,21 @@ impl RenderOnce for Dropdown {
                     }
                 }
             });
-        let trigger = crate::button::forced_button(
-            trigger.render(window, cx).into_any_element(),
-            crate::ButtonStyle::Subtle,
-            !enabled,
-            expanded,
-            cx,
-        );
+        let mut trigger = trigger.render(window, cx).into_element();
+        if crate::forced_colors_active(cx) {
+            let root = (&mut trigger as &mut dyn std::any::Any)
+                .downcast_mut::<gpui::Stateful<gpui::Div>>()
+                .expect("Zed button root");
+            crate::button::style_forced_button(crate::ButtonStyle::Subtle, !enabled, expanded, cx)(
+                root,
+            );
+        }
+        let trigger = crate::a11y_producer::produce(trigger, move |_, node, _, _| {
+            if invalid {
+                node.set_invalid(gpui::accesskit::Invalid::True);
+            }
+            Vec::new()
+        });
         let popup_view = Menu::render_dropdown(&focus, window, cx);
         div()
             .on_children_prepainted({

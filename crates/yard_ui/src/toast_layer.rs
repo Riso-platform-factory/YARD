@@ -484,24 +484,29 @@ impl Render for ToastLayer {
         let id = self.id;
         let text = (toast.text)(cx);
         let announcement_pending = announcement_pending.clone();
+        let announcement = toast_announcement(toast, cx);
         let message = h_flex()
             .id("toast-message")
             .role(kind.a11y_role())
             .aria_label(text.clone())
             .aria_value(text.clone())
-            .a11y_synthetic_children(move |builder| {
-                // Announce on the first accessibility build for this toast, even
-                // if the localized message changes during a later draw.
-                let live = match (announcement_pending.replace(false), kind) {
-                    (true, ToastKind::Info) => Live::Polite,
-                    (true, ToastKind::Warning | ToastKind::Error) => Live::Assertive,
-                    (false, _) => Live::Off,
-                };
-                builder.parent_node().set_live(live);
-            })
             .gap_2()
             .child(Icon::new(icon).size(IconSize::Small).color(color))
             .child(Label::new(text).color(Color::Default));
+        let message =
+            crate::a11y_producer::produce(message.into_element(), move |_, node, window, _| {
+                let mut prepared = announcement.clone();
+                if !announcement_pending.replace(false) {
+                    prepared.set_live(Live::Off);
+                } else {
+                    window.request_animation_frame();
+                }
+                if let Some(bounds) = node.bounds() {
+                    prepared.set_bounds(bounds);
+                }
+                *node = prepared;
+                Vec::new()
+            });
         let mut row = raised_frame(h_flex(), cx)
             .id("toast")
             .debug_selector(|| "TOAST".into())
@@ -674,3 +679,15 @@ impl Render for ToastLayer {
 
 #[cfg(test)]
 mod tests;
+
+fn toast_announcement(toast: &Toast, cx: &App) -> gpui::accesskit::Node {
+    let mut node = gpui::accesskit::Node::new(toast.kind.a11y_role());
+    let text = (toast.text)(cx);
+    node.set_label(text.to_string());
+    node.set_value(text.to_string());
+    node.set_live(match toast.kind {
+        ToastKind::Info => Live::Polite,
+        _ => Live::Assertive,
+    });
+    node
+}

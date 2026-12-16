@@ -56,7 +56,7 @@ let badge = yard_ui::color("my_extension.badge", cx).unwrap_or(fallback);
 - **Values:** `#rgb`, `#rrggbb`, or `#rrggbbaa`.
 - **Leniency:** one bad entry is ignored with a `WARN` that names the key but not the value; the rest of the setting still applies. An unknown key is kept, since its extension may be disabled or come later, and logs a `WARN` once.
 - **Live changes:** the overrides follow the settings file live. Editing them, or switching the theme and back, applies at once.
-- **The settings editor** shows this setting as "Edit in settings.json" (it is an object). The settings schema validates the values and suggests the built-in keys and registered ids with their descriptions.
+- **The settings editor** edits the color map as a list of key and value rows ([settings-page](./settings-page.md)); a per-theme `"[Theme Name]"` scope, which holds an object, shows "Edit in settings.json". The settings schema validates the values and suggests the built-in keys and registered ids with their descriptions.
 
 ### Built-in keys
 

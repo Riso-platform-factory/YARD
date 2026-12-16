@@ -412,6 +412,67 @@ impl TextInput {
         self.accessible_snapshot.borrow().clone()
     }
 
+    /// Dispatches the production accessibility editing handler.
+    #[doc(hidden)]
+    pub fn perform_a11y_action(
+        &mut self,
+        action: AccessibleAction,
+        data: Option<ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editable() {
+            return false;
+        }
+        match (action, data) {
+            (AccessibleAction::SetValue, Some(ActionData::Value(value))) => {
+                self.set_value_from_assistive_technology(value.to_string(), window, cx);
+            }
+            (AccessibleAction::ReplaceSelectedText, Some(ActionData::Value(value))) => {
+                let value = single_line(&value);
+                let range = self.replacement_range(None);
+                if let Some(text) = self.limit_input(&range, &value, true, cx) {
+                    self.edit(Some(range), text, Edit::Other, cx);
+                    window.notify_text_input_changed(&self.focus);
+                }
+            }
+            (AccessibleAction::SetTextSelection, Some(ActionData::SetTextSelection(selection))) => {
+                let snapshot = self.accessible_snapshot.borrow();
+                let Some(tree) = snapshot.as_ref() else {
+                    return false;
+                };
+                let Some((id, _)) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::TextRun)
+                else {
+                    return false;
+                };
+                if selection.anchor.node != *id || selection.focus.node != *id {
+                    return false;
+                }
+                let (_, boundaries) = crate::text_area::runs::single_line_boundaries(
+                    self.editing.committed_text(),
+                    self.masked,
+                );
+                let (Some(&anchor), Some(&focus)) = (
+                    boundaries.get(selection.anchor.character_index),
+                    boundaries.get(selection.focus.character_index),
+                ) else {
+                    return false;
+                };
+                drop(snapshot);
+                self.cancel_composition(cx);
+                self.editing.move_to(anchor);
+                self.editing.select_to(focus);
+                window.notify_text_selection_changed(&self.focus);
+                self.show_cursor(cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = vec![
@@ -610,12 +671,15 @@ impl TextInput {
         cx.notify();
     }
 
-    pub(crate) fn set_field_accessibility(
+    pub fn set_field_accessibility(
         &mut self,
         description: Option<SharedString>,
         invalid: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.description == description && self.invalid == invalid {
+            return;
+        }
         self.description = description;
         self.invalid = invalid;
         cx.notify();
@@ -654,9 +718,11 @@ impl TextInput {
 
     fn accessible_value(&self) -> SharedString {
         if self.masked {
-            BULLET.repeat(self.text().graphemes(true).count()).into()
+            BULLET
+                .repeat(self.editing.committed_text().graphemes(true).count())
+                .into()
         } else {
-            self.text().to_owned().into()
+            self.editing.committed_text().to_owned().into()
         }
     }
 
@@ -681,10 +747,6 @@ impl TextInput {
     }
 
     #[doc(hidden)]
-    // TODO(text-input-atspi-text-runs): Value-only input nodes expose no AT-SPI text interface
-    // on Linux. Add text-run children and selection actions using the TextArea accessibility
-    // model; this is fixable now.
-    // https://github.com/Riso-platform-factory/YARD/issues/25
     pub fn a11y_node(&self) -> Node {
         let mut node = Node::new(self.a11y_role());
         node.set_label(self.accessible_name().to_string());
@@ -698,6 +760,8 @@ impl TextInput {
         node.add_action(AccessibleAction::Focus);
         if self.editable() {
             node.add_action(AccessibleAction::SetValue);
+            node.add_action(AccessibleAction::SetTextSelection);
+            node.add_action(AccessibleAction::ReplaceSelectedText);
             if self.numeric_accessibility.is_some() {
                 node.add_action(AccessibleAction::Increment);
                 node.add_action(AccessibleAction::Decrement);
@@ -1646,6 +1710,8 @@ impl Element for TextElement {
                 );
             });
         }
+        self.input
+            .update(cx, |input, _| input.layout = Some(layout.clone()));
         Prepaint {
             layout,
             painted: placeholder,
@@ -1780,20 +1846,19 @@ impl Render for TextInput {
             .when(
                 self.editable() && self.numeric_accessibility.is_none(),
                 |input| {
-                    // TODO(text-input-atspi-text-runs): Single-line inputs lack text-run
-                    // children and text selection actions for AT-SPI. Extend synthetic children
-                    // and wire text selection using the TextArea model; this is fixable now.
-                    // https://github.com/Riso-platform-factory/YARD/issues/25
-                    input.on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
-                        if let Some(ActionData::Value(value)) = data {
+                    [
+                        AccessibleAction::SetValue,
+                        AccessibleAction::SetTextSelection,
+                        AccessibleAction::ReplaceSelectedText,
+                    ]
+                    .into_iter()
+                    .fold(input, |input, action| {
+                        let view = view.clone();
+                        input.on_a11y_action(action, move |data, window, cx| {
                             let _ = view.update(cx, |input, cx| {
-                                input.set_value_from_assistive_technology(
-                                    value.to_string(),
-                                    window,
-                                    cx,
-                                );
+                                input.perform_a11y_action(action, data.cloned(), window, cx);
                             });
-                        }
+                        })
                     })
                 },
             )
@@ -1911,6 +1976,7 @@ impl Render for TextInput {
         };
         InputAccessibility {
             element: editor,
+            input: cx.entity(),
             options,
             selected,
             status: self.accessible_status.clone(),
@@ -1928,6 +1994,7 @@ fn single_line(text: &str) -> String {
 // Delegates the input element and records the same nodes passed to GPUI.
 struct InputAccessibility<E> {
     element: E,
+    input: Entity<TextInput>,
     options: Vec<(usize, SharedString)>,
     selected: Option<usize>,
     status: Option<SharedString>,
@@ -1956,26 +2023,7 @@ impl<E: Element> Element for InputAccessibility<E> {
         window: &mut Window,
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        // GlobalElementId hashes its cached path hash, which GPUI also uses as NodeId.
-        if let Some(id) = id {
-            use std::hash::{Hash, Hasher};
-            #[derive(Default)]
-            struct NodeIdHasher(u64);
-            impl Hasher for NodeIdHasher {
-                fn finish(&self) -> u64 {
-                    self.0
-                }
-                fn write(&mut self, _: &[u8]) {
-                    unreachable!("GPUI hashes its cached u64")
-                }
-                fn write_u64(&mut self, value: u64) {
-                    self.0 = value;
-                }
-            }
-            let mut hash = NodeIdHasher::default();
-            id.hash(&mut hash);
-            self.node_id = gpui::accesskit::NodeId(hash.finish());
-        }
+        self.node_id = crate::a11y_producer::node_id(id);
         self.element.request_layout(id, inspector_id, window, cx)
     }
 
@@ -2003,11 +2051,89 @@ impl<E: Element> Element for InputAccessibility<E> {
         // Prepare one payload; both native publication and headless inspection consume it.
         let mut nodes = Vec::new();
         let mut children = Vec::new();
-        for (key, label) in &self.options {
+        let input = self.input.read(cx);
+        let value = input.accessible_value();
+        parent.set_value(value.to_string());
+        let run_id = self.synthetic_node_id("text-run");
+        let source = input.editing.committed_text();
+        let offsets: Vec<_> = source
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(source.len()))
+            .collect();
+        // Index shaped glyphs once, preserving GPUI's first matching glyph in
+        // paint order even when bidi runs have a different logical order.
+        let mut glyphs: Vec<_> = input
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.lines.first())
+            .map(|line| {
+                line.unwrapped_layout
+                    .runs
+                    .iter()
+                    .flat_map(|run| &run.glyphs)
+                    .enumerate()
+                    .map(|(order, glyph)| (glyph.index, order, f32::from(glyph.position.x)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        glyphs.sort_by_key(|glyph| glyph.0);
+        let mut first = (usize::MAX, 0.);
+        for glyph in glyphs.iter_mut().rev() {
+            if glyph.1 < first.0 {
+                first = (glyph.1, glyph.2);
+            }
+            glyph.2 = first.1;
+        }
+        let origin = glyphs.first().map_or(0., |glyph| glyph.2);
+        let run = crate::text_area::runs::single_line_node(&value, |offset| {
+            let source_offset = if input.masked {
+                offsets[(offset / BULLET.len()).min(offsets.len() - 1)]
+            } else {
+                offset
+            };
+            let display_offset = input.layout.as_ref().map_or(source_offset, |layout| {
+                layout.display_offset(source_offset).min(layout.display_len)
+            });
+            let index = glyphs.partition_point(|glyph| glyph.0 < display_offset);
+            glyphs.get(index).map_or_else(
+                || {
+                    input
+                        .layout
+                        .as_ref()
+                        .and_then(|layout| layout.lines.first())
+                        .map_or(0., |line| f32::from(line.unwrapped_layout.width))
+                },
+                |glyph| glyph.2,
+            ) - origin
+        });
+        let caret = input
+            .editing
+            .marked()
+            .map_or(input.editing.cursor(), |range| range.start);
+        let anchor = if input.editing.marked().is_some() {
+            caret
+        } else {
+            input.editing.anchor()
+        };
+        let (run_starts, _) = crate::text_area::runs::single_line_boundaries(source, input.masked);
+        let position = |offset| gpui::accesskit::TextPosition {
+            node: run_id,
+            character_index: run_starts.partition_point(|i| *i < offset),
+        };
+        parent.set_text_selection(gpui::accesskit::TextSelection {
+            anchor: position(anchor),
+            focus: position(caret),
+        });
+        children.push(run_id);
+        nodes.push((run_id, run));
+        for (position, (key, label)) in self.options.iter().enumerate() {
             let id = self.synthetic_node_id(("search-option", key));
             let mut node = Node::new(Role::ListBoxOption);
             node.set_label(label.as_str());
             node.set_selected(self.selected == Some(*key));
+            node.set_position_in_set(position + 1);
+            node.set_size_of_set(self.options.len());
             if self.selected == Some(*key) {
                 parent.set_active_descendant(id);
             }
@@ -2024,7 +2150,11 @@ impl<E: Element> Element for InputAccessibility<E> {
             nodes.push((id, node));
         }
         parent.set_children(children);
+        input.a11y_flags()(&mut parent);
         nodes.push((self.node_id, parent));
+        if crate::a11y_producer::recording(window, cx) {
+            crate::a11y_producer::record(window, cx, nodes.clone());
+        }
         *self.snapshot.borrow_mut() = Some(gpui::accesskit::TreeUpdate {
             nodes,
             tree: None,
@@ -2063,9 +2193,9 @@ impl<E: Element> Element for InputAccessibility<E> {
         if let Some(tree) = self.snapshot.borrow().as_ref() {
             for (id, node) in &tree.nodes {
                 if *id == self.node_id {
-                    if let Some(active) = node.active_descendant() {
-                        builder.parent_node().set_active_descendant(active);
-                    }
+                    let children = builder.parent_node().children().to_vec();
+                    *builder.parent_node() = node.clone();
+                    builder.parent_node().set_children(children);
                 } else {
                     builder.push_child(*id, node.clone());
                 }
@@ -2077,11 +2207,7 @@ impl<E: Element> Element for InputAccessibility<E> {
 impl<E> InputAccessibility<E> {
     // Mirrors GPUI's documented synthetic-child identity derivation.
     fn synthetic_node_id(&self, key: impl std::hash::Hash) -> gpui::accesskit::NodeId {
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::hash::DefaultHasher::new();
-        self.node_id.0.hash(&mut hash);
-        key.hash(&mut hash);
-        gpui::accesskit::NodeId(hash.finish())
+        crate::a11y_producer::synthetic(self.node_id, key)
     }
 }
 

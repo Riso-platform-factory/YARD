@@ -251,7 +251,10 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    assert!(
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty())
+    );
 
     // Part B: the section list is a single Tab stop (roving focus), so Tab visits the
     // active section once and skips non-active section rows.
@@ -422,7 +425,10 @@ fn section_list_arrows_move_and_change_shown_section(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    assert!(
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty())
+    );
     assert!(visual.debug_bounds("field:alpha.a_greeting").is_some());
     assert!(visual.debug_bounds("field:beta.enabled").is_none());
     assert!(visual.debug_bounds("field:gamma.flag").is_none());
@@ -471,9 +477,22 @@ fn section_list_arrows_move_and_change_shown_section(cx: &mut TestAppContext) {
         "Down in the settings section list must change the shown section to gamma"
     );
 
-    // Down at the bottom clamps at section:gamma.
+    // S33 item 6: Extensions follows the application settings sections.
+    visual.simulate_keystrokes("down");
+    draw_frames(window, cx, 2);
+    assert!(ring_visible_on(&mut visual, "section:extensions"));
+    assert!(visual.debug_bounds("field:extensions.alpha").is_some());
+    assert!(visual.debug_bounds("field:gamma.flag").is_none());
+
+    // Down at the bottom clamps at section:extensions.
     visual.simulate_keystrokes("down");
     draw_frames(window, cx, 1);
+    assert!(ring_visible_on(&mut visual, "section:extensions"));
+    assert!(visual.debug_bounds("field:extensions.alpha").is_some());
+
+    // Up returns through gamma before beta.
+    visual.simulate_keystrokes("up");
+    draw_frames(window, cx, 2);
     assert!(ring_visible_on(&mut visual, "section:gamma"));
     assert!(visual.debug_bounds("field:gamma.flag").is_some());
 
@@ -486,7 +505,7 @@ fn section_list_arrows_move_and_change_shown_section(cx: &mut TestAppContext) {
         "Up in the settings section list must change the shown section back to beta"
     );
 
-    // Home jumps to section:alpha, End jumps to section:gamma.
+    // Home jumps to section:alpha, End jumps to section:extensions.
     visual.simulate_keystrokes("home");
     draw_frames(window, cx, 2);
     assert!(ring_visible_on(&mut visual, "section:alpha"));
@@ -497,17 +516,17 @@ fn section_list_arrows_move_and_change_shown_section(cx: &mut TestAppContext) {
 
     visual.simulate_keystrokes("end");
     draw_frames(window, cx, 2);
-    assert!(ring_visible_on(&mut visual, "section:gamma"));
+    assert!(ring_visible_on(&mut visual, "section:extensions"));
     assert!(
-        visual.debug_bounds("field:gamma.flag").is_some(),
-        "End jumps to the last section (gamma)"
+        visual.debug_bounds("field:extensions.alpha").is_some(),
+        "End jumps to the last section (Extensions)"
     );
 
-    // Tab leaves the section list directly to gamma's field (one stop).
+    // Tab leaves the section list directly to Extensions' first field (one stop).
     visual.simulate_keystrokes("tab");
     draw_frames(window, cx, 1);
     assert!(
-        ring_visible_on(&mut visual, "field:gamma.flag"),
+        ring_visible_on(&mut visual, "field:extensions.settings_editor"),
         "Tab must leave the section list directly to the open section's first field"
     );
 
@@ -592,7 +611,10 @@ fn tabbing_to_an_offscreen_field_scrolls_it_into_view(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    assert!(
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty())
+    );
 
     let first_initial = visual
         .debug_bounds("field:long.f01")

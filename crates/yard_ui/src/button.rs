@@ -181,6 +181,7 @@ pub struct Button {
     clickable: bool,
     click_handler: Option<ClickHandler>,
     toggled: bool,
+    focus: Option<FocusHandle>,
 }
 
 impl Button {
@@ -200,6 +201,7 @@ impl Button {
             clickable: false,
             click_handler: None,
             toggled: false,
+            focus: None,
         }
     }
 
@@ -289,8 +291,16 @@ impl Button {
         self
     }
 
+    /// Uses a caller-owned handle for this control's keyboard focus.
+    pub fn with_focus_handle(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
+    }
+
     pub(crate) fn control_focus(&self, window: &mut Window, cx: &mut App) -> FocusHandle {
-        control_focus(&self.id, window, cx)
+        self.focus
+            .clone()
+            .unwrap_or_else(|| control_focus(&self.id, window, cx))
     }
 
     pub(crate) fn render_control<E: IntoElement>(
@@ -406,10 +416,13 @@ impl RenderOnce for ButtonControl {
             apply_style(root);
         }
         // Preserve the concrete element so callers and GPUI can read its accessibility metadata.
-        ButtonAccessibility {
-            element,
-            disabled: self.disabled,
-        }
+        crate::a11y_producer::produce(
+            ButtonAccessibility {
+                element,
+                disabled: self.disabled,
+            },
+            |_, _, _, _| Vec::new(),
+        )
     }
 }
 
@@ -773,7 +786,7 @@ pub(crate) fn forced_button(
     element
 }
 
-fn style_forced_button(
+pub(crate) fn style_forced_button(
     style: ButtonStyle,
     disabled: bool,
     selected: bool,

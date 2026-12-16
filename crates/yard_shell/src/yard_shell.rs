@@ -97,3 +97,5 @@ pub use window_bounds::*;
 
 mod window_options;
 pub use window_options::*;
+
+pub use editable_settings::ExtensionSettings;

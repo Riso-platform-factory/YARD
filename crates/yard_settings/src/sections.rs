@@ -145,6 +145,11 @@ pub fn is_managed(cx: &App, section: &str, field: &str) -> bool {
     })
 }
 
+/// Whether any field in the section is locked by the startup policy snapshot.
+pub fn has_managed_fields(cx: &App, section: &str) -> bool {
+    policy_fields(cx, section).is_some_and(|fields| !fields.is_empty())
+}
+
 // The loader lives in dev; the store and consumers use only this production seam.
 #[allow(dead_code, reason = "the policy loader is under dev review")]
 pub(crate) fn install_policies(cx: &mut App, policies: Map<String, Value>) -> bool {
@@ -344,6 +349,7 @@ pub(crate) fn file_path(cx: &App) -> Option<PathBuf> {
 }
 
 pub(crate) fn record_written_bytes(cx: &mut App, bytes: Vec<u8>) {
+    cx.default_global::<WriteCount>().0 += 1;
     cx.global_mut::<Store>()
         .check
         .as_mut()
@@ -400,3 +406,21 @@ pub fn watch(cx: &mut App) {
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Default)]
+struct WriteCount(usize);
+impl Global for WriteCount {}
+/// Successful physical settings-file replacements in this application.
+#[doc(hidden)]
+pub fn debug_write_count(cx: &App) -> usize {
+    cx.try_global::<WriteCount>().map_or(0, |count| count.0)
+}
+/// Saved user representation, independent of defaults and policy.
+pub fn saved_section(cx: &App, section: &str) -> Option<Value> {
+    cx.global::<Store>().content.get(section).cloned()
+}
+
+/// Whether the application has initialized its settings store.
+pub fn is_initialized(cx: &App) -> bool {
+    cx.has_global::<Store>()
+}

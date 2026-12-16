@@ -235,11 +235,14 @@ fn open_language_section(
     draw_frames(window, cx, 1);
 
     let mut visual = app.visual(cx);
+    visual.update(yard_ui::debug_enable_production_a11y);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
-        "settings_editor::Open opens the modal"
+        visual
+            .read(yard_shell::open_pages)
+            .contains(&"settings_editor.settings".to_owned()),
+        "settings_editor::Open opens the Settings page"
     );
     click(&mut visual, "section:language");
     draw_frames(window, cx, 1);
@@ -258,6 +261,30 @@ fn capture_lines(
     recorder.clear(cx);
     draw_frames(window, cx, 1);
     recorder.snapshot()
+}
+
+// Settings occupies the body; inspect the previous page after returning to it,
+// then reopen Settings so the next interaction keeps exercising the same flow.
+fn capture_both_pages(
+    recorder: &RecordingTextSystem,
+    window: WindowHandle<Shell>,
+    cx: &mut TestAppContext,
+    visual: &mut VisualTestContext,
+) -> Vec<String> {
+    let mut lines = capture_lines(recorder, window, cx);
+    visual.simulate_keystrokes("escape");
+    draw_frames(window, cx, 2);
+    assert!(
+        !visual
+            .read(yard_shell::open_pages)
+            .contains(&"settings_editor.settings".to_owned())
+    );
+    lines.extend(capture_lines(recorder, window, cx));
+    visual.dispatch_action(settings_editor::Open);
+    draw_frames(window, cx, 2);
+    click(visual, "section:language");
+    draw_frames(window, cx, 1);
+    lines
 }
 
 const MENU_ROWS: &[&str] = &[
@@ -481,7 +508,9 @@ fn choosing_each_language_and_follow_system_from_keyboard_writes_settings_and_re
             "Enter must close the language dropdown after choosing {tag:?}"
         );
         assert!(
-            visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+            visual
+                .read(yard_shell::open_pages)
+                .contains(&"settings_editor.settings".to_owned()),
             "choosing {tag:?} must keep the settings editor open"
         );
 
@@ -502,7 +531,7 @@ fn choosing_each_language_and_follow_system_from_keyboard_writes_settings_and_re
         );
 
         // UI redraws in the chosen language, including a formatted value from part A.
-        let lines = capture_lines(&recorder, window, &mut cx);
+        let lines = capture_both_pages(&recorder, window, &mut cx, &mut visual);
         assert!(
             lines.iter().any(|line| line == greeting),
             "after choosing {tag:?}, probe greeting {greeting:?} must redraw, got {lines:?}"
@@ -570,7 +599,7 @@ fn choosing_each_language_and_follow_system_from_keyboard_writes_settings_and_re
     );
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "vi"));
 
-    let lines = capture_lines(&recorder, window, &mut cx);
+    let lines = capture_both_pages(&recorder, window, &mut cx, &mut visual);
     assert!(
         lines.iter().any(|line| line == "Xin chào từ probe")
             && lines.iter().any(|line| line == "Cài đặt"),
@@ -775,7 +804,9 @@ fn catalog_registered_after_editor_opens_appears_in_language_list() {
     });
     draw_frames(window, &mut cx, 2);
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
+        visual
+            .read(yard_shell::open_pages)
+            .contains(&"settings_editor.settings".to_owned()),
         "settings editor stays open across late catalog registration"
     );
 
@@ -799,7 +830,7 @@ fn catalog_registered_after_editor_opens_appears_in_language_list() {
     assert_eq!(read_json(&settings_path)["language"]["locale"], json!("de"));
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "de"));
 
-    let lines = capture_lines(&recorder, window, &mut cx);
+    let lines = capture_both_pages(&recorder, window, &mut cx, &mut visual);
     assert!(
         lines.iter().any(|line| line == "Hallo spät"),
         "choosing late-registered German catalog must redraw UI, got {lines:?}"
@@ -873,35 +904,25 @@ fn assert_combobox_a11y_if_active(
     expected_name: &str,
     expected_value: &str,
 ) {
-    visual.update(|window, _| {
-        let Some(tree_json) = window.debug_a11y_tree_json() else {
-            return;
-        };
-        let tree: Value = serde_json::from_str(&tree_json).unwrap();
-        let nodes = tree["nodes"].as_object().expect("AccessKit nodes");
-        let combo_boxes: Vec<&Value> = nodes
-            .values()
-            .filter(|node| {
-                node["aria"]["role"] == "ComboBox" && node["aria"]["label"] == expected_name
-            })
-            .collect();
-        assert_eq!(
-            combo_boxes.len(),
-            1,
-            "expected one ComboBox named {expected_name:?}, got {combo_boxes:?}"
-        );
-        assert_eq!(
-            combo_boxes[0]["aria"]["value"].as_str(),
-            Some(expected_value),
-            "ComboBox {expected_name:?} accessible value must be {expected_value:?}"
-        );
-    });
+    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let tree = frames.last().expect("production accessibility frame");
+    let combo_boxes: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.role() == A11yRole::ComboBox && node.label() == Some(expected_name)
+        })
+        .collect();
+    assert_eq!(
+        combo_boxes.len(),
+        1,
+        "one ComboBox named {expected_name:?}: {tree:?}"
+    );
+    assert_eq!(combo_boxes[0].1.value(), Some(expected_value));
 }
 
-fn modal_horizontal_bounds(viewport_width: f32) -> (Pixels, Pixels) {
-    let modal_width = (viewport_width - 32.).clamp(1., 800.);
-    let left = (viewport_width - modal_width) / 2.;
-    (px(left), px(left + modal_width))
+fn page_horizontal_bounds(viewport_width: f32) -> (Pixels, Pixels) {
+    (px(0.), px(viewport_width))
 }
 
 #[test]
@@ -1165,8 +1186,10 @@ fn blank_configured_tags_show_empty_language_tag_accessible_names_and_preserve_b
         visual.simulate_keystrokes("escape");
         draw_frames(window, &mut cx, 2);
         assert!(
-            !visual.update(|window, cx| yard_shell::has_modal(window, cx)),
-            "Escape closes the settings editor modal"
+            !visual
+                .read(yard_shell::open_pages)
+                .contains(&"settings_editor.settings".to_owned()),
+            "Escape closes the Settings page"
         );
         visual.dispatch_action(settings_editor::Open);
         draw_frames(window, &mut cx, 2);
@@ -1456,7 +1479,7 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
     let dropdown_wide = visual
         .debug_bounds("field:language.locale")
         .expect("field:language.locale bounds");
-    let (_, modal_right_wide) = modal_horizontal_bounds(1000.);
+    let (_, page_right_wide) = page_horizontal_bounds(1000.);
 
     assert!(
         reset_wide.right() <= dropdown_wide.left(),
@@ -1467,8 +1490,8 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
         "at normal width, label block and dropdown must share one horizontal row (reset={reset_wide:?}, dropdown={dropdown_wide:?})"
     );
     assert!(
-        dropdown_wide.left() >= section_wide.right() && dropdown_wide.right() <= modal_right_wide,
-        "at normal width, dropdown must fit inside the fields column (section={section_wide:?}, dropdown={dropdown_wide:?}, modal_right={modal_right_wide:?})"
+        dropdown_wide.left() >= section_wide.right() && dropdown_wide.right() <= page_right_wide,
+        "at normal width, dropdown must fit inside the fields column (section={section_wide:?}, dropdown={dropdown_wide:?}, page_right={page_right_wide:?})"
     );
 
     // 2. Narrow width (560 px): label block and dropdown stack vertically.
@@ -1484,7 +1507,7 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
     let dropdown_narrow = visual
         .debug_bounds("field:language.locale")
         .expect("field:language.locale bounds at narrow width");
-    let (_, modal_right_narrow) = modal_horizontal_bounds(560.);
+    let (_, page_right_narrow) = page_horizontal_bounds(560.);
 
     assert!(
         dropdown_narrow.top() >= reset_narrow.bottom(),
@@ -1495,13 +1518,14 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
         "when stacked, dropdown starts on the leading edge of the fields column (reset={reset_narrow:?}, dropdown={dropdown_narrow:?})"
     );
     assert!(
-        dropdown_narrow.left() >= section_narrow.right()
-            && dropdown_narrow.right() <= modal_right_narrow,
-        "at narrow width, stacked dropdown must fit inside the modal (section={section_narrow:?}, dropdown={dropdown_narrow:?}, modal_right={modal_right_narrow:?})"
+        dropdown_narrow.left() >= section_narrow.left()
+            && dropdown_narrow.top() >= section_narrow.bottom()
+            && dropdown_narrow.right() <= page_right_narrow,
+        "at narrow width, stacked dropdown must fit inside the page (section={section_narrow:?}, dropdown={dropdown_narrow:?}, page_right={page_right_narrow:?})"
     );
 
     // 3. Long configured tag (with English fallback note) and large UI font fit without
-    //    overlapping the label block or overflowing the modal at both normal and narrow widths.
+    //    overlapping the label block or overflowing the page at both normal and narrow widths.
     let long_tag = "qaa-x-very-long-constructed-language-tag-for-layout-fit-verification";
     let (recorder, mut cx, app) = build_app_with_recorder(
         json!({
@@ -1525,15 +1549,16 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
         let dropdown = visual
             .debug_bounds("field:language.locale")
             .expect("field:language.locale bounds");
-        let (_, modal_right) = modal_horizontal_bounds(viewport_width);
+        let (_, page_right) = page_horizontal_bounds(viewport_width);
 
         assert!(
             dropdown.size.width > px(0.) && dropdown.size.height > px(0.),
             "large font ({viewport_width}px): dropdown must have non-zero size: {dropdown:?}"
         );
         assert!(
-            dropdown.left() >= section.right() && dropdown.right() <= modal_right,
-            "large font ({viewport_width}px): long language dropdown must fit within modal (section={section:?}, dropdown={dropdown:?}, modal_right={modal_right:?})"
+            (dropdown.left() >= section.right() || dropdown.top() >= section.bottom())
+                && dropdown.right() <= page_right,
+            "large font ({viewport_width}px): long language dropdown must fit within page (section={section:?}, dropdown={dropdown:?}, page_right={page_right:?})"
         );
         assert!(
             dropdown.bottom() <= px(800.),
@@ -1588,10 +1613,10 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
     let dropdown = visual
         .debug_bounds("field:language.locale")
         .expect("dropdown bounds");
-    let (_, modal_right) = modal_horizontal_bounds(1000.);
+    let (_, page_right) = page_horizontal_bounds(1000.);
     assert!(
-        dropdown.right() <= modal_right,
-        "20px UI font with long endonym must fit within modal (dropdown={dropdown:?}, modal_right={modal_right:?})"
+        dropdown.right() <= page_right,
+        "20px UI font with long endonym must fit within page (dropdown={dropdown:?}, page_right={page_right:?})"
     );
     assert!(
         dropdown.left() >= reset.right() || dropdown.top() >= reset.bottom(),
@@ -1720,7 +1745,7 @@ fn catalog_registered_while_popup_is_open_appears_after_closing_and_reopening() 
     click(&mut visual, "MENU_ITEM-Deutsch");
     draw_frames(window, &mut cx, 3);
     assert_eq!(read_json(&settings_path)["language"]["locale"], json!("de"));
-    let lines = capture_lines(&recorder, window, &mut cx);
+    let lines = capture_both_pages(&recorder, window, &mut cx, &mut visual);
     assert!(
         lines.iter().any(|line| line == "Hallo während offen"),
         "choosing catalog registered while popup was open must redraw UI, got {lines:?}"

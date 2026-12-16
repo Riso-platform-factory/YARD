@@ -532,3 +532,54 @@ fn node(run: &RunInfo) -> Node {
     node.set_word_starts(run.word_starts.clone());
     node
 }
+
+/// Builds the single-line variant of the text-run model from shaped positions.
+pub(crate) fn single_line_node(text: &str, position: impl Fn(usize) -> f32) -> Node {
+    let mut run = RunInfo::new(0, 0);
+    let mut positions = Vec::new();
+    let mut widths = Vec::new();
+    let mut previous = None;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let kind = class(grapheme);
+        let word_start = kind != Class::Space && previous != Some(kind);
+        previous = Some(kind);
+        for (index, piece) in pieces(grapheme).enumerate() {
+            run.push_piece(
+                start + piece.start,
+                &grapheme[piece.clone()],
+                (start, start + grapheme.len()),
+                word_start && index == 0,
+            );
+            let x = position(start + piece.start);
+            positions.push(x);
+            widths.push((position(start + piece.end) - x).abs());
+        }
+    }
+    let mut result = Node::new(Role::TextRun);
+    result.set_value(run.text);
+    result.set_character_lengths(run.character_lengths);
+    result.set_word_starts(run.word_starts);
+    result.set_character_positions(positions);
+    result.set_character_widths(widths);
+    result
+}
+
+/// Slot starts and grapheme-safe source boundaries for a single text run.
+pub(crate) fn single_line_boundaries(text: &str, masked: bool) -> (Vec<usize>, Vec<usize>) {
+    let mut starts = Vec::new();
+    let mut snaps = Vec::new();
+    for (start, grapheme) in text.grapheme_indices(true) {
+        if masked {
+            starts.push(start);
+            snaps.push(start);
+        } else {
+            for piece in pieces(grapheme) {
+                starts.push(start + piece.start);
+                snaps.push(start);
+            }
+        }
+    }
+    starts.push(text.len());
+    snaps.push(text.len());
+    (starts, snaps)
+}

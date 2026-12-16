@@ -145,6 +145,8 @@ fn open(case: Option<&str>) -> BootedTour {
     }
     let app = builder.boot(&mut cx);
     tour_cards_support::window_bars_support::resize(app.window().into(), &mut cx, 1100., 850.);
+    app.visual(&cx)
+        .update(yard_ui::debug_enable_production_a11y);
     BootedTour { cx, app, text }
 }
 
@@ -317,7 +319,8 @@ fn locked_opens_editor_and_shows_real_refused_change() {
         press(&mut tour, OPEN);
         assert!(
             tour.visual()
-                .update(|window, cx| yard_shell::has_modal(window, cx))
+                .read(yard_shell::open_pages)
+                .contains(&"settings_editor.settings".to_owned())
         );
         assert!(tour.visual().debug_bounds("section:theme").is_some());
         private(trace);
@@ -473,13 +476,14 @@ fn updates_policy_row_is_off_managed_and_has_no_edit_or_reset() {
         assert!(visual.debug_bounds("field:updates.automatic").is_none());
         assert!(visual.debug_bounds("reset:updates.automatic").is_none());
         let tree = visual
-            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-            .expect("current editor semantics");
+            .update(yard_ui::debug_take_production_a11y_updates)
+            .pop()
+            .expect("production editor semantics");
         let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
         for (id, node) in &tree.nodes {
             assert!(
                 by_id.insert(*id, node).is_none(),
-                "duplicate node id {id:?} in debug_a11y_snapshot"
+                "duplicate node id {id:?} in production accessibility recording"
             );
         }
         let (row_id, row) = tree
@@ -495,12 +499,8 @@ fn updates_policy_row_is_off_managed_and_has_no_edit_or_reset() {
             None,
             "managed Group row must have no value (the value belongs on its Label child)"
         );
-        assert_eq!(
-            row.children().len(),
-            1,
-            "managed Group row must own one Label child"
-        );
-        let child_id = row.children()[0];
+        // GPUI assembles the parent link outside the headless producer recording.
+        let child_id = managed_value_id(*row_id);
         assert_ne!(child_id, *row_id, "managed Group row must not own itself");
         let child = by_id
             .get(&child_id)
@@ -661,13 +661,14 @@ fn check_readable_managed_value(
     }
     let tree = tour
         .visual()
-        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-        .expect("current managed editor semantics");
+        .update(yard_ui::debug_take_production_a11y_updates)
+        .pop()
+        .expect("production managed editor semantics");
     let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
     for (id, node) in &tree.nodes {
         assert!(
             by_id.insert(*id, node).is_none(),
-            "duplicate node id {id:?} in debug_a11y_snapshot"
+            "duplicate node id {id:?} in production accessibility recording"
         );
     }
     let (row_id, row) = tree
@@ -683,16 +684,9 @@ fn check_readable_managed_value(
             row.value()
         ));
     }
-    let children = row.children();
-    if children.len() != 1 {
-        failures.push(format!(
-            "{title}: managed Group row must own 1 Label child with value {expected:?}, got {} children: {:?}",
-            children.len(),
-            children
-        ));
-        return;
-    }
-    let child_id = children[0];
+    // GPUI assembles parent links outside the headless recording (YARD#82).
+    // Inspect the value child using the identity used by the producer.
+    let child_id = managed_value_id(*row_id);
     assert_ne!(child_id, *row_id, "{title}: cycle at {child_id:?}");
     let child = by_id
         .get(&child_id)
@@ -789,8 +783,7 @@ fn assert_editable_mode_labels(locale: &str, labels: [&str; 3]) {
     let _env = environment(None);
     let mut failures = Vec::new();
     // Catalog keys: settings_editor.option.theme.mode.{system,dark,light}.
-    // Editable dropdown accessibility is checked through the live platform tree;
-    // debug_a11y_snapshot remains scoped to managed rows.
+    // Editable dropdown labels and options are checked in the rendered page.
     for (value, expected) in ["system", "dark", "light"].into_iter().zip(labels) {
         let mut tour = open(None);
         tour.app.write_settings(
@@ -888,13 +881,14 @@ fn check_managed_row_readable_on_every_system(
     }
 
     let tree = visual
-        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-        .expect("current managed editor semantics");
+        .update(yard_ui::debug_take_production_a11y_updates)
+        .pop()
+        .expect("production managed editor semantics");
     let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
     for (id, node) in &tree.nodes {
         assert!(
             by_id.insert(*id, node).is_none(),
-            "duplicate node id {id:?} in debug_a11y_snapshot"
+            "duplicate node id {id:?} in production accessibility recording"
         );
     }
 
@@ -934,7 +928,7 @@ fn check_managed_row_readable_on_every_system(
     }
 
     let mut descendants = Vec::new();
-    let mut stack: Vec<_> = row.children().iter().rev().copied().collect();
+    let mut stack = vec![managed_value_id(*row_id)];
     let mut visited = std::collections::HashSet::from([*row_id]);
     while let Some(id) = stack.pop() {
         assert!(
@@ -944,7 +938,7 @@ fn check_managed_row_readable_on_every_system(
         );
         let child = *by_id.get(&id).unwrap_or_else(|| {
             panic!(
-                "{locale} {}: missing child node {id:?} in debug_a11y_snapshot",
+                "{locale} {}: missing child node {id:?} in production accessibility recording",
                 expected.managed_selector
             )
         });
@@ -997,21 +991,8 @@ fn check_managed_row_readable_on_every_system(
         }
     }
 
-    let direct_children = row.children();
-    if direct_children.len() != 1 {
-        failures.push(format!(
-            "{locale} {} ({:?}): Group row must own 1 Label child with value {:?}, got {} children (value={:?}, description={:?}, descendants={:?})",
-            expected.managed_selector,
-            expected.title,
-            expected.value,
-            direct_children.len(),
-            row.value(),
-            row.description(),
-            descendants
-        ));
-        return;
-    }
-    let child = by_id[&direct_children[0]];
+    // Parent links are assembled by GPUI, outside this recording (YARD#82).
+    let child = by_id[&managed_value_id(*row_id)];
     if child.role() != gpui::accesskit::Role::Label
         || child.value() != Some(expected.value)
         || !child.children().is_empty()
@@ -1125,4 +1106,13 @@ fn managed_rows_expose_readable_values_on_every_system_in_vietnamese() {
         "Tự động cập nhật",
         "Tắt",
     );
+}
+
+// Match the identity supplied by the production managed-value producer.
+fn managed_value_id(parent: gpui::accesskit::NodeId) -> gpui::accesskit::NodeId {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    parent.0.hash(&mut hash);
+    "value".hash(&mut hash);
+    gpui::accesskit::NodeId(hash.finish())
 }

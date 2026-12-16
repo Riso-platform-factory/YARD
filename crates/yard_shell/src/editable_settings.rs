@@ -14,3 +14,32 @@ impl Extension {
         }
     }
 }
+
+/// Enablement overrides for compiled extensions.
+#[derive(Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct ExtensionSettings(pub std::collections::BTreeMap<String, serde_json::Value>);
+impl yard_settings::Settings for ExtensionSettings {
+    const KEY: &'static str = "extensions";
+}
+impl ExtensionSettings {
+    pub fn is_off(&self, name: &str) -> bool {
+        self.0.get(name).and_then(serde_json::Value::as_bool) == Some(false)
+    }
+}
+pub(crate) fn describe_extension(cx: &mut App, name: &str) {
+    if !yard_settings::is_initialized(cx) {
+        return;
+    }
+    yard_settings::register_described::<ExtensionSettings>(cx);
+    yard_settings::describe::<ExtensionSettings>(cx);
+    yard_settings::update_described_schema::<ExtensionSettings>(cx, |schema| {
+        let mut properties = schema
+            .get("properties")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        properties[name] = serde_json::json!({"type":"boolean", "default":true});
+        schema.insert("properties".into(), properties);
+        true
+    });
+}

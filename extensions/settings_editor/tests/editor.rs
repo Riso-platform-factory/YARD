@@ -210,8 +210,9 @@ fn settings_editor_edits_validates_resets_and_follows_settings_file(cx: &mut Tes
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
-        "settings_editor::Open opens the modal"
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
+        "settings_editor::Open opens the page"
     );
     assert!(
         visual.debug_bounds("section:sample").is_some(),
@@ -220,14 +221,15 @@ fn settings_editor_edits_validates_resets_and_follows_settings_file(cx: &mut Tes
     click(&mut visual, "section:sample");
     draw_frames(window, cx, 1);
 
-    // `advanced` shows "Edit in settings.json".
+    // Contract item 3: a shallow object exposes its nested fields in the app.
     let advanced = visual
         .debug_bounds("field:sample.advanced")
         .expect("field:sample.advanced is drawn");
     assert!(
         advanced.size.width >= gpui::px(120.) && advanced.size.height > gpui::px(0.),
-        "field:sample.advanced draws 'Edit in settings.json': {advanced:?}"
+        "field:sample.advanced draws nested controls: {advanced:?}"
     );
+    assert!(visual.debug_bounds("field:sample.advanced.flag").is_some());
 
     // Toggling `field:sample.preview` writes `true`.
     click(&mut visual, "field:sample.preview");
@@ -320,8 +322,9 @@ fn settings_editor_edits_validates_resets_and_follows_settings_file(cx: &mut Tes
     });
     assert!(visual.debug_bounds("reset:sample.page_size").is_some());
     assert!(visual.debug_bounds("reset:sample.greeting").is_some());
-    assert!(visual.debug_bounds("reset:sample.preview").is_none());
-    assert!(visual.debug_bounds("reset:sample.sort").is_none());
+    // Contract item 4: explicit overrides remain resettable at the default.
+    assert!(visual.debug_bounds("reset:sample.preview").is_some());
+    assert!(visual.debug_bounds("reset:sample.sort").is_some());
     assert_eq!(
         read_input_text(window, cx, &mut visual, "field:sample.page_size"),
         "45"
@@ -330,6 +333,22 @@ fn settings_editor_edits_validates_resets_and_follows_settings_file(cx: &mut Tes
         read_input_text(window, cx, &mut visual, "field:sample.greeting"),
         "from disk"
     );
+    for (selector, key) in [
+        ("reset:sample.preview", "preview"),
+        ("reset:sample.sort", "sort"),
+    ] {
+        click(&mut visual, selector);
+        draw_frames(window, cx, 2);
+        assert!(read_json(&settings_path)["sample"].get(key).is_none());
+        assert!(visual.debug_bounds(selector).is_none());
+    }
+    cx.read(|cx| {
+        let sample = yard_settings::get::<Sample>(cx);
+        assert!(!sample.preview);
+        assert_eq!(sample.sort, Order::Name);
+        assert_eq!(sample.page_size, 45);
+        assert_eq!(sample.greeting, "from disk");
+    });
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -529,27 +548,15 @@ fn clearing_nullable_text_field_resets_it(cx: &mut TestAppContext) {
     );
 }
 
-fn path_with_cur_dir_segment(dir: &Path, file_name: &str) -> PathBuf {
-    let sep = std::path::MAIN_SEPARATOR;
-    PathBuf::from(format!("{}{sep}.{sep}{file_name}", dir.display()))
-}
-
 #[gpui::test]
-fn edit_in_settings_json_creates_empty_object_when_missing_and_keeps_concurrent_file(
-    cx: &mut TestAppContext,
-) {
-    // `TestPlatform::open_with_system` is `unimplemented!()`, so an accepted
-    // `ext.open_path` panics in `TestAppContext` (`extension-test-kit.md`).
-    // A `.` segment resolves to the same file for `std::fs` while `open_path`
-    // refuses it before calling `open_with_system`.
+fn nested_object_edits_in_app_without_creating_a_file_until_a_change(cx: &mut TestAppContext) {
     let temp = TempDir::new();
     let real_path = temp.path().join("settings.json");
-    let loaded_path = path_with_cur_dir_segment(temp.path(), "settings.json");
     assert!(!real_path.exists());
 
     cx.update(|cx| {
         yard_settings::init(cx);
-        yard_settings::load(cx, loaded_path);
+        yard_settings::load(cx, real_path.clone());
         yard_ui::init(cx);
         yard_shell::bind_default_keys(cx);
         yard_ui::bind_text_input_keys(cx);
@@ -578,27 +585,28 @@ fn edit_in_settings_json_creates_empty_object_when_missing_and_keeps_concurrent_
     click(&mut visual, "section:sample");
     draw_frames(window, cx, 1);
 
-    // 1. Missing `settings.json`: clicking "Edit in settings.json" creates `{}`.
-    click(&mut visual, "field:sample.advanced");
+    // Contract item 3: focus the nested control without opening a file.
+    assert!(visual.debug_bounds("field:sample.advanced.flag").is_some());
+    let writes_before = cx.read(yard_settings::debug_write_count);
+    visual.update(|window, cx| {
+        let focus = settings_editor::debug_control_focus(window, cx, "field:sample.advanced.flag")
+            .expect("nested switch is focusable");
+        window.focus(&focus, cx);
+    });
     draw_frames(window, cx, 2);
-
     assert!(
-        real_path.exists(),
-        "Edit in settings.json must create settings.json when missing"
+        !real_path.exists(),
+        "focusing a nested field writes nothing"
     );
-    let created = fs::read_to_string(&real_path).unwrap();
-    assert_eq!(created.trim(), "{}");
-    assert_eq!(serde_json::from_str::<Value>(&created).unwrap(), json!({}));
-
-    // 2. If `settings.json` was created just before clicking, it is not replaced.
-    fs::remove_file(&real_path).unwrap();
-    let existing = b"{\n  \"sample\": {\n    \"greeting\": \"created meanwhile\"\n  }\n}\n";
-    fs::write(&real_path, existing).unwrap();
-
-    click(&mut visual, "field:sample.advanced");
+    assert_eq!(cx.read(yard_settings::debug_write_count), writes_before);
+    click(&mut visual, "field:sample.advanced.flag");
     draw_frames(window, cx, 2);
-
-    assert_eq!(fs::read(&real_path).unwrap(), existing);
+    assert_eq!(
+        read_json(&real_path),
+        json!({"sample":{"advanced":{"flag":true}}})
+    );
+    cx.read(|cx| assert!(yard_settings::get::<Sample>(cx).advanced.flag));
+    assert_eq!(cx.read(yard_settings::debug_write_count), writes_before + 1);
 }
 
 #[gpui::test]
@@ -637,8 +645,9 @@ fn describing_wrong_type_for_same_key_does_not_panic_editor(cx: &mut TestAppCont
     draw_frames(window, cx, 2);
 
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
-        "editor modal opens without panicking"
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
+        "editor page opens without panicking"
     );
     assert!(visual.debug_bounds("section:sample").is_none());
 }
@@ -705,7 +714,10 @@ fn escape_closes_open_dropdown_menu_and_keeps_settings_modal_open(cx: &mut TestA
         visual.debug_bounds("MENU_ITEM-name").is_some(),
         "dropdown menu opens before Escape"
     );
-    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    assert!(
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty())
+    );
 
     visual.simulate_keystrokes("escape");
     draw_frames(window, cx, 2);
@@ -715,8 +727,9 @@ fn escape_closes_open_dropdown_menu_and_keeps_settings_modal_open(cx: &mut TestA
         "Escape closes the open dropdown menu"
     );
     assert!(
-        visual.update(|window, cx| yard_shell::has_modal(window, cx)),
-        "Escape on an open dropdown menu must leave the settings modal open"
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty()),
+        "Escape on an open dropdown menu must leave the settings page open"
     );
     assert!(visual.debug_bounds("field:sample.sort").is_some());
 }
@@ -769,7 +782,10 @@ fn up_down_and_enter_choose_dropdown_option_in_settings_editor(cx: &mut TestAppC
         visual.debug_bounds("MENU_ITEM-first").is_none(),
         "Enter closes the dropdown menu after choosing an option"
     );
-    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    assert!(
+        visual.update(|window, cx| !yard_shell::has_modal(window, cx)
+            && !yard_shell::open_pages(cx).is_empty())
+    );
     assert_eq!(
         read_json(&settings_path)["choice_sample"]["choice"],
         json!("second")
@@ -1013,14 +1029,14 @@ fn nullable_choice_with_use_default_variant_names_reset_option_use_default_setti
 }
 
 #[gpui::test]
-fn theme_color_customizations_suggests_color_keys_and_opens_settings_json(cx: &mut TestAppContext) {
+fn theme_color_customizations_suggests_color_keys_and_edits_a_key_value_list(
+    cx: &mut TestAppContext,
+) {
     let temp = TempDir::new();
     let path = temp.path().join("settings.json");
     cx.update(|cx| {
         yard_settings::init(cx);
-        // Keep file creation real while avoiding GPUI's unimplemented native opener.
-        let loaded_path = path_with_cur_dir_segment(temp.path(), "settings.json");
-        yard_settings::load(cx, loaded_path);
+        yard_settings::load(cx, path.clone());
         yard_ui::init(cx);
         yard_ui::apply_theme_setting(cx);
         yard_shell::bind_default_keys(cx);
@@ -1037,10 +1053,8 @@ fn theme_color_customizations_suggests_color_keys_and_opens_settings_json(cx: &m
 
         let schema = yard_settings::json_schema(cx);
         let field = &schema["properties"]["theme"]["properties"]["color_customizations"];
-        assert_eq!(
-            settings_editor::field_kind(&schema, field),
-            settings_editor::FieldKind::FileOnly
-        );
+        assert_eq!(field["type"], "object");
+        assert_eq!(field["additionalProperties"]["type"], "string");
         let schema_text = schema["properties"]["theme"].to_string();
         assert!(
             schema_text.contains("\"background\""),
@@ -1084,12 +1098,46 @@ fn theme_color_customizations_suggests_color_keys_and_opens_settings_json(cx: &m
         ..Default::default()
     });
     draw_frames(window, cx, 1);
-    click(&mut visual, "field:theme.color_customizations");
+    // Contract item 3: a homogeneous map uses an in-app key/value list.
+    click(&mut visual, "add:theme.color_customizations");
+    draw_frames(window, cx, 2);
+    assert!(
+        visual
+            .debug_bounds("new-key:theme.color_customizations")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("new-value:theme.color_customizations")
+            .is_some()
+    );
+    assert!(!path.exists(), "opening a map draft writes nothing");
+    for (selector, text) in [
+        ("new-key:theme.color_customizations", "sample.badge"),
+        ("new-value:theme.color_customizations", "#123456"),
+    ] {
+        click(&mut visual, selector);
+        visual.simulate_keystrokes(SELECT_ALL);
+        visual.simulate_input(text);
+        visual.simulate_keystrokes("enter");
+        draw_frames(window, cx, 2);
+    }
+    click(&mut visual, "confirm-add:theme.color_customizations");
     draw_frames(window, cx, 2);
     assert_eq!(
         read_json(&path),
-        json!({}),
-        "Edit in settings.json opens a fresh settings file"
+        json!({"theme":{"color_customizations":{"sample.badge":"#123456"}}}),
+        "the key/value list saves the color map through the settings writer"
+    );
+    assert!(
+        visual
+            .debug_bounds("key:theme.color_customizations:sample.badge")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("value:theme.color_customizations:sample.badge")
+            .is_some()
     );
 }
 #[gpui::test]

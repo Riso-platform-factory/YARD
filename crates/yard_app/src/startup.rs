@@ -2,7 +2,7 @@ use gpui::{
     App, AssetSource, AsyncApp, Bounds, DisplayId, Pixels, SharedString, Size, WindowBounds,
     WindowOptions, point, px,
 };
-use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 use yard_shell::yard_http::{self, HttpClient, NetworkSettings};
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
 pub use yard_shell::{
@@ -193,19 +193,7 @@ impl AssetSource for ApplicationAssets {
     }
 }
 
-#[derive(Default, serde::Deserialize)]
-#[serde(transparent)]
-struct ExtensionSettings(BTreeMap<String, serde_json::Value>);
-
-impl yard_settings::Settings for ExtensionSettings {
-    const KEY: &'static str = "extensions";
-}
-
-impl ExtensionSettings {
-    fn is_off(&self, name: &str) -> bool {
-        self.0.get(name).and_then(serde_json::Value::as_bool) == Some(false)
-    }
-}
+use yard_shell::ExtensionSettings;
 
 type OpenBatch = (Vec<String>, Vec<PathBuf>);
 

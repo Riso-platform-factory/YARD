@@ -29,11 +29,16 @@ pub(super) fn section_title(section: &DescribedSection, cx: &App) -> SharedStrin
         "network" => t(cx, "settings_editor.section.network"),
         "updates" => t(cx, "settings_editor.section.updates"),
         "theme" => t(cx, "settings_editor.section.theme"),
+        _ if section.title.as_str() == section.key => field_title(section.key).into(),
         _ => section.title.clone(),
     }
 }
 
 pub(super) fn localized_field_title(section: &str, field: &str, cx: &App) -> SharedString {
+    if section == "extensions" {
+        return yard_i18n::try_t(cx, &format!("{field}.title"))
+            .unwrap_or_else(|| field.to_owned().into());
+    }
     match (section, field) {
         ("language", "locale") => t(cx, "settings_editor.field.language.locale"),
         ("network", "proxy") => t(cx, "settings_editor.field.network.proxy"),
@@ -55,6 +60,10 @@ pub(super) fn field_help(
     schema: &Value,
     cx: &App,
 ) -> Option<SharedString> {
+    if section == "extensions" {
+        return yard_i18n::try_t(cx, &format!("{field}.description"))
+            .or_else(|| Some(field.to_owned().into()));
+    }
     Some(match (section, field) {
         ("language", "locale") => t(cx, "settings_editor.help.language.locale"),
         ("network", "proxy") => t(cx, "settings_editor.help.network.proxy"),

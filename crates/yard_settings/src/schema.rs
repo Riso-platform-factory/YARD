@@ -35,6 +35,8 @@ struct Description {
     write: fn(&mut App, &str, Value) -> WriteOutcome,
     reset: fn(&mut App, &str) -> WriteOutcome,
     observe: fn(&mut App, ChangeListener) -> Subscription,
+    invalid: fn(&App) -> Vec<String>,
+    repair: fn(&mut App, Option<&str>) -> WriteOutcome,
 }
 
 #[derive(Default)]
@@ -50,10 +52,10 @@ fn descriptions(cx: &App) -> &[Description] {
 /// Registers and describes a new settings section, keeping the first registration.
 pub fn register_described<T: Settings + Serialize + schemars::JsonSchema>(cx: &mut App) {
     let already_registered = sections::is_registered(cx, T::KEY);
-    crate::register::<T>(cx);
     if !already_registered {
-        describe::<T>(cx);
+        crate::register::<T>(cx);
     }
+    describe::<T>(cx);
 }
 
 /// Describes a registered settings section for the schema and editor.
@@ -110,6 +112,8 @@ pub fn describe_with_schema<T: Settings + Serialize + schemars::JsonSchema>(
         write: write::write_outcome::<T>,
         reset: reset_outcome::<T>,
         observe: |cx, callback| observe::<T>(cx, move |cx| callback(cx)),
+        invalid: invalid_for::<T>,
+        repair: repair_for::<T>,
     });
     tracing::debug!("described");
 }
@@ -135,8 +139,6 @@ pub fn update_described_schema<T: Settings>(
 pub fn json_schema(cx: &App) -> Value {
     let mut properties = Map::new();
     properties.insert("$schema".into(), json!({ "type": "string" }));
-    // TODO(settings-ui): Describe the extensions section with dynamic keys. Generate a boolean description for each extension key.
-    // https://github.com/Riso-platform-factory/YARD/issues/71
     for section in descriptions(cx) {
         let mut schema = section.schema.clone();
         let prefix = format!("#/properties/{}", fragment_token(section.key));
@@ -349,7 +351,7 @@ fn reset_outcome<T: Settings + Serialize>(cx: &mut App, field: &str) -> WriteOut
 
 /// Returns the published values and schemas for the described sections.
 pub fn described_sections(cx: &App) -> Vec<DescribedSection> {
-    descriptions(cx)
+    let mut sections: Vec<_> = descriptions(cx)
         .iter()
         .filter_map(|section| {
             Some(DescribedSection {
@@ -360,7 +362,9 @@ pub fn described_sections(cx: &App) -> Vec<DescribedSection> {
                 defaults: section.defaults.clone(),
             })
         })
-        .collect()
+        .collect();
+    sections.sort_by_key(|section| section.key == "extensions");
+    sections
 }
 
 /// Observes publication of settings in the currently described sections.
@@ -384,8 +388,8 @@ pub fn settings_path(cx: &App) -> Option<PathBuf> {
     sections::file_path(cx)
 }
 
-// TODO(settings-ui): Preserve JSONC comments and trailing commas when reading and writing settings.json. Adopt the MIT-licensed jsonc-parser.
-// https://github.com/Riso-platform-factory/YARD/issues/71
+// TODO(settings-jsonc-comments): Preserve JSONC comments and trailing commas when reading and writing settings.json. Adopt the MIT-licensed jsonc-parser.
+// https://github.com/Riso-platform-factory/YARD/issues/81
 pub fn write_value(cx: &mut App, section: &str, field: &str, value: Value) -> WriteOutcome {
     if let Some(write) = descriptions(cx)
         .iter()
@@ -412,4 +416,138 @@ pub fn reset_value(cx: &mut App, section: &str, field: &str) -> WriteOutcome {
         tracing::info!(reason = "section is not described", "refused");
         WriteOutcome::Refused(WriteRefusal::UnknownSection)
     }
+}
+
+fn invalid_for<T: Settings + Serialize>(cx: &App) -> Vec<String> {
+    let Some(saved) = sections::saved_section(cx, T::KEY) else {
+        return Vec::new();
+    };
+    let Some(fields) = saved.as_object() else {
+        return vec![T::KEY.into()];
+    };
+    let Ok(defaults) = serde_json::to_value(T::default()) else {
+        return Vec::new();
+    };
+    fields
+        .iter()
+        .filter_map(|(key, value)| {
+            let mut candidate = defaults.clone();
+            candidate[key] = value.clone();
+            serde_json::from_value::<T>(candidate)
+                .err()
+                .map(|_| key.clone())
+        })
+        .collect()
+}
+/// Bad saved keys, diagnosed without changing the file.
+pub fn invalid_fields(cx: &App, section: &str) -> Vec<String> {
+    descriptions(cx)
+        .iter()
+        .find(|s| s.key == section)
+        .map_or_else(Vec::new, |s| (s.invalid)(cx))
+}
+/// Removes only the diagnosed bad overrides selected by the user.
+pub fn repair_value(cx: &mut App, section: &str, field: Option<&str>) -> WriteOutcome {
+    descriptions(cx)
+        .iter()
+        .find(|s| s.key == section)
+        .map(|s| s.repair)
+        .map_or(
+            WriteOutcome::Refused(WriteRefusal::UnknownSection),
+            |repair| repair(cx, field),
+        )
+}
+fn repair_for<T: Settings + Serialize>(cx: &mut App, field: Option<&str>) -> WriteOutcome {
+    let _group = tracing::info_span!(
+        "settings-repair",
+        kind = if field.is_some() { "field" } else { "section" }
+    )
+    .entered();
+    let bad = invalid_for::<T>(cx);
+    let bad: Vec<_> = bad
+        .into_iter()
+        .filter(|key| field.is_none_or(|field| field == key))
+        .collect();
+    tracing::debug!(count = bad.len(), "diagnosed repair targets");
+    if bad.is_empty() {
+        tracing::debug!(kind = "unchanged", count = 0, "repair completed");
+        return WriteOutcome::Unchanged;
+    }
+    let Ok(defaults) = serde_json::to_value(T::default()) else {
+        return WriteOutcome::Refused(WriteRefusal::InvalidValue);
+    };
+    let locked = sections::policy_fields(cx, T::KEY).unwrap_or_default();
+    if field.is_some_and(|field| locked.contains_key(field)) {
+        tracing::info!(kind = "refused", "repair completed");
+        return WriteOutcome::Refused(WriteRefusal::Managed);
+    }
+    match write::update_section_preserving::<T>(cx, |mut content| {
+        if let Some(saved) = content.get_mut(T::KEY) {
+            if let Some(fields) = saved.as_object_mut() {
+                let mut removed = false;
+                for key in &bad {
+                    if locked.contains_key(key) {
+                        continue;
+                    }
+                    if let Some(value) = fields.get(key) {
+                        let mut candidate = defaults.clone();
+                        candidate[key] = value.clone();
+                        if serde_json::from_value::<T>(candidate).is_err() {
+                            fields.shift_remove(key);
+                            removed = true;
+                        }
+                    }
+                }
+                if removed && fields.is_empty() {
+                    content.shift_remove(T::KEY);
+                }
+            } else {
+                // A field diagnosis never authorizes removal of a newly invalid section.
+                // Returning the fresh snapshot also refreshes the editor's diagnosis.
+                if field.is_some() {
+                    return Ok(None);
+                }
+                if !locked.is_empty() {
+                    return Err(WriteRefusal::Managed);
+                }
+                content.shift_remove(T::KEY);
+            }
+        }
+        Ok(Some(content))
+    }) {
+        Ok(result) => {
+            let outcome = if result.written {
+                WriteOutcome::Written
+            } else {
+                WriteOutcome::Unchanged
+            };
+            tracing::debug!(
+                kind = if result.written {
+                    "written"
+                } else {
+                    "unchanged"
+                },
+                count = bad.len(),
+                "repair completed"
+            );
+            write::publish(cx, &result.path, result.content);
+            outcome
+        }
+        Err(reason) => {
+            tracing::info!(kind = "refused", "repair completed");
+            WriteOutcome::Refused(reason)
+        }
+    }
+}
+
+pub(crate) fn described_field(cx: &App, section: &str, field: &str) -> bool {
+    descriptions(cx)
+        .iter()
+        .find(|s| s.key == section)
+        .is_some_and(|s| {
+            s.schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|fields| fields.contains_key(field))
+        })
 }

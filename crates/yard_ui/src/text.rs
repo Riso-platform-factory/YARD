@@ -243,12 +243,15 @@ impl RenderOnce for Label {
             label.into_any_element()
         };
         if let Some(id) = self.id {
-            TextAccessibility {
-                element,
-                id,
-                text,
-                role: gpui::accesskit::Role::Label,
-            }
+            crate::a11y_producer::produce(
+                TextAccessibility {
+                    element,
+                    id,
+                    text,
+                    role: gpui::accesskit::Role::Label,
+                },
+                |_, _, _, _| Vec::new(),
+            )
             .into_any_element()
         } else {
             element
@@ -294,12 +297,15 @@ impl Headline {
 impl RenderOnce for Headline {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!(size = ?self.size, "rendering headline");
-        TextAccessibility {
-            element: self.inner.render(window, cx).into_element(),
-            id: self.id,
-            text: self.text,
-            role: gpui::accesskit::Role::Heading,
-        }
+        crate::a11y_producer::produce(
+            TextAccessibility {
+                element: self.inner.render(window, cx).into_element(),
+                id: self.id,
+                text: self.text,
+                role: gpui::accesskit::Role::Heading,
+            },
+            |_, _, _, _| Vec::new(),
+        )
     }
 }
 

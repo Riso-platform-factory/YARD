@@ -1730,7 +1730,11 @@ impl Render for TextArea {
         refining_impl_trait,
         reason = "the rendered element is read without the window's borrow"
     )]
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::a11y_producer::Produced<Stateful<Div>> {
         let font = crate::ui_font(cx);
         let font_size = crate::LabelSize::Default
             .rems()
@@ -1781,29 +1785,6 @@ impl Render for TextArea {
                     }
                 })
             })
-            .a11y_synthetic_children({
-                let a11y = self.a11y.clone();
-                move |builder| {
-                    if read_only {
-                        builder.parent_node().set_read_only();
-                    }
-                    if disabled {
-                        builder.parent_node().set_disabled();
-                    }
-                    // Only copies the prepared run nodes.
-                    let published = a11y
-                        .borrow_mut()
-                        .nodes(|key| builder.synthetic_node_id(key));
-                    if let Some((nodes, selection)) = published {
-                        for (id, node) in nodes {
-                            builder.push_child(id, node);
-                        }
-                        if let Some(selection) = selection {
-                            builder.parent_node().set_text_selection(selection);
-                        }
-                    }
-                }
-            })
             .w_full()
             .font(font)
             .map(|area| editor_text(area, font_size, line_height))
@@ -1837,9 +1818,10 @@ impl Render for TextArea {
                     }),
             );
         if disabled {
-            return area
+            let area = area
                 .capture_any_mouse_down(|_, window, _| window.prevent_default())
                 .on_a11y_action(AccessibleAction::Focus, |_, _, _| {});
+            return self.produced_area(area);
         }
         let area = area
             .on_a11y_action(AccessibleAction::SetTextSelection, {
@@ -1922,12 +1904,40 @@ impl Render for TextArea {
             self.focus.is_focused(window) && window.last_input_was_keyboard(),
             |area| area.child(crate::button::focus_ring(cx)),
         );
-        crate::text_input::context_menu::editor_menu(
+        let area = crate::text_input::context_menu::editor_menu(
             editor,
             cx.weak_entity(),
             &self.menu,
             Self::prepare_menu,
             cx,
-        )
+        );
+        self.produced_area(area)
+    }
+}
+
+impl TextArea {
+    fn produced_area(&self, area: Stateful<Div>) -> crate::a11y_producer::Produced<Stateful<Div>> {
+        let a11y = self.a11y.clone();
+        let read_only = self.read_only;
+        let disabled = self.disabled;
+        crate::a11y_producer::produce(area, move |id, node, _, _| {
+            if read_only {
+                node.set_read_only();
+            }
+            if disabled {
+                node.set_disabled();
+            }
+            if let Some((nodes, selection)) = a11y
+                .borrow_mut()
+                .nodes(|key| crate::a11y_producer::synthetic(id, key))
+            {
+                if let Some(selection) = selection {
+                    node.set_text_selection(selection);
+                }
+                nodes
+            } else {
+                Vec::new()
+            }
+        })
     }
 }

@@ -746,14 +746,16 @@ fn open_settings_language_via_tour(tour: &mut BootedTour) {
     assert!(
         !tour
             .visual()
-            .update(|window, cx| yard_shell::has_modal(window, cx)),
-        "settings modal must be closed before clicking Open Settings"
+            .read(yard_shell::open_pages)
+            .contains(&"settings_editor.settings".to_owned()),
+        "Settings page must be closed before clicking Open Settings"
     );
     click_and_redraw(tour, BTN_OPEN_SETTINGS, 2);
     assert!(
         tour.visual()
-            .update(|window, cx| yard_shell::has_modal(window, cx)),
-        "clicking {BTN_OPEN_SETTINGS} must open the Settings modal"
+            .read(yard_shell::open_pages)
+            .contains(&"settings_editor.settings".to_owned()),
+        "clicking {BTN_OPEN_SETTINGS} must open the Settings page"
     );
     click_and_redraw(tour, "section:language", 2);
     assert!(
@@ -1265,6 +1267,21 @@ fn formats_logging_emits_formatter_init_once_per_kind_and_style_and_leaks_nothin
     });
 }
 
+fn capture_settings_and_card(tour: &mut BootedTour) -> Vec<String> {
+    let mut lines = tour.shaped_lines();
+    tour.visual().simulate_keystrokes("escape");
+    draw_frames(tour, 2);
+    assert!(
+        !tour
+            .visual()
+            .read(yard_shell::open_pages)
+            .contains(&"settings_editor.settings".to_owned())
+    );
+    lines.extend(tour.shaped_lines());
+    open_settings_language_via_tour(tour);
+    lines
+}
+
 #[test]
 fn settings_case_shows_language_dropdown_order_and_updates_ui_and_file_by_mouse_and_keyboard() {
     let _guard = LocaleTourGuard::acquire();
@@ -1295,7 +1312,7 @@ fn settings_case_shows_language_dropdown_order_and_updates_ui_and_file_by_mouse_
     // Open Settings → Language through the tour's Open Settings button.
     open_settings_language_via_tour(&mut tour);
 
-    let collapsed_en = tour.shaped_lines();
+    let collapsed_en = capture_settings_and_card(&mut tour);
     assert!(
         collapsed_en.iter().any(|line| line == "Follow system"),
         "collapsed trigger must show \"Follow system\" in English: {collapsed_en:?}"
@@ -1316,7 +1333,7 @@ fn settings_case_shows_language_dropdown_order_and_updates_ui_and_file_by_mouse_
     click_and_redraw(&mut tour, "MENU_ITEM-Tiếng Việt", 3);
     tour.cx.read(|cx| assert_eq!(locale(cx).as_str(), "vi"));
     assert_eq!(read_settings_json(&tour)["language"]["locale"], json!("vi"));
-    let vi_lines = tour.shaped_lines();
+    let vi_lines = capture_settings_and_card(&mut tour);
     assert!(
         vi_lines.iter().any(|line| line == "Cài đặt")
             && vi_lines.iter().any(|line| line == "Ngôn ngữ")
@@ -1350,7 +1367,7 @@ fn settings_case_shows_language_dropdown_order_and_updates_ui_and_file_by_mouse_
     click_and_redraw(&mut tour, "MENU_ITEM-English", 3);
     tour.cx.read(|cx| assert_eq!(locale(cx).as_str(), "en"));
     assert_eq!(read_settings_json(&tour)["language"]["locale"], json!("en"));
-    let en_lines = tour.shaped_lines();
+    let en_lines = capture_settings_and_card(&mut tour);
     assert!(
         en_lines.iter().any(|line| line == "Settings")
             && en_lines.iter().any(|line| line == "Language")
@@ -1387,7 +1404,7 @@ fn settings_case_shows_language_dropdown_order_and_updates_ui_and_file_by_mouse_
             .is_none(),
         "Follow system clears modified state on language.locale"
     );
-    let follow_vi_lines = tour.shaped_lines();
+    let follow_vi_lines = capture_settings_and_card(&mut tour);
     assert!(
         follow_vi_lines.iter().any(|line| line == "Cài đặt")
             && follow_vi_lines
@@ -1425,7 +1442,7 @@ fn settings_case_shows_language_dropdown_order_and_updates_ui_and_file_by_mouse_
     draw_frames(&mut tour, 3);
     tour.cx.read(|cx| assert_eq!(locale(cx).as_str(), "vi"));
     assert_eq!(read_settings_json(&tour)["language"]["locale"], json!("vi"));
-    let kb_vi_lines = tour.shaped_lines();
+    let kb_vi_lines = capture_settings_and_card(&mut tour);
     assert!(
         kb_vi_lines.iter().any(|line| line == "Cài đặt")
             && kb_vi_lines.iter().any(|line| line == "1.234.567"),
@@ -1446,7 +1463,7 @@ fn settings_case_shows_language_dropdown_order_and_updates_ui_and_file_by_mouse_
     draw_frames(&mut tour, 3);
     tour.cx.read(|cx| assert_eq!(locale(cx).as_str(), "en"));
     assert_eq!(read_settings_json(&tour)["language"]["locale"], json!("en"));
-    let kb_en_lines = tour.shaped_lines();
+    let kb_en_lines = capture_settings_and_card(&mut tour);
     assert!(
         kb_en_lines.iter().any(|line| line == "Settings")
             && kb_en_lines.iter().any(|line| line == "1,234,567"),
@@ -1479,7 +1496,7 @@ fn settings_case_shows_language_dropdown_order_and_updates_ui_and_file_by_mouse_
         !raw_after_kb_reset.contains("\"locale\"") && !raw_after_kb_reset.contains("\"language\""),
         "Follow system by keyboard must remove language.locale from settings.json: {raw_after_kb_reset}"
     );
-    let kb_follow_lines = tour.shaped_lines();
+    let kb_follow_lines = capture_settings_and_card(&mut tour);
     assert!(
         kb_follow_lines.iter().any(|line| line == "Cài đặt")
             && kb_follow_lines.iter().any(|line| line == "1.234.567"),
@@ -1524,10 +1541,12 @@ fn settings_case_logging_records_editor_changes_and_never_logs_tags_or_values() 
         // Choose Tiếng Việt -> settings-editor-change wrapping settings-write.
         click_and_redraw(&mut tour, "field:language.locale", 3);
         click_and_redraw(&mut tour, "MENU_ITEM-Tiếng Việt", 3);
+        capture_settings_and_card(&mut tour);
 
         // Choose English -> settings-editor-change wrapping settings-write.
         click_and_redraw(&mut tour, "field:language.locale", 3);
         click_and_redraw(&mut tour, "MENU_ITEM-English", 3);
+        capture_settings_and_card(&mut tour);
 
         // Choose Follow system -> settings-editor-change wrapping settings-reset.
         click_and_redraw(&mut tour, "field:language.locale", 3);

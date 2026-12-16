@@ -295,7 +295,7 @@ fn section_declarations_log_their_groups_lines_and_refusals(cx: &mut TestAppCont
     };
     let tour_init = init_group("tour");
     // Only accepted declarations open a `settings-register` group: the engine's
-    // own, then `tour`'s two tries inside `extension-init`. Each refusal by the
+    // own, the system extensions toggle, then `tour`'s two tries. Each refusal by the
     // handle opens none.
     let registers: Vec<(Option<u64>, String)> = captured
         .spans
@@ -307,6 +307,10 @@ fn section_declarations_log_their_groups_lines_and_refusals(cx: &mut TestAppCont
         registers,
         [
             (None, "INFO settings-register section=theme".to_string()),
+            (
+                Some(tour_init),
+                "INFO settings-register section=extensions".to_string()
+            ),
             (
                 Some(tour_init),
                 "INFO settings-register section=tour".to_string()

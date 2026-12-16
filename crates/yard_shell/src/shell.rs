@@ -11,7 +11,7 @@ pub use debug::debug_main_landmark_label;
 pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
 pub(super) mod pages;
-pub use pages::{Page, PageBars, Tab, Tabs, Zone, open_pages};
+pub use pages::{Page, PageBars, Tab, Tabs, Zone, open_pages, page_is_visible};
 pub(super) mod side_bars;
 pub use side_bars::*;
 pub use yard_ui::text_input::history_actions::{Redo, Undo};
@@ -6487,6 +6487,7 @@ impl Extension {
                 .extensions
                 .insert(name.into(), registry.extensions.len());
         }
+        crate::editable_settings::describe_extension(cx, name);
         Some(Self {
             name: name.into(),
             color_owner,
@@ -10434,6 +10435,19 @@ pub fn reopen(cx: &mut App) {
     {
         reopen(cx);
     }
+}
+
+/// Snapshot of the feedback nodes published by the live region.
+#[doc(hidden)]
+pub fn debug_feedback_a11y_snapshot(window: &Window, cx: &App) -> gpui::accesskit::TreeUpdate {
+    let mut payload = yard_ui::debug_production_a11y_snapshot(window, cx);
+    payload.nodes.retain(|(_, node)| node.live().is_some());
+    payload
+}
+
+/// Names of compiled extensions, in registration order.
+pub fn extension_names(cx: &App) -> Vec<String> {
+    cx.global::<Registry>().extensions.keys().cloned().collect()
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use gpui::{
-    AppContext, ClipboardItem, Entity, IntoElement, Styled, TestAppContext, VisualTestContext,
+    AppContext, ClipboardItem, Entity, Focusable, IntoElement, Styled, TestAppContext,
+    VisualTestContext,
 };
 use std::{
     cell::RefCell,
@@ -163,6 +164,7 @@ impl Fixture {
             inputs,
             recorder,
         };
+        f.visual().update(yard_ui::debug_enable_production_a11y);
         f.draw();
         f.visual().dispatch_action(settings_editor::Open);
         f.draw();
@@ -207,6 +209,100 @@ impl Fixture {
         self.draw();
         self.recorder.snapshot()
     }
+    fn proxy_input(&self) -> Entity<TextInput> {
+        let focus = self.visual().update(|window, cx| {
+            settings_editor::debug_control_focus(window, cx, "field:network.proxy")
+                .expect("proxy control is rendered")
+        });
+        let inputs: Vec<_> = self
+            .inputs
+            .borrow()
+            .iter()
+            .filter(|input| self.cx.read(|cx| input.read(cx).focus_handle(cx) == focus))
+            .cloned()
+            .collect();
+        assert_eq!(
+            inputs.len(),
+            1,
+            "one retained input owns the proxy selector"
+        );
+        inputs[0].clone()
+    }
+    fn proxy_node(&self) -> gpui::accesskit::Node {
+        let input = self.proxy_input();
+        self.cx.read(|cx| input.read(cx).a11y_node())
+    }
+    fn assert_inline_refusal(&self, reason: &str) {
+        let node = self.proxy_node();
+        assert!(node.description().is_some_and(|text| text.contains(reason)));
+        assert_eq!(node.invalid(), Some(gpui::accesskit::Invalid::True));
+    }
+    fn refusal_announcements(&mut self) -> Vec<(gpui::accesskit::NodeId, String)> {
+        let frames = self
+            .visual()
+            .update(yard_ui::debug_take_production_a11y_updates);
+        let live_nodes: Vec<_> = frames
+            .iter()
+            .flat_map(|t| &t.nodes)
+            .filter(|(_, n)| n.live().is_some())
+            .collect();
+        let rendered = format!("{live_nodes:?}");
+        for secret in [CREDENTIALS, "jane", "S3cret", "my#pass", "a/b"] {
+            assert!(!rendered.contains(secret), "refusal toast exposed a value");
+        }
+        assert_eq!(
+            self.visual()
+                .update(|window, cx| yard_shell::toast_waiting_count(window, cx)),
+            0,
+            "a refused write must not queue a duplicate announcement"
+        );
+        let announcements: Vec<_> = live_nodes
+            .into_iter()
+            .filter(|(_, node)| node.live() == Some(gpui::accesskit::Live::Polite))
+            .map(|(id, node)| {
+                (
+                    *id,
+                    node.label().or(node.value()).unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+        for (id, _) in &announcements {
+            let first = frames
+                .iter()
+                .position(|t| {
+                    t.nodes.iter().any(|(candidate, n)| {
+                        candidate == id && n.live() == Some(gpui::accesskit::Live::Polite)
+                    })
+                })
+                .unwrap();
+            assert!(frames[first + 1..].iter().any(|t| {
+                t.nodes.iter().any(|(candidate, n)| {
+                    candidate == id && n.live() == Some(gpui::accesskit::Live::Off)
+                })
+            }));
+        }
+        self.draw();
+        let redraws = self
+            .visual()
+            .update(yard_ui::debug_take_production_a11y_updates);
+        assert!(
+            redraws
+                .iter()
+                .flat_map(|t| &t.nodes)
+                .all(|(_, n)| n.live() != Some(gpui::accesskit::Live::Polite)),
+            "redraw adds no second Polite frame"
+        );
+        for (id, _) in &announcements {
+            assert!(
+                redraws
+                    .iter()
+                    .flat_map(|t| &t.nodes)
+                    .any(|(candidate, n)| candidate == id
+                        && n.live() == Some(gpui::accesskit::Live::Off))
+            );
+        }
+        announcements
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -235,13 +331,11 @@ fn typed_proxy_credentials_show_refusal_and_write_nothing() {
         CREDENTIALS,
         "keep refused text so the user can correct it"
     );
-    f.recorder.clear(&f.cx);
-    f.draw();
-    let lines = f.recorder.snapshot().join("\n");
-    assert!(
-        lines.contains(&english_credential_reason()),
-        "refusal reason must be drawn under the field: {lines}"
-    );
+    let reason = english_credential_reason();
+    f.assert_inline_refusal(&reason);
+    let announcements = f.refusal_announcements();
+    assert_eq!(announcements.len(), 1);
+    assert_eq!(announcements[0].1, reason);
 }
 
 #[test]
@@ -255,10 +349,10 @@ fn assert_saved_masked(saved: &str, exact: Option<&str>) {
     let field = f.text();
     assert_eq!(
         f.inputs.borrow().len(),
-        1,
-        "network.proxy is the editor's only text input"
+        2,
+        "the page has a search input and the network.proxy field input"
     );
-    let input = f.inputs.borrow()[0].clone();
+    let input = f.proxy_input();
     // This is the real retained editor TextInput's AccessKit value, not a fixture input.
     let accessible =
         f.cx.read(|cx| input.read(cx).a11y_node().value().unwrap().to_owned());
@@ -322,7 +416,10 @@ fn assert_restoring_saved_text_clears_error(saved: Option<&str>, blur: bool) {
     f.replace_text(CREDENTIALS);
     f.commit();
     let reason = english_credential_reason();
-    assert!(f.drawn_lines().iter().any(|line| line.contains(&reason)));
+    f.assert_inline_refusal(&reason);
+    let announcements = f.refusal_announcements();
+    assert_eq!(announcements.len(), 1, "one announcement per refused write");
+    assert_eq!(announcements[0].1, reason);
     assert_eq!(f.bytes(), before);
     f.replace_text(saved.unwrap_or_default());
     if blur {
@@ -333,10 +430,17 @@ fn assert_restoring_saved_text_clears_error(saved: Option<&str>, blur: bool) {
     }
     assert_eq!(f.text(), saved.unwrap_or_default());
     assert_eq!(f.bytes(), before, "restoring saved text must not write");
-    let lines = f.drawn_lines();
+    let node = f.proxy_node();
     assert!(
-        lines.iter().all(|line| !line.contains(&reason)),
-        "stale refusal remains after restoring saved text: {lines:?}"
+        node.description()
+            .is_none_or(|text| !text.contains(&reason)),
+        "stale inline refusal remains after restoring saved text: {node:?}"
+    );
+    assert_ne!(node.invalid(), Some(gpui::accesskit::Invalid::True));
+    assert_eq!(
+        f.refusal_announcements(),
+        Vec::new(),
+        "restoring or redrawing the field must not announce the refusal again"
     );
 }
 

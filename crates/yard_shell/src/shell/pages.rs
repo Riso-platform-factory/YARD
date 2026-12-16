@@ -742,3 +742,11 @@ fn zone_items(zone: Zone, bar: Bar) -> Zone {
         tabs => Zone(tabs),
     }
 }
+
+/// Whether the named page currently occupies this window's body.
+pub fn page_is_visible(window: &Window, cx: &App, id: &str) -> bool {
+    cx.try_global::<PageRegistry>()
+        .and_then(|registry| registry.windows.get(&window.window_handle().window_id()))
+        .and_then(|pages| pages.stack.last())
+        .is_some_and(|page| page == id)
+}

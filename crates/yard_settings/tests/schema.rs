@@ -14,6 +14,21 @@ use yard_settings::{
     write_schema_file,
 };
 
+#[gpui::test]
+fn registered_section_can_later_be_described_without_registering_again(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init(cx);
+        register::<Sample>(cx);
+        yard_settings::register_described::<Sample>(cx);
+    });
+    assert!(
+        cx.read(described_sections)
+            .iter()
+            .any(|section| section.key == "sample")
+    );
+    assert!(cx.read(json_schema)["properties"].get("sample").is_some());
+}
+
 struct TempDir(PathBuf);
 
 impl TempDir {

@@ -23,6 +23,8 @@ pub struct Switch {
     show_label: bool,
     on: bool,
     disabled: bool,
+    invalid: bool,
+    focus: Option<gpui::FocusHandle>,
     on_toggle: Option<OnToggle>,
 }
 
@@ -35,8 +37,20 @@ impl Switch {
             show_label: false,
             on,
             disabled: false,
+            invalid: false,
+            focus: None,
             on_toggle: None,
         }
+    }
+
+    pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
+        self.description = description;
+        self.invalid = invalid;
+        self
+    }
+    pub fn with_focus_handle(mut self, focus: gpui::FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -62,6 +76,9 @@ impl Switch {
         node.set_label(self.label.to_string());
         if let Some(description) = &self.description {
             node.set_description(description.to_string());
+        }
+        if self.invalid {
+            node.set_invalid(gpui::accesskit::Invalid::True);
         }
         node.set_toggled(if self.on {
             Toggled::True
@@ -104,7 +121,9 @@ impl RenderOnce for Switch {
         tracing::trace!(id = %self.id, "rendering switch");
         let enabled = self.on_toggle.is_some() && !self.disabled;
         let (focus, toolbar) = crate::toolbar::toolbar_control(
-            crate::button::control_focus(&self.id, window, cx),
+            self.focus
+                .clone()
+                .unwrap_or_else(|| crate::button::control_focus(&self.id, window, cx)),
             enabled,
             window,
             cx,
@@ -169,10 +188,6 @@ impl RenderOnce for Switch {
         let switch = crate::h_flex()
             .id(control.id.clone())
             .role(Role::Switch)
-            .a11y_synthetic_children({
-                let control = control.clone();
-                move |builder| control.write_a11y(builder.parent_node())
-            })
             .on_a11y_action(Action::Click, {
                 let control = control.clone();
                 move |_, window, cx| {
@@ -282,6 +297,11 @@ impl RenderOnce for Switch {
                     switch.child(ring.when(!control.show_label, |ring| ring.rounded_full()))
                 },
             );
+        let metadata = control.clone();
+        let switch = crate::a11y_producer::produce(switch.into_element(), move |_, node, _, _| {
+            metadata.write_a11y(node);
+            Vec::new()
+        });
         toolbar.wrap(
             div()
                 .debug_selector(|| control.id.to_string())

@@ -104,6 +104,33 @@ struct Memory {
 }
 
 impl GlobalShortcutBackend {
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn portal_for_tests(address: &str, deadline: std::time::Duration) -> Self {
+        Self(Implementation::System(SystemConfig::Portal {
+            address: Some(address.into()),
+            app_id: None,
+            deadline,
+        }))
+    }
+
+    /// Selects the system backend with the host identity used for portal permissions.
+    pub fn system_for_product(_product: yard_product::Product) -> Self {
+        let config = SystemConfig::new();
+        #[cfg(target_os = "linux")]
+        let config = match config {
+            SystemConfig::Portal {
+                address, deadline, ..
+            } => SystemConfig::Portal {
+                address,
+                deadline,
+                app_id: Some(_product.identifier.to_owned()),
+            },
+            other => other,
+        };
+        Self(Implementation::System(config))
+    }
+
     pub fn system() -> Self {
         Self(Implementation::System(SystemConfig::new()))
     }
@@ -207,6 +234,8 @@ impl ConnectedBackend {
         &self,
         chord: GlobalShortcutChord,
         extension: &str,
+        shortcut_id: &str,
+        description: String,
         span: &Span,
         diagnostics: Arc<Diagnostics>,
     ) -> Result<(Arc<NativeRegistration>, oneshot::Receiver<NativeResult>), GlobalShortcutError>
@@ -220,6 +249,8 @@ impl ConnectedBackend {
                 diagnostics,
                 None,
             );
+            *native.portal_metadata.lock().unwrap() =
+                Some((format!("{extension}.{shortcut_id}"), description));
             system.register(pending);
             return Ok((native, receiver));
         }
@@ -565,6 +596,35 @@ impl ReleaseInfo {
         result
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) async fn release_async(
+        &self,
+        backend: &'static str,
+        cause: Cause,
+        work: impl std::future::Future<Output = NativeResult>,
+    ) -> NativeResult {
+        use tracing::{Instrument as _, instrument::WithSubscriber as _};
+        let span = self.in_scope(|| cause.span(&self.extension, backend));
+        async {
+            let result = work.await;
+            if result.is_err() {
+                self.diagnostics.unregister_failed();
+            }
+            tracing::debug!(
+                result = if result.is_ok() {
+                    "unregistered"
+                } else {
+                    "failed"
+                },
+                "global shortcut release finished"
+            );
+            result
+        }
+        .instrument(span)
+        .with_subscriber(self.dispatch.clone())
+        .await
+    }
+
     pub(super) fn release_with(
         &self,
         backend: &'static str,
@@ -602,8 +662,10 @@ pub(super) struct NativeRegistration {
     pub(super) id: u64,
     pub(super) chord: GlobalShortcutChord,
     memory: Option<Weak<Mutex<Memory>>>,
-    release_info: ReleaseInfo,
+    pub(super) release_info: ReleaseInfo,
     phase: Mutex<Phase>,
+    pub(super) assigned_trigger: Mutex<Option<gpui::SharedString>>,
+    pub(super) portal_metadata: Mutex<Option<(String, String)>>,
 }
 
 enum Phase {
@@ -636,6 +698,8 @@ impl NativeRegistration {
             id,
             chord,
             memory,
+            assigned_trigger: Mutex::default(),
+            portal_metadata: Mutex::default(),
             release_info: ReleaseInfo {
                 extension: extension.to_owned(),
                 diagnostics,
@@ -660,7 +724,7 @@ impl NativeRegistration {
         )
     }
 
-    fn retire(&self, cause: Cause) -> bool {
+    pub(super) fn retire(&self, cause: Cause) -> bool {
         let mut phase = self.phase.lock().unwrap();
         match mem::replace(&mut *phase, Phase::Finished) {
             Phase::Pending { sender, span } => {
@@ -750,6 +814,11 @@ impl NativeRegistration {
 pub struct PendingGlobalShortcutRegister(Option<Arc<NativeRegistration>>, Span);
 
 impl PendingGlobalShortcutRegister {
+    #[cfg(target_os = "linux")]
+    pub(super) fn native(&self) -> Arc<NativeRegistration> {
+        self.0.as_ref().unwrap().clone()
+    }
+
     pub(super) fn id(&self) -> u64 {
         self.0.as_ref().unwrap().id
     }

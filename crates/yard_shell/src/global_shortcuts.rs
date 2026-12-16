@@ -43,6 +43,7 @@ pub enum GlobalShortcutError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobalShortcutUnavailable {
+    Declined,
     NoBackend,
     ShuttingDown,
     Wayland,
@@ -59,6 +60,7 @@ impl GlobalShortcutError {
             Self::AlreadyRegistered => "already-registered",
             Self::Conflict => "conflict",
             Self::Unavailable(reason) => match reason {
+                GlobalShortcutUnavailable::Declined => "declined",
                 GlobalShortcutUnavailable::NoBackend => "no-backend",
                 GlobalShortcutUnavailable::ShuttingDown => "shutting-down",
                 GlobalShortcutUnavailable::Wayland => "wayland",
@@ -182,12 +184,13 @@ impl Installed {
         if self.quitting.get() || self.backend.unavailable().is_some() {
             return;
         }
-        let Some((extension, callback)) = self
-            .entries
-            .borrow()
-            .get(&id)
-            .and_then(|entry| Some((entry.extension.clone(), entry.callback.clone()?)))
-        else {
+        let Some((extension, callback)) = self.entries.borrow().get(&id).and_then(|entry| {
+            entry
+                .native
+                .holds_slot()
+                .then(|| (entry.extension.clone(), entry.callback.clone()))
+                .and_then(|(extension, callback)| Some((extension, callback?)))
+        }) else {
             return;
         };
         tracing::trace!(
@@ -238,6 +241,18 @@ impl fmt::Debug for GlobalShortcutRegistration {
 }
 
 impl GlobalShortcutRegistration {
+    pub fn assigned_trigger(&self) -> Option<gpui::SharedString> {
+        let installed = self.installed.upgrade()?;
+        let entries = installed.entries.borrow();
+        entries
+            .get(&self.id?)?
+            .native
+            .assigned_trigger
+            .lock()
+            .unwrap()
+            .clone()
+    }
+
     /// Retires the callback and releases the shortcut, reporting a native release failure.
     pub fn close(mut self) -> Task<Result<(), GlobalShortcutError>> {
         let Some((executor, response)) = self.release(Cause::Close) else {
@@ -327,6 +342,8 @@ impl crate::Extension {
         chord: &str,
         callback: impl FnMut(&mut App) + 'static,
     ) -> GlobalShortcutRequest {
+        let description = yard_i18n::try_t(cx, &format!("{}.global_shortcut.{}", self.name, id))
+            .map_or_else(|| id.to_owned(), |s| s.to_string());
         let service = service(cx);
         let installed = service.installed.as_ref();
         let backend = installed.map_or("none", |installed| installed.backend.code());
@@ -360,6 +377,8 @@ impl crate::Extension {
             let (native, response) = installed.backend.register(
                 chord,
                 &self.name,
+                id,
+                description,
                 &span,
                 installed.diagnostics.clone(),
             )?;

@@ -31,7 +31,13 @@ use crate::{
 pub use print::{
     ExportedParent, ParentExporter, PortalError, PortalResponse, PortalTransport, PrintBackend,
     PrintFailure, PrintJob, PrintOutcome, PrintResult, PrintSeam, PrintSystem, set_parent_exporter,
-    set_portal_transport, set_print_seam, set_print_system,
+    set_portal_transport, set_print_product_name, set_print_seam, set_print_system,
+};
+#[cfg(windows)]
+pub use print::{
+    WindowsDialogAnswer, WindowsDialogRequest, WindowsFontCleanup, WindowsLayoutGlyph,
+    WindowsLayoutPage, WindowsLayoutRect, WindowsPrintHooks, WindowsSpoolOperation,
+    set_windows_print_hooks, windows_layout_for_tests, windows_print_to_pdf_for_tests,
 };
 pub use writer::{
     PdfOverwriteApproval, PdfTemporaryFile, PdfWriteError, PdfWriter, default_pdf_writer,

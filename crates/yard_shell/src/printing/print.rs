@@ -3,6 +3,10 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod portal;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
 
 pub use portal::*;
 
@@ -77,6 +81,7 @@ impl std::error::Error for PrintFailure {}
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrintBackend {
+    Windows,
     PdfKit,
     Portal,
 }
@@ -84,6 +89,7 @@ pub enum PrintBackend {
 impl PrintBackend {
     fn name(self) -> &'static str {
         match self {
+            Self::Windows => "windows",
             Self::PdfKit => "pdfkit",
             Self::Portal => "portal",
         }
@@ -116,9 +122,8 @@ impl PrintSystem {
         match self {
             Self::MacOs => Some(PrintBackend::PdfKit),
             Self::Linux { portal: true } => Some(PrintBackend::Portal),
-            // TODO(printing-windows): Add a native Windows print backend.
-            // https://github.com/Riso-platform-factory/YARD/issues/69
-            Self::Linux { portal: false } | Self::Windows | Self::Other => None,
+            Self::Windows => Some(PrintBackend::Windows),
+            Self::Linux { portal: false } | Self::Other => None,
         }
     }
 }
@@ -172,6 +177,8 @@ type Done = Box<dyn FnOnce(PrintResult, &mut App)>;
 
 struct Request {
     completion: Completion,
+    #[cfg(windows)]
+    native_cancel: Arc<windows::NativePrintState>,
     reply: Rc<RefCell<Option<oneshot::Receiver<PrintOutcome>>>>,
     work: RefCell<Option<LocalBoxFuture<'static, PrintResult>>>,
     runner: RefCell<Option<Task<()>>>,
@@ -192,6 +199,8 @@ impl Request {
 
     fn settle(&self, fallback: PrintResult, cx: &mut App) {
         self.record_reply();
+        #[cfg(windows)]
+        self.completion.record(self.native_cancel.settle(fallback));
         self.completion.record(fallback);
         let work = self.work.borrow_mut().take();
         tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
@@ -214,9 +223,12 @@ impl Request {
 
 #[derive(Default)]
 struct Printing {
+    product_name: String,
     system: Option<PrintSystem>,
     seams: HashMap<PrintBackend, Arc<dyn PrintSeam>>,
     portal: portal::Configuration,
+    #[cfg(windows)]
+    windows_hooks: Option<Arc<dyn windows::WindowsPrintHooks>>,
     active: HashMap<WindowId, Rc<Request>>,
     observers: Option<(Subscription, Subscription)>,
     quitting: bool,
@@ -260,6 +272,8 @@ pub fn set_print_seam(cx: &mut App, backend: PrintBackend, seam: Arc<dyn PrintSe
 
 enum Ready {
     Seam(Arc<dyn PrintSeam>),
+    #[cfg(windows)]
+    Windows,
     Portal(portal::Ready),
     #[cfg(target_os = "macos")]
     MacOs(macos::Ready),
@@ -274,6 +288,10 @@ impl Ready {
     ) -> Result<Self, PrintOutcome> {
         if let Some(seam) = seam {
             return Ok(Self::Seam(seam));
+        }
+        #[cfg(windows)]
+        if backend == PrintBackend::Windows {
+            return Ok(Self::Windows);
         }
         if backend == PrintBackend::Portal {
             return portal::prepare(window, cx).await.map(Self::Portal);
@@ -299,6 +317,8 @@ impl Ready {
         let _ = cx;
         let _ = &completion;
         match self {
+            #[cfg(windows)]
+            Self::Windows => PrintOutcome::Failed,
             Self::Seam(seam) => {
                 *reply.borrow_mut() = Some(seam.print(job));
                 poll_fn(|cx| match reply.borrow_mut().as_mut() {
@@ -354,6 +374,8 @@ impl Extension {
         let seam = backend.and_then(|backend| state.seams.get(&backend).cloned());
         let request = Rc::new(Request {
             completion: Completion::default(),
+            #[cfg(windows)]
+            native_cancel: Arc::default(),
             reply: Rc::default(),
             work: RefCell::default(),
             runner: RefCell::default(),
@@ -375,6 +397,39 @@ impl Extension {
                     Ok(ready) => ready,
                     Err(outcome) => return outcome.into(),
                 };
+                #[cfg(windows)]
+                if matches!(ready, Ready::Windows) {
+                    let Some(request) = weak.upgrade() else {
+                        return PrintResult::Cancelled;
+                    };
+                    let cancel = request.native_cancel.clone();
+                    let native_reply = request.reply.clone();
+                    drop(request);
+                    let laid_out = async_cx
+                        .background_spawn(
+                            async move { layout(&document, options) }
+                                .instrument(tracing::Span::current())
+                                .with_current_subscriber(),
+                        )
+                        .await;
+                    let pages = match laid_out {
+                        Ok(pages) => pages,
+                        Err(reason) => return PrintResult::Failed(PrintFailure::Refused(reason)),
+                    };
+                    if let Some(request) = weak.upgrade() {
+                        request.pages.set(pages.page_count());
+                    }
+                    return windows::submit(
+                        pages,
+                        options.paper,
+                        window,
+                        cancel,
+                        native_reply,
+                        &async_cx,
+                    )
+                    .await
+                    .into();
+                }
                 let pdf = async_cx
                     .background_spawn(
                         async move {
@@ -436,4 +491,9 @@ impl Extension {
             }
         }));
     }
+}
+
+/// Sets the product identity used for native print job names.
+pub fn set_print_product_name(cx: &mut App, product_name: &str) {
+    cx.default_global::<Printing>().product_name = product_name.to_owned();
 }

@@ -580,7 +580,7 @@ fn init_app(
                 "app identity set"
             );
         }
-        install_global_shortcuts(cx);
+        install_global_shortcuts(cx, app.product);
         install_spellcheck(cx, paths.data_dir());
         yard_settings::init(cx);
         yard_settings::load(cx, paths.settings_file());
@@ -606,6 +606,7 @@ fn init_app(
         yard_ui::load_user_themes(cx, &paths.themes_dir());
         yard_ui::register_theme_setting(cx);
         yard_ui::register_accessibility_setting(cx);
+        yard_shell::set_print_product_name(cx, app.product.name);
         yard_shell::set_window_title(cx, app.product.name);
         yard_shell::set_url_scheme(cx, app.url_scheme);
         yard_shell::set_layout_file(cx, paths.layout_file());

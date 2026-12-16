@@ -18,6 +18,79 @@ use shaping::{Face, Shaper};
 
 pub use pdf::write_pdf;
 
+/// Shaped ink for a native printer, in points from the paper corner.
+#[cfg(windows)]
+#[doc(hidden)]
+pub struct NativePrintRun {
+    pub font: &'static [u8],
+    pub code: bool,
+    pub bold: bool,
+    pub italic: bool,
+    pub glyphs: Vec<(u16, f32, f32)>,
+    pub rectangles: Vec<(f32, f32, f32, f32)>,
+}
+
+#[cfg(windows)]
+impl Pages {
+    #[doc(hidden)]
+    pub fn native_print_runs(&self) -> Vec<Vec<NativePrintRun>> {
+        use krilla::text::Glyph as _;
+        self.pages()
+            .iter()
+            .map(|page| {
+                let mut result = Vec::new();
+                let mut append = |run: &PageRun, mut x: f32, y: f32| {
+                    let left = x;
+                    let glyphs = run
+                        .glyphs
+                        .iter()
+                        .map(|shaped| {
+                            let g = &shaped.glyph;
+                            let point = (
+                                g.glyph_id.to_u32() as u16,
+                                x + g.x_offset(BODY_PT),
+                                y - g.y_offset(BODY_PT),
+                            );
+                            x += g.x_advance(BODY_PT);
+                            point
+                        })
+                        .collect();
+                    let mut rectangles = Vec::new();
+                    if run.underlined() {
+                        rectangles.push((left, y + 1.4, left + run.width, y + 2.05));
+                    }
+                    if run.strikethrough() {
+                        rectangles.push((left, y - 3.3, left + run.width, y - 2.65));
+                    }
+                    result.push(NativePrintRun {
+                        font: run.face.bytes(),
+                        code: run.code(),
+                        bold: run.bold(),
+                        italic: run.italic(),
+                        glyphs,
+                        rectangles,
+                    });
+                };
+                for line in &page.lines {
+                    let mut x = page.margin_pt();
+                    for run in &line.runs {
+                        append(run, x, line.baseline);
+                        x += run.width;
+                    }
+                }
+                if let Some(footer) = &page.footer {
+                    append(
+                        footer,
+                        (page.width_pt() - footer.width) / 2.0,
+                        page.height_pt() - page.margin_pt() - LINE_PT + BASELINE_PT,
+                    );
+                }
+                result
+            })
+            .collect()
+    }
+}
+
 const MARGIN_PT: f32 = 36.0;
 const BODY_PT: f32 = 11.0;
 // At 11 pt the bundled faces have an 11.28 pt ascent and a 3.02 pt descent.

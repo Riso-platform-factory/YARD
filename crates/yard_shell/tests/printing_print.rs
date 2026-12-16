@@ -13,10 +13,9 @@
 //! - A window closed before the system answered: `Cancelled`, once; a late
 //!   answer is ignored. A window closed before the job is handed over is never
 //!   handed over.
-//! - Windows, Linux without a portal, and any other system: `Unavailable`, no
-//!   layout needed, no backend touched (`TODO(printing-windows)`). No fallback to
+//! - Linux without a portal and any other system: `Unavailable`, no
+//!   layout needed, no backend touched. No fallback to
 //!   CUPS, a file, or a viewer: the export dialog and writer are never reached.
-//!   https://github.com/Riso-platform-factory/YARD/issues/69
 
 mod printing_print_support;
 
@@ -72,13 +71,9 @@ fn linux_with_a_portal_uses_the_portal(cx: &mut TestAppContext) {
 #[gpui::test]
 fn systems_without_a_backend_are_unavailable_and_never_fall_back(cx: &mut TestAppContext) {
     let (ext, window) = setup_app(cx);
-    let seams = install_seams(cx, PrintSystem::Windows);
+    let seams = install_seams(cx, PrintSystem::Other);
     let watch = watch_export(cx);
-    let systems = [
-        PrintSystem::Windows,
-        PrintSystem::Linux { portal: false },
-        PrintSystem::Other,
-    ];
+    let systems = [PrintSystem::Linux { portal: false }, PrintSystem::Other];
     for system in systems {
         cx.update(|cx| yard_shell::set_print_system(cx, system));
         let results = start_print(
@@ -97,6 +92,33 @@ fn systems_without_a_backend_are_unavailable_and_never_fall_back(cx: &mut TestAp
     }
     assert_eq!(seams.total_calls(), 0, "no backend is tried instead");
     assert_eq!(watch.touches(), 0, "no file, dialog, or viewer fallback");
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn windows_selects_the_windows_backend(cx: &mut TestAppContext) {
+    let (ext, window) = setup_app(cx);
+    let seam = RecordingSeam::new();
+    cx.update(|cx| {
+        yard_shell::set_print_system(cx, PrintSystem::Windows);
+        yard_shell::set_print_seam(
+            cx,
+            yard_shell::PrintBackend::Windows,
+            std::sync::Arc::new(seam.clone()),
+        );
+    });
+    let watch = watch_export(cx);
+    let results = start_print(
+        &ext,
+        window,
+        cx,
+        sample_document("windows", 2),
+        PrintOptions::default(),
+    );
+    cx.run_until_parked();
+    assert_eq!(*results.borrow(), vec![PrintResult::HandedOff]);
+    assert_eq!(seam.calls(), 1);
+    assert_eq!(watch.touches(), 0);
 }
 
 #[gpui::test]

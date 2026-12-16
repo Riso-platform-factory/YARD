@@ -13,7 +13,7 @@ The research behind this contract is kept by the lead. Its sources:
 - **Windows:** YARD's own `RegisterHotKey` on a hidden message-only window, through the `windows` bindings `yard_shell` already uses, since `global-hotkey` cannot report whether destroying its window released what it held. `global-hotkey` is only a test dependency there, to check that both map keys the same way.
 - **X11:** YARD's own checked key grabs with `x11rb` on a private connection, including the Caps Lock and Num Lock variants, all rolled back if one fails. The modifiers are the server's own: Alt, Super, and Num Lock are read from its modifier map, never assumed to be `Mod1`, `Mod4`, and `Mod2`. The worker blocks on the connection and a wake signal, never polling on a timer. Releasing or rolling back a registration while its key is held also ends the keyboard grab that press started, so no other application loses keys. If the connection is lost, every registration on it ends at once (callbacks retired, queued presses dropped), and later requests are `Unavailable` (no service), never `AlreadyRegistered` against a dead entry. (`global-hotkey`'s X11 worker can report success after failing, so YARD does not use it there.) `ctrl-alt-F1` to `ctrl-alt-F11` without Shift are the X server's own switch-VT keys (F12 is not a valid chord): the server takes the press before any grab, so YARD refuses such a registration on X11 as `Conflict` rather than granting a shortcut that never fires; with Shift (`ctrl-alt-shift-f9`) it works.
 - **Choosing the system on Linux:** a session whose type is `x11` with a reachable `DISPLAY` is X11; with no session type, a `DISPLAY` and no `WAYLAND_DISPLAY` is X11 too (a bare X server or Xvfb). Any other or unknown session, or an unreachable server, is unavailable with its reason.
-- **Wayland,** and a mixed session even with XWayland: unavailable. The `GlobalShortcuts` portal needs per-desktop consent and identity and waits for a later slice (`TODO(global-shortcuts-wayland)`).
+- **Wayland,** and a mixed session even with XWayland: the XDG `GlobalShortcuts` portal (below, [YARD#62](https://github.com/Riso-platform-factory/YARD/issues/62)). Without the portal: unavailable (`Unavailable(Wayland)`).
 
 ## The handle
 
@@ -27,19 +27,60 @@ The research behind this contract is kept by the lead. Its sources:
 - **Delivery:** the native event only queues the registration's id; the callback runs on the UI thread, once per press (holding the key does not repeat; holding one shortcut never blocks another's press, and a missed key release never stops later presses), only while the registration is current. A press after release or quit is dropped.
 - **No window:** it works without a window only while the application keeps running (its keep-alive); opening a window is the extension's choice (`yard_shell::reopen` or an action).
 
+## Wayland through the portal
+
+The desktop, not YARD, owns a Wayland shortcut: the portal asks the user to accept it, and the user may pick another key or none.
+
+- **When:**
+  - The portal backend is used in a Wayland session, or a mixed session, when the session bus has `org.freedesktop.portal.Desktop` with the `GlobalShortcuts` interface at version 1 or later.
+  - YARD probes this once, off the UI thread, with a deadline.
+  - When the portal is missing, the bus cannot be reached, or the version is too old, a request is `Unavailable(Wayland)`, as it is today.
+- **Library:**
+  - `ashpd`'s `global_shortcuts` feature. `ashpd` 0.13.13 and `zbus` are already locked, so this adds no new crate.
+  - On a host install (not Flatpak), the application identifies itself with its product identifier through the portal's host app registry when the portal offers it. This lets the desktop show the product's name in its consent dialog.
+- **One portal session per registration:**
+  - A registration calls `CreateSession`, then `BindShortcuts` with one shortcut.
+  - **The shortcut's id** is `<extension>.<id>`. It is stable across runs, so the desktop remembers the user's choice.
+  - **Its description** is the extension's catalog string `<extension>.global_shortcut.<id>`, falling back to the id.
+  - **Its preferred trigger** is the chord in the XDG shortcut spelling: `CTRL`, `ALT`, `SHIFT`, `LOGO`, then the key's keysym name. For example `ctrl-alt-shift-f9` becomes `CTRL+ALT+SHIFT+F9`. Chord parsing and its refusals are the same as on other systems and come first.
+- **Result:**
+  - **Success** means the portal answered `0` and its list holds the shortcut's id. The registration then reports the trigger the desktop assigned (`GlobalShortcutRegistration::assigned_trigger() -> Option<SharedString>`, the portal's own description, possibly not the requested chord, possibly empty). On other systems it returns `None`.
+  - **The user declining** (response `1`) is `Unavailable(Declined)`, a new reason.
+  - **Response `2`,** or a transport failure, is `Failed` with one `WARN`.
+  - `CreateSession` and the capability probe have deadlines. The consent dialog does not, since the user may take time. Dropping the request or quitting closes its portal `Request` and session, and a grant that arrives after that is closed at once.
+- **Delivery:**
+  - An `Activated` signal for the registration's session and id queues one press.
+  - An `Activated` repeated before its `Deactivated` is a key repeat and is dropped.
+  - Signals for another session or id are ignored.
+  - The callback rules are those of the other systems: on the UI thread, once per press, only while the registration is current.
+- **Release:**
+  - Drop, `close()`, a change, and quit close the registration's portal session (`Session.Close`), off the UI thread.
+  - When the desktop closes the session itself (the user revoked it, or the portal restarted), the registration ends: its callback is retired, queued presses are dropped, and it is logged with cause `revoked`. `close()` afterwards is `Ok`.
+  - Quit closes every portal session within the bounded quit time, as on the other systems.
+- **Conflict:** the portal reports no conflict with another application. The desktop resolves it in its dialog, so `Conflict` does not occur on Wayland.
+
 ## Logging
 
 | Group | When |
 |---|---|
 | `global-shortcut-register{extension, backend}` | a shortcut is registered; it ends with a `debug` line carrying `result`; refusals are an `info` |
-| `global-shortcut-unregister{extension, backend, cause}` | it is released: `drop` (also when an extension drops the old one to change it), `close`, or `quit` |
+| `global-shortcut-unregister{extension, backend, cause}` | it is released: `drop` (also when an extension drops the old one to change it), `close`, `quit`, or `revoked` (the desktop closed a portal session) |
 
-Native work for a registration (the X11 worker's grabs and rollback included) runs inside its group. A request dropped before the system granted it opens no `global-shortcut-unregister` group; a grant that arrives later is released inside one. A press logs at `trace` with fixed fields. No chord, id chosen by the extension, label, native error text, window, or other application appears in any line.
+Native work for a registration (the X11 worker's grabs and rollback included) runs inside its group. A request dropped before the system granted it opens no `global-shortcut-unregister` group; a grant that arrives later is released inside one. A press logs at `trace` with fixed fields. `backend` is `macos`, `windows`, `x11`, or `portal`. No chord, id chosen by the extension, label, assigned trigger, portal session or request path, native error text, window, or other application appears in any line.
 
 ## Tests
 
 - **Handle,** with an in-memory native seam: chord parsing and refusals, two extensions apart, each error, one callback per press in order, releases and stale presses dropped, register-drop-register races, a callback that registers or drops, release on quit.
 - **Adapters:** platform selection (Wayland with `DISPLAY` set, an unknown session, no service) without changing the process environment; key and status mapping; on Xvfb, a checked grab, a conflict from a second connection, a press through XTEST, the lock variants, a lost connection, and taking a released chord; letters and digits as well as F-keys; a held key not repeating; two shortcuts held overlapping; presses with Caps Lock and Num Lock on; rollback when the last variant fails; a non-default modifier map; release while the key is held; cancelling a request in flight; quit ungrabbing and stopping the worker. The Windows and macOS key tables are checked entry by entry; consecutive release failures, also first met at quit.
+- **Portal,** against a fake `GlobalShortcuts` portal on a private `dbus-daemon` (the pattern of `system_events_linux_dbus.rs`; required on the runner with `YARD_REQUIRE_DBUS=1`):
+  - backend selection: Wayland with the portal gives `portal`; without it, or with version 0, `Unavailable(Wayland)`;
+  - grant: the preferred trigger is sent in XDG spelling, and the assigned trigger is reported;
+  - decline is `Unavailable(Declined)`, and response 2 is `Failed`;
+  - a `CreateSession` that never answers ends at its deadline;
+  - a request dropped while the dialog is open closes its request and session, and a late grant is closed;
+  - one press per `Activated`, repeats dropped, and another session's signals ignored;
+  - drop, `close()`, and quit each close the session (the fake records `Close`), and a session closed by the fake is `revoked`;
+  - two registrations have two sessions.
 - **Settings:** an extension's field changed, a bad chord, a conflict, removal, a disabled extension, no window with keep-alive.
 - **Logging,** in a file of its own, run 20 times.
 
@@ -51,11 +92,12 @@ Native work for a registration (the X11 worker's grabs and rollback included) ru
 |---|---|
 | `active` | Register, switch to another application, press it twice and hold it once: three presses counted; choose another and the first is released. |
 | `conflict` | Two tour instances with separate homes: the second sees the conflict; release in the first and retry. |
-| `unavailable` | In a Wayland session: unavailable, and no presses. |
+| `unavailable` | In a Wayland session without the `GlobalShortcuts` portal: unavailable, and no presses. |
+| `portal` | In a Wayland session with the portal: **Register** shows the desktop's consent dialog; after accepting, pressing the trigger the desktop assigned counts; declining shows unavailable with the reason "Declined". Checked by a person on a Wayland desktop; the runner checks the fake portal. |
 
 ## Stages
 
-Done. `yard_shell/global_shortcuts` is production (promoted `dc2e862`): the handle, the registry, the memory fake, and the logging (part A, `a85fe0e`), and the macOS, Windows, and X11 adapters with startup (part B, `fb6b1fc`). Production parts changed and stamped after review: `yard_app/startup` (installing the service), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` (`global-hotkey` on macOS, and as a test dependency on Windows; `x11rb` and `xkeysym` on Linux). The tour is `11ca088` and stays in `app/yard/src/dev/review.rs`. The X11 suites run only on Linux with Xvfb, and presses from another application are checked by a person (YARD-testing).
+Done. `yard_shell/global_shortcuts` is production (promoted `dc2e862`): the handle, the registry, the memory fake, and the logging (part A, `a85fe0e`), and the macOS, Windows, and X11 adapters with startup (part B, `fb6b1fc`). Production parts changed and stamped after review: `yard_app/startup` (installing the service), `yard_test/harness` (the fake), and `yard_shell`'s `Cargo.toml` (`global-hotkey` on macOS, and as a test dependency on Windows; `x11rb` and `xkeysym` on Linux). The tour is `11ca088` and stays in `app/yard/src/dev/review.rs`. The Wayland portal backend (YARD#62) is part of `yard_shell/global_shortcuts`; its suites run against a fake portal on a private `dbus-daemon` on the Linux runner, and a real desktop's consent dialog is checked by a person. The X11 suites run only on Linux with Xvfb, and presses from another application are checked by a person (YARD-testing).
 
 ## Parts
 
@@ -65,5 +107,5 @@ Done. `yard_shell/global_shortcuts` is production (promoted `dc2e862`): the hand
 
 ## Not in this slice
 
-- Wayland through the portal, media keys, sequences, following keyboard layout changes, and a shared shortcut editor or global entries in `keymap.json`.
+- Changing a Wayland trigger from YARD (the desktop's settings own it, through `ConfigureShortcuts`), media keys, sequences, following keyboard layout changes, and a shared shortcut editor or global entries in `keymap.json`.
 - Default shortcuts, starting the application from a shortcut, and changing the desktop's own shortcuts.

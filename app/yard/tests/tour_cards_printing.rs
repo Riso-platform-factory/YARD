@@ -1242,7 +1242,7 @@ fn print_case_calls_the_seam_only_on_print_and_shows_each_outcome() {
 fn print_case_shows_unavailable_when_the_system_has_no_print_backend() {
     let _guard = Guard::acquire();
     for (label, system) in [
-        ("windows", PrintSystem::Windows),
+        ("other", PrintSystem::Other),
         ("linux-no-portal", PrintSystem::Linux { portal: false }),
     ] {
         capture_logs_on_all_threads(|trace| {

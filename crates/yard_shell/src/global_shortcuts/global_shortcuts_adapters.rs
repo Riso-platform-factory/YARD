@@ -19,6 +19,7 @@ pub enum SelectedBackend {
     MacOs,
     Windows,
     X11,
+    Portal,
 }
 
 pub fn select_platform(
@@ -46,8 +47,6 @@ pub(super) fn select_candidate(
     if session_type.is_some_and(|value| value.eq_ignore_ascii_case("wayland"))
         || nonempty(session.wayland_display).is_some()
     {
-        // TODO(global-shortcuts-wayland): use the consent-based portal when supported.
-        // https://github.com/Riso-platform-factory/YARD/issues/62
         return Err(Wayland);
     }
     if !(session_type.is_some_and(|value| value.eq_ignore_ascii_case("x11"))
@@ -272,4 +271,17 @@ pub(super) fn windows_virtual_key(
     }
     let virtual_key = map_scan(windows_us_scan_code(chord)?);
     windows_vk_to_global_hotkey_code(virtual_key).map(|_| virtual_key)
+}
+
+#[doc(hidden)]
+pub fn select_platform_with_portal(
+    session: &SessionDescription<'_>,
+    portal_version: Option<u32>,
+) -> Result<SelectedBackend, GlobalShortcutUnavailable> {
+    match select_platform(session) {
+        Err(GlobalShortcutUnavailable::Wayland) if portal_version.is_some_and(|v| v >= 1) => {
+            Ok(SelectedBackend::Portal)
+        }
+        result => result,
+    }
 }

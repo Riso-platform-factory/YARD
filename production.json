@@ -28,9 +28,9 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "427f38f377e3b94c",
+      "crates/yard_app/src/startup.rs": "cd97b4d9e7d93ef3",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
-      "crates/yard_app/src/startup/global_shortcuts.rs": "7f20fe2dee4fa16e",
+      "crates/yard_app/src/startup/global_shortcuts.rs": "b48673dad1234df7",
       "crates/yard_app/src/startup/managed_config.rs": "69f56a00334719a3",
       "crates/yard_app/src/startup/spellcheck.rs": "f9edf93323a7f9f9",
       "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
@@ -395,17 +395,18 @@
   },
   "yard_shell/global_shortcuts": {
     "files": {
-      "crates/yard_shell/src/global_shortcuts.rs": "c42c79ed40d28506",
-      "crates/yard_shell/src/global_shortcuts/backend.rs": "b00f423e082c0d1a",
+      "crates/yard_shell/src/global_shortcuts.rs": "83bdad3ff6068dad",
+      "crates/yard_shell/src/global_shortcuts/backend.rs": "c94bc1203865302e",
       "crates/yard_shell/src/global_shortcuts/chord.rs": "a6ad5d852f1c7f56",
-      "crates/yard_shell/src/global_shortcuts/global_shortcuts_adapters.rs": "b242589155888d63",
-      "crates/yard_shell/src/global_shortcuts/logging.rs": "4b89f91b9cce7b06",
-      "crates/yard_shell/src/global_shortcuts/system.rs": "a52e64a067413645",
+      "crates/yard_shell/src/global_shortcuts/global_shortcuts_adapters.rs": "a6d840205886e6a2",
+      "crates/yard_shell/src/global_shortcuts/logging.rs": "56ba8864a5453a87",
+      "crates/yard_shell/src/global_shortcuts/system.rs": "4a2e3f68de1c002d",
       "crates/yard_shell/src/global_shortcuts/system/desktop.rs": "a0405f298a2ef1b3",
+      "crates/yard_shell/src/global_shortcuts/system/portal.rs": "b17afdbaf65f1f4e",
       "crates/yard_shell/src/global_shortcuts/system/windows.rs": "7d92955af083c4b5",
       "crates/yard_shell/src/global_shortcuts/system/x11.rs": "7ab55a7a2458199a"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_shell/http": {
     "files": {
@@ -439,17 +440,18 @@
   },
   "yard_shell/printing": {
     "files": {
-      "crates/yard_shell/src/printing.rs": "c2732cf585c29883",
-      "crates/yard_shell/src/printing/print.rs": "4355d58b88e3e08e",
+      "crates/yard_shell/src/printing.rs": "4a0d045038af7783",
+      "crates/yard_shell/src/printing/print.rs": "78e8635b3038a2e8",
       "crates/yard_shell/src/printing/print/linux.rs": "f41044d6037973e5",
       "crates/yard_shell/src/printing/print/linux/wayland.rs": "3b866fab140ad8ad",
       "crates/yard_shell/src/printing/print/macos.rs": "99c6058d0ceb25a4",
       "crates/yard_shell/src/printing/print/portal.rs": "5ad57d01212ea157",
+      "crates/yard_shell/src/printing/print/windows.rs": "d42bcf5220a5e76f",
       "crates/yard_shell/src/printing/writer.rs": "a0c3b87be6fb24ac",
       "crates/yard_shell/src/printing/writer/unix.rs": "8c4b3de05c075142",
       "crates/yard_shell/src/printing/writer/windows.rs": "bfd415c6702729bb"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_shell/prompt": {
     "files": {
@@ -751,7 +753,7 @@
   },
   "yard_ui/print_layout": {
     "files": {
-      "crates/yard_ui/src/print_layout.rs": "07b683a7b556932a",
+      "crates/yard_ui/src/print_layout.rs": "400a7ab92cb78e80",
       "crates/yard_ui/src/print_layout/font_aliases.rs": "2382a9507cde5d24",
       "crates/yard_ui/src/print_layout/pdf.rs": "d046d74501871dfb",
       "crates/yard_ui/src/print_layout/shaping.rs": "bf4e38678fde0e0e"

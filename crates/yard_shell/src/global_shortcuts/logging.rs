@@ -48,6 +48,10 @@ pub(super) fn register_span(extension: &str, backend: &'static str) -> Span {
 
 #[derive(Clone, Copy)]
 pub(super) enum Cause {
+    #[cfg(target_os = "linux")]
+    Revoked,
+    #[cfg(target_os = "linux")]
+    Setup,
     Drop,
     Close,
     Quit,
@@ -56,6 +60,10 @@ pub(super) enum Cause {
 impl Cause {
     pub(super) fn span(self, extension: &str, backend: &'static str) -> Span {
         let cause = match self {
+            #[cfg(target_os = "linux")]
+            Self::Revoked => "revoked",
+            #[cfg(target_os = "linux")]
+            Self::Setup => "setup",
             Self::Drop => "drop",
             Self::Close => "close",
             Self::Quit => "quit",

@@ -24,6 +24,8 @@ use std::{
 
 #[cfg(target_os = "macos")]
 mod desktop;
+#[cfg(target_os = "linux")]
+mod portal;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "linux")]
@@ -44,6 +46,8 @@ enum Platform {
     Desktop(Desktop),
     #[cfg(target_os = "linux")]
     X11(X11),
+    #[cfg(target_os = "linux")]
+    Portal(portal::Portal),
     Unavailable(GlobalShortcutUnavailable),
 }
 
@@ -51,6 +55,12 @@ enum Platform {
 pub(super) enum SystemConfig {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     Desktop,
+    #[cfg(target_os = "linux")]
+    Portal {
+        address: Option<String>,
+        app_id: Option<String>,
+        deadline: Duration,
+    },
     #[cfg(target_os = "linux")]
     X11 {
         display: String,
@@ -73,6 +83,11 @@ impl SystemConfig {
                     display,
                     stats: None,
                 },
+                Err(GlobalShortcutUnavailable::Wayland) => Self::Portal {
+                    address: None,
+                    app_id: None,
+                    deadline: Duration::from_secs(5),
+                },
                 Err(reason) => Self::Unavailable(reason),
             }
         }
@@ -90,6 +105,8 @@ impl SystemConfig {
             Self::Desktop => "windows",
             #[cfg(target_os = "linux")]
             Self::X11 { .. } => "x11",
+            #[cfg(target_os = "linux")]
+            Self::Portal { .. } => "portal",
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             Self::Unavailable(_) => "unavailable",
         }
@@ -138,6 +155,16 @@ impl System {
             )),
             #[cfg(target_os = "windows")]
             SystemConfig::Desktop => Platform::Desktop(Desktop::default()),
+            #[cfg(target_os = "linux")]
+            SystemConfig::Portal {
+                address,
+                app_id,
+                deadline,
+            } => Platform::Portal(portal::Portal::new(
+                address.clone(),
+                app_id.clone(),
+                *deadline,
+            )),
             #[cfg(target_os = "linux")]
             SystemConfig::X11 { display, stats } => {
                 Platform::X11(X11::new(display.clone(), stats.clone()))
@@ -197,6 +224,8 @@ impl System {
             Platform::Desktop(desktop) => desktop.register(pending, &self.events, &self.lost),
             #[cfg(target_os = "linux")]
             Platform::X11(x11) => x11.register(pending, &self.events, &self.lost),
+            #[cfg(target_os = "linux")]
+            Platform::Portal(portal) => portal.register(pending, &self.events),
             Platform::Unavailable(reason) => {
                 pending.finish(Err(GlobalShortcutError::Unavailable(*reason)));
             }
@@ -221,6 +250,8 @@ impl System {
             Platform::Desktop(desktop) => desktop.send(command),
             #[cfg(target_os = "linux")]
             Platform::X11(x11) => x11.send(command),
+            #[cfg(target_os = "linux")]
+            Platform::Portal(portal) => portal.send(command),
             Platform::Unavailable(_) => command.refuse(),
         }
         response
@@ -235,6 +266,8 @@ impl System {
             Platform::Desktop(mut desktop) => desktop.stop(cause),
             #[cfg(target_os = "linux")]
             Platform::X11(mut x11) => x11.stop(cause),
+            #[cfg(target_os = "linux")]
+            Platform::Portal(mut portal) => portal.stop(cause),
             Platform::Unavailable(_) => None,
         }
     }

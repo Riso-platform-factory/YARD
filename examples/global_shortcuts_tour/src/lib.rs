@@ -85,6 +85,7 @@ impl State {
             Self::Refused(GlobalShortcutError::AlreadyRegistered) => "Taken by this application",
             Self::Refused(GlobalShortcutError::Unavailable(reason)) => {
                 let reason = match reason {
+                    GlobalShortcutUnavailable::Declined => "Declined",
                     GlobalShortcutUnavailable::NoBackend => "No backend",
                     GlobalShortcutUnavailable::ShuttingDown => "Shutting down",
                     GlobalShortcutUnavailable::Wayland => "Wayland session",

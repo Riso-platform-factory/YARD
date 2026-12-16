@@ -11,7 +11,7 @@ The research behind this contract is kept by the lead. Its sources:
 ## What each system can do in this slice
 
 - **PDF export:** macOS, Windows, and Linux.
-- **Print:** macOS (the PDF through PDFKit's print operation, with the system's print panel), and Linux through the Print portal when the desktop has one. Windows print needs its own page drawing for GDI or XPS and is unavailable in this slice (`TODO(printing-windows)`). Without a portal or a window, print is unavailable. YARD never falls back to sending a file to CUPS, a virtual printer, a dialog of its own, or opening a viewer.
+- **Print:** macOS (the PDF through PDFKit's print operation, with the system's print panel), and Linux through the Print portal when the desktop has one. Windows prints through the system print dialog and GDI (below, [YARD#69](https://github.com/Riso-platform-factory/YARD/issues/69)). Without a portal or a window, print is unavailable. YARD never falls back to sending a file to CUPS, a virtual printer, a dialog of its own, or opening a viewer.
 
 ## The document and its pages
 
@@ -31,12 +31,40 @@ The research behind this contract is kept by the lead. Its sources:
 - **Linux:** the portal counts as present only when it answers a typed Print capability probe; a bus without it is `Unavailable` before layout. The window's parent identifier is exported without blocking the UI thread and with a deadline, and the display it came from is kept alive until the portal is done with it. Setup and both portal requests have deadlines: a portal that does not answer ends the job as `Incomplete`, closes the descriptor, and frees the window. A dialog that ends in an unspecified way (the portal's response 2, as when it is closed from the window manager) is `Incomplete`; only transport or native failures are `Failed` with a `WARN`.
 - The save dialog is used through a variant that does not log the chosen path.
 
+## Print on Windows
+
+Windows has no system call that prints a PDF. YARD draws the same laid-out pages it writes to the PDF, through GDI, onto the printer the user picks in the system print dialog.
+
+- **Dialog:**
+  - `PrintDlgExW`, owned by the window, with page ranges, selection, and current page turned off (`PD_NOPAGENUMS`, `PD_NOSELECTION`, `PD_NOCURRENTPAGE`).
+  - The driver handles copies and collation (`PD_USEDEVMODECOPIESANDCOLLATE`).
+  - The dialog starts with the document's paper (`DMPAPER_A4` or `DMPAPER_LETTER`) and portrait orientation.
+  - It runs on a dedicated worker thread initialised for COM (single-threaded apartment), never on the UI thread, and that thread also does the drawing. GPUI's own file dialogs use the same pattern.
+  - Cancel (`PD_RESULT_CANCEL`) is `Cancelled`. `PD_RESULT_APPLY` is treated as cancel.
+- **Drawing:**
+  - The pages are the `print_layout` pages the PDF uses, laid out once.
+  - On the printer's device context: `StartDocW`, then per page `StartPage`, glyph runs, `EndPage`, then `EndDoc`.
+  - Glyphs are drawn by glyph index (`ExtTextOutW` with `ETO_GLYPH_INDEX`) with the positions from the layout. They use the bundled fonts, loaded privately into the process with `AddFontMemResourceEx` and removed once the job ends. Glyph ids therefore match the shaping exactly. No system font stands in, and no text is re-shaped by GDI.
+  - Underlines are drawn as filled rectangles at the layout's positions.
+  - **Units:** points become device pixels with the context's `LOGPIXELSX` and `LOGPIXELSY`. Positions are measured from the paper's corner, minus the printer's unprintable offset (`PHYSICALOFFSETX`, `PHYSICALOFFSETY`).
+  - **Paper:** if the user picks other paper, the page is drawn at its own size from the corner, not scaled.
+  - The job's name is the product's name, never the document's text.
+- **Result:**
+  - `HandedOff` once `EndDoc` succeeded.
+  - `Cancelled` when the dialog is cancelled, or when the window closes before `StartDocW`. Closing during drawing aborts the job (`AbortDoc`) and settles `Cancelled` once.
+  - `Failed(reason)` with one `WARN` and a fixed reason when a GDI call fails. The job is aborted, and the fonts are removed in every case.
+  - One print per window, settled once, and quit settling an open print: all as on the other systems.
+- **Nothing kept:** no PDF or temporary file is written for printing. What reaches the spooler is the system's affair.
+- **Features:** `windows` crate features `Win32_UI_Controls_Dialogs` and `Win32_Storage_Xps` (for `StartDocW`), added to `yard_shell`. No new crate.
+- **The product name** reaches printing through `yard_shell::set_print_product_name`, which `yard_app` startup calls with the product's name. The engine hardcodes none, and the window title is never used.
+- **Cleanup always finishes:** COM, the printer's device context, `AbortDoc`, the private fonts, and every logical font are released by guards, on success, failure, cancellation, and unwinding.
+
 ## Logging
 
 | Group | When |
 |---|---|
 | `pdf-export{destination}` | a PDF is laid out and written (`destination` is `chosen` or `given`); it ends with a `debug` line carrying `result` and `pages` (a group's fields are fixed when it opens, before the pages are known) |
-| `print{backend}` | a print is asked for; it ends with a `debug` line carrying `result` and `pages` |
+| `print{backend}` (`backend` is `macos`, `portal`, or `windows`) | a print is asked for; it ends with a `debug` line carrying `result` and `pages` |
 
 Layout and pages log at `trace` with counts. No text, file name, path, printer name, or native error text appears in any line.
 
@@ -45,6 +73,14 @@ Layout and pages log at `trace` with counts. No text, file name, path, printer n
 - **Layout:** span styles, line breaks, the screen clamp ignored, the theme and density not mattering, blank, exact, and overflowing pages, A4 and Letter, margins, page numbers, long words, ligatures and combining marks, Vietnamese, refused scripts, impossible sizes.
 - **PDF:** reopened with `lopdf`: pages, sizes, text operators, embedded fonts and their Unicode map, the extracted text in order, no metadata or link annotations; the same file under the dark and light themes; a new file, an approved overwrite, cancel, and a failed write leaving the old file.
 - **Export and print,** with recording chooser, writer, and print seams: unavailable systems, cancel, one result only, no print adapter on export, nothing submitted on cancel, a closed window, and no native call in headless runs.
+- **Windows drawing** (on the Windows runner), into an enhanced metafile device context (`CreateEnhMetaFileW`) that stands in for the printer:
+  - the records hold one `StartPage` per page;
+  - `EXTTEXTOUTW` records carry glyph indices that equal the layout's glyph ids at the layout's positions in device units;
+  - underline rectangles are present;
+  - no text appears in the job name;
+  - the fonts are removed after the job, after a failure, and after an abort.
+
+  The dialog seam records its flags and paper and answers cancel, OK, or failure. A window closed before and during drawing gives `Cancelled` once. When the runner has the "Microsoft Print to PDF" printer, one test prints to a file through it (`DOCINFOW.lpszOutput`) and checks the page count and size with `lopdf`. Without that printer, the test reports it as not run, and the runner marks it BLOCKED.
 - **Logging,** in a file of its own, run 20 times, with scoped capture (no process-wide subscriber), every print line at `trace`, and only the allowed count fields.
 - **Sizes** a test fixture passes are checked as the encoder can represent them: anything else is refused, never a panic.
 
@@ -55,12 +91,12 @@ Layout and pages log at `trace` with counts. No text, file name, path, printer n
 | Case | What it shows |
 |---|---|
 | `export` | A fixed rich-text sample (English and Vietnamese, styles, a long paragraph) exported to A4 and Letter in the temporary folder; the page count in the status line. |
-| `print` | **Print** opens the system dialog (macOS, Linux with a portal); unavailable on Windows and without a portal. |
+| `print` | **Print** opens the system dialog (macOS, Windows, Linux with a portal); unavailable without a portal. |
 | `refused` | A sample with emoji: refused with its reason. |
 
 ## Stages
 
-Done; printing on Windows is unavailable (`TODO(printing-windows)`). `yard_ui/print_layout` and `yard_shell/printing` are production (promoted `16b1202`): the pages and the PDF (part A, `35b628e`), export through the save dialog (part B, `bf00180`), and print on macOS and Linux (part C, `6a0b079`, with the macOS print sheet fix `0d82308`). Production parts changed and stamped after review: `yard_ui/rich_text` (a read-only span snapshot), `yard_shell/file_dialog` (the save dialog variant that does not log paths), and the `Cargo.toml` files (`krilla`, `rustybuzz`, `objc2-pdf-kit` on macOS, `ashpd`'s `print` feature and the already-locked `wayland-client`, `wayland-backend`, and `wayland-protocols` on Linux; `lopdf` for tests). The tour is `dba3fad` and stays in `app/yard/src/dev/review.rs`.
+Done. Windows print (YARD#69) uses the system print dialog and GDI; its suites run on the YARD-testing Windows runner, and a printed page is checked by a person. `yard_ui/print_layout` and `yard_shell/printing` are production (promoted `16b1202`): the pages and the PDF (part A, `35b628e`), export through the save dialog (part B, `bf00180`), and print on macOS and Linux (part C, `6a0b079`, with the macOS print sheet fix `0d82308`), and print on Windows (YARD#69). Production parts changed and stamped after review: `yard_ui/rich_text` (a read-only span snapshot), `yard_shell/file_dialog` (the save dialog variant that does not log paths), and the `Cargo.toml` files (`krilla`, `rustybuzz`, `objc2-pdf-kit` on macOS, `ashpd`'s `print` feature and the already-locked `wayland-client`, `wayland-backend`, and `wayland-protocols` on Linux; `lopdf` for tests). The tour is `dba3fad` and stays in `app/yard/src/dev/review.rs`.
 
 ## Parts
 
@@ -71,6 +107,6 @@ Done; printing on Windows is unavailable (`TODO(printing-windows)`). `yard_ui/pr
 
 ## Not in this slice
 
-- Printing on Windows, and printing a view as it is drawn on screen.
+- Printing a view as it is drawn on screen, and a Windows print preview of YARD's own.
 - CJK, emoji, right-to-left text, other fonts, headers, metadata, and landscape.
 - Print preview of its own, page ranges and scaling beyond what the system dialog does, and opening the PDF afterwards.

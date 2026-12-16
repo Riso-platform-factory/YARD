@@ -197,8 +197,8 @@ fn quiet_results_log_one_group_each_without_warnings(cx: &mut TestAppContext) {
             cx.run_until_parked();
             assert_eq!(*r4.borrow(), vec![PrintResult::Unavailable]);
 
-            // 4. Windows: no backend.
-            cx.update(|cx| yard_shell::set_print_system(cx, PrintSystem::Windows));
+            // 4. An unsupported system: no backend.
+            cx.update(|cx| yard_shell::set_print_system(cx, PrintSystem::Other));
             let r5 = start_print(&ext, window, cx, document.clone(), options);
             cx.run_until_parked();
             assert_eq!(*r5.borrow(), vec![PrintResult::Unavailable]);

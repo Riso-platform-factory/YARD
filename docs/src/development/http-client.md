@@ -37,7 +37,13 @@ let task = cx.background_spawn(async move {
   - The new settings section `network` holds `proxy`, a URL (`http://`, `https://`, `socks5://`, `socks5h://`), as Zed's `proxy` setting does. A missing value, `null`, or an empty string means no proxy is set.
   - A proxy set in `network.proxy` carries every request: `NO_PROXY` does not apply to it.
   - Without it, the standard variables apply as `reqwest` reads them: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`.
-  - Without those, the operating system's HTTP and HTTPS proxy applies on macOS and Windows, which Zed's `reqwest` reads. An OS SOCKS proxy is not read.
+  - Without those, the system's proxy applies, read off the UI thread within the request's open deadline:
+    - **macOS:** the HTTP, HTTPS, and SOCKS proxies and a PAC file or WPAD, through CFNetwork.
+    - **Windows:** the same, through WinHTTP.
+    - **Linux:** the desktop's manual proxy settings, GNOME (`gsettings`) or KDE (`kioslaverc`).
+    
+    A SOCKS proxy is used with remote name resolution (`socks5h`). YARD runs no PAC JavaScript of its own: on Linux, a desktop set to a PAC file or automatic configuration fails closed with one `WARN` asking for `network.proxy`.
+  - **An unusable system answer fails closed:** a resolver failure, an empty or invalid answer, or unreadable desktop settings fail the request with a proxy error and one `WARN` per cause, never sending it direct. Only an explicit `DIRECT` from the system, or no proxy configured anywhere, goes direct.
   - A change to the section rebuilds the client for the next requests.
   - **An invalid `proxy` value fails closed:** an unparsable URL, another scheme, a username or password in the URL ([proxy-credentials](./proxy-credentials.md)), or a value that is not a string. The settings editor refuses these before writing them. Requests fail with a proxy error until it is fixed, and a `WARN` names the problem. Nothing goes out unproxied by mistake.
   - A SOCKS proxy's host name, set or from the environment, is resolved off the UI thread, at the request. Each resolved address is tried in order, and the first that accepts a connection is used. A failure fails that request, never sends it direct, and is tried again at the next one.
@@ -109,7 +115,7 @@ let task = cx.background_spawn(async move {
 
 ## Not in this slice
 
-- Reading the Linux desktop's proxy settings, an OS SOCKS proxy, and PAC files: only the setting, the environment, and the macOS and Windows HTTP(S) proxy are read. `TODO(http-client-system-proxy)`, [YARD#18](https://github.com/Riso-platform-factory/YARD/issues/18).
+- Evaluating a PAC file on Linux (it needs a JavaScript engine), and desktops other than GNOME and KDE.
 - Proxy authentication. Credentials in the proxy URL are refused, so a password never sits in `settings.json`; an authenticated proxy waits for a row that keeps the password in the system's credential store. The environment variables are the user's own and are used as `reqwest` reads them.
 - A per-extension allow-list of hosts, as Tauri's scope has.
 - Moving `yard_update`'s own rules into the client.

@@ -76,6 +76,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+yard_ui = { workspace = true, default-features = false, features = ["test-support"] }
 lopdf = { version = "0.44", default-features = false }
 accesskit_consumer = "0.38.0"
 tempfile.workspace = true

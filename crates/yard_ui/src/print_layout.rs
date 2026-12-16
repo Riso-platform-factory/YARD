@@ -221,6 +221,10 @@ pub struct PageRun {
 struct ShapedGlyph {
     glyph: KrillaGlyph,
     actual_text: Option<Range<usize>>,
+    // PDF text ranges partition clusters for selection; only the original
+    // shaping cluster can establish whether a cut preserves substitutions.
+    cluster: Range<usize>,
+    unsafe_to_break: bool,
 }
 
 impl PageRun {
@@ -407,10 +411,6 @@ fn is_soft_space(grapheme: &str) -> bool {
     })
 }
 
-// TODO(printing-paragraph-shape-cache): PDF layout repeatedly shapes candidate lines in each
-// paragraph. Shape paragraphs once and derive line widths from cached glyph runs; this is
-// fixable now.
-// https://github.com/Riso-platform-factory/YARD/issues/44
 fn wrap_paragraph(
     document: &PrintDocument,
     paragraph: &str,
@@ -454,20 +454,107 @@ fn wrap_paragraph(
         preferred.push((visible, end));
     }
 
-    let make_line = |start: usize, end: usize| {
+    let mut shaped = Vec::new();
+    let mut run_offset = 0;
+    for (text, style) in document.runs(&boundaries, offset) {
+        match shaper.shape_until(text, style, should_stop) {
+            Ok(Some(run)) => shaped.push((run_offset, run)),
+            Ok(None) => return Ok(None),
+            // Preserve the old order of refusals: an earlier candidate may be
+            // too wide before layout ever reaches this unsupported glyph.
+            Err(_) => {
+                shaped.clear();
+                break;
+            }
+        }
+        run_offset += text.len();
+    }
+    let mut unsafe_boundaries = vec![shaped.is_empty(); boundaries.len()];
+    for (index, &boundary) in boundaries.iter().enumerate() {
+        if index.is_multiple_of(1024) && should_stop() {
+            return Ok(None);
+        }
+        for (base, run) in &shaped {
+            if boundary <= *base || boundary >= base + run.text.len() {
+                continue;
+            }
+            let local = boundary - base;
+            let glyph_index = run
+                .glyphs
+                .partition_point(|glyph| glyph.cluster.start < local);
+            unsafe_boundaries[index] |= run.glyphs[..glyph_index]
+                .last()
+                .is_some_and(|glyph| glyph.cluster.end > local)
+                || run.glyphs[glyph_index..]
+                    .first()
+                    .is_some_and(|glyph| glyph.unsafe_to_break);
+        }
+    }
+    let make_line = |start: usize, end: usize| -> Result<Option<PageLine>, Refused> {
         if should_stop() {
             return Ok(None);
         }
-        let range = offset + boundaries[start]..offset + boundaries[end];
+        // A paragraph slice is exact only when both cuts preserve shaping.
+        // Resolve unsafe cuts before either accepting or rejecting a probe.
+        if unsafe_boundaries[start] || unsafe_boundaries[end] {
+            let mut runs = Vec::new();
+            for (text, style) in document.runs(&boundaries[start..=end], offset) {
+                let Some(run) = shaper.shape_until(text, style, should_stop)? else {
+                    return Ok(None);
+                };
+                runs.push(run);
+            }
+            return Ok(Some(PageLine {
+                text: paragraph[boundaries[start]..boundaries[end]].to_owned(),
+                width: runs.iter().map(|run| run.width).sum(),
+                baseline: 0.0,
+                runs,
+            }));
+        }
+        let start = boundaries[start];
+        let end = boundaries[end];
         let mut runs = Vec::new();
-        for (text, style) in document.runs(&boundaries[start..=end], offset) {
-            let Some(run) = shaper.shape_until(text, style, should_stop)? else {
-                return Ok(None);
+        for (base, source) in &shaped {
+            let from = start.saturating_sub(*base);
+            let to = end.saturating_sub(*base).min(source.text.len());
+            if from >= to {
+                continue;
+            }
+            let mut run = PageRun {
+                text: source.text[from..to].to_owned(),
+                style: source.style,
+                face: source.face,
+                glyphs: Vec::new(),
+                width: 0.0,
             };
+            let first = source
+                .glyphs
+                .partition_point(|glyph| glyph.glyph.text_range.start < from);
+            let last = source
+                .glyphs
+                .partition_point(|glyph| glyph.glyph.text_range.start < to);
+            run.glyphs = source.glyphs[first..last]
+                .iter()
+                .cloned()
+                .map(|mut shaped| {
+                    shaped.cluster = shaped.cluster.start - from..shaped.cluster.end - from;
+                    shaped.glyph.text_range = shaped.glyph.text_range.start - from
+                        ..shaped.glyph.text_range.end.min(to) - from;
+                    shaped.actual_text = shaped
+                        .actual_text
+                        .map(|range| range.start.saturating_sub(from)..range.end.min(to) - from);
+                    shaped
+                })
+                .collect();
+            run.width = run
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.glyph.x_advance * BODY_PT)
+                .sum();
             runs.push(run);
         }
         Ok(Some(PageLine {
-            text: document.text[range].to_owned(),
+            text: paragraph[start..end].to_owned(),
             width: runs.iter().map(|run| run.width).sum(),
             baseline: 0.0,
             runs,
@@ -543,4 +630,18 @@ fn wrap_paragraph(
         start = next;
     }
     Ok(Some(()))
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn layout_with_shape_count_for_tests(
+    document: &PrintDocument,
+    options: PrintOptions,
+    width: f32,
+    height: f32,
+    margin: f32,
+) -> Result<(Pages, usize), Refused> {
+    shaping::SHAPE_COUNT.with(|count| count.set(0));
+    let pages = layout_with_geometry(document, options, width, height, margin)?;
+    Ok((pages, shaping::SHAPE_COUNT.with(|count| count.get())))
 }

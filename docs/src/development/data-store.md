@@ -45,7 +45,11 @@ let items = ext.read_data(cx, |db| {
     - `changes()` and `total_changes()`, which would show another extension's activity on the shared connection.
   - `last_insert_rowid` starts at `0` in every request.
 - **Migrations**, in `init`: an ordered list of SQL steps, each run once, in a transaction, recorded in `"yard.migrations"` (`extension`, `step`, `sql`). They only go forward: a step is never undone and never edited after it shipped; a new change is a new step. Requests of that extension wait until its migrations are done. A migration stopped by `Busy` runs again before that extension's next request. An extension that never calls `migrate_data` can still read and write tables made by its earlier steps; one without tables gets "no such table" from SQLite.
-- **Never on the UI thread.** `read_data` and `write_data` return a `gpui::Task<Result<T, DataError>>`. One thread owns the connection and runs every request in the order it came. Each request runs in a transaction; a `write_data` closure's transaction that is committed when it returns `Ok` and rolled back when it returns `Err` or panics. The file is in WAL mode with a busy timeout. Only one process opens it: every start takes the profile lock before opening it ([data-folder-lock](./data-folder-lock.md)). On Linux and Windows a second launch first hands its arguments to the running copy and exits; a second copy that cannot do that says it is already running and exits.
+- **Never on the UI thread.** `read_data` and `write_data` return a `gpui::Task<Result<T, DataError>>`. One writer thread owns the read-write connection and runs every `write_data` and migration in the order they came. `read_data` runs on a small pool of read-only connections beside it (`query_only`, with the same authorizer), as Zed's `sqlez` does, so reads of one extension do not wait behind another extension's writes. Each extension's own requests keep their order:
+  - a read waits for that extension's migrations and for its earlier writes;
+  - a write waits for its earlier reads.
+  
+  A read after an extension created `TEMP` objects runs on the writer's connection, read-only, because those objects live only in that connection. Each request runs in a transaction; a `write_data` closure's transaction that is committed when it returns `Ok` and rolled back when it returns `Err` or panics. The file is in WAL mode with a busy timeout. Only one process opens it: every start takes the profile lock before opening it ([data-folder-lock](./data-folder-lock.md)). On Linux and Windows a second launch first hands its arguments to the running copy and exits; a second copy that cannot do that says it is already running and exits.
 - **Quitting** waits for the requests already queued, as the store flushes on quit, within GPUI's 200 ms limit for quit work (see the known limits below).
 - **A closure that panics** returns `DataError::Panicked`, and its transaction is rolled back. The panic hook logs only where the panic happened, never its message, which may hold SQL text or values.
 - **The key-value store stays as it is.** `store/<extension>.json` keeps its synchronous reads for small values; the database is for data that is queried.
@@ -103,7 +107,6 @@ An extension turned off in the settings ([extension-toggle](./extension-toggle.m
 
 ## Not in this slice
 
-- Reads in parallel with writes (a pool of read-only connections, as Zed has): one thread runs every request in order. `TODO(data-store-read-pool)`, [YARD#5](https://github.com/Riso-platform-factory/YARD/issues/5).
 - Moving the key-value store, the node state, or the session into the database.
 - Sharing tables between extensions, or declaring that one extension's tables depend on another's.
 - Down migrations, backups, export, and encryption of the file (`secrets` keeps credentials, not data).

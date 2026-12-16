@@ -1,3 +1,8 @@
+mod proxy;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use proxy::{proxy_routes_for_tests, try_proxy_routes_for_tests};
+
 use anyhow::{Result, anyhow, bail};
 use futures::{
     channel::oneshot,
@@ -34,33 +39,157 @@ struct SharedClient {
     direct_streams: OnceLock<Arc<Transport>>,
 }
 
+type ProxyResolver = Arc<dyn Fn(&Url) -> Result<Vec<String>, String> + Send + Sync>;
+
 enum Routes {
     Single(Arc<Transport>),
-    Environment {
-        http: Arc<Transport>,
-        https: Arc<Transport>,
-        direct: Arc<Transport>,
-        exclusions: String,
-    },
+    Automatic(
+        Mutex<std::collections::HashMap<String, Arc<Transport>>>,
+        Option<ProxyResolver>,
+    ),
 }
 
 impl Routes {
-    fn select(&self, url: &Url) -> &Arc<Transport> {
-        match self {
-            Self::Single(transport) => transport,
-            Self::Environment {
-                http,
-                https,
-                direct,
-                exclusions,
-            } => {
-                if bypass_proxy(url, exclusions) {
-                    direct
-                } else if url.scheme() == "https" {
-                    https
-                } else {
-                    http
+    fn cached_route(
+        cache: &Mutex<std::collections::HashMap<String, Arc<Transport>>>,
+        route: &str,
+    ) -> Arc<Transport> {
+        cache
+            .lock()
+            .unwrap()
+            .entry(route.to_owned())
+            .or_insert_with(|| {
+                Transport::new(
+                    if route == "DIRECT" {
+                        None
+                    } else {
+                        Url::parse(route).ok()
+                    },
+                    false,
+                )
+            })
+            .clone()
+    }
+
+    async fn resolve(
+        resolver: Option<ProxyResolver>,
+        url: &Url,
+        timeout: Option<Duration>,
+        started: Instant,
+    ) -> Result<Vec<String>> {
+        let target = url.clone();
+        let span = tracing::Span::current();
+        let resolve = reqwest_client::runtime().spawn_blocking(move || {
+            span.in_scope(|| match resolver {
+                Some(resolver) => resolver(&target),
+                None => proxy::discover(&target),
+            })
+        });
+        let budget = timeout
+            .map(|timeout| remaining_timeout(timeout, started))
+            .transpose()?
+            .unwrap_or(CONNECT_TIMEOUT)
+            .min(CONNECT_TIMEOUT);
+        let timer = {
+            let _runtime = reqwest_client::runtime().enter();
+            Box::pin(tokio::time::sleep(budget))
+        };
+        let routes = match select(resolve, timer).await {
+            Either::Left((Ok(routes), _)) => routes.map_err(|cause| anyhow!(cause))?,
+            Either::Left((Err(_), _)) => {
+                return Err(anyhow!(proxy::failure("OS proxy resolution failed")));
+            }
+            Either::Right(_) => {
+                if timeout.is_some_and(|timeout| started.elapsed() >= timeout) {
+                    return Err(warn_failure("HTTP request timed out"));
                 }
+                return Err(anyhow!(proxy::failure("OS proxy resolution timed out")));
+            }
+        };
+        Ok(routes)
+    }
+
+    async fn send(
+        &self,
+        url: &Url,
+        user_agent: &HeaderValue,
+        request: Request<AsyncBody>,
+        timeout: Option<Duration>,
+        started: Instant,
+    ) -> Result<Response<AsyncBody>> {
+        let Self::Automatic(cache, resolver) = self else {
+            return self
+                .select(url)
+                .await?
+                .send(user_agent, request, timeout, started)
+                .await;
+        };
+        let routes = Self::resolve(resolver.clone(), url, timeout, started).await?;
+        let (parts, body) = request.into_parts();
+        let replay = match &body.0 {
+            Inner::Empty => Some(AsyncBody::empty()),
+            Inner::Bytes(cursor) => Some(AsyncBody(Inner::Bytes(cursor.clone()))),
+            Inner::AsyncReader(_) => None,
+        };
+        let mut first = Some(body);
+        let mut cursor = 0;
+        let mut failure = None;
+        while let Some(route) = proxy::next_route(&routes, &mut cursor) {
+            let body = if let Some(body) = first.take() {
+                body
+            } else {
+                match &replay {
+                    Some(body) => match &body.0 {
+                        Inner::Empty => AsyncBody::empty(),
+                        Inner::Bytes(cursor) => AsyncBody(Inner::Bytes(cursor.clone())),
+                        _ => unreachable!(),
+                    },
+                    None => break,
+                }
+            };
+            let mut request = Request::builder()
+                .method(parts.method.clone())
+                .uri(parts.uri.clone())
+                .version(parts.version)
+                .body(body)?;
+            *request.headers_mut() = parts.headers.clone();
+            *request.extensions_mut() = parts.extensions.clone();
+            match Self::cached_route(cache, route)
+                .send(user_agent, request, timeout, started)
+                .await
+            {
+                Ok(response) => return Ok(response),
+                Err(error) => {
+                    // A response may have been lost after an origin accepted a request.
+                    // Replay only idempotent methods or a diagnosed proxy failure.
+                    if !matches!(
+                        parts.method,
+                        Method::GET
+                            | Method::HEAD
+                            | Method::OPTIONS
+                            | Method::TRACE
+                            | Method::PUT
+                            | Method::DELETE
+                    ) && !error.to_string().starts_with("HTTP proxy")
+                    {
+                        return Err(error);
+                    }
+                    failure = Some(error);
+                }
+            }
+        }
+        Err(failure.unwrap_or_else(|| warn_failure("HTTP proxy resolution failed")))
+    }
+
+    async fn select(&self, url: &Url) -> Result<Arc<Transport>> {
+        match self {
+            Self::Single(transport) => Ok(transport.clone()),
+            Self::Automatic(cache, resolver) => {
+                let routes = Self::resolve(resolver.clone(), url, None, Instant::now()).await?;
+                let route = routes
+                    .first()
+                    .ok_or_else(|| warn_failure("HTTP proxy resolution failed"))?;
+                Ok(Self::cached_route(cache, route))
             }
         }
     }
@@ -295,6 +424,21 @@ impl HttpClient {
         })
     }
 
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn with_proxy_resolver_for_test(self, resolver: ProxyResolver) -> Self {
+        if let Some(shared) = self.shared.get() {
+            let mut routes = shared.transport.write().unwrap();
+            if matches!(&*routes, Ok(routes) if matches!(routes.as_ref(), Routes::Automatic(..))) {
+                *routes = Ok(Arc::new(Routes::Automatic(
+                    Mutex::new(std::collections::HashMap::new()),
+                    Some(resolver),
+                )));
+            }
+        }
+        self
+    }
+
     /// A handle that refuses requests until the application installs a client.
     #[doc(hidden)]
     pub fn unavailable() -> Self {
@@ -350,7 +494,7 @@ impl HttpClient {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn stream_route(
+    pub(crate) async fn stream_route(
         &self,
         url: &Url,
         direct: bool,
@@ -362,12 +506,17 @@ impl HttpClient {
                 .get_or_init(|| Transport::new(None, false))
                 .clone()
         } else {
-            let routes = shared.transport.read().unwrap();
-            routes
+            let routes = shared
+                .transport
+                .read()
+                .unwrap()
                 .as_ref()
                 .map_err(|_| StreamRouteError::InvalidProxy)?
+                .clone();
+            routes
                 .select(url)
-                .clone()
+                .await
+                .map_err(|_| StreamRouteError::InvalidProxy)?
         };
         Ok(StreamRoute {
             user_agent: shared.user_agent.clone(),
@@ -480,7 +629,14 @@ fn configure(network: &NetworkSettings, managed_proxy: bool) -> Result<Arc<Route
     }
     proxy.map(|proxy| {
         Arc::new(match proxy {
-            Some(proxy) => Routes::Single(Transport::new(Some(proxy), false)),
+            Some(mut proxy) => {
+                if proxy.scheme() == "socks5" {
+                    proxy
+                        .set_scheme("socks5h")
+                        .expect("SOCKS schemes use the same URL syntax");
+                }
+                Routes::Single(Transport::new(Some(proxy), false))
+            }
             None => environment_routes(),
         })
     })
@@ -490,63 +646,8 @@ pub(crate) fn is_socks(url: &Url) -> bool {
     matches!(url.scheme(), "socks4" | "socks4a" | "socks5" | "socks5h")
 }
 
-fn env_proxy(names: &[&str]) -> Option<Url> {
-    names.iter().find_map(|name| {
-        let value = std::env::var(name).ok()?;
-        let value = value.trim();
-        let url = Url::parse(value)
-            .ok()
-            .filter(|url| url.has_host())
-            .or_else(|| {
-                if !value.is_empty() && !value.contains("://") {
-                    Url::parse(&format!("http://{value}")).ok()
-                } else {
-                    None
-                }
-            })?;
-        // Validate other schemes with reqwest. A SOCKS URL is validated here without
-        // allowing reqwest to resolve it and silently discard it on lookup failure.
-        if is_socks(&url) || zed_reqwest::Proxy::all(url.clone()).is_ok() {
-            Some(url)
-        } else {
-            None
-        }
-    })
-}
-
 fn environment_routes() -> Routes {
-    let all = env_proxy(&["ALL_PROXY", "all_proxy"]);
-    let http = if std::env::var_os("REQUEST_METHOD").is_none() {
-        env_proxy(&["HTTP_PROXY", "http_proxy"])
-    } else {
-        None
-    };
-    let https = env_proxy(&["HTTPS_PROXY", "https_proxy"]);
-    if ![&all, &http, &https].into_iter().flatten().any(is_socks) {
-        return Routes::Single(Transport::new(None, true));
-    }
-
-    let http = http.or_else(|| all.clone());
-    let https = https.or(all);
-    let direct = Transport::new(None, false);
-    let route = |proxy| match proxy {
-        Some(proxy) => Transport::new(Some(proxy), false),
-        None => direct.clone(),
-    };
-    let http_route = route(http.clone());
-    let https_route = if http == https {
-        http_route.clone()
-    } else {
-        route(https)
-    };
-    Routes::Environment {
-        http: http_route,
-        https: https_route,
-        direct,
-        exclusions: std::env::var("NO_PROXY")
-            .or_else(|_| std::env::var("no_proxy"))
-            .unwrap_or_default(),
-    }
+    Routes::Automatic(Mutex::new(std::collections::HashMap::new()), None)
 }
 
 // Reqwest's NO_PROXY matcher is private. Apply its domain, address and CIDR
@@ -628,10 +729,6 @@ fn build_client(
     connect_deadline: Instant,
 ) -> Result<ReqwestClient, &'static str> {
     if automatic {
-        // TODO(http-client-system-proxy): Linux desktop proxy settings, OS SOCKS proxies, and
-        // PAC files are not read. macOS and Windows HTTP(S) system proxies come from reqwest.
-        // See https://github.com/Riso-platform-factory/YARD/issues/18.
-        // https://github.com/Riso-platform-factory/YARD/issues/18
         let agent = std::str::from_utf8(user_agent.as_bytes())
             .expect("the user agent was constructed from a string");
         return ReqwestClient::proxy_and_user_agent(None, agent)
@@ -722,8 +819,8 @@ async fn send_request(
         Some(RedirectPolicy::NoFollow) => {
             parts.extensions.insert(RedirectPolicy::NoFollow);
             return routes
-                .select(&url)
                 .send(
+                    &url,
                     user_agent,
                     Request::from_parts(parts, body),
                     timeout,
@@ -747,10 +844,7 @@ async fn send_request(
             .follow_redirects(RedirectPolicy::NoFollow);
         let mut hop = hop.body(body).map_err(|_| refuse("invalid HTTP request"))?;
         *hop.headers_mut() = parts.headers.clone();
-        let response = routes
-            .select(&url)
-            .send(user_agent, hop, timeout, started)
-            .await?;
+        let response = routes.send(&url, user_agent, hop, timeout, started).await?;
         let status = response.status();
         if !matches!(
             status,

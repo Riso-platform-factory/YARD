@@ -61,26 +61,29 @@
   },
   "yard_data/database": {
     "files": {
-      "crates/yard_data/src/database.rs": "1bf8b4dbf729d00e"
+      "crates/yard_data/src/database.rs": "516a1d1b8f359324"
     },
     "promoted": "2026-12-16"
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "7d2b3594f0cb3569"
+      "crates/yard_http/src/client.rs": "6ce2b329d3179710",
+      "crates/yard_http/src/client/proxy.rs": "14d26e48eca1cfcd",
+      "crates/yard_http/src/client/proxy_macos.rs": "2897a6cbe7b9614d",
+      "crates/yard_http/src/client/proxy_windows.rs": "ee3018986bf5b564"
     },
     "promoted": "2026-12-16"
   },
   "yard_http/streams": {
     "files": {
-      "crates/yard_http/src/streams.rs": "b5f3f347d485b190",
+      "crates/yard_http/src/streams.rs": "b23d400a7b4cd0b1",
       "crates/yard_http/src/streams/lifetime.rs": "9c0b3d3e924c25c1",
-      "crates/yard_http/src/streams/sse.rs": "0e0cc0aa40920fd8",
+      "crates/yard_http/src/streams/sse.rs": "f731d57c14702ba6",
       "crates/yard_http/src/streams/sse/parser.rs": "6602f28e4339c4c5",
       "crates/yard_http/src/streams/websocket.rs": "07362ac5bb9a6cd2",
       "crates/yard_http/src/streams/websocket/wire.rs": "b0a1bbb21fc8827b"
     },
-    "promoted": "2026-12-06"
+    "promoted": "2026-12-16"
   },
   "yard_i18n/catalog": {
     "files": {
@@ -383,12 +386,12 @@
   },
   "yard_shell/file_watch": {
     "files": {
-      "crates/yard_shell/src/file_watch.rs": "9b1e85eb76cecccd",
-      "crates/yard_shell/src/file_watch/backend.rs": "c21866926f9f4354",
+      "crates/yard_shell/src/file_watch.rs": "ec4981f5f98b6e24",
+      "crates/yard_shell/src/file_watch/backend.rs": "babc3a0130e99e0c",
       "crates/yard_shell/src/file_watch/worker.rs": "d45ce6ea3d58f835",
       "crates/yard_shell/src/file_watch/worker/batches.rs": "5387ed4bbdd8f242"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_shell/global_shortcuts": {
     "files": {
@@ -748,10 +751,10 @@
   },
   "yard_ui/print_layout": {
     "files": {
-      "crates/yard_ui/src/print_layout.rs": "b4943c17710c53c4",
+      "crates/yard_ui/src/print_layout.rs": "07b683a7b556932a",
       "crates/yard_ui/src/print_layout/font_aliases.rs": "2382a9507cde5d24",
       "crates/yard_ui/src/print_layout/pdf.rs": "d046d74501871dfb",
-      "crates/yard_ui/src/print_layout/shaping.rs": "e48eaa9e8f15af1e"
+      "crates/yard_ui/src/print_layout/shaping.rs": "bf4e38678fde0e0e"
     },
     "promoted": "2026-12-16"
   },

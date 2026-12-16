@@ -366,29 +366,18 @@ impl HttpClient {
             let url = options.upgrade_url(url?)?;
             let headers = options.request_headers()?;
             let loopback = options.loopback.filter(|cap| cap.matches(&url));
-            let route = self.stream_route(&url, loopback.is_some())?;
+            let route = self.stream_route(&url, loopback.is_some()).await?;
             let test_root = loopback.and_then(|cap| cap.test_root);
-            let mut open = std::pin::pin!(open_websocket(
-                route,
-                url,
-                headers,
-                options.protocols,
-                deadline,
-                test_root,
-            ));
-            let mut timeout = None;
-            poll_fn(|cx| {
-                let remaining = deadline.remaining()?;
-                let timeout = timeout.get_or_insert_with(|| deadline.clock.sleep(remaining));
-                if timeout.as_mut().poll(cx).is_ready() {
-                    return std::task::Poll::Ready(Err(WebSocketError::Timeout));
-                }
-                open.as_mut().poll(cx)
-            })
-            .await
+            open_websocket(route, url, headers, options.protocols, deadline, test_root).await
         });
+        let mut timeout = None;
         let result = poll_fn(|cx| {
             let _runtime = reqwest_client::runtime().enter();
+            let remaining = deadline.remaining()?;
+            let timeout = timeout.get_or_insert_with(|| deadline.clock.sleep(remaining));
+            if timeout.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(Err(WebSocketError::Timeout));
+            }
             span.as_span().in_scope(|| open.as_mut().poll(cx))
         })
         .await;

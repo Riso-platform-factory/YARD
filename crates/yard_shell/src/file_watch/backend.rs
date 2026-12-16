@@ -35,10 +35,6 @@ impl Backend {
         if let Some(backend) = &self.test {
             return backend.watch_folder(folder);
         }
-        // TODO(documents-watch-native-loss): notify at this pin can drop loss
-        // signals or fail to start a watch silently. The periodic native check
-        // reconciles file state until notify is fixed or YARD owns the backends.
-        // https://github.com/Riso-platform-factory/YARD/issues/58
         let watcher = match self.native.as_mut() {
             Some(watcher) => watcher,
             None => {
@@ -312,7 +308,7 @@ fn missing_or_unavailable(kind: ErrorKind, missing: FileWatchProbe) -> FileWatch
     }
 }
 
-fn translate(event: notify::Result<notify::Event>, emit: &Sink) {
+fn translate(event: notify::Result<notify::Event>, emit: &(dyn Fn(RawWatchEvent) + Send + Sync)) {
     let event = match event {
         Ok(event) => event,
         Err(error) => {
@@ -357,4 +353,14 @@ fn translate(event: notify::Result<notify::Event>, emit: &Sink) {
         };
         emit(raw);
     }
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn file_watch_translate_native_for_tests(
+    event: notify::Result<notify::Event>,
+) -> Vec<RawWatchEvent> {
+    let events = std::sync::Mutex::new(Vec::new());
+    translate(event, &|event| events.lock().unwrap().push(event));
+    events.into_inner().unwrap()
 }

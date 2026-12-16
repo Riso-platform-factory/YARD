@@ -335,6 +335,7 @@ impl EventStreamConnector for SharedConnector {
             let direct = loopback.is_some_and(|cap| cap.matches(&url));
             let route = client
                 .stream_route(&url, direct)
+                .await
                 .map_err(|error| EventStreamError::from_shared_error(error.into()))?;
             let explicit_proxy = route.proxy.is_some();
             let client = streaming_client(route, false, None, &deadline)

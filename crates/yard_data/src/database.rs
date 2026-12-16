@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Condvar, Mutex, Once};
 use std::task::{Context, Poll};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,6 +21,8 @@ pub use rusqlite;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
 type Request = Box<dyn FnOnce(&mut DatabaseThread) + Send>;
+type ReadFence = Arc<(Mutex<bool>, Condvar)>;
+type SchemaCache = Arc<Mutex<Option<SchemaSnapshot>>>;
 type MigrationSteps = &'static [&'static str];
 
 /// SQL access for one extension's request.
@@ -186,6 +188,30 @@ impl Db<'_> {
 #[derive(Clone)]
 pub struct Database {
     requests: Sender<Request>,
+    reads: Sender<Request>,
+    readiness: Arc<Mutex<HashMap<String, ExtensionOrder>>>,
+    reading: Arc<(Mutex<usize>, Condvar)>,
+}
+
+#[derive(Default)]
+struct ExtensionOrder {
+    pending: usize,
+    ready: bool,
+    readers: Vec<ReadFence>,
+}
+
+struct ReadCompletion {
+    reading: Arc<(Mutex<usize>, Condvar)>,
+    fence: ReadFence,
+}
+
+impl Drop for ReadCompletion {
+    fn drop(&mut self) {
+        *self.fence.0.lock().unwrap() = true;
+        self.fence.1.notify_all();
+        *self.reading.0.lock().unwrap() -= 1;
+        self.reading.1.notify_all();
+    }
 }
 
 impl Database {
@@ -193,19 +219,47 @@ impl Database {
     pub fn new(file: PathBuf) -> Self {
         install_panic_hook();
         let (requests, queue) = mpsc::channel::<Request>();
-        // TODO(data-store-read-pool): one thread runs every request in order, so reads wait behind
-        // writes. Unblocked by read-only connections beside the writer, when an application's reads
-        // wait behind its writes. See https://github.com/Riso-platform-factory/YARD/issues/5.
-        // https://github.com/Riso-platform-factory/YARD/issues/5
+        let readiness = Arc::new(Mutex::new(HashMap::new()));
+        let reading = Arc::new((Mutex::new(0), Condvar::new()));
+        let schema_cache = Arc::new(Mutex::new(None));
+        let (reads, read_queue) = mpsc::channel::<Request>();
+        let read_queue = Arc::new(Mutex::new(read_queue));
+        for index in 0..4 {
+            let queue = read_queue.clone();
+            let file = file.clone();
+            let schema_cache = schema_cache.clone();
+            if let Err(error) = thread::Builder::new()
+                .name(format!("yard-data-read-{index}"))
+                .spawn(move || {
+                    let mut database = DatabaseThread {
+                        file,
+                        connection: None,
+                        schema_cache,
+                        pending_migrations: HashMap::new(),
+                        refusals: HashMap::new(),
+                        read_only: true,
+                    };
+                    loop {
+                        let request = queue.lock().unwrap().recv();
+                        let Ok(request) = request else { break };
+                        request(&mut database);
+                    }
+                })
+            {
+                log::error!("could not start database reader: {error}");
+                tracing::error!("could not start database reader: {error}");
+            }
+        }
         if let Err(error) = thread::Builder::new()
             .name("yard-data".into())
             .spawn(move || {
                 let mut database = DatabaseThread {
                     file,
                     connection: None,
-                    schema_cache: None,
+                    schema_cache,
                     pending_migrations: HashMap::new(),
                     refusals: HashMap::new(),
+                    read_only: false,
                 };
                 for request in queue {
                     request(&mut database);
@@ -215,7 +269,12 @@ impl Database {
             log::error!("could not start the database thread: {error}");
             tracing::error!("could not start the database thread: {error}");
         }
-        Self { requests }
+        Self {
+            requests,
+            reads,
+            readiness,
+            reading,
+        }
     }
 
     /// Runs the extension's steps not yet recorded, in order.
@@ -228,7 +287,86 @@ impl Database {
         extension: &str,
         f: impl FnOnce(&Db) -> rusqlite::Result<T> + Send + 'static,
     ) -> Reply<T> {
-        self.sql_request(extension, "read", TransactionBehavior::Deferred, f)
+        let extension = extension.to_owned();
+        let (answer, receiver) = oneshot::channel();
+        let answer = Arc::new(Mutex::new(Some(answer)));
+        let reply_answer = answer.clone();
+        let name = extension.clone();
+        let reading = self.reading.clone();
+        *reading.0.lock().unwrap() += 1;
+        let fence = Arc::new((Mutex::new(false), Condvar::new()));
+        let completion = ReadCompletion {
+            reading,
+            fence: fence.clone(),
+        };
+        let queued = Instant::now();
+        let job: Request = Box::new(move |database| {
+            let _completion = completion;
+            let started = Instant::now();
+            let _span = tracing::trace_span!(
+                "data-request",
+                extension,
+                kind = "read",
+                wait_us = started.duration_since(queued).as_micros() as u64
+            )
+            .entered();
+            let result = database.run(&extension, None, |connection, extension, cache| {
+                with_authorizer(connection, extension, |connection, access| {
+                    connection
+                        .pragma_update(None, "query_only", true)
+                        .map_err(sql_error)?;
+                    let result = (|| {
+                        let transaction = connection.transaction().map_err(sql_error)?;
+                        let value = run_extension(&transaction, extension, access, cache, f)?;
+                        transaction.commit().map_err(sql_error)?;
+                        Ok(value)
+                    })();
+                    connection
+                        .pragma_update(None, "query_only", false)
+                        .map_err(sql_error)?;
+                    result
+                })
+            });
+            tracing::trace!(
+                run_us = started.elapsed().as_micros() as u64,
+                "request finished"
+            );
+            let _ = reply_answer.lock().unwrap().take().unwrap().send(result);
+        });
+        let mut state = self.readiness.lock().unwrap();
+        let order = state.entry(name.clone()).or_default();
+        order.readers.retain(|reader| !*reader.0.lock().unwrap());
+        order.readers.push(fence);
+        if order.ready && order.pending == 0 {
+            let _ = self.reads.send(job);
+        } else {
+            let reads = self.reads.clone();
+            let readiness = self.readiness.clone();
+            let _ = self.requests.send(Box::new(move |database| {
+                // Retry pending migrations on the writer before admitting a reader.
+                match database.run(&name, None, |_, _, _| Ok(())) {
+                    Ok(()) => {
+                        let mut state = readiness.lock().unwrap();
+                        let order = state.get_mut(&name).unwrap();
+                        order.ready = order.pending == 0 && !database.has_temp_schema();
+                        drop(state);
+                        // TEMP objects belong to the writer's SQLite session. Preserve
+                        // that session for reads, enforcing query_only for the closure.
+                        if database.has_temp_schema() {
+                            job(database);
+                        } else {
+                            let _ = reads.send(job);
+                        }
+                    }
+                    Err(error) => {
+                        let _ = answer.lock().unwrap().take().unwrap().send(Err(error));
+                        drop(job);
+                    }
+                }
+            }));
+        }
+        drop(state);
+        Reply { receiver }
     }
 
     /// Runs the closure in a transaction, committing on success and rolling back on error or panic.
@@ -267,6 +405,11 @@ impl Database {
     /// Blocks until every request sent before it has run.
     pub fn flush(&self) {
         let _ = self.enqueue(|_| Ok(())).wait();
+        let (count, done) = &*self.reading;
+        let mut count = count.lock().unwrap();
+        while *count != 0 {
+            count = done.wait(count).unwrap();
+        }
     }
 
     fn request<T: Send + 'static>(
@@ -274,13 +417,25 @@ impl Database {
         extension: &str,
         kind: &'static str,
         steps: Option<MigrationSteps>,
-        run: impl FnOnce(&mut Connection, &str, &mut Option<SchemaSnapshot>) -> Result<T, DataError>
+        run: impl FnOnce(&mut Connection, &str, &mut SchemaCache) -> Result<T, DataError>
         + Send
         + 'static,
     ) -> Reply<T> {
         let queued = Instant::now();
         let extension = extension.to_owned();
-        self.enqueue(move |database| {
+        let readiness = self.readiness.clone();
+        let mut state = self.readiness.lock().unwrap();
+        let order = state.entry(extension.clone()).or_default();
+        order.pending += 1;
+        let readers = std::mem::take(&mut order.readers);
+        let reply = self.enqueue(move |database| {
+            // Requests retain their extension's order while other extensions can read.
+            for reader in readers {
+                let mut done = reader.0.lock().unwrap();
+                while !*done {
+                    done = reader.1.wait(done).unwrap();
+                }
+            }
             let started = Instant::now();
             let _span = tracing::trace_span!(
                 "data-request",
@@ -294,8 +449,14 @@ impl Database {
                 run_us = started.elapsed().as_micros() as u64,
                 "request finished"
             );
+            let mut state = readiness.lock().unwrap();
+            let order = state.get_mut(&extension).unwrap();
+            order.pending -= 1;
+            order.ready = result.is_ok() && !database.has_temp_schema();
             result
-        })
+        });
+        drop(state);
+        reply
     }
 
     fn enqueue<T: Send + 'static>(
@@ -377,8 +538,9 @@ impl std::error::Error for DataError {
 
 struct DatabaseThread {
     file: PathBuf,
+    read_only: bool,
     connection: Option<Result<Connection, ()>>,
-    schema_cache: Option<SchemaSnapshot>,
+    schema_cache: SchemaCache,
     pending_migrations: HashMap<String, MigrationSteps>,
     refusals: HashMap<String, MigrationRefusal>,
 }
@@ -399,11 +561,23 @@ impl From<MigrationRefusal> for DataError {
 }
 
 impl DatabaseThread {
+    fn has_temp_schema(&self) -> bool {
+        self.connection
+            .as_ref()
+            .and_then(|connection| connection.as_ref().ok())
+            .is_some_and(|connection| {
+                connection
+                    .query_row("PRAGMA temp.schema_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap_or(0)
+                    != 0
+            })
+    }
+
     fn run<T>(
         &mut self,
         extension: &str,
         steps: Option<MigrationSteps>,
-        run: impl FnOnce(&mut Connection, &str, &mut Option<SchemaSnapshot>) -> Result<T, DataError>,
+        run: impl FnOnce(&mut Connection, &str, &mut SchemaCache) -> Result<T, DataError>,
     ) -> Result<T, DataError> {
         if let Some(&refusal) = self.refusals.get(extension) {
             tracing::info!(reason = %DataError::from(refusal), "extension's migration was refused");
@@ -414,7 +588,18 @@ impl DatabaseThread {
             self.pending_migrations.insert(extension.to_owned(), steps);
         }
         if self.connection.is_none() {
-            match open(&self.file) {
+            let opened = if self.read_only {
+                Connection::open_with_flags(&self.file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .and_then(|connection| {
+                        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+                        connection.busy_timeout(BUSY_TIMEOUT)?;
+                        Ok(connection)
+                    })
+                    .map_err(sql_error)
+            } else {
+                open(&self.file)
+            };
+            match opened {
                 Ok(connection) => self.connection = Some(Ok(connection)),
                 Err(DataError::Busy) => return Err(DataError::Busy),
                 Err(_) => self.connection = Some(Err(())),
@@ -505,7 +690,7 @@ fn migrate(
     connection: &mut Connection,
     extension: &str,
     steps: &[&str],
-    cache: &mut Option<SchemaSnapshot>,
+    cache: &mut SchemaCache,
 ) -> Result<(), DataError> {
     with_authorizer(connection, extension, |connection, access| {
         let mut group = None;
@@ -671,6 +856,7 @@ fn install_panic_hook() {
     });
 }
 
+#[derive(Clone)]
 struct SchemaSnapshot {
     versions: (i64, i64),
     objects: Vec<SchemaObject>,
@@ -681,7 +867,7 @@ fn run_extension<T>(
     connection: &Connection,
     extension: &str,
     access: &Mutex<Access>,
-    cache: &mut Option<SchemaSnapshot>,
+    cache: &mut SchemaCache,
     run: impl FnOnce(&Db) -> rusqlite::Result<T>,
 ) -> Result<T, DataError> {
     let versions = (
@@ -692,18 +878,21 @@ fn run_extension<T>(
             .query_row("PRAGMA temp.schema_version", [], |row| row.get(0))
             .map_err(sql_error)?,
     );
-    if cache
-        .as_ref()
-        .is_none_or(|snapshot| snapshot.versions != versions)
-    {
-        *cache = Some(SchemaSnapshot {
-            versions,
-            objects: schema_objects(connection).map_err(sql_error)?,
-            blocked: blocked_tables(connection).map_err(sql_error)?,
-        });
-        tracing::debug!("schema snapshot rebuilt");
-    }
-    let snapshot = cache.as_ref().expect("schema snapshot initialized");
+    let snapshot = {
+        let mut cache = cache.lock().unwrap();
+        if cache
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.versions != versions)
+        {
+            *cache = Some(SchemaSnapshot {
+                versions,
+                objects: schema_objects(connection).map_err(sql_error)?,
+                blocked: blocked_tables(connection).map_err(sql_error)?,
+            });
+            tracing::debug!("schema snapshot rebuilt");
+        }
+        cache.as_ref().expect("schema snapshot initialized").clone()
+    };
     let db = Db {
         connection,
         extension,

@@ -1,0 +1,7 @@
+[Unrelated]
+httpProxy=http://wrong.example:9999
+[Proxy Settings]
+ProxyType=1
+httpProxy=http://desktop.example 8080
+httpsProxy=http://desktop.example 8443
+NoProxyFor=localhost,intranet.example,.intranet.example

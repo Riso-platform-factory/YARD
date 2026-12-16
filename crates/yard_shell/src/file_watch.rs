@@ -355,3 +355,7 @@ fn trace_batch(span: &Span, batch: &[FileWatchEvent]) {
     }
     tracing::trace!(parent: span, changed, removed, renamed, rescan, folder_removed, refused, "file watch batch");
 }
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use backend::file_watch_translate_native_for_tests;

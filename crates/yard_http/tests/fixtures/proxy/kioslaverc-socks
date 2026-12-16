@@ -1,0 +1,4 @@
+[Proxy Settings]
+ProxyType=1
+socksProxy=socks://desktop.example 1080
+NoProxyFor=

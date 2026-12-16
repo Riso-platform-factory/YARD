@@ -60,6 +60,9 @@ pub(super) fn validate_text(text: &str) -> Result<(), Refused> {
     Ok(())
 }
 
+#[cfg(feature = "test-support")]
+thread_local! { pub(super) static SHAPE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub(super) struct Shaper([rustybuzz::Face<'static>; Face::FONTS.len()]);
 
 impl Shaper {
@@ -70,8 +73,14 @@ impl Shaper {
     }
 
     pub(super) fn shape(&self, text: &str, style: SpanStyle) -> Result<PageRun, Refused> {
-        self.shape_until(text, style, &|| false)
-            .map(|run| run.expect("uncancelled shaping"))
+        #[cfg(feature = "test-support")]
+        let before = SHAPE_COUNT.with(|count| count.get());
+        let result = self
+            .shape_until(text, style, &|| false)
+            .map(|run| run.expect("uncancelled shaping"));
+        #[cfg(feature = "test-support")]
+        SHAPE_COUNT.with(|count| count.set(before));
+        result
     }
 
     pub(super) fn shape_until(
@@ -83,6 +92,8 @@ impl Shaper {
         if should_stop() {
             return Ok(None);
         }
+        #[cfg(feature = "test-support")]
+        SHAPE_COUNT.with(|count| count.set(count.get() + 1));
         let face = Face::for_style(style);
         let font = &self.0[face.index()];
         let units = font.units_per_em() as f32;
@@ -186,6 +197,8 @@ impl Shaper {
                     glyphs.push(ShapedGlyph {
                         glyph,
                         actual_text: actual_text.clone(),
+                        cluster: start..end,
+                        unsafe_to_break: info.unsafe_to_break(),
                     });
                 }
             }

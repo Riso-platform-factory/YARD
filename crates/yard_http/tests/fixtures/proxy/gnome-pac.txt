@@ -1,0 +1,2 @@
+org.gnome.system.proxy mode 'auto'
+org.gnome.system.proxy autoconfig-url 'https://config.example/proxy.pac'

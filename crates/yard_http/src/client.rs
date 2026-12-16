@@ -1,7 +1,10 @@
 mod proxy;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub use proxy::{proxy_routes_for_tests, try_proxy_routes_for_tests};
+pub use proxy::{
+    WindowsIeConfig, WindowsProxyAnswer, proxy_routes_for_tests, try_proxy_routes_for_tests,
+    windows_autoproxy_options_for_tests, windows_proxy_decision_for_tests,
+};
 
 use anyhow::{Result, anyhow, bail};
 use futures::{
@@ -45,7 +48,7 @@ enum Routes {
     Single(Arc<Transport>),
     Automatic(
         Mutex<std::collections::HashMap<String, Arc<Transport>>>,
-        Option<ProxyResolver>,
+        ProxyResolver,
     ),
 }
 
@@ -72,19 +75,15 @@ impl Routes {
     }
 
     async fn resolve(
-        resolver: Option<ProxyResolver>,
+        resolver: ProxyResolver,
         url: &Url,
         timeout: Option<Duration>,
         started: Instant,
     ) -> Result<Vec<String>> {
         let target = url.clone();
         let span = tracing::Span::current();
-        let resolve = reqwest_client::runtime().spawn_blocking(move || {
-            span.in_scope(|| match resolver {
-                Some(resolver) => resolver(&target),
-                None => proxy::discover(&target),
-            })
-        });
+        let resolve =
+            reqwest_client::runtime().spawn_blocking(move || span.in_scope(|| resolver(&target)));
         let budget = timeout
             .map(|timeout| remaining_timeout(timeout, started))
             .transpose()?
@@ -432,7 +431,7 @@ impl HttpClient {
             if matches!(&*routes, Ok(routes) if matches!(routes.as_ref(), Routes::Automatic(..))) {
                 *routes = Ok(Arc::new(Routes::Automatic(
                     Mutex::new(std::collections::HashMap::new()),
-                    Some(resolver),
+                    resolver,
                 )));
             }
         }
@@ -647,7 +646,11 @@ pub(crate) fn is_socks(url: &Url) -> bool {
 }
 
 fn environment_routes() -> Routes {
-    Routes::Automatic(Mutex::new(std::collections::HashMap::new()), None)
+    let resolver = proxy::Resolver::default();
+    Routes::Automatic(
+        Mutex::new(std::collections::HashMap::new()),
+        Arc::new(move |url| resolver.discover(url)),
+    )
 }
 
 // Reqwest's NO_PROXY matcher is private. Apply its domain, address and CIDR

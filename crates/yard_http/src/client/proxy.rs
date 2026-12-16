@@ -202,44 +202,61 @@ pub(super) fn next_route<'a>(routes: &'a [String], cursor: &mut usize) -> Option
     Some(route)
 }
 
-pub(super) fn discover(url: &Url) -> Result<Vec<String>, String> {
-    let environment: Vec<_> = std::env::vars_os()
-        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .collect();
-    let environment: Vec<_> = environment
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect();
-    // Resolve desktop/OS settings only after explicit environment routes are exhausted.
-    let selected = routes(None, &environment, None, None, url);
-    if !matches!(&selected, Ok(routes) if routes == &["DIRECT"])
-        || environment
+#[derive(Default)]
+pub(super) struct Resolver {
+    #[cfg(windows)]
+    windows: windows::Resolver,
+}
+
+impl Resolver {
+    pub(super) fn discover(&self, url: &Url) -> Result<Vec<String>, String> {
+        let environment: Vec<_> = std::env::vars_os()
+            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+            .collect();
+        let environment: Vec<_> = environment
             .iter()
-            .any(|(key, value)| matches!(*key, "NO_PROXY" | "no_proxy") && bypass_proxy(url, value))
-    {
-        return selected;
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        // Resolve desktop/OS settings only after explicit environment routes are exhausted.
+        let selected = routes(None, &environment, None, None, url);
+        if !matches!(&selected, Ok(routes) if routes == &["DIRECT"])
+            || environment.iter().any(|(key, value)| {
+                matches!(*key, "NO_PROXY" | "no_proxy") && bypass_proxy(url, value)
+            })
+        {
+            return selected;
+        }
+        let desktop = desktop_settings()?;
+        let os = if desktop.is_none() {
+            #[cfg(windows)]
+            {
+                self.windows.resolve(url)
+            }
+            #[cfg(not(windows))]
+            system::resolve(url)
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        if let Some(Err(cause)) = &os {
+            return Err(cause.clone());
+        }
+        let answers = os.as_ref().map(|answer| {
+            answer
+                .as_ref()
+                .map(|routes| routes.iter().map(String::as_str).collect::<Vec<_>>())
+                .map_err(String::as_str)
+        });
+        routes(
+            None,
+            &environment,
+            desktop.as_ref().map(|(kind, text)| (*kind, text.as_str())),
+            answers
+                .as_ref()
+                .map(|answer| answer.as_ref().map(Vec::as_slice).map_err(|cause| *cause)),
+            url,
+        )
     }
-    let desktop = desktop_settings()?;
-    let os = if desktop.is_none() {
-        system::resolve(url)
-    } else {
-        None
-    };
-    let answers = os.as_ref().map(|answer| {
-        answer
-            .as_ref()
-            .map(|routes| routes.iter().map(String::as_str).collect::<Vec<_>>())
-            .map_err(String::as_str)
-    });
-    routes(
-        None,
-        &environment,
-        desktop.as_ref().map(|(kind, text)| (*kind, text.as_str())),
-        answers
-            .as_ref()
-            .map(|answer| answer.as_ref().map(Vec::as_slice).map_err(|cause| *cause)),
-        url,
-    )
 }
 
 #[cfg(target_os = "linux")]
@@ -311,9 +328,15 @@ fn desktop_settings() -> Result<Option<(&'static str, String)>, String> {
 #[cfg(target_os = "macos")]
 #[path = "proxy_macos.rs"]
 mod system;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "test-support"))]
 #[path = "proxy_windows.rs"]
-mod system;
+mod windows;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use windows::{
+    WindowsIeConfig, WindowsProxyAnswer, windows_autoproxy_options_for_tests,
+    windows_proxy_decision_for_tests,
+};
 #[cfg(not(any(target_os = "macos", windows)))]
 mod system {
     pub(super) fn resolve(_: &super::Url) -> Option<Result<Vec<String>, String>> {

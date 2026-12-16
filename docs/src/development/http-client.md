@@ -39,7 +39,7 @@ let task = cx.background_spawn(async move {
   - Without it, the standard variables apply as `reqwest` reads them: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`.
   - Without those, the system's proxy applies, read off the UI thread within the request's open deadline:
     - **macOS:** the HTTP, HTTPS, and SOCKS proxies and a PAC file or WPAD, through CFNetwork.
-    - **Windows:** the same, through WinHTTP.
+    - **Windows:** the same, through WinHTTP, with one WinHTTP session kept for the client's life so its auto-proxy cache applies. When "Automatically detect settings" finds no WPAD script, the manual proxy applies, else `DIRECT`, as Windows browsers do. An explicit PAC URL is authoritative: a PAC that cannot be downloaded or run fails closed. When the per-user settings cannot be read, the machine's WinHTTP default applies. Bypass entries follow Windows: exact host names, `*.domain` wildcards that do not match the domain itself, `*`, `<local>`, IP literals compared by value, separated by semicolons or spaces. A protocol map (`http=…;https=…;ftp=…`) with no entry for the request's scheme goes `DIRECT`.
     - **Linux:** the desktop's manual proxy settings, GNOME (`gsettings`) or KDE (`kioslaverc`).
     
     A SOCKS proxy is used with remote name resolution (`socks5h`). YARD runs no PAC JavaScript of its own: on Linux, a desktop set to a PAC file or automatic configuration fails closed with one `WARN` asking for `network.proxy`.

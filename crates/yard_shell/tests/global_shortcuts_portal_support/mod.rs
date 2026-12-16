@@ -35,7 +35,10 @@ pub struct PrivateBus {
 }
 
 impl PrivateBus {
-    pub fn start() -> Option<Self> {
+    pub fn start(cx: &mut TestAppContext) -> Option<Self> {
+        // zbus wakes from real worker threads, outside the deterministic scheduler.
+        // Allow parking before bus setup or any awaited fake/DBus operation.
+        cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let mut child = match Command::new("dbus-daemon")
             .args([
@@ -448,7 +451,6 @@ impl Fake {
 }
 
 pub fn install(cx: &mut TestAppContext, bus: &PrivateBus) -> Extension {
-    cx.executor().allow_parking();
     cx.update(|cx| {
         set_global_shortcuts_backend(
             cx,

@@ -46,7 +46,7 @@ fn wayland_and_mixed_sessions_select_only_a_capable_portal() {
 
 #[gpui::test]
 async fn missing_portal_is_unavailable(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let ext = install(cx, &bus);
@@ -60,7 +60,7 @@ async fn missing_portal_is_unavailable(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn version_zero_is_unavailable(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 0, false).await;
@@ -75,7 +75,7 @@ async fn version_zero_is_unavailable(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn grant_sends_stable_id_xdg_trigger_and_reports_assigned_trigger(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -107,7 +107,7 @@ async fn grant_sends_stable_id_xdg_trigger_and_reports_assigned_trigger(cx: &mut
 
 #[gpui::test]
 async fn decline_maps_to_declined(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -123,7 +123,7 @@ async fn decline_maps_to_declined(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn create_session_has_a_deadline(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let _fake = Fake::new(&bus, 1, true).await;
@@ -136,7 +136,7 @@ async fn create_session_has_a_deadline(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn dropping_open_consent_closes_request_session_and_late_grant(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -184,7 +184,7 @@ async fn dropping_open_consent_closes_request_session_and_late_grant(cx: &mut Te
 
 #[gpui::test]
 async fn presses_filter_repeat_session_id_and_revoked_delivery(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -226,7 +226,7 @@ async fn presses_filter_repeat_session_id_and_revoked_delivery(cx: &mut TestAppC
 
 #[gpui::test]
 async fn independent_sessions_close_on_drop_close_and_quit(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -289,7 +289,7 @@ async fn independent_sessions_close_on_drop_close_and_quit(cx: &mut TestAppConte
 async fn unanswered_create_disconnects_after_failure_without_affecting_keeper(
     cx: &mut TestAppContext,
 ) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -366,7 +366,7 @@ async fn unanswered_create_disconnects_after_failure_without_affecting_keeper(
 async fn late_create_closes_request_and_eventual_session_with_backend_still_alive(
     cx: &mut TestAppContext,
 ) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -410,7 +410,7 @@ async fn late_create_closes_request_and_eventual_session_with_backend_still_aliv
 
 #[gpui::test]
 async fn closed_during_consent_settles_declined_and_frees_id_and_chord(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -438,7 +438,7 @@ async fn closed_during_consent_settles_declined_and_frees_id_and_chord(cx: &mut 
 
 #[gpui::test]
 async fn grant_and_closed_queued_during_bind_never_grant_registration(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -461,7 +461,7 @@ async fn grant_and_closed_queued_during_bind_never_grant_registration(cx: &mut T
 
 #[gpui::test]
 async fn quit_reaches_session_close_while_request_closes_hang(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
@@ -501,14 +501,13 @@ async fn quit_reaches_session_close_while_request_closes_hang(cx: &mut TestAppCo
 
 #[gpui::test]
 async fn quit_disconnects_worker_during_hung_capability_probe(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let fake = Fake::new(&bus, 1, false).await;
     fake.state.lock().unwrap().hang_probe = true;
     let dbus = zbus::fdo::DBusProxy::new(&fake.conn).await.unwrap();
     let before = dbus.list_names().await.unwrap();
-    cx.executor().allow_parking();
     let ext = cx.update(|cx| {
         yard_shell::set_global_shortcuts_backend(
             cx,

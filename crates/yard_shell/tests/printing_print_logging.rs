@@ -5,7 +5,7 @@
 //! # Logging contract
 //!
 //! - Group `print{backend}` (INFO, target `yard_shell…`), one per `ext.print`,
-//!   with the single field `backend` in `{"pdfkit", "portal", "none"}` (`none`:
+//!   with the single field `backend` in `{"pdfkit", "portal", "windows", "none"}` (`none`:
 //!   the system has no print backend). No `pages`, no `result` on the group.
 //! - Exactly one DEBUG line in the group carrying `result` in `{"handed-off",
 //!   "cancelled", "incomplete", "unavailable", "refused", "failed"}` and a numeric
@@ -328,7 +328,7 @@ fn headless_default_logs_unavailable_in_its_group(cx: &mut TestAppContext) {
             assert_eq!(groups.len(), 1, "{groups:#?}");
             let backend = groups[0].fields.get("backend").cloned().unwrap_or_default();
             assert!(
-                ["pdfkit", "portal", "none"].contains(&backend.as_str()),
+                ["pdfkit", "portal", "windows", "none"].contains(&backend.as_str()),
                 "{backend}"
             );
             assert_print_group(trace, &groups[0], &backend, "unavailable");

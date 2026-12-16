@@ -171,7 +171,7 @@ impl log::Log for Capture {
 
 #[gpui::test]
 async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
+    let Some(bus) = PrivateBus::start(cx) else {
         return;
     };
     let capture = Capture::default();
@@ -387,7 +387,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
     for cause in ["drop", "quit"] {
         for mode in [CloseMode::Ok, CloseMode::Error, CloseMode::Hang] {
             let mut app = cx.new_app();
-            let bus = PrivateBus::start().unwrap();
+            let bus = PrivateBus::start(&mut app).unwrap();
             let fake = Fake::new(&bus, 1, false).await;
             let ext = install(&mut app, &bus);
             let req = request(&mut app, &ext, "pending-cleanup-secret-canary");
@@ -507,7 +507,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
     // Session interface while cleanup is paused, so Close must see UnknownObject.
     for cause in ["drop", "quit"] {
         let mut app = cx.new_app();
-        let bus = PrivateBus::start().unwrap();
+        let bus = PrivateBus::start(&mut app).unwrap();
         let fake = Arc::new(Fake::new(&bus, 1, false).await);
         let ext = install(&mut app, &bus);
         let req = request(&mut app, &ext, "absent-session-secret-canary");

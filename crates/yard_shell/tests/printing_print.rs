@@ -13,7 +13,7 @@
 //! - A window closed before the system answered: `Cancelled`, once; a late
 //!   answer is ignored. A window closed before the job is handed over is never
 //!   handed over.
-//! - Linux without a portal and any other system: `Unavailable`, no
+//! - Linux without a portal and unsupported systems: `Unavailable`, no
 //!   layout needed, no backend touched. No fallback to
 //!   CUPS, a file, or a viewer: the export dialog and writer are never reached.
 
@@ -414,9 +414,13 @@ fn headless_runs_make_no_native_call(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(*results.borrow(), vec![PrintResult::Unavailable]);
 
-    // The real macOS and portal backends, selected but not replaced, are
+    // The real macOS, Windows and portal backends, selected but not replaced, are
     // unavailable without a native window or session.
-    for system in [PrintSystem::MacOs, PrintSystem::Linux { portal: true }] {
+    for system in [
+        PrintSystem::MacOs,
+        PrintSystem::Windows,
+        PrintSystem::Linux { portal: true },
+    ] {
         cx.update(|cx| yard_shell::set_print_system(cx, system));
         let results = start_print(
             &ext,

@@ -31,8 +31,9 @@ struct WorkerGate {
     wake: Condvar,
 }
 impl WorkerGate {
-    fn arm(&self) {
+    fn arm(self: &Arc<Self>) -> ReleaseGate {
         *self.state.lock().unwrap() = (true, false);
+        ReleaseGate(self.clone())
     }
     fn pause(&self) {
         let mut state = self.state.lock().unwrap();
@@ -51,7 +52,10 @@ impl WorkerGate {
         }
     }
     fn release(&self) {
-        self.state.lock().unwrap().0 = false;
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0 = false;
         self.wake.notify_all();
     }
     fn wait_until_paused(&self) {
@@ -254,8 +258,6 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
     ] {
         // Repetition exposes randomized selection across separate streams.
         for _ in 0..32 {
-            capture.gate.arm();
-            let release = ReleaseGate(capture.gate.clone());
             let presses = Rc::new(Cell::new(0));
             let target = presses.clone();
             let req = cx.update(|cx| {
@@ -263,6 +265,8 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
                     target.set(target.get() + 1)
                 })
             });
+            // Release before req drops on failure: the worker holds its phase lock.
+            let release = capture.gate.arm();
             let index = fake.state.lock().unwrap().binds.len();
             let bind = fake.bind(cx, index).await;
             fake.bound(&bind, 0).await;
@@ -523,7 +527,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
         // consent Response or Closed signal has been sent.
         capture.rows.lock().unwrap().clear();
         capture.warnings.lock().unwrap().clear();
-        capture.cleanup_gate.arm();
+        let _release = capture.cleanup_gate.arm();
         let gate = capture.cleanup_gate.clone();
         let remote = fake.clone();
         // GPUI quit waits synchronously for its observers. Remove the session

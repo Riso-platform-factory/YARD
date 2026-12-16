@@ -20,7 +20,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     rc::Rc,
     sync::{
-        Arc, Mutex, Once,
+        Arc, Mutex, Once, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
@@ -148,7 +148,10 @@ impl Owner {
         INSTALL_HANDLER.call_once(|| {
             GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
                 if event.state == HotKeyState::Pressed
-                    && let Some((id, sender)) = ROUTES.lock().unwrap().get(&event.id)
+                    && let Some((id, sender)) = ROUTES
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&event.id)
                 {
                     let _ = sender.unbounded_send(*id);
                 }
@@ -205,7 +208,7 @@ impl NativeWorker for Owner {
         map_native_register_status(&status, false)?;
         ROUTES
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(key.id, (id, self.events.clone()));
         self.keys.insert(id, key);
         Ok(())
@@ -215,7 +218,10 @@ impl NativeWorker for Owner {
         let Some(&key) = self.keys.get(&id) else {
             return Ok(());
         };
-        ROUTES.lock().unwrap().remove(&key.id);
+        ROUTES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key.id);
         if self.manager.unregister(key).is_err() {
             return Err(GlobalShortcutError::Failed);
         }
@@ -226,7 +232,7 @@ impl NativeWorker for Owner {
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        let mut routes = ROUTES.lock().unwrap();
+        let mut routes = ROUTES.lock().unwrap_or_else(PoisonError::into_inner);
         for key in self.keys.values() {
             routes.remove(&key.id);
         }

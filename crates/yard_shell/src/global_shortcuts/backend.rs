@@ -7,7 +7,7 @@ use futures::channel::{mpsc, oneshot};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     fmt, mem,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, PoisonError, Weak},
 };
 use tracing::{Dispatch, Span, dispatcher};
 
@@ -322,7 +322,7 @@ impl ConnectedBackend {
         let Implementation::Memory(memory) = &self.handle.0 else {
             unreachable!("the system connection owns its adapter");
         };
-        let mut state = memory.lock().unwrap();
+        let mut state = memory.lock().unwrap_or_else(PoisonError::into_inner);
         if state.manual_unregister {
             state
                 .pending_unregister
@@ -350,7 +350,7 @@ impl ConnectedBackend {
         let Implementation::Memory(memory) = &self.handle.0 else {
             unreachable!("the system connection owns its adapter");
         };
-        let mut memory = memory.lock().unwrap();
+        let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
         memory.stopped = true;
         memory.drain_releases(cause);
         if let Some(events) = &memory.events {
@@ -719,13 +719,13 @@ impl NativeRegistration {
 
     pub(super) fn holds_slot(&self) -> bool {
         matches!(
-            *self.phase.lock().unwrap(),
+            *self.phase.lock().unwrap_or_else(PoisonError::into_inner),
             Phase::Pending { .. } | Phase::Granted
         )
     }
 
     pub(super) fn retire(&self, cause: Cause) -> bool {
-        let mut phase = self.phase.lock().unwrap();
+        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
         match mem::replace(&mut *phase, Phase::Finished) {
             Phase::Pending { sender, span } => {
                 *phase = Phase::Retired(cause);
@@ -753,7 +753,7 @@ impl NativeRegistration {
     }
 
     pub(super) fn take_retired_grant(&self) -> bool {
-        let mut phase = self.phase.lock().unwrap();
+        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(*phase, Phase::RetiredGrant) {
             *phase = Phase::Finished;
             return true;
@@ -771,13 +771,15 @@ impl NativeRegistration {
             }
             None => None,
         };
-        let mut phase = self.phase.lock().unwrap();
+        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
         let grant = |memory: &mut Memory| result.and_then(|()| memory.grant(self.id, &self.chord));
         match mem::replace(&mut *phase, Phase::Finished) {
             Phase::Pending { sender, span } => {
                 let result = span.in_scope(|| {
                     let result = match &memory {
-                        Some(memory) => grant(&mut memory.lock().unwrap()),
+                        Some(memory) => {
+                            grant(&mut memory.lock().unwrap_or_else(PoisonError::into_inner))
+                        }
                         None => result,
                     };
                     self.release_info.diagnostics.registered(result);
@@ -791,7 +793,7 @@ impl NativeRegistration {
             Phase::Retired(cause) => {
                 // No fresh registration can observe this transient grant.
                 if let Some(memory) = memory {
-                    let mut memory = memory.lock().unwrap();
+                    let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
                     if grant(&mut memory).is_ok() {
                         let _ = self.release_info.release(&mut memory, self.id, cause);
                         if memory.stopped {
@@ -904,7 +906,7 @@ impl PendingGlobalShortcutUnregister {
         let Some(memory) = pending.memory.upgrade() else {
             return;
         };
-        let mut memory = memory.lock().unwrap();
+        let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
         let result = pending.info.release_memory_with_reply(
             &mut memory,
             pending.id,
@@ -921,5 +923,64 @@ impl PendingGlobalShortcutUnregister {
 impl Drop for PendingGlobalShortcutUnregister {
     fn drop(&mut self) {
         self.finish(Err(GlobalShortcutError::Failed));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    fn poison<T>(mutex: &Mutex<T>) {
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _guard = mutex.lock().unwrap();
+                panic!("poison cleanup state");
+            }))
+            .is_err()
+        );
+        assert!(mutex.is_poisoned());
+    }
+
+    #[test]
+    fn retirement_recovers_poisoned_phase() {
+        let (native, pending, _) = NativeRegistration::start(
+            0,
+            "ctrl-a".parse().unwrap(),
+            "test",
+            &Span::none(),
+            Arc::default(),
+            None,
+        );
+        pending.confirm();
+        poison(&native.phase);
+        assert!(native.holds_slot());
+        assert!(native.retire(Cause::Quit));
+        assert!(!native.holds_slot());
+        assert!(native.take_retired_grant());
+        assert!(!native.take_retired_grant());
+    }
+
+    #[test]
+    fn pending_registration_drop_recovers_poisoned_locks_during_unwind() {
+        let memory = Arc::new(Mutex::new(Memory::default()));
+        let (native, pending, _) = NativeRegistration::start(
+            0,
+            "ctrl-a".parse().unwrap(),
+            "test",
+            &Span::none(),
+            Arc::default(),
+            Some(Arc::downgrade(&memory)),
+        );
+        poison(&native.phase);
+        poison(&memory);
+        assert!(
+            catch_unwind(AssertUnwindSafe(move || {
+                let _pending = pending;
+                panic!("unwind through pending registration");
+            }))
+            .is_err()
+        );
+        assert!(!native.holds_slot());
     }
 }

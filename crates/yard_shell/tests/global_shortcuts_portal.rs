@@ -461,16 +461,7 @@ async fn grant_and_closed_queued_during_bind_never_grant_registration(cx: &mut T
     fake.revoke(&bind).await;
     // Fence emission on the fake's connection, which survives revocation.
     // The bus forwards these signals before the eventual BindShortcuts reply.
-    fake.conn
-        .call_method(
-            Some(fake.conn.unique_name().unwrap().as_str()),
-            "/",
-            Some("org.freedesktop.DBus.Peer"),
-            "Ping",
-            &(),
-        )
-        .await
-        .unwrap();
+    fake.fence().await;
     release.send(()).unwrap();
     assert_eq!(
         settle(cx, req).unwrap_err(),

@@ -397,15 +397,15 @@
   "yard_shell/global_shortcuts": {
     "files": {
       "crates/yard_shell/src/global_shortcuts.rs": "83bdad3ff6068dad",
-      "crates/yard_shell/src/global_shortcuts/backend.rs": "c94bc1203865302e",
+      "crates/yard_shell/src/global_shortcuts/backend.rs": "d1ea601e5544a21c",
       "crates/yard_shell/src/global_shortcuts/chord.rs": "a6ad5d852f1c7f56",
       "crates/yard_shell/src/global_shortcuts/global_shortcuts_adapters.rs": "a6d840205886e6a2",
       "crates/yard_shell/src/global_shortcuts/logging.rs": "56ba8864a5453a87",
       "crates/yard_shell/src/global_shortcuts/system.rs": "4a2e3f68de1c002d",
-      "crates/yard_shell/src/global_shortcuts/system/desktop.rs": "a0405f298a2ef1b3",
-      "crates/yard_shell/src/global_shortcuts/system/portal.rs": "92b0a4288d9f3fcc",
+      "crates/yard_shell/src/global_shortcuts/system/desktop.rs": "65a390c0dd80a455",
+      "crates/yard_shell/src/global_shortcuts/system/portal.rs": "4fc00dffee27815c",
       "crates/yard_shell/src/global_shortcuts/system/windows.rs": "7d92955af083c4b5",
-      "crates/yard_shell/src/global_shortcuts/system/x11.rs": "7ab55a7a2458199a"
+      "crates/yard_shell/src/global_shortcuts/system/x11.rs": "3c9c61006b223245"
     },
     "promoted": "2026-12-16"
   },

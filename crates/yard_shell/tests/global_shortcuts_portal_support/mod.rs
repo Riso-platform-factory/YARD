@@ -475,10 +475,10 @@ impl Fake {
         self.fence().await;
     }
     pub async fn fence(&self) {
-        let client = self.state.lock().unwrap().clients.last().unwrap().clone();
+        // Fence emission through the fake, which survives client teardown.
         self.conn
             .call_method(
-                Some(client.as_str()),
+                Some(self.conn.unique_name().unwrap().as_str()),
                 "/",
                 Some("org.freedesktop.DBus.Peer"),
                 "Ping",

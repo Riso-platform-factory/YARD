@@ -22,7 +22,7 @@ use std::{
         unix::net::UnixStream,
     },
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self as commands, Receiver, Sender, TryRecvError},
     },
@@ -74,7 +74,12 @@ impl AbortConnection {
 
     fn abort(&self) {
         self.cancelled.store(true, Ordering::Release);
-        if let Some(socket) = self.socket.lock().unwrap().take() {
+        if let Some(socket) = self
+            .socket
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             // SAFETY: The duplicated descriptor owns the same socket as the X11 connection.
             unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
         }
@@ -230,7 +235,11 @@ fn run_worker(
                 Ok(Command::Stop(cause)) => {
                     releases.drain(&mut worker, cause);
                     drop(worker);
-                    abort.socket.lock().unwrap().take();
+                    abort
+                        .socket
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
                     return;
                 }
                 Ok(command) => releases.run(&mut worker, command),
@@ -253,7 +262,11 @@ fn run_worker(
     }
 
     // Drop the duplicate socket too so the server releases every grab.
-    abort.socket.lock().unwrap().take();
+    abort
+        .socket
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
     mark_lost(lost, &events);
     while let Ok(command) = commands.recv() {
         if matches!(command, Command::Stop(_)) {

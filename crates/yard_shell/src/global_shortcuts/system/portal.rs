@@ -1,7 +1,7 @@
 use super::*;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures::{FutureExt, StreamExt, channel::mpsc, future::BoxFuture, stream::FuturesUnordered};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::PoisonError};
 use zbus::{
     Connection, Proxy,
     zvariant::{OwnedObjectPath, OwnedValue, Value},
@@ -419,7 +419,10 @@ async fn session(
             if was_revoked.load(Ordering::Relaxed) {
                 revoked(&native);
             }
-            let responses = late_responses.lock().unwrap().take();
+            let responses = late_responses
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
             let _ = native
                 .release_info
                 .release_async("portal", Cause::Setup, async {

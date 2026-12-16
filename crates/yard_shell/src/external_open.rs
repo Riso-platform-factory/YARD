@@ -399,21 +399,28 @@ fn check_open(path: &Path) -> Result<PathBuf, ExternalOpenError> {
     use ExternalOpenError::{Executable, NotAFile};
 
     let (resolved, metadata) = resolve_path(path)?;
-    if !metadata.is_file() {
-        // TODO(external-open-folder): open a folder in the file manager. Needs telling a macOS bundle from a folder (NSWorkspace isFilePackageAtPath:), YARD#19.
-        // https://github.com/Riso-platform-factory/YARD/issues/19
+    if !metadata.is_file() && !metadata.is_dir() {
         return Err(NotAFile);
+    }
+    if executable_name(path) || executable_name(&resolved) {
+        return Err(Executable);
+    }
+    #[cfg(target_os = "macos")]
+    if metadata.is_dir() {
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::NSString;
+        let name = resolved.to_str().ok_or(ExternalOpenError::InvalidPath)?;
+        if NSWorkspace::sharedWorkspace().isFilePackageAtPath(&NSString::from_str(name)) {
+            return Err(Executable);
+        }
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        if metadata.permissions().mode() & 0o111 != 0 {
+        if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
             return Err(Executable);
         }
-    }
-    if executable_name(path) || executable_name(&resolved) {
-        return Err(Executable);
     }
     Ok(path_for_gpui(resolved))
 }

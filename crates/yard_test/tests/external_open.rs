@@ -82,15 +82,12 @@ fn extension_test_records_accepted_reveal_and_open_while_preserving_refusals(
         assert_eq!(cx.read(|cx| ext.open_path(&plain, cx)), Ok(()));
         #[cfg(unix)]
         assert_eq!(cx.read(|cx| ext.open_path(&alias, cx)), Ok(()));
+        assert_eq!(cx.read(|cx| ext.open_path(&folder, cx)), Ok(()));
 
         // Refusals must still be enforced (validation must not be masked in test builds).
         assert_eq!(
             cx.read(|cx| ext.reveal_path(&missing, cx)),
             Err(ExternalOpenError::NotFound)
-        );
-        assert_eq!(
-            cx.read(|cx| ext.open_path(&folder, cx)),
-            Err(ExternalOpenError::NotAFile)
         );
         assert_eq!(
             cx.read(|cx| ext.open_path(&script, cx)),
@@ -104,6 +101,7 @@ fn extension_test_records_accepted_reveal_and_open_while_preserving_refusals(
         ];
         #[cfg(unix)]
         expected_calls.push(ExternalOpenCall::Open(expected_canonical(&plain)));
+        expected_calls.push(ExternalOpenCall::Open(expected_canonical(&folder)));
 
         assert_eq!(cx.read(take_external_open_calls), expected_calls);
         assert_eq!(
@@ -112,7 +110,7 @@ fn extension_test_records_accepted_reveal_and_open_while_preserving_refusals(
             "take_external_open_calls must drain the recorder"
         );
 
-        let expected_open_count = if cfg!(unix) { 2 } else { 1 };
+        let expected_open_count = if cfg!(unix) { 3 } else { 2 };
         let expected_handed_off = 2 + expected_open_count;
 
         let groups: Vec<_> = trace
@@ -120,7 +118,7 @@ fn extension_test_records_accepted_reveal_and_open_while_preserving_refusals(
             .into_iter()
             .filter(|group| group.name == "external-open")
             .collect();
-        assert_eq!(groups.len(), expected_handed_off + 3, "{groups:#?}");
+        assert_eq!(groups.len(), expected_handed_off + 2, "{groups:#?}");
 
         let handed_off: Vec<_> = groups
             .iter()
@@ -160,8 +158,8 @@ fn extension_test_records_accepted_reveal_and_open_while_preserving_refusals(
             .collect();
         assert_eq!(
             refused.len(),
-            3,
-            "expected 3 refused external-open calls, got: {refused:#?}"
+            2,
+            "expected 2 refused external-open calls, got: {refused:#?}"
         );
         trace.assert_no_errors();
     });

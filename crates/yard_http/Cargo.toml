@@ -11,6 +11,7 @@ path = "src/yard_http.rs"
 [features]
 default = ["dev"]
 dev = ["yard_settings/dev"]
+test-support = []
 
 [dependencies]
 anyhow = "1"

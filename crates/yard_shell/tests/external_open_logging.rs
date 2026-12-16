@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
-use yard_shell::{Extension, ExternalOpenError, MAX_URL_LEN};
+use yard_shell::{
+    Extension, ExternalOpenCall, ExternalOpenError, MAX_URL_LEN, take_external_open_calls,
+};
 
 static INIT_LOGGER: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
@@ -363,10 +365,15 @@ fn external_open_logging_covers_accepted_and_refused_calls_without_leaking_input
             Err(ExternalOpenError::UrlTooLong)
         );
 
-        // 14. Refused open_path on a folder (`NotAFile`, no path in logs).
+        // 14. Accepted open_path on a folder (no path in logs).
+        assert_eq!(cx.read(|cx| ext.open_path(&private_dir, cx)), Ok(()));
+        let canonical = fs::canonicalize(&private_dir).unwrap();
+        #[cfg(windows)]
+        let canonical =
+            std::path::PathBuf::from(canonical.to_str().unwrap().trim_start_matches(r"\\?\"));
         assert_eq!(
-            cx.read(|cx| ext.open_path(&private_dir, cx)),
-            Err(ExternalOpenError::NotAFile)
+            cx.read(take_external_open_calls),
+            vec![ExternalOpenCall::Open(canonical)]
         );
 
         // 15. Refused reveal_path on an invalid path (`InvalidPath`, no path in logs).
@@ -508,11 +515,11 @@ fn external_open_logging_covers_accepted_and_refused_calls_without_leaking_input
         "URL too long",
     );
 
-    // 14. Refused open_path on a folder (`NotAFile`).
-    let refused_not_a_file = &spans[13];
-    assert_span_field(refused_not_a_file, "kind", "open");
-    assert_no_span_field(refused_not_a_file, "scheme");
-    assert_refused(&trace.events_in_span(refused_not_a_file.id), "not a file");
+    // 14. Accepted open_path on a folder.
+    let accepted_folder = &spans[13];
+    assert_span_field(accepted_folder, "kind", "open");
+    assert_no_span_field(accepted_folder, "scheme");
+    assert_handed_off(&trace.events_in_span(accepted_folder.id), None);
 
     // 15. Refused reveal_path on an invalid path (`InvalidPath`).
     let refused_invalid_path = &spans[14];

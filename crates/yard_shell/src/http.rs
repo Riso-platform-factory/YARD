@@ -10,6 +10,13 @@ impl Global for AppHttpClient {}
 
 static REQUESTED_WITHOUT_CLIENT: AtomicBool = AtomicBool::new(false);
 
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub fn installed_http_client(cx: &App) -> Option<HttpClient> {
+    cx.try_global::<AppHttpClient>()
+        .map(|client| client.0.clone())
+}
+
 /// Gives extensions access to the application's shared HTTP client.
 pub fn set_http_client(cx: &mut App, client: HttpClient) {
     let _group = tracing::info_span!("http-client-set").entered();

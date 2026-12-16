@@ -1,5 +1,29 @@
+use futures::{FutureExt as _, channel::oneshot, future::poll_fn};
 use gpui::{App, PromptButton, PromptLevel, SharedString, Window};
+use std::{cell::RefCell, rc::Rc, task::Poll};
 use tracing::Instrument;
+
+struct NativeAnswer {
+    receiver: oneshot::Receiver<usize>,
+    received: Option<Result<usize, oneshot::Canceled>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PromptReadiness(Rc<RefCell<NativeAnswer>>);
+
+impl PromptReadiness {
+    pub(crate) fn is_ready(&self) -> bool {
+        let mut answer = self.0.borrow_mut();
+        if answer.received.is_none() {
+            answer.received = match answer.receiver.try_recv() {
+                Ok(Some(index)) => Some(Ok(index)),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
+            };
+        }
+        answer.received.is_some()
+    }
+}
 
 /// A question drawn by the OS, with its level, its message, an optional detail,
 /// and its buttons.
@@ -57,11 +81,21 @@ impl crate::Extension {
     /// button, or `None` if the question went away without an answer.
     pub fn prompt(
         &self,
-        mut prompt: Prompt,
+        prompt: Prompt,
         window: &mut Window,
         cx: &mut App,
         on_answer: impl FnOnce(Option<usize>, &mut App) + 'static,
     ) {
+        self.prompt_with_readiness(prompt, window, cx, on_answer);
+    }
+
+    pub(crate) fn prompt_with_readiness(
+        &self,
+        mut prompt: Prompt,
+        window: &mut Window,
+        cx: &mut App,
+        on_answer: impl FnOnce(Option<usize>, &mut App) + 'static,
+    ) -> Option<PromptReadiness> {
         let level = match prompt.level {
             PromptLevel::Info => "info",
             PromptLevel::Warning => "warning",
@@ -84,7 +118,7 @@ impl crate::Extension {
                     tracing::error!(reason, "prompt default refused");
                     on_answer(None, cx);
                 });
-                return;
+                return None;
             }
         }
         // Windows uses one native ID per role. Keep the first in caller order
@@ -117,9 +151,23 @@ impl crate::Extension {
                 cx,
             )
         });
+        let answer = Rc::new(RefCell::new(NativeAnswer {
+            receiver,
+            received: None,
+        }));
+        let readiness = PromptReadiness(answer.clone());
         cx.spawn(async move |cx| {
             async move {
-                match receiver.await {
+                let result = poll_fn(|cx| {
+                    let mut answer = answer.borrow_mut();
+                    if let Some(result) = answer.received.take() {
+                        Poll::Ready(result)
+                    } else {
+                        answer.receiver.poll_unpin(cx)
+                    }
+                })
+                .await;
+                match result {
                     Ok(ix) if ix != DISMISSED => {
                         let ix = original_indices.get(ix).copied().unwrap_or(ix);
                         tracing::debug!(answer = ix as u64, "answered");
@@ -135,6 +183,7 @@ impl crate::Extension {
             .await
         })
         .detach();
+        Some(readiness)
     }
 }
 

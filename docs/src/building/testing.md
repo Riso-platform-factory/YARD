@@ -22,7 +22,7 @@ fn boots(cx: &mut TestAppContext) {
 
 ## The Builder
 
-- `TestApp::builder()` with `.extension(name, init)`, `.menus(fn)`, `.settings(json)`, `.application(app)`, and `.asset_source(prefix, source)`; then `.boot(cx)` (one drawn window) or `.boot_headless()` (for asset tests).
+- `TestApp::builder()` with `.extension(name, init)`, `.menus(fn)`, `.settings(json)`, `.application(app)`, `.asset_source(prefix, source)`, and `.http_client(client)`, which installs a client built with `yard_http::HttpClient::with_transport(user_agent, &network, transport)` around `http_client::FakeHttpClient` (test-support only; it stays in place when the `network` settings change); then `.boot(cx)` (one drawn window) or `.boot_headless()` (for asset tests).
 - The booted app gives `paths()`, `window()`, `tray_backend()`, `visual(cx)` for clicks and keys, `draw(cx)`, and `write_settings(cx, json)` (which advances virtual time by a second). `yard_test::press_key(visual, "cmd-s")` sends a key.
 
 ## Checking Logs
@@ -33,4 +33,4 @@ fn boots(cx: &mut TestAppContext) {
 
 ## What It Does Not Do
 
-There is no restart helper, fake HTTP server, or fake file system, and it proves nothing about the real desktop: run the application for that. The contract is [`extension-test-kit.md`](../development/extension-test-kit.md).
+There is no restart helper or fake file system, and it proves nothing about the real desktop: run the application for that. The contract is [`extension-test-kit.md`](../development/extension-test-kit.md).

@@ -93,7 +93,7 @@ Opening a file hands it to the application that owns its type, which for a progr
 
 1. **The path rules**, on the given path (`InvalidPath`).
 2. **The path is resolved with `std::fs::canonicalize`** (`NotFound` if it fails), and the rules are checked again on the resolved path (`InvalidPath`). Every rule below applies to the resolved file, so a `notes.txt` link that points at a script is judged as the script.
-3. **It must be a regular file** (`NotAFile`): a folder, including a macOS `.app` bundle, a socket, a FIFO, or a device is refused. To show a folder, an extension uses `reveal_path`.
+3. **It must be a regular file or an ordinary folder** (`NotAFile`): a socket, a FIFO, or a device is refused. An ordinary folder opens in the file manager. A macOS package (a folder the system shows as one file, such as an `.app` bundle or an `.rtfd` document, checked with `NSWorkspace isFilePackageAtPath:`) goes through rule 4 and is refused when it is a program.
 4. **It must not be a program, a script, an installer, or a launcher** (`Executable`):
    - on Unix, any execute bit is set;
    - or its extension, on the given path or the resolved one and ignoring case, is in this list:
@@ -163,7 +163,6 @@ The checks read the file system on the UI thread: `canonicalize`, then `metadata
 
 ## Not in this slice
 
-- Opening a folder in the file manager. Today a folder is only revealed in its parent. `TODO(external-open-folder)`: telling a macOS bundle from a folder needs `NSWorkspace isFilePackageAtPath:`. [YARD#19](https://github.com/Riso-platform-factory/YARD/issues/19)
 - Opening a file with a chosen application, as Tauri's `with` does.
 - A per-extension list of allowed hosts or folders, as Tauri's scope has.
 - A confirmation prompt before opening a link.

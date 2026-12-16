@@ -9604,6 +9604,7 @@ dependencies = [
  "futures",
  "global-hotkey",
  "gpui",
+ "http_client",
  "image",
  "ksni",
  "libc",

@@ -28,14 +28,14 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "6584da2d068bfbc4",
+      "crates/yard_app/src/startup.rs": "7788ab868f3c61de",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "7f20fe2dee4fa16e",
       "crates/yard_app/src/startup/managed_config.rs": "69f56a00334719a3",
       "crates/yard_app/src/startup/spellcheck.rs": "f9edf93323a7f9f9",
       "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_app/window_creation": {
     "files": {
@@ -61,15 +61,15 @@
   },
   "yard_data/database": {
     "files": {
-      "crates/yard_data/src/database.rs": "74318f11e6c16b11"
+      "crates/yard_data/src/database.rs": "1bf8b4dbf729d00e"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "b6e1f2501daedfca"
+      "crates/yard_http/src/client.rs": "7d2b3594f0cb3569"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_http/streams": {
     "files": {
@@ -133,9 +133,9 @@
   },
   "yard_log/diagnostic_log": {
     "files": {
-      "crates/yard_log/src/diagnostic_log.rs": "05f236c7426ed6e7"
+      "crates/yard_log/src/diagnostic_log.rs": "cba1a1c950297333"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_log/lifecycle_trace": {
     "files": {
@@ -316,9 +316,9 @@
   },
   "yard_shell/close_guard": {
     "files": {
-      "crates/yard_shell/src/close_guard.rs": "8184dfdff73cb865"
+      "crates/yard_shell/src/close_guard.rs": "972db52feb275c16"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_shell/context_menu": {
     "files": {
@@ -371,9 +371,9 @@
   },
   "yard_shell/external_open": {
     "files": {
-      "crates/yard_shell/src/external_open.rs": "efcc2edbc1b8027e"
+      "crates/yard_shell/src/external_open.rs": "a1faac8ad2725817"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_shell/file_dialog": {
     "files": {
@@ -406,9 +406,9 @@
   },
   "yard_shell/http": {
     "files": {
-      "crates/yard_shell/src/http.rs": "bee13facbc12f88b"
+      "crates/yard_shell/src/http.rs": "38b5de903dfb49eb"
     },
-    "promoted": "2026-11-27"
+    "promoted": "2026-12-16"
   },
   "yard_shell/http_streams": {
     "files": {
@@ -450,9 +450,9 @@
   },
   "yard_shell/prompt": {
     "files": {
-      "crates/yard_shell/src/prompt.rs": "91c8bff4ef41e92b"
+      "crates/yard_shell/src/prompt.rs": "9a92dc311f317844"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_shell/register_strings": {
     "files": {
@@ -557,13 +557,13 @@
   },
   "yard_test/harness": {
     "files": {
-      "crates/yard_test/src/harness.rs": "27abd24056735161",
+      "crates/yard_test/src/harness.rs": "6ab2e8a1aaf98253",
       "crates/yard_test/src/harness/dock_taskbar.rs": "439249d5a1c82eeb",
       "crates/yard_test/src/harness/global_shortcuts.rs": "733c3870aceddf33",
       "crates/yard_test/src/harness/spellcheck.rs": "f84964147ee6d456",
       "crates/yard_test/src/harness/system_events.rs": "cf2375d56316696a"
     },
-    "promoted": "2026-12-14"
+    "promoted": "2026-12-16"
   },
   "yard_test/logs": {
     "files": {
@@ -748,12 +748,12 @@
   },
   "yard_ui/print_layout": {
     "files": {
-      "crates/yard_ui/src/print_layout.rs": "d0a942e11ee115ff",
+      "crates/yard_ui/src/print_layout.rs": "b4943c17710c53c4",
       "crates/yard_ui/src/print_layout/font_aliases.rs": "2382a9507cde5d24",
       "crates/yard_ui/src/print_layout/pdf.rs": "d046d74501871dfb",
-      "crates/yard_ui/src/print_layout/shaping.rs": "c45af05d724cf393"
+      "crates/yard_ui/src/print_layout/shaping.rs": "e48eaa9e8f15af1e"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-16"
   },
   "yard_ui/radio_group": {
     "files": {

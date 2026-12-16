@@ -70,77 +70,133 @@ impl Shaper {
     }
 
     pub(super) fn shape(&self, text: &str, style: SpanStyle) -> Result<PageRun, Refused> {
+        self.shape_until(text, style, &|| false)
+            .map(|run| run.expect("uncancelled shaping"))
+    }
+
+    pub(super) fn shape_until(
+        &self,
+        text: &str,
+        style: SpanStyle,
+        should_stop: &dyn Fn() -> bool,
+    ) -> Result<Option<PageRun>, Refused> {
+        if should_stop() {
+            return Ok(None);
+        }
         let face = Face::for_style(style);
         let font = &self.0[face.index()];
         let units = font.units_per_em() as f32;
-        let mut buffer = UnicodeBuffer::new();
-        buffer.push_str(text);
-        buffer.set_direction(Direction::LeftToRight);
-        buffer.set_cluster_level(BufferClusterLevel::MonotoneCharacters);
-        buffer.set_flags(BufferFlags::DO_NOT_INSERT_DOTTED_CIRCLE);
-        buffer.guess_segment_properties();
-        let shaped = rustybuzz::shape(font, &[], buffer);
-        let mut glyphs = Vec::with_capacity(shaped.len());
+        let mut glyphs = Vec::new();
         let mut width = 0.0;
-
-        // Monotone character clusters let marks retain their own source ranges.
-        // When shaping merges a range, partition it in logical text order.
-        let mut clusters = shaped
-            .glyph_infos()
-            .chunk_by(|left, right| left.cluster == right.cluster)
-            .peekable();
-        let mut positions = shaped.glyph_positions().iter();
-        while let Some(cluster) = clusters.next() {
-            let start = cluster[0].cluster as usize;
-            let end = clusters
-                .peek()
-                .map_or(text.len(), |next| next[0].cluster as usize);
-            let cluster_text = &text[start..end];
-            let char_count = cluster_text.chars().count();
-            let mut ends = cluster_text
-                .char_indices()
-                .skip(1 + char_count.saturating_sub(cluster.len()))
-                .map(|(i, _)| start + i)
-                .chain([end]);
-            // Font substitutions can expand a single scalar to more than one
-            // outline. Map each emitted code and retain the original cluster
-            // in ActualText so a reader can copy the expansion as one unit.
-            let actual_text = (char_count < cluster.len()).then_some(start..end);
-            let mut cursor = start;
-            for (info, position) in cluster.iter().zip(positions.by_ref()) {
-                if info.glyph_id == 0 {
-                    return Err(Refused::UnsupportedGlyph);
+        let mut offset = 0;
+        while offset < text.len() {
+            let mut budget = 1024;
+            let (shaped, end, count) = loop {
+                if should_stop() {
+                    return Ok(None);
                 }
-                let advance = position.x_advance as f32 / units;
-                width += advance * BODY_PT;
-                let range = if let Some(part_end) = ends.next() {
-                    let range = cursor..part_end;
-                    cursor = part_end;
-                    range
+                let end = text[offset..]
+                    .char_indices()
+                    .nth(budget)
+                    .map_or(text.len(), |(index, _)| offset + index);
+                let mut buffer = UnicodeBuffer::new();
+                buffer.push_str(&text[offset..end]);
+                buffer.set_pre_context(&text[..offset]);
+                buffer.set_post_context(&text[end..]);
+                buffer.set_direction(Direction::LeftToRight);
+                buffer.set_cluster_level(BufferClusterLevel::MonotoneCharacters);
+                buffer.set_flags(BufferFlags::DO_NOT_INSERT_DOTTED_CIRCLE);
+                buffer.guess_segment_properties();
+                let shaped = rustybuzz::shape(font, &[], buffer);
+                let cut = if end == text.len() {
+                    Some((shaped.len(), end))
                 } else {
-                    start..end
+                    // Retain lookahead and split only where the shaper says both
+                    // sides keep their glyphs, including kerning and ligatures.
+                    shaped
+                        .glyph_infos()
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(index, info)| {
+                            !info.unsafe_to_break()
+                                && *index > 0
+                                && shaped.glyph_infos()[index - 1].cluster != info.cluster
+                                && info.cluster > 0
+                                && (info.cluster as usize) < (end - offset) / 2
+                        })
+                        .map(|(count, info)| (count, offset + info.cluster as usize))
                 };
-                let glyph = KrillaGlyph::new(
-                    GlyphId::new(info.glyph_id),
-                    advance,
-                    position.x_offset as f32 / units,
-                    position.y_offset as f32 / units,
-                    position.y_advance as f32 / units,
-                    range,
-                    None,
-                );
-                glyphs.push(ShapedGlyph {
-                    glyph,
-                    actual_text: actual_text.clone(),
-                });
+                if let Some((count, end)) = cut {
+                    break (shaped, end, count);
+                }
+                // An indivisible cluster may exceed the usual chunk. Poll before
+                // extending it rather than changing its shaping at an unsafe cut.
+                budget = budget.saturating_mul(2);
+            };
+
+            // Monotone character clusters let marks retain their own source ranges.
+            // When shaping merges a range, partition it in logical text order.
+            let mut clusters = shaped.glyph_infos()[..count]
+                .chunk_by(|left, right| left.cluster == right.cluster)
+                .peekable();
+            let mut positions = shaped.glyph_positions().iter();
+            while let Some(cluster) = clusters.next() {
+                if glyphs.len().is_multiple_of(1024) && should_stop() {
+                    return Ok(None);
+                }
+                let start = offset + cluster[0].cluster as usize;
+                let end = clusters
+                    .peek()
+                    .map_or(end, |next| offset + next[0].cluster as usize);
+                let cluster_text = &text[start..end];
+                let char_count = cluster_text.chars().count();
+                let mut ends = cluster_text
+                    .char_indices()
+                    .skip(1 + char_count.saturating_sub(cluster.len()))
+                    .map(|(i, _)| start + i)
+                    .chain([end]);
+                // Font substitutions can expand a single scalar to more than one
+                // outline. Map each emitted code and retain the original cluster
+                // in ActualText so a reader can copy the expansion as one unit.
+                let actual_text = (char_count < cluster.len()).then_some(start..end);
+                let mut cursor = start;
+                for (info, position) in cluster.iter().zip(positions.by_ref()) {
+                    if info.glyph_id == 0 {
+                        return Err(Refused::UnsupportedGlyph);
+                    }
+                    let advance = position.x_advance as f32 / units;
+                    width += advance * BODY_PT;
+                    let range = if let Some(part_end) = ends.next() {
+                        let range = cursor..part_end;
+                        cursor = part_end;
+                        range
+                    } else {
+                        start..end
+                    };
+                    let glyph = KrillaGlyph::new(
+                        GlyphId::new(info.glyph_id),
+                        advance,
+                        position.x_offset as f32 / units,
+                        position.y_offset as f32 / units,
+                        position.y_advance as f32 / units,
+                        range,
+                        None,
+                    );
+                    glyphs.push(ShapedGlyph {
+                        glyph,
+                        actual_text: actual_text.clone(),
+                    });
+                }
             }
+            offset = end;
         }
-        Ok(PageRun {
+        Ok(Some(PageRun {
             text: text.to_owned(),
             style,
             face,
             glyphs,
             width,
-        })
+        }))
     }
 }

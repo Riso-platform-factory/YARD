@@ -158,7 +158,6 @@ fn saving_logs_its_group() {
 ## Known limits
 
 - **An accepted `reveal_path` or `open_path` does not reach the OS in a test.** GPUI's test platform does not implement them, so with the `test-support` feature (on through `yard_test`) `yard_shell` records each accepted handoff instead. A test reads them with `cx.read(yard_shell::take_external_open_calls)`, which returns `ExternalOpenCall::Reveal(path)` or `ExternalOpenCall::Open(path)` in order and empties the list. A production build has no recorder.
-- **`Extension::http_client` cannot be faked.** It takes the real client, so a test serves HTTP on a loopback port, as YARD's own tests do. `TODO(extension-test-kit-fake-http)`: a client built on `http_client::FakeHttpClient`, [YARD#21](https://github.com/Riso-platform-factory/YARD/issues/21).
 - **`TestPlatform::open_url` keeps only the last URL**, so a test sees one URL at a time.
 - **The first capture of a test binary can still miss one callsite.** If another thread reaches a callsite for the first time at the very moment the router is being installed, `tracing` can keep it cached as unused. A test that needs certainty captures once before it starts other threads.
 - **A test that panics while a data request is still queued** can leave its home behind: the database worker may create it again after the test, under the system's temporary folder.

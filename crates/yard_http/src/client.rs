@@ -67,6 +67,7 @@ impl Routes {
 }
 
 struct Transport {
+    injected: Option<Arc<dyn http_client::HttpClient>>,
     proxy: Option<Url>,
     automatic: bool,
     state: Mutex<BuildState>,
@@ -98,6 +99,7 @@ impl BuildState {
 impl Transport {
     fn new(proxy: Option<Url>, automatic: bool) -> Arc<Self> {
         Arc::new(Self {
+            injected: None,
             proxy,
             automatic,
             state: Mutex::new(BuildState::Idle),
@@ -176,6 +178,22 @@ impl Transport {
         timeout: Option<Duration>,
         started: Instant,
     ) -> Result<Response<AsyncBody>> {
+        if let Some(transport) = &self.injected {
+            if !request.headers().contains_key(header::USER_AGENT) {
+                request
+                    .headers_mut()
+                    .insert(header::USER_AGENT, user_agent.clone());
+            }
+            if let Some(timeout) = timeout {
+                request
+                    .extensions_mut()
+                    .insert(RequestTimeout(remaining_timeout(timeout, started)?));
+            }
+            return transport
+                .send(request)
+                .await
+                .map_err(|_| warn_failure("HTTP request failed"));
+        }
         let proxy = self.proxy.clone();
         let automatic = self.automatic;
         let user_agent = user_agent.clone();
@@ -232,12 +250,28 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
-    // TODO(extension-test-kit-fake-http): Extension tests cannot inject a fake HTTP transport
-    // into the concrete client. Add an injectable Arc<dyn http_client::HttpClient> transport
-    // preserving policy and logging; this is fixable now.
-    // https://github.com/Riso-platform-factory/YARD/issues/21
     pub fn new(user_agent: &str, network: &NetworkSettings) -> Result<Self> {
         Self::new_with_managed_proxy(user_agent, network, false)
+    }
+
+    /// Supplies a transport while retaining YARD's request policy and logging.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_transport(
+        user_agent: &str,
+        network: &NetworkSettings,
+        transport: Arc<dyn http_client::HttpClient>,
+    ) -> Result<Self> {
+        let client = Self::new(user_agent, network)?;
+        let mut injected = Transport::new(None, false);
+        Arc::get_mut(&mut injected).expect("new transport").injected = Some(transport);
+        *client
+            .shared
+            .get()
+            .expect("initialized client")
+            .transport
+            .write()
+            .unwrap() = Ok(Arc::new(Routes::Single(injected)));
+        Ok(client)
     }
 
     /// Configures a proxy while keeping managed values out of diagnostics.
@@ -286,8 +320,12 @@ impl HttpClient {
     /// Reconfigures without logging managed proxy values.
     pub fn reconfigure_with_managed_proxy(&self, network: &NetworkSettings, managed_proxy: bool) {
         if let Some(shared) = self.shared.get() {
-            let transport = configure(network, managed_proxy);
-            *shared.transport.write().unwrap() = transport;
+            let mut transport = shared.transport.write().unwrap();
+            if matches!(&*transport, Ok(routes) if matches!(routes.as_ref(), Routes::Single(client) if client.injected.is_some()))
+            {
+                return;
+            }
+            *transport = configure(network, managed_proxy);
         }
     }
 

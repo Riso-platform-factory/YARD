@@ -341,16 +341,19 @@ fn paginate(
         if should_stop() {
             return Ok(None);
         }
-        // TODO(yard45): a single very long paragraph is wrapped and shaped without a cancel check, so it can still hold a cancel past the jobs' 10 s quit limit. Unblocked by checking cancel inside wrapping and shaping.
-        // https://github.com/Riso-platform-factory/YARD/issues/45
-        wrap_paragraph(
+        if wrap_paragraph(
             document,
             paragraph,
             offset,
             content_width,
             &shaper,
             &mut lines,
-        )?;
+            should_stop,
+        )?
+        .is_none()
+        {
+            return Ok(None);
+        }
         // All hard breaks in the normalized document are single-byte characters.
         offset += paragraph.len() + 1;
     }
@@ -358,6 +361,9 @@ fn paginate(
     let mut lines = lines.into_iter();
     let mut pages = Vec::new();
     while let Some(first) = lines.next() {
+        if should_stop() {
+            return Ok(None);
+        }
         let number = options.page_numbers.then(|| pages.len() + 1);
         let footer = number
             .map(|number| shaper.shape(&number.to_string(), SpanStyle::default()))
@@ -412,63 +418,87 @@ fn wrap_paragraph(
     width: f32,
     shaper: &Shaper,
     lines: &mut Vec<PageLine>,
-) -> Result<(), Refused> {
-    let boundaries: Vec<_> = paragraph
-        .grapheme_indices(true)
-        .map(|(index, _)| index)
-        .chain([paragraph.len()])
-        .collect();
+    should_stop: &dyn Fn() -> bool,
+) -> Result<Option<()>, Refused> {
+    // Short paragraphs are already bounded work and retain their paragraph
+    // polling cadence. Long ones also poll inside preparation and shaping.
+    let should_stop = &|| paragraph.len() >= 1024 && should_stop();
+    let mut boundaries = Vec::new();
+    for (count, (index, _)) in paragraph.grapheme_indices(true).enumerate() {
+        if count.is_multiple_of(1024) && should_stop() {
+            return Ok(None);
+        }
+        boundaries.push(index);
+    }
+    boundaries.push(paragraph.len());
     let last = boundaries.len() - 1;
     let indentation = boundaries
         .windows(2)
         .take_while(|pair| is_soft_space(&paragraph[pair[0]..pair[1]]))
         .count();
-    let preferred: Vec<_> = linebreaks(paragraph)
+    let mut preferred = Vec::new();
+    for (count, end) in linebreaks(paragraph)
         .filter_map(|(index, _)| boundaries.binary_search(&index).ok())
         .filter(|&end| end > indentation && end < last)
-        .map(|end| {
-            let mut visible = end;
-            while visible > indentation
-                && is_soft_space(&paragraph[boundaries[visible - 1]..boundaries[visible]])
-            {
-                visible -= 1;
-            }
-            (visible, end)
-        })
-        .collect();
+        .enumerate()
+    {
+        if count.is_multiple_of(1024) && should_stop() {
+            return Ok(None);
+        }
+        let mut visible = end;
+        while visible > indentation
+            && is_soft_space(&paragraph[boundaries[visible - 1]..boundaries[visible]])
+        {
+            visible -= 1;
+        }
+        preferred.push((visible, end));
+    }
 
     let make_line = |start: usize, end: usize| {
+        if should_stop() {
+            return Ok(None);
+        }
         let range = offset + boundaries[start]..offset + boundaries[end];
-        let runs = document
-            .runs(&boundaries[start..=end], offset)
-            .into_iter()
-            .map(|(text, style)| shaper.shape(text, style))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(PageLine {
+        let mut runs = Vec::new();
+        for (text, style) in document.runs(&boundaries[start..=end], offset) {
+            let Some(run) = shaper.shape_until(text, style, should_stop)? else {
+                return Ok(None);
+            };
+            runs.push(run);
+        }
+        Ok(Some(PageLine {
             text: document.text[range].to_owned(),
             width: runs.iter().map(|run| run.width).sum(),
             baseline: 0.0,
             runs,
-        })
+        }))
     };
 
     if last == 0 {
-        lines.push(make_line(0, 0)?);
-        return Ok(());
+        let Some(line) = make_line(0, 0)? else {
+            return Ok(None);
+        };
+        lines.push(line);
+        return Ok(Some(()));
     }
 
     let mut start = 0;
     while start < last {
         // Grow probes locally so that one long unbroken paragraph does not
         // require repeatedly shaping its whole remaining text.
-        let (mut end, mut line) = (start + 1, make_line(start, start + 1)?);
+        let Some(mut line) = make_line(start, start + 1)? else {
+            return Ok(None);
+        };
+        let mut end = start + 1;
         if line.width > width {
             return Err(Refused::InvalidGeometry);
         }
         let mut upper = last;
         while end < upper {
             let probe = end.saturating_add(end - start).min(upper);
-            let candidate = make_line(start, probe)?;
+            let Some(candidate) = make_line(start, probe)? else {
+                return Ok(None);
+            };
             if candidate.width <= width {
                 (end, line) = (probe, candidate);
             } else {
@@ -478,7 +508,9 @@ fn wrap_paragraph(
         }
         while end < upper {
             let probe = end + (upper - end).div_ceil(2);
-            let candidate = make_line(start, probe)?;
+            let Some(candidate) = make_line(start, probe)? else {
+                return Ok(None);
+            };
             if candidate.width <= width {
                 (end, line) = (probe, candidate);
             } else {
@@ -498,7 +530,9 @@ fn wrap_paragraph(
                     next = logical;
                     break;
                 }
-                let candidate = make_line(start, visible)?;
+                let Some(candidate) = make_line(start, visible)? else {
+                    return Ok(None);
+                };
                 if candidate.width <= width {
                     (next, line) = (logical, candidate);
                     break;
@@ -508,5 +542,5 @@ fn wrap_paragraph(
         lines.push(line);
         start = next;
     }
-    Ok(())
+    Ok(Some(()))
 }

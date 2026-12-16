@@ -111,6 +111,9 @@ pub enum CloseOutcome {
 struct CloseGuards {
     guards: BTreeMap<usize, (Extension, Guard)>,
     closing: BTreeSet<WindowId>,
+    answered: BTreeSet<WindowId>,
+    prompts: BTreeMap<WindowId, crate::prompt::PromptReadiness>,
+    pending: BTreeSet<WindowId>,
     quitting: bool,
 }
 
@@ -470,11 +473,20 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
         tracing::info_span!("window-close-request", window = id.as_u64())
     };
     let guards = cx.global_mut::<CloseGuards>();
-    // TODO(close-guard-pending-request): Close requests between native prompt dismissal and
-    // answer handling are dropped. Record and replay pending close intent after handling the
-    // answer; this is fixable now.
-    // https://github.com/Riso-platform-factory/YARD/issues/46
-    if guards.quitting || (guarded && !guards.closing.insert(id)) {
+    if guards.quitting {
+        group.in_scope(|| tracing::info!("already in progress"));
+        return;
+    }
+    if guarded && !guards.closing.insert(id) {
+        if guards.answered.contains(&id)
+            || guards
+                .prompts
+                .get(&id)
+                .is_some_and(|prompt| prompt.is_ready())
+        {
+            guards.answered.insert(id);
+            guards.pending.insert(id);
+        }
         group.in_scope(|| tracing::info!("already in progress"));
         return;
     }
@@ -542,6 +554,9 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
                     }
                     // Close observers may dispatch Quit as soon as the window is removed.
                     cx.global_mut::<CloseGuards>().closing.remove(&id);
+                    cx.global_mut::<CloseGuards>().answered.remove(&id);
+                    cx.global_mut::<CloseGuards>().prompts.remove(&id);
+                    cx.global_mut::<CloseGuards>().pending.remove(&id);
                     if let Some(commit) = check_finished.take() {
                         if commit.ready(cx) && window_close_ready(id, ready.as_ref(), cx) {
                             remove_last_window(window, ready.take(), commit, true, cx);
@@ -564,9 +579,16 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
             }
             cx.update(|cx| {
                 cx.global_mut::<CloseGuards>().closing.remove(&id);
+                cx.global_mut::<CloseGuards>().answered.remove(&id);
+                cx.global_mut::<CloseGuards>().prompts.remove(&id);
                 if let Some(commit) = check_finished {
                     (commit.finish)(false);
                     cx.global_mut::<CloseGuards>().quitting = false;
+                }
+                let replay = cx.global_mut::<CloseGuards>().pending.remove(&id);
+                if replay && !cx.global::<CloseGuards>().quitting && cx.windows().contains(&window)
+                {
+                    close_window(window, cx);
                 }
             });
         }
@@ -865,7 +887,20 @@ async fn answer_prompt(
     on_answer: PromptAnswer,
     cx: &mut AsyncApp,
 ) -> CloseOutcome {
-    if let Some((answer, _)) = prompt_answer(handle, owner, prompt, cx).await
+    let id = handle.window_id();
+    cx.update(|cx| {
+        cx.global_mut::<CloseGuards>().answered.remove(&id);
+        cx.global_mut::<CloseGuards>().prompts.remove(&id);
+    });
+    let answer = prompt_answer(handle, owner, prompt, cx).await;
+    cx.update(|cx| {
+        let guards = cx.global_mut::<CloseGuards>();
+        guards.prompts.remove(&id);
+        if guards.closing.contains(&id) {
+            guards.answered.insert(id);
+        }
+    });
+    if let Some((answer, _)) = answer
         && let Ok(outcome) = handle.update(cx, |_, window, cx| on_answer(Some(answer), window, cx))
     {
         return outcome;
@@ -892,10 +927,24 @@ pub(crate) async fn prompt_answer(
                     let _ = closed.send(());
                 }
             });
+            if cx.has_global::<CloseGuards>() {
+                let guards = cx.global_mut::<CloseGuards>();
+                guards.pending.remove(&id);
+                guards.answered.remove(&id);
+                guards.prompts.remove(&id);
+            }
             crate::activate_window(window, cx);
-            owner.prompt(prompt, window, cx, move |answer, cx| {
+            let readiness = owner.prompt_with_readiness(prompt, window, cx, move |answer, cx| {
                 let _ = sender.send(answer.map(|index| (index, cx.background_executor().now())));
             });
+            if let Some(readiness) = readiness
+                && cx.has_global::<CloseGuards>()
+            {
+                let guards = cx.global_mut::<CloseGuards>();
+                if guards.closing.contains(&id) {
+                    guards.prompts.insert(id, readiness);
+                }
+            }
             subscription
         })
         .ok()?;

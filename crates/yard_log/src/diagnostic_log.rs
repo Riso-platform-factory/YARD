@@ -22,6 +22,7 @@ use yard_product::Product;
 
 static PRODUCT: OnceLock<Product> = OnceLock::new();
 static DIAGNOSTIC_PATH: OnceLock<PathBuf> = OnceLock::new();
+static EMERGENCY_PATH: OnceLock<PathBuf> = OnceLock::new();
 static ROTATED_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LIFECYCLE_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LIFECYCLE: OnceLock<Arc<Lifecycle>> = OnceLock::new();
@@ -42,6 +43,11 @@ static EARLY: Mutex<Option<Vec<Early>>> = Mutex::new(Some(Vec::new()));
 static OPENED: AtomicBool = AtomicBool::new(false);
 
 struct Logger;
+
+/// Configures the pre-open panic destination without touching the filesystem.
+pub fn set_emergency_log_path(path: &Path) {
+    let _ = EMERGENCY_PATH.set(path.to_path_buf());
+}
 
 // HTTP callers handle TLS verification failures. Watcher errors are reported
 // by YARD because notify diagnostics may contain document paths.
@@ -275,20 +281,44 @@ pub fn start(product: Product) {
 
     let start_thread = std::thread::current().id();
     let previous = std::panic::take_hook();
-    // TODO(panic-before-open-files): A run ending in a panic before open_files leaves kept lines only on stderr because no logs directory is known. Persist them when the paths engine can supply a directory to the panic hook.
-    // https://github.com/Riso-platform-factory/YARD/issues/6
     std::panic::set_hook(Box::new(move |panic| {
-        log::error!("{panic}\n{}", Backtrace::force_capture());
-        if !OPENED.load(Ordering::Acquire) && LIFECYCLE.get().is_none() {
-            // Nothing else shows the lines kept for a file that never
-            // opened.
-            for line in EARLY
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .iter()
-                .flatten()
-            {
-                eprintln!("{} [{}] {}", line.level, line.target, line.message);
+        if OPENED.load(Ordering::Acquire) {
+            log::error!("{panic}\n{}", Backtrace::force_capture());
+        } else {
+            use std::io::Write;
+            let mut text = String::new();
+            // A panic may occur while the logger already holds EARLY.
+            let early = match EARLY.try_lock() {
+                Ok(guard) => Some(guard),
+                Err(std::sync::TryLockError::Poisoned(poison)) => Some(poison.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(early) = early {
+                for line in early.iter().flatten() {
+                    use std::fmt::Write;
+                    let _ = writeln!(text, "{} [{}] {}", line.level, line.target, line.message);
+                }
+            }
+            let backtrace = Backtrace::force_capture();
+            log::error!("{panic}\n{backtrace}");
+            text.push_str(&format!("{panic}\n{backtrace}\n"));
+            if LIFECYCLE.get().is_none() {
+                let _ = std::io::stderr().write_all(text.as_bytes());
+            }
+            if let Some(path) = EMERGENCY_PATH.get() {
+                let _ = (|| -> std::io::Result<()> {
+                    if let Some(parent) = path
+                        .parent()
+                        .filter(|parent| !parent.as_os_str().is_empty())
+                    {
+                        fs::create_dir_all(parent)?;
+                    }
+                    let mut file = fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)?;
+                    file.write_all(text.as_bytes())
+                })();
             }
         }
         if std::thread::current().id() == start_thread

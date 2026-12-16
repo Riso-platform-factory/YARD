@@ -879,28 +879,29 @@ fn windows_invalid_paths_are_refused_for_reveal_and_open(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn open_path_refuses_folders_and_executables(cx: &mut TestAppContext) {
+fn open_path_refuses_executables(cx: &mut TestAppContext) {
     let ext = extension(cx);
     let dir = tempfile::tempdir().unwrap();
 
-    // Folder -> NotAFile (including a folder named `x.app`).
+    // Plain folders are accepted, but executable app packages are refused.
     let folder = dir.path().join("sample-folder");
     fs::create_dir(&folder).unwrap();
     let app_bundle = folder.join("x.app");
     fs::create_dir(&app_bundle).unwrap();
-    for (folder_path, needle) in [(&folder, "sample-folder"), (&app_bundle, "x.app")] {
-        let folder_result = cx.read(|cx| ext.open_path(folder_path, cx));
-        assert_eq!(
-            folder_result,
-            Err(ExternalOpenError::NotAFile),
-            "open_path({folder_path:?}) must refuse a folder with NotAFile"
-        );
-        assert_error_hides_input(
-            ExternalOpenError::NotAFile,
-            &folder_path.to_string_lossy(),
-            &[needle],
-        );
-    }
+    assert_eq!(cx.read(|cx| ext.open_path(&folder, cx)), Ok(()));
+    assert_eq!(
+        cx.read(take_external_open_calls),
+        vec![ExternalOpenCall::Open(expected_canonical(&folder))]
+    );
+    assert_eq!(
+        cx.read(|cx| ext.open_path(&app_bundle, cx)),
+        Err(ExternalOpenError::Executable)
+    );
+    assert_error_hides_input(
+        ExternalOpenError::Executable,
+        &app_bundle.to_string_lossy(),
+        &["x.app"],
+    );
 
     // Blocked extensions as plain text files without an execute bit -> Executable.
     for name in [
@@ -1015,7 +1016,7 @@ fn open_path_refuses_folders_and_executables(cx: &mut TestAppContext) {
     assert_eq!(
         cx.read(take_external_open_calls),
         Vec::new(),
-        "refused folders and executables must not be recorded"
+        "refused executables must not be recorded"
     );
 }
 
@@ -1102,12 +1103,10 @@ fn accepted_open_path_succeeds_in_tests_without_panicking(cx: &mut TestAppContex
     fs::create_dir(&folder).unwrap();
 
     assert_eq!(cx.read(|cx| ext.open_path(&file, cx)), Ok(()));
-    assert_eq!(
-        cx.read(|cx| ext.open_path(&folder, cx)),
-        Err(ExternalOpenError::NotAFile)
-    );
+    assert_eq!(cx.read(|cx| ext.open_path(&folder, cx)), Ok(()));
 
     let canonical_file = expected_canonical(&file);
+    let canonical_folder = expected_canonical(&folder);
     #[cfg(unix)]
     let expected = {
         use std::os::unix::fs::symlink;
@@ -1120,11 +1119,15 @@ fn accepted_open_path_succeeds_in_tests_without_panicking(cx: &mut TestAppContex
         assert_ne!(link, canonical_target);
         vec![
             ExternalOpenCall::Open(canonical_file),
+            ExternalOpenCall::Open(canonical_folder),
             ExternalOpenCall::Open(canonical_target),
         ]
     };
     #[cfg(not(unix))]
-    let expected = vec![ExternalOpenCall::Open(canonical_file)];
+    let expected = vec![
+        ExternalOpenCall::Open(canonical_file),
+        ExternalOpenCall::Open(canonical_folder),
+    ];
 
     assert_eq!(cx.read(take_external_open_calls), expected);
     assert_eq!(
@@ -1159,10 +1162,7 @@ fn external_open_recorder_preserves_order_kinds_normalized_paths_and_drains(
     assert_eq!(cx.read(take_external_open_calls), Vec::new());
 
     assert_eq!(cx.read(|cx| ext.reveal_path(&first, cx)), Ok(()));
-    assert_eq!(
-        cx.read(|cx| ext.open_path(&folder, cx)),
-        Err(ExternalOpenError::NotAFile)
-    );
+    assert_eq!(cx.read(|cx| ext.open_path(&folder, cx)), Ok(()));
     assert_eq!(cx.read(|cx| ext.open_path(&first, cx)), Ok(()));
     assert_eq!(
         cx.read(|cx| ext.open_path(&script, cx)),
@@ -1176,6 +1176,7 @@ fn external_open_recorder_preserves_order_kinds_normalized_paths_and_drains(
 
     let mut expected = vec![
         ExternalOpenCall::Reveal(expected_reveal(&first)),
+        ExternalOpenCall::Open(expected_canonical(&folder)),
         ExternalOpenCall::Open(expected_canonical(&first)),
         ExternalOpenCall::Reveal(expected_reveal(&folder)),
     ];

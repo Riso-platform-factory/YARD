@@ -76,7 +76,6 @@ These are accepted for this slice. Each one that is deferred work has a `TODO` a
 - **A view or trigger must come after the tables it names.** It is checked when it is created, so a view over a table that does not exist yet fails, where SQLite alone would accept it.
 - **A trigger `UPDATE OF` only generated columns is refused.** It could never fire, and the check cannot see its body.
 - **Quitting waits at most 200 ms** for the queued requests, as GPUI waits for quit work. A write queued behind another process's lock can be cut off. `TODO(data-store-quit-timeout)`, [YARD#3](https://github.com/Riso-platform-factory/YARD/issues/3).
-- **Every request scans the whole schema** to check what the extension touches. It costs about 51 µs at 20 objects and 1.7 ms at 2,000, on the single database thread. `TODO(data-store-schema-cache)`, [YARD#4](https://github.com/Riso-platform-factory/YARD/issues/4).
 
 ## With extension-toggle
 

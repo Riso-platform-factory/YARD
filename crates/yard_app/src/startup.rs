@@ -297,6 +297,7 @@ fn run_application(
             already_running(app);
         }
     }
+    yard_log::set_emergency_log_path(&paths.logs_dir().join(format!("{}.log", product.name)));
     prepare(product);
     open_log_files(&paths);
     let extensions = extensions.to_vec();
@@ -661,15 +662,26 @@ fn init_app(
         dock_taskbar::install(cx, product.identifier);
         yard_settings::register::<NetworkSettings>(cx);
         let agent = yard_http::user_agent(product.name, product.version);
-        let client = HttpClient::new_with_managed_proxy(
-            &agent,
-            yard_settings::get::<NetworkSettings>(cx),
-            yard_settings::is_managed(cx, "network", "proxy"),
-        )
-        .inspect_err(|error| log::error!("HTTP client failed to start: {error}"))
-        .ok();
+        #[cfg(feature = "test-support")]
+        let installed = yard_shell::installed_http_client(cx);
+        #[cfg(not(feature = "test-support"))]
+        let installed: Option<HttpClient> = None;
+        let client = installed
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(|| {
+                HttpClient::new_with_managed_proxy(
+                    &agent,
+                    yard_settings::get::<NetworkSettings>(cx),
+                    yard_settings::is_managed(cx, "network", "proxy"),
+                )
+            })
+            .inspect_err(|error| log::error!("HTTP client failed to start: {error}"))
+            .ok();
         let shell_client = client.clone().unwrap_or_else(HttpClient::unavailable);
-        yard_shell::set_http_client(cx, shell_client.clone());
+        if installed.is_none() {
+            yard_shell::set_http_client(cx, shell_client.clone());
+        }
         yard_shell::install_http_streams(cx);
         cx.set_http_client(Arc::new(shell_client.for_caller("gpui")));
         yard_ui::image::install_remote_images(

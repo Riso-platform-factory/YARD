@@ -203,6 +203,7 @@ impl Database {
                 let mut database = DatabaseThread {
                     file,
                     connection: None,
+                    schema_cache: None,
                     pending_migrations: HashMap::new(),
                     refusals: HashMap::new(),
                 };
@@ -219,7 +220,7 @@ impl Database {
 
     /// Runs the extension's steps not yet recorded, in order.
     pub fn migrate(&self, extension: &str, steps: MigrationSteps) -> Reply<()> {
-        self.request(extension, "migrate", Some(steps), |_, _| Ok(()))
+        self.request(extension, "migrate", Some(steps), |_, _, _| Ok(()))
     }
 
     pub fn read<T: Send + 'static>(
@@ -246,16 +247,21 @@ impl Database {
         behavior: TransactionBehavior,
         f: impl FnOnce(&Db) -> rusqlite::Result<T> + Send + 'static,
     ) -> Reply<T> {
-        self.request(extension, kind, None, move |connection, extension| {
-            with_authorizer(connection, extension, |connection, access| {
-                let transaction = connection
-                    .transaction_with_behavior(behavior)
-                    .map_err(sql_error)?;
-                let value = run_extension(&transaction, extension, access, f)?;
-                transaction.commit().map_err(sql_error)?;
-                Ok(value)
-            })
-        })
+        self.request(
+            extension,
+            kind,
+            None,
+            move |connection, extension, cache| {
+                with_authorizer(connection, extension, |connection, access| {
+                    let transaction = connection
+                        .transaction_with_behavior(behavior)
+                        .map_err(sql_error)?;
+                    let value = run_extension(&transaction, extension, access, cache, f)?;
+                    transaction.commit().map_err(sql_error)?;
+                    Ok(value)
+                })
+            },
+        )
     }
 
     /// Blocks until every request sent before it has run.
@@ -268,7 +274,9 @@ impl Database {
         extension: &str,
         kind: &'static str,
         steps: Option<MigrationSteps>,
-        run: impl FnOnce(&mut Connection, &str) -> Result<T, DataError> + Send + 'static,
+        run: impl FnOnce(&mut Connection, &str, &mut Option<SchemaSnapshot>) -> Result<T, DataError>
+        + Send
+        + 'static,
     ) -> Reply<T> {
         let queued = Instant::now();
         let extension = extension.to_owned();
@@ -370,6 +378,7 @@ impl std::error::Error for DataError {
 struct DatabaseThread {
     file: PathBuf,
     connection: Option<Result<Connection, ()>>,
+    schema_cache: Option<SchemaSnapshot>,
     pending_migrations: HashMap<String, MigrationSteps>,
     refusals: HashMap<String, MigrationRefusal>,
 }
@@ -394,7 +403,7 @@ impl DatabaseThread {
         &mut self,
         extension: &str,
         steps: Option<MigrationSteps>,
-        run: impl FnOnce(&mut Connection, &str) -> Result<T, DataError>,
+        run: impl FnOnce(&mut Connection, &str, &mut Option<SchemaSnapshot>) -> Result<T, DataError>,
     ) -> Result<T, DataError> {
         if let Some(&refusal) = self.refusals.get(extension) {
             tracing::info!(reason = %DataError::from(refusal), "extension's migration was refused");
@@ -417,7 +426,7 @@ impl DatabaseThread {
         };
 
         if let Some(&steps) = self.pending_migrations.get(extension) {
-            let result = migrate(connection, extension, steps);
+            let result = migrate(connection, extension, steps, &mut self.schema_cache);
             match &result {
                 Ok(()) => {
                     self.pending_migrations.remove(extension);
@@ -439,7 +448,7 @@ impl DatabaseThread {
             }
             result?;
         }
-        run(connection, extension)
+        run(connection, extension, &mut self.schema_cache)
     }
 }
 
@@ -492,7 +501,12 @@ fn open(file: &Path) -> Result<Connection, DataError> {
     }
 }
 
-fn migrate(connection: &mut Connection, extension: &str, steps: &[&str]) -> Result<(), DataError> {
+fn migrate(
+    connection: &mut Connection,
+    extension: &str,
+    steps: &[&str],
+    cache: &mut Option<SchemaSnapshot>,
+) -> Result<(), DataError> {
     with_authorizer(connection, extension, |connection, access| {
         let mut group = None;
         loop {
@@ -537,7 +551,7 @@ fn migrate(connection: &mut Connection, extension: &str, steps: &[&str]) -> Resu
             });
             let step = from + 1;
             tracing::debug!(step, "running migration step");
-            let result = run_extension(&transaction, extension, access, |db| db.execute_batch(sql))
+            let result = run_extension(&transaction, extension, access, cache, |db| db.execute_batch(sql))
                 .and_then(|()| {
                     transaction
                         .execute(
@@ -657,23 +671,46 @@ fn install_panic_hook() {
     });
 }
 
+struct SchemaSnapshot {
+    versions: (i64, i64),
+    objects: Vec<SchemaObject>,
+    blocked: HashSet<(String, String)>,
+}
+
 fn run_extension<T>(
     connection: &Connection,
     extension: &str,
     access: &Mutex<Access>,
+    cache: &mut Option<SchemaSnapshot>,
     run: impl FnOnce(&Db) -> rusqlite::Result<T>,
 ) -> Result<T, DataError> {
-    // TODO(data-store-schema-cache): every request scans sqlite_schema and pragma_table_list,
-    // which grows with the schema and runs on the single database thread. Unblocked by caching
-    // the snapshot keyed by PRAGMA schema_version. See https://github.com/Riso-platform-factory/YARD/issues/4.
-    // https://github.com/Riso-platform-factory/YARD/issues/4
+    let versions = (
+        connection
+            .query_row("PRAGMA main.schema_version", [], |row| row.get(0))
+            .map_err(sql_error)?,
+        connection
+            .query_row("PRAGMA temp.schema_version", [], |row| row.get(0))
+            .map_err(sql_error)?,
+    );
+    if cache
+        .as_ref()
+        .is_none_or(|snapshot| snapshot.versions != versions)
+    {
+        *cache = Some(SchemaSnapshot {
+            versions,
+            objects: schema_objects(connection).map_err(sql_error)?,
+            blocked: blocked_tables(connection).map_err(sql_error)?,
+        });
+        tracing::debug!("schema snapshot rebuilt");
+    }
+    let snapshot = cache.as_ref().expect("schema snapshot initialized");
     let db = Db {
         connection,
         extension,
         access,
-        schema: RefCell::new(schema_objects(connection).map_err(sql_error)?),
+        schema: RefCell::new(snapshot.objects.clone()),
     };
-    let blocked_tables = blocked_tables(connection).map_err(sql_error)?;
+    let blocked_tables = snapshot.blocked.clone();
     *access.lock().unwrap() = Access {
         active: true,
         blocked_tables,
@@ -869,7 +906,7 @@ fn is_internal_table(name: &str) -> bool {
     name == "sqlite_sequence" || is_statistics_table(name)
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct SchemaObject {
     database: String,
     kind: String,

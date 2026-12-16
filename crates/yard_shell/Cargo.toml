@@ -10,7 +10,7 @@ path = "src/yard_shell.rs"
 
 [features]
 default = ["dev"]
-test-support = []
+test-support = ["yard_http/test-support"]
 dev = [
     "yard_data/dev",
     "yard_http/dev",
@@ -164,6 +164,7 @@ windows = { workspace = true, features = [
 global-hotkey = { version = "0.11", default-features = false }
 
 [dev-dependencies]
+http_client = { workspace = true, features = ["test-support"] }
 yard_shell = { workspace = true, default-features = false, features = ["test-support"] }
 lopdf = { version = "0.44", default-features = false }
 tempfile.workspace = true

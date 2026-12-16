@@ -49,9 +49,15 @@ pub struct TestAppBuilder {
     menus: fn(&Product, &App) -> Vec<Menu>,
     settings: Value,
     assets: Option<ApplicationAssets>,
+    http_client: Option<yard_shell::yard_http::HttpClient>,
 }
 
 impl TestAppBuilder {
+    pub fn http_client(mut self, client: yard_shell::yard_http::HttpClient) -> Self {
+        self.http_client = Some(client);
+        self
+    }
+
     pub fn application(mut self, application: Application) -> Self {
         self.application = application;
         self
@@ -115,6 +121,9 @@ impl TestAppBuilder {
             "TestApp::boot requires a fresh TestAppContext"
         );
         cx.set_global(BootStarted);
+        if let Some(client) = self.http_client {
+            yard_shell::set_http_client(cx, client);
+        }
         let home = TestHome(Rc::new(
             TempDir::new().expect("create test application home"),
         ));
@@ -200,6 +209,7 @@ impl TestApp {
             menus: |_, _| Vec::new(),
             settings: serde_json::json!({}),
             assets: None,
+            http_client: None,
         }
     }
 

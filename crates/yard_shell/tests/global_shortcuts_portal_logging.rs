@@ -249,9 +249,9 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
         assert_eq!(capture.warnings.lock().unwrap().len(), 1);
     }
 
-    // Both complete bursts are queued while the production worker is parked
-    // at its registration-complete trace point. No timing sleeps between
-    // individual signals, and no UI pumping until the whole burst is sent.
+    // Install the callback before queuing activations. A second registration
+    // parks the shared portal worker at its registration-complete trace point.
+    // No timing sleeps between signals or UI pumping during the burst.
     for (signals, expected) in [
         (["Activated", "Deactivated", "Activated"], 2),
         (["Activated", "Activated", "Deactivated"], 1),
@@ -265,17 +265,27 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
                     target.set(target.get() + 1)
                 })
             });
-            // Release before req drops on failure: the worker holds its phase lock.
-            let release = capture.gate.arm();
             let index = fake.state.lock().unwrap().binds.len();
             let bind = fake.bind(cx, index).await;
             fake.bound(&bind, 0).await;
+            let registration = settle(cx, req).unwrap();
+            let gate_req = cx.update(|cx| {
+                ext.register_global_shortcut(cx, "burst-gate", "ctrl-alt-shift-f10", |_| {})
+            });
+            // Release before gate_req drops on failure: the worker holds its phase lock.
+            let release = capture.gate.arm();
+            let index = fake.state.lock().unwrap().binds.len();
+            let gate_bind = fake.bind(cx, index).await;
+            fake.bound(&gate_bind, 0).await;
             wait(cx, || capture.gate.state.lock().unwrap().1);
             fake.burst(&bind, &signals, "notes.burst").await;
             drop(release);
-            let registration = settle(cx, req).unwrap();
+            let gate_registration = settle(cx, gate_req).unwrap();
+            // The fake's emission fence does not wait for UI callback delivery.
+            wait(cx, || presses.get() >= expected);
             drain(cx);
             assert_eq!(presses.get(), expected, "queued burst {signals:?}");
+            assert_eq!(gate_registration.close().await, Ok(()));
             assert_eq!(registration.close().await, Ok(()));
         }
     }

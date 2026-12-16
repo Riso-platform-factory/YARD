@@ -445,18 +445,41 @@ async fn grant_and_closed_queued_during_bind_never_grant_registration(cx: &mut T
     let (release, gate) = futures::channel::oneshot::channel();
     fake.state.lock().unwrap().bind_gate = Some(gate);
     let ext = install(cx, &bus);
-    let req = request(cx, &ext, "queued-revoked");
+    let presses = Rc::new(Cell::new(0));
+    let target = presses.clone();
+    let req = cx.update(|cx| {
+        ext.register_global_shortcut(cx, "queued-revoked", "ctrl-alt-shift-f9", move |_| {
+            target.set(target.get() + 1);
+        })
+    });
     let bind = fake.bind(cx, 0).await;
-    // The native BindShortcuts method has not returned, so the registration
-    // worker cannot yet consume either queued signal.
+    // BindShortcuts cannot consume Response until its method returns, but
+    // Closed is polled independently and may already tear down the client.
     fake.bound(&bind, 0).await;
+    fake.signal(&bind, "Activated", "notes.queued-revoked")
+        .await;
     fake.revoke(&bind).await;
-    fake.fence().await;
+    // Fence emission on the fake's connection, which survives revocation.
+    // The bus forwards these signals before the eventual BindShortcuts reply.
+    fake.conn
+        .call_method(
+            Some(fake.conn.unique_name().unwrap().as_str()),
+            "/",
+            Some("org.freedesktop.DBus.Peer"),
+            "Ping",
+            &(),
+        )
+        .await
+        .unwrap();
     release.send(()).unwrap();
     assert_eq!(
         settle(cx, req).unwrap_err(),
         Error::Unavailable(Unavailable::Declined)
     );
+    fake.signal(&bind, "Activated", "notes.queued-revoked")
+        .await;
+    drain(cx);
+    assert_eq!(presses.get(), 0);
 }
 
 #[gpui::test]

@@ -307,6 +307,10 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
         })
     });
 
+    // Both failures share the installed service's Diagnostics: lifecycle
+    // WARNs repeat, but the diagnostic WARN is emitted only once. Keep that
+    // warning across iterations; clearing the capture does not reset Diagnostics.
+    capture.warnings.lock().unwrap().clear();
     for mode in [CloseMode::Error, CloseMode::Hang] {
         let index = fake.state.lock().unwrap().binds.len();
         let req = request(cx, &ext, "close-failure-canary");
@@ -314,7 +318,6 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
         fake.bound(&bind, 0).await;
         let registration = settle(cx, req).unwrap();
         capture.rows.lock().unwrap().clear();
-        capture.warnings.lock().unwrap().clear();
         let rows = capture.rows.clone();
         {
             let mut state = fake.state.lock().unwrap();
@@ -327,11 +330,13 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
                 });
             }));
         }
+        // release_async logs and exits its span before the worker sends the
+        // close reply, so awaiting close is the logging fence for both modes.
         assert_eq!(registration.close().await, Err(GlobalShortcutError::Failed));
-        drain(cx);
         assert_eq!(
             *capture.warnings.lock().unwrap(),
-            vec!["global shortcut native unregister failed"]
+            vec!["global shortcut native unregister failed"],
+            "both close failures must share one diagnostic WARN"
         );
         {
             let rows = capture.rows.lock().unwrap();
@@ -363,7 +368,11 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
                 "unregister group must surround native Close: {rows:?}"
             );
             let warnings: Vec<_> = rows.iter().filter(|row| row.level == Level::WARN).collect();
-            assert!(!warnings.is_empty()); // retries can repeat lifecycle diagnostics
+            assert_eq!(
+                warnings.len(),
+                1,
+                "each close failure must emit a lifecycle WARN"
+            );
             assert!(
                 warnings
                     .iter()

@@ -26,7 +26,12 @@ fn active(tree: &TreeUpdate) -> &Node {
         .iter()
         .filter(|(_, n)| n.role() == gpui::Role::ListBoxOption)
         .collect();
-    assert_eq!(option.size_of_set(), Some(options.len()));
+    let listbox = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == gpui::Role::ListBox)
+        .expect("results listbox");
+    assert_eq!(listbox.1.size_of_set(), Some(options.len()));
     assert_eq!(
         option.position_in_set(),
         Some(
@@ -34,7 +39,6 @@ fn active(tree: &TreeUpdate) -> &Node {
                 .iter()
                 .position(|(candidate, _)| *candidate == id)
                 .unwrap()
-                + 1
         )
     );
     option
@@ -77,8 +81,17 @@ fn active_descendant_tracks_both_directions_and_filter_with_name_and_position(
     let filtered = snapshot(&mut visual);
     let option = active(&filtered);
     assert!(option.label().unwrap().to_lowercase().contains("gamma"));
-    assert_eq!(option.position_in_set(), Some(1));
-    assert_eq!(option.size_of_set(), Some(1));
+    assert_eq!(option.position_in_set(), Some(0));
+    assert_eq!(
+        filtered
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == gpui::Role::ListBox)
+            .unwrap()
+            .1
+            .size_of_set(),
+        Some(1)
+    );
     let published = visual.update(yard_ui::debug_take_production_a11y_updates);
     let production = published.last().expect("live palette tree update");
     let input = production
@@ -96,11 +109,33 @@ fn active_descendant_tracks_both_directions_and_filter_with_name_and_position(
         .1;
     assert_eq!(production_option.role(), gpui::Role::ListBoxOption);
     assert_eq!(production_option.label(), option.label());
-    assert_eq!(production_option.position_in_set(), Some(1));
-    assert_eq!(production_option.size_of_set(), Some(1));
+    assert_eq!(production_option.position_in_set(), Some(0));
+    assert_eq!(
+        production
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == gpui::Role::ListBox)
+            .unwrap()
+            .1
+            .size_of_set(),
+        Some(1)
+    );
     visual.simulate_input("no-such-command");
     app.draw(cx);
     let empty = snapshot(&mut visual);
+    let listbox = empty
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == gpui::Role::ListBox)
+        .expect("empty results listbox");
+    assert_eq!(listbox.1.size_of_set(), Some(0));
+    assert!(listbox.1.children().is_empty());
+    assert!(
+        empty
+            .nodes
+            .iter()
+            .all(|(_, n)| n.role() != gpui::Role::ListBoxOption)
+    );
     assert!(
         empty
             .nodes
@@ -193,6 +228,16 @@ fn palette_options_are_published_once_under_the_listbox(cx: &mut TestAppContext)
         .collect();
     assert_eq!(listboxes.len(), 1, "palette must publish its listbox");
     let (listbox_id, listbox) = listboxes[0];
+    assert_eq!(listbox.size_of_set(), Some(options.len()));
+    for (position, id) in listbox.children().iter().enumerate() {
+        let option = &production
+            .nodes
+            .iter()
+            .find(|(candidate, _)| candidate == id)
+            .unwrap()
+            .1;
+        assert_eq!(option.position_in_set(), Some(position));
+    }
     for (id, _) in &options {
         let parents: Vec<_> = production
             .nodes

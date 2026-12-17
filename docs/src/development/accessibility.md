@@ -80,6 +80,7 @@ The public API this adds is: `aria_label`, `aria_description`, and `aria_expande
 - The palette is a `Dialog` named "Command palette".
 - Its input is named "Command".
 - Each command is a `ListBoxOption` named by the command, with `selected` on the highlighted one.
+- Option positions are zero-based AccessKit indices for drawn and virtualized rows. The `ListBox` carries the full result count in `size_of_set`, including zero for empty results; native adapters present positions as 1 through that count.
 
 ## Logging
 

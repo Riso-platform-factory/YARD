@@ -47,6 +47,7 @@ impl ListBoxState {
         let state = self.clone();
         crate::a11y_producer::produce(element, move |parent, node, _, _| {
             let mut state = state.0.borrow_mut();
+            node.set_size_of_set(state.options.len());
             let mut virtualized = Vec::new();
             for position in 0..state.options.len() {
                 if state.ids[position].is_some() {
@@ -57,8 +58,7 @@ impl ListBoxState {
                 let mut option = gpui::accesskit::Node::new(Role::ListBoxOption);
                 option.set_label(label.as_str());
                 option.set_selected(Some(*key) == state.selected);
-                option.set_position_in_set(position + 1);
-                option.set_size_of_set(state.options.len());
+                option.set_position_in_set(position);
                 state.ids[position] = Some(id);
                 virtualized.push((id, option));
             }
@@ -170,7 +170,7 @@ pub struct ListItem {
     aria_role: Option<Role>,
     aria_label: Option<SharedString>,
     selected: bool,
-    listbox: Option<(ListBoxState, usize, usize)>,
+    listbox: Option<(ListBoxState, usize)>,
 }
 
 impl ListItem {
@@ -189,9 +189,9 @@ impl ListItem {
         }
     }
 
-    /// Publishes this row as an option of the supplied listbox.
-    pub fn listbox_option(mut self, state: &ListBoxState, position: usize, count: usize) -> Self {
-        self.listbox = Some((state.clone(), position, count));
+    /// Publishes this row at its zero-based position in the supplied listbox.
+    pub fn listbox_option(mut self, state: &ListBoxState, position: usize) -> Self {
+        self.listbox = Some((state.clone(), position));
         self.aria_role = Some(Role::ListBoxOption);
         self
     }
@@ -331,7 +331,7 @@ impl RenderOnce for ListItem {
                 row = row.child(crate::button::focus_ring(cx));
             }
             crate::a11y_producer::produce(row, |_, _, _, _| Vec::new()).into_any_element()
-        } else if let Some((state, position, count)) = self.listbox {
+        } else if let Some((state, position)) = self.listbox {
             // Keep Zed's row layout and handlers, with one semantic option on its root.
             let mut element = inner.render(window, cx).into_any_element();
             let root = element
@@ -354,8 +354,7 @@ impl RenderOnce for ListItem {
             let row = std::mem::replace(root, div().id("list-option-root"));
             crate::a11y_producer::produce(row, move |id, node, _, _| {
                 node.set_position_in_set(position);
-                node.set_size_of_set(count);
-                state.0.borrow_mut().ids[position - 1] = Some(id);
+                state.0.borrow_mut().ids[position] = Some(id);
                 Vec::new()
             })
             .into_any_element()

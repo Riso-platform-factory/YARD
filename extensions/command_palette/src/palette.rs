@@ -377,9 +377,14 @@ impl Render for CommandPalette {
             .insert(window.window_handle().window_id(), palette);
         let count = self.matches.len();
         let body = if count == 0 {
-            List::new()
-                .id("command-palette-empty")
-                .empty_message(t(cx, "command_palette.empty"))
+            self.accessible_listbox
+                .element(
+                    div()
+                        .id("command-palette-results")
+                        .role(Role::ListBox)
+                        .w_full()
+                        .child(List::new().empty_message(t(cx, "command_palette.empty"))),
+                )
                 .into_any_element()
         } else {
             let selected = self.selected;
@@ -455,7 +460,7 @@ impl Render for CommandPalette {
                                                 })
                                                 .child(
                                                     ListItem::new(("palette-row", *command_index))
-                                                        .listbox_option(&listbox, index + 1, count)
+                                                        .listbox_option(&listbox, index)
                                                         .aria_label(readable.clone())
                                                         .aria_selected(index == selected)
                                                         .inset(true)

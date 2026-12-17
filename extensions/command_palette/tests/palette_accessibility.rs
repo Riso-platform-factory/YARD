@@ -107,6 +107,7 @@ fn selected(tree: &TreeUpdate) -> NodeId {
         .collect();
     assert_eq!(listboxes.len(), 1, "palette exposes one results listbox");
     let (listbox_id, listbox) = listboxes[0];
+    assert_eq!(listbox.size_of_set(), Some(listbox.children().len()));
     let options: Vec<_> = tree
         .nodes
         .iter()
@@ -128,7 +129,6 @@ fn selected(tree: &TreeUpdate) -> NodeId {
             .collect();
         assert_eq!(parents, vec![listbox_id], "listbox owns each option");
         assert!(!descendant(tree, input_id, *id));
-        assert_eq!(option.size_of_set(), Some(options.len()));
         assert_eq!(
             option.position_in_set(),
             Some(
@@ -137,7 +137,6 @@ fn selected(tree: &TreeUpdate) -> NodeId {
                     .iter()
                     .position(|child| child == id)
                     .unwrap()
-                    + 1
             )
         );
     }
@@ -205,7 +204,7 @@ fn focused_query_announces_current_selection_after_navigation_filter_and_empty_r
     };
     let initial = snapshot(&mut visual);
     let first = selected(&initial);
-    assert_eq!(node(&initial, first).position_in_set(), Some(1));
+    assert_eq!(node(&initial, first).position_in_set(), Some(0));
     visual.simulate_keystrokes("down");
     app.draw(cx);
     let moved = snapshot(&mut visual);
@@ -213,7 +212,7 @@ fn focused_query_announces_current_selection_after_navigation_filter_and_empty_r
     let second = selected(&moved);
     assert_ne!(second, first);
     assert_ne!(node(&moved, second).label(), node(&initial, first).label());
-    assert_eq!(node(&moved, second).position_in_set(), Some(2));
+    assert_eq!(node(&moved, second).position_in_set(), Some(1));
     visual.simulate_keystrokes("up");
     app.draw(cx);
     let returned = snapshot(&mut visual);
@@ -226,8 +225,13 @@ fn focused_query_announces_current_selection_after_navigation_filter_and_empty_r
     app.draw(cx);
     let filtered = snapshot(&mut visual);
     let active = selected(&filtered);
-    assert_eq!(node(&filtered, active).position_in_set(), Some(1));
-    assert_eq!(node(&filtered, active).size_of_set(), Some(1));
+    assert_eq!(node(&filtered, active).position_in_set(), Some(0));
+    let filtered_listbox = filtered
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::ListBox)
+        .unwrap();
+    assert_eq!(filtered_listbox.1.size_of_set(), Some(1));
     assert!(
         node(&filtered, active)
             .label()
@@ -238,6 +242,13 @@ fn focused_query_announces_current_selection_after_navigation_filter_and_empty_r
     visual.simulate_input("zzzzzzzzzz");
     app.draw(cx);
     let empty = snapshot(&mut visual);
+    let empty_listbox = empty
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::ListBox)
+        .expect("empty results retain the listbox");
+    assert_eq!(empty_listbox.1.size_of_set(), Some(0));
+    assert!(empty_listbox.1.children().is_empty());
     assert_eq!(input(&initial), input(&empty));
     assert!(
         node(&empty, input(&empty)).active_descendant().is_none(),

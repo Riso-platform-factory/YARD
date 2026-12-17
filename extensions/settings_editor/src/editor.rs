@@ -216,7 +216,12 @@ impl SettingsEditor {
         })
         .detach();
         tracing::debug!(sections = sections.len(), "opened");
-        let search = cx.new(|cx| TextInput::new(window, cx).label(t(cx, "settings_editor.search")));
+        let search = cx.new(|cx| {
+            let search = t(cx, "settings_editor.search");
+            TextInput::new(window, cx)
+                .label(search.clone())
+                .placeholder(search)
+        });
         let search_subscription = cx.subscribe(&search, |_, _, _, cx| cx.notify());
         Self {
             search,
@@ -279,7 +284,9 @@ impl SettingsEditor {
 
     fn refresh_language(&mut self, cx: &mut Context<Self>) {
         self.search.update(cx, |input, cx| {
-            input.set_label(t(cx, "settings_editor.search"), cx)
+            let search = t(cx, "settings_editor.search");
+            input.set_label(search.clone(), cx);
+            input.set_placeholder(search, cx);
         });
         {
             for input in self.inputs.values() {

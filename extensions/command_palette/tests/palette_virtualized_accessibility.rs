@@ -66,13 +66,6 @@ fn assert_results(tree: &TreeUpdate, expected: &[String]) -> Option<NodeId> {
         expected.len(),
         "no duplicate or stale options"
     );
-    if expected.is_empty() {
-        assert!(
-            input.active_descendant().is_none(),
-            "no stale active descendant"
-        );
-        return None;
-    }
     let listboxes: Vec<_> = tree
         .nodes
         .iter()
@@ -81,6 +74,18 @@ fn assert_results(tree: &TreeUpdate, expected: &[String]) -> Option<NodeId> {
     assert_eq!(listboxes.len(), 1);
     let (listbox_id, listbox) = listboxes[0];
     assert_eq!(listbox.children().len(), expected.len());
+    assert_eq!(
+        listbox.size_of_set(),
+        Some(expected.len()),
+        "full result count belongs to the listbox, including offscreen options"
+    );
+    if expected.is_empty() {
+        assert!(
+            input.active_descendant().is_none(),
+            "no stale active descendant"
+        );
+        return None;
+    }
     // This is the recorded final producer payload. GPUI's native child assembly
     // is unavailable here (#82); the runner checks the native listbox order.
     for (position, (id, name)) in listbox.children().iter().zip(expected).enumerate() {
@@ -91,8 +96,7 @@ fn assert_results(tree: &TreeUpdate, expected: &[String]) -> Option<NodeId> {
             Some(name.as_str()),
             "result order at {position}"
         );
-        assert_eq!(option.position_in_set(), Some(position + 1));
-        assert_eq!(option.size_of_set(), Some(expected.len()));
+        assert_eq!(option.position_in_set(), Some(position));
         let parents: Vec<_> = tree
             .nodes
             .iter()

@@ -1,19 +1,19 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "3dada3601507a14b",
+      "extensions/command_palette/src/palette.rs": "82f67d0614e81427",
       "extensions/command_palette/src/palette/matching.rs": "0dcb0101b9b3eb6d"
     },
     "promoted": "2026-12-17"
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "5189f9c05d5bc818",
+      "extensions/settings_editor/src/editor.rs": "af842f0d1cb58d26",
       "extensions/settings_editor/src/editor/fields.rs": "265a937135509392",
       "extensions/settings_editor/src/editor/labels.rs": "b3b1a2f72315cea7",
       "extensions/settings_editor/src/editor/structured.rs": "09c1862f8ceee2d6"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-17"
   },
   "yard/menus": {
     "files": {
@@ -718,7 +718,7 @@
   },
   "yard_ui/list": {
     "files": {
-      "crates/yard_ui/src/list.rs": "e628d97d6b66871f"
+      "crates/yard_ui/src/list.rs": "bd0bf246c4edce19"
     },
     "promoted": "2026-12-17"
   },

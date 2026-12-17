@@ -67,6 +67,7 @@ pub struct TitleBar {
     center: Vec<AnyElement>,
     right: Vec<AnyElement>,
     zone: Option<AnyElement>,
+    zone_min_width: Pixels,
     /// The platform, decorations, and button layout a test draws the bar's
     /// window buttons for, in place of the host's.
     #[cfg(test)]
@@ -84,6 +85,7 @@ impl TitleBar {
             center: Vec::new(),
             right: Vec::new(),
             zone: None,
+            zone_min_width: Pixels::ZERO,
             #[cfg(test)]
             host: None,
         }
@@ -136,6 +138,13 @@ impl TitleBar {
         self
     }
 
+    /// Reserves space for the zone's selected control before the application
+    /// menu bar decides whether to collapse.
+    pub fn zone_min_width(mut self, width: Pixels) -> Self {
+        self.zone_min_width = width;
+        self
+    }
+
     /// Draws the three window-bar groups with the given joined segment widths.
     pub fn window_groups(mut self, widths: [Pixels; 2], joined: bool) -> Self {
         self.joined_groups = Some(widths);
@@ -158,6 +167,7 @@ impl RenderOnce for TitleBar {
         let color = cx.theme().colors().title_bar_background;
         let (platform, button_decorations, layout) = self.host(decorations, cx);
         let zone = self.zone;
+        let zone_min_width = self.zone_min_width;
         let claimed = zone.is_some();
         let DrawnSides { left, right } = if fullscreen {
             DrawnSides::default()
@@ -310,12 +320,17 @@ impl RenderOnce for TitleBar {
                 .child(
                     window_bar_group("yard-title-middle", Pixels::ZERO, true, cx)
                         .h_full()
+                        .min_w(zone_min_width)
                         .when(!plain || claimed, |group| group.flex_1())
                         .justify_center()
                         .when(share_middle, |group| {
                             group.relative().child(
                                 canvas(
-                                    move |bounds, _, _| middle_room.set(bounds.size.width),
+                                    move |bounds, _, _| {
+                                        middle_room.set(
+                                            (bounds.size.width - zone_min_width).max(Pixels::ZERO),
+                                        );
+                                    },
                                     |_, (), _, _| {},
                                 )
                                 .absolute()
@@ -384,6 +399,7 @@ impl RenderOnce for TitleBar {
                         .when(protect || has_prefix, |slot| {
                             slot.min_w_0().overflow_x_hidden()
                         })
+                        .when(claimed, |slot| slot.min_w(zone_min_width))
                         .gap_1()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();

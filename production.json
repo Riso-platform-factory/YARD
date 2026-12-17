@@ -486,10 +486,10 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "f9f41237bf19f1ab",
+      "crates/yard_shell/src/shell.rs": "fdc6d6a2b3c61e1a",
       "crates/yard_shell/src/shell/debug.rs": "98c86de9ae28c733",
       "crates/yard_shell/src/shell/items.rs": "4a21241b19f30fd7",
-      "crates/yard_shell/src/shell/pages.rs": "3294ae255da2969c",
+      "crates/yard_shell/src/shell/pages.rs": "6917d0ba348f6006",
       "crates/yard_shell/src/shell/side_bars.rs": "49a684b81b9efdcb"
     },
     "promoted": "2026-12-17"
@@ -910,7 +910,7 @@
   },
   "yard_ui/title_bar": {
     "files": {
-      "crates/yard_ui/src/title_bar.rs": "4a1ed98f8ecd7d14"
+      "crates/yard_ui/src/title_bar.rs": "3386696569d0b2e1"
     },
     "promoted": "2026-12-17"
   },

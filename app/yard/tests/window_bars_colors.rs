@@ -7,6 +7,31 @@ use yard_app::{Bars, Meet};
 use yard_shell::Extension;
 use yard_ui::{ThemeAppearance, ThemeAsset, active_theme, color};
 
+#[path = "window_bars_support/menu_bar.rs"]
+mod menu_bar;
+
+#[gpui::test]
+fn joined_title_above_open_left_side_bar_keeps_its_color_with_application_menus(
+    cx: &mut TestAppContext,
+) {
+    let app = menu_bar::app(
+        cx,
+        Bars::default()
+            .title_bar(Meet::Joined)
+            .open_at_first(yard_app::SideBar::Left),
+    );
+    let mut visual = app.visual(cx);
+    let side = bounds(&mut visual, LEFT);
+    let title = bounds(&mut visual, TITLE);
+    let expected = cx.read(|cx| color("yard.side-bar-background", cx).unwrap());
+    let sample = point(side.center().x, title.top() + px(3.));
+    assert_eq!(
+        painted(&mut visual, &[sample]),
+        [Some(expected)],
+        "the joined title surface must paint the side bar color"
+    );
+}
+
 const TOKENS: [(&str, &str, u32); 4] = [
     (
         "yard.activity-bar-background",

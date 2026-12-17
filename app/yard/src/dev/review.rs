@@ -5,7 +5,14 @@ pub fn run() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("dev")) {
         return false;
     }
-    let app = crate::startup::application();
+    let mut app = crate::startup::application();
+    if std::env::var("WINDOW_BARS_TOUR").as_deref() == Ok("joined") {
+        app = app.bars(
+            yard_app::Bars::default()
+                .title_bar(yard_app::Meet::Joined)
+                .status_bar(yard_app::Meet::Joined),
+        );
+    }
     let variable = app.product.lifecycle_variable();
     if std::env::var_os(&variable).is_none() {
         let crates: std::collections::BTreeSet<_> = UNDER_REVIEW

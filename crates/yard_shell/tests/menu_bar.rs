@@ -1111,7 +1111,7 @@ fn collapsed_menu_bar_accessibility_exposes_expand_collapse_through_file_submenu
     let mut harness = setup_with(
         cx,
         Bars::default(),
-        size(px(200.), px(600.)),
+        size(px(300.), px(600.)),
         move |cx, _| {
             cx.on_action(move |_: &NewFileAction, _| counter.set(counter.get() + 1));
             cx.on_action(|_: &EditAction, _| {});
@@ -1186,7 +1186,7 @@ fn collapsed_menu_bar_accessibility_exposes_expand_collapse_through_file_submenu
 
 #[gpui::test]
 fn oversized_window_title_does_not_clip_collapsed_menu_bar_trigger(cx: &mut TestAppContext) {
-    let mut harness = setup_with(cx, Bars::default(), size(px(200.), px(600.)), |cx, _| {
+    let mut harness = setup_with(cx, Bars::default(), size(px(320.), px(600.)), |cx, _| {
         yard_shell::set_window_title(cx, "Short");
         cx.on_action(|_: &NewFileAction, _| {});
         cx.on_action(|_: &EditAction, _| {});

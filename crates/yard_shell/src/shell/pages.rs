@@ -189,6 +189,7 @@ struct WindowPages {
     focus_owner: Option<Option<String>>,
     focus_subscriptions: Vec<gpui::Subscription>,
     strip_bounds: Option<Bounds<Pixels>>,
+    strip_min_width: Pixels,
 }
 
 struct Transition {
@@ -710,6 +711,15 @@ pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: boo
                     return;
                 };
                 let pages = window_pages(cx, window_id);
+                let selected_width = scroll
+                    .bounds_for_item(index)
+                    .map_or(Pixels::ZERO, |bounds| bounds.size.width);
+                let width_changed = pages.strip_min_width != selected_width;
+                pages.strip_min_width = selected_width;
+                if width_changed {
+                    super::side_bars::redraw_bars(window, cx);
+                }
+                let pages = window_pages(cx, window_id);
                 if pages.strip_bounds != Some(bounds) {
                     pages.strip_bounds = Some(bounds);
                     scroll.scroll_to_item(index);
@@ -1087,4 +1097,8 @@ pub(super) fn page_tabs(window: &Window, cx: &mut App) -> AnyElement {
         })
         .on_close(|id, window, cx| close(window, cx, PageIdentity::from_tab(id), "click", None));
     zone_element(window, cx, Zone::from(tabs), true)
+}
+
+pub(super) fn page_tabs_min_width(window: &Window, cx: &mut App) -> Pixels {
+    window_pages(cx, window.window_handle().window_id()).strip_min_width
 }

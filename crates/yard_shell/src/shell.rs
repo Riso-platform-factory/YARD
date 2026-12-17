@@ -845,6 +845,8 @@ impl Render for TitleBarFrame {
             bar = bar.left(icon);
         }
         let tabs = pages::page_tabs(window, cx);
+        let tab_min_width = pages::page_tabs_min_width(window, cx);
+        bar = bar.zone_min_width(tab_min_width);
         bar = if center.is_empty() {
             bar.zone(tabs)
         } else {
@@ -854,8 +856,14 @@ impl Render for TitleBarFrame {
                 yard_ui::h_flex()
                     .size_full()
                     .min_w_0()
-                    .child(yard_ui::h_flex().flex_none().gap_1().children(center))
-                    .child(div().flex_1().min_w_0().h_full().child(tabs)),
+                    .child(
+                        yard_ui::h_flex()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .gap_1()
+                            .children(center),
+                    )
+                    .child(div().flex_1().min_w(tab_min_width).h_full().child(tabs)),
             )
         };
         for icon in side_bars::icons(cx, SideBar::Right, ViewIcons::TitleBar) {

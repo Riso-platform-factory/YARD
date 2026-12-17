@@ -16,6 +16,7 @@ Stability row S43. The user, on 17 December 2026: YARD's design is tabs everywhe
    - Exactly one tab is selected, and the body shows that tab's page.
    - The window's title is no longer drawn on its own in the title bar: the root tab carries it. Items placed in the center of the title bar move to the end of the left group, as they do under a claim today. When the left group has a fixed width (joined to a side bar), they go right after it instead, before the tabs, so nothing in the left group is clipped by them.
    - When the tabs need more room than the middle has, the strip scrolls as claimed tabs scroll today, and the selected tab is scrolled fully into view, also when the strip gets narrower without a new selection (the window shrinks, a side bar opens).
+   - The strip never gets narrower than its selected tab. When the title bar runs short of room, the application menu bar collapses into "Application menu" first ([app-menu-bar](./app-menu-bar.md)), then the groups clip as they do today. A left group joined to an open side bar keeps that side bar's width and color: the menu bar collapses when it does not fit in it, as `app-menu-bar.md` says, and nothing of the group spills past the side bar's edge.
    - The strip paints no background of its own: the title bar's color (the theme's, or the one an application sets, such as a VS Code theme's `titleBar.activeBackground`) shows in its empty space and behind unselected tabs. The selected tab keeps the tab component's selected look. In forced colors the tabs follow the forced-colors rules of the tab component.
    - The root's tab and a page's tab never share an identity, even when a page's id equals the root's layout node id.
 2. **Opening.** `open_page` adds the page's tab right after the selected tab and selects it. Opening a page that is already open selects its tab and moves nothing.
@@ -59,6 +60,7 @@ Stability row S43. The user, on 17 December 2026: YARD's design is tabs everywhe
 - The title bar's configured color shows in the strip's empty space and behind unselected tabs.
 - Items placed in the title bar's center show at the end of the left group, or right after a fixed-width left group; the window title is the root tab's label.
 - Many pages scroll the strip and keep the selected tab in view, also after the window narrows with the selection unchanged.
+- In a narrow window the application menu bar collapses before the selected tab is cut, on every system's caption layout (the menu bar tests keep their pre-S43 widths); with `Meet::Joined` and an open left side bar, the joined segment keeps the side bar's width and color with the menu bar in it.
 - A page registered with the same id as the root's layout node is a separate tab: both exist, only one is selected, each selects by its own click.
 - Focus: leaving a page through a side bar, switching pages, and coming back restores that page's last control; returning to the root from a restored selected page focuses the root's first control.
 - With a modal open, `ctrl-tab` and `cmd-w` / `ctrl-w` change no page.

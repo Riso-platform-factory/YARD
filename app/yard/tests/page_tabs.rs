@@ -12,6 +12,73 @@ use window_bars_support::*;
 use yard_shell::Extension;
 use yard_test::press_key;
 
+fn menu_collapses_before_selected_tab_is_cut(cx: &mut TestAppContext, page: bool) {
+    fn fixture(cx: &mut App, ext: &Extension) {
+        yard_shell::force_menu_bar(cx, true);
+        yard::menus::register_catalogs(cx);
+        counted_root(cx, ext);
+        register_page(cx, ext, "one", "Page One");
+    }
+    let app = builder(yard_app::Bars::default(), fixture)
+        .menus(yard::menus::menus)
+        .boot(cx);
+    let window = app.window().into();
+    resize(window, cx, 1200., 900.);
+    let mut visual = app.visual(cx);
+    cx.update(|cx| yard_shell::set_window_title(cx, "Document"));
+    app.draw(cx);
+    if page {
+        open(window, cx, "one");
+    }
+    let selector = if page {
+        "page-tab:one"
+    } else {
+        "page-tab:document"
+    };
+    let full = bounds(&mut visual, selector);
+    assert!(full.size.width > px(0.));
+    bounds(&mut visual, "app-menu-0");
+    let menu = bounds(&mut visual, "yard-menu-bar");
+    let [left_caption, right_caption] =
+        visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
+    // Leave room for the expanded menus but only half the selected tab.
+    // The menu must yield its space to the complete selected tab first.
+    let narrow = left_caption + menu.size.width + right_caption + full.size.width / 2.;
+    resize(window, cx, narrow.into(), 900.);
+    app.draw(cx);
+    let tab = bounds(&mut visual, selector);
+    let strip = bounds(&mut visual, "page-tabs");
+    // Compare against the same selected tab at full width, including its
+    // label and close button, so a shrunken or truncated tab cannot pass.
+    assert_eq!(
+        tab.size.width, full.size.width,
+        "selected tab label must retain its full width"
+    );
+    assert_eq!(
+        strip.intersect(&tab),
+        tab,
+        "selected tab must be fully visible after resize"
+    );
+    assert_eq!(bounds(&mut visual, TITLE).intersect(&tab), tab);
+    bounds(&mut visual, "yard-menu-bar-overflow");
+    absent(&mut visual, &["app-menu-0"]);
+    resize(window, cx, 1200., 900.);
+    app.draw(cx);
+    absent(&mut visual, &["yard-menu-bar-overflow"]);
+    bounds(&mut visual, "app-menu-0");
+    bounds(&mut visual, "app-menu-3");
+}
+
+#[gpui::test]
+fn application_menu_collapses_before_the_root_tab_is_cut(cx: &mut TestAppContext) {
+    menu_collapses_before_selected_tab_is_cut(cx, false);
+}
+
+#[gpui::test]
+fn application_menu_collapses_before_the_selected_page_tab_is_cut(cx: &mut TestAppContext) {
+    menu_collapses_before_selected_tab_is_cut(cx, true);
+}
+
 #[gpui::test]
 fn page_navigation_actions_are_registered(cx: &mut TestAppContext) {
     let (_app, _) = app(cx, pages);

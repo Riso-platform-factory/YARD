@@ -8,6 +8,70 @@ use yard_shell::Extension;
 #[path = "window_bars_support/clipping.rs"]
 mod clipping;
 
+#[path = "window_bars_support/menu_bar.rs"]
+mod menu_bar;
+
+#[gpui::test]
+fn joined_left_group_with_application_menus_keeps_the_side_bar_cut(cx: &mut TestAppContext) {
+    let app = menu_bar::app(
+        cx,
+        Bars::default()
+            .title_bar(Meet::Joined)
+            .open_at_first(yard_app::SideBar::Left),
+    );
+    let mut visual = app.visual(cx);
+    let side = bounds(&mut visual, LEFT);
+    let group = bounds(&mut visual, "yard-title-left");
+    let title = bounds(&mut visual, TITLE);
+    assert_eq!(group.left(), title.left());
+    assert_eq!(
+        group.right(),
+        side.right(),
+        "joined title segment must end at the side bar edge"
+    );
+    assert_eq!(
+        group.size.width,
+        side.right() - title.left(),
+        "the segment includes the activity bar"
+    );
+}
+
+#[gpui::test]
+fn joined_left_menus_collapse_without_spilling_and_expand_after_closing_side_bar(
+    cx: &mut TestAppContext,
+) {
+    let app = menu_bar::app(
+        cx,
+        Bars::default()
+            .title_bar(Meet::Joined)
+            .open_at_first(yard_app::SideBar::Left),
+    );
+    let mut visual = app.visual(cx);
+    let side = bounds(&mut visual, LEFT);
+    bounds(&mut visual, "yard-menu-bar-overflow");
+    absent(&mut visual, &["app-menu-0"]);
+    for selector in [
+        "yard-menu-bar",
+        "yard-menu-bar-overflow",
+        "yard-item-menu-title-left",
+        TOGGLE_LEFT,
+    ] {
+        let element = bounds(&mut visual, selector);
+        assert!(
+            element.right() <= side.right(),
+            "{selector} spills past the side bar: {element:?} vs {side:?}"
+        );
+    }
+    // The center contribution belongs after the fixed joined segment.
+    assert!(bounds(&mut visual, "yard-item-menu-title-center").left() >= side.right());
+    click(&mut visual, TOGGLE_LEFT);
+    app.draw(cx);
+    assert!(!state(&mut visual, yard_app::SideBar::Left).open);
+    absent(&mut visual, &[LEFT, "yard-menu-bar-overflow"]);
+    bounds(&mut visual, "app-menu-0");
+    bounds(&mut visual, "app-menu-3");
+}
+
 #[cfg(target_os = "linux")]
 #[path = "window_bars_support/linux_controls.rs"]
 mod linux_controls;

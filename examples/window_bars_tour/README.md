@@ -1,6 +1,6 @@
 # Window bars tour
 
-This tour exercises `window-bars` (#54): the window's regions, side bar views, toggles, view icons, how the bars meet the side bars, items with popups, and a page that claims the middle of the bars.
+This tour exercises `window-bars` (#54): the window's regions, side bar views, toggles, view icons, how the bars meet the side bars, items with popups, and a page that opens as a tab and claims the middle of the status bar.
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
@@ -12,14 +12,14 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 
 - **Right side bar:** two views, "Explorer" and "Outline".
 - **Left side bar:** two views, "Tasks" and "Search". "Tasks" has a badge of 3.
-- **Items:** a text item on each side and in the middle of the title bar and of the status bar. Each one names its bar and group.
+- **Items:** a text item on each side and in the middle of the title bar and of the status bar. Each one names its bar and group. The title bar's middle holds the page tabs, so "Title Bar · Middle" shows at the end of the left group.
 - **A ticking item:** "Status Bar · Right" counts seconds through `update_item`, so you can see that the window keeps redrawing.
 - **Popups:**
   - "Status Bar · Left" opens a "Recent Files" list. Choosing a row closes it.
 - **A page:** the Activity Bar item at the top (`+`, tooltip "Workspace") opens the page "Workspace" through the action `window_bars_tour::OpenWorkspace`.
   - The page shows a "Workspace" heading, "Tab: <selected>", and a "Close page" button.
-  - It claims the title bar's middle with the tabs `a.rs`, `b.rs`, and `c.rs`; `c.rs` can be closed.
-  - It claims the status bar's middle with one item, "Workspace · <tab>".
+  - It opens as a tab "Workspace" in the title bar's page tabs, after the root's tab ([page-tabs](../../docs/src/development/page-tabs.md)).
+  - It claims the status bar's middle with the document tabs `a.rs`, `b.rs`, and `c.rs`; `c.rs` can be closed.
   - The tabs and the selection are shared by every window.
 
 ## Cases
@@ -86,11 +86,12 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 
 | Action | What to look for |
 |---|---|
-| Click `+` in the Activity Bar | "Workspace" fills the body. The title bar's middle holds the tabs `a.rs`, `b.rs`, `c.rs` instead of "Title Bar · Middle", which moves to the end of the left group, before the left toggle. The status bar's middle holds "Workspace · a.rs". `page-open{page=workspace}` and `page-bars{page=workspace, title_bar=tabs, status_bar=items}`. |
-| Click `b.rs` | The tab is selected, the page shows "Tab: b.rs", and the status item reads "Workspace · b.rs" (`window-bars-tour-select{tab=b.rs}`). |
+| Click `+` in the Activity Bar | A "Workspace" tab opens after the root's tab in the title bar and is selected; "Workspace" fills the body. The status bar's middle holds the tabs `a.rs`, `b.rs`, `c.rs` instead of "Status Bar · Middle", which moves to the end of the left group. `page-open{page=workspace}`, `page-select{page=workspace, via=open}` and `page-bars{page=workspace, status_bar=tabs}`. |
+| Click `b.rs` in the status bar | The tab is selected and the page shows "Tab: b.rs" (`window-bars-tour-select{tab=b.rs}`). |
+| Click the root's tab, then "Workspace" again | The root's body comes back with "Status Bar · Middle"; selecting "Workspace" brings back the page and its status bar tabs. `page-select{via=click}`. |
 | Hover `c.rs` and click its close button | `c.rs` leaves the tabs (`window-bars-tour-close-tab{tab=c.rs}`). |
-| Click "Close page" | The root's body comes back, and both bars' middles show what they held before. `page-close{page=workspace}`. |
-| Open the page, quit, and start again with the same `YARD_HOME` | The page is open again. `session.json` holds it under `windows[n].pages`. |
+| Click "Close page" (or the tab's close button, or `cmd-w` / `ctrl-w`) | The "Workspace" tab goes, the root's body comes back, and the status bar's middle shows what it held before. `page-close{page=workspace}`. |
+| Open the page, quit, and start again with the same `YARD_HOME` | The page's tab is open again and selected. `session.json` holds it under `windows[n].pages` and `selected_page`. |
 | Open the page, then press `shift-escape` (`yard::ToggleZoom`) | Nothing zooms. An `INFO` says layout actions are refused under a page. |
 
 ### Remembered

@@ -85,14 +85,70 @@ fn descendant(tree: &TreeUpdate, parent: NodeId, target: NodeId) -> bool {
         .any(|child| *child == target || descendant(tree, *child, target))
 }
 
+fn input(tree: &TreeUpdate) -> NodeId {
+    let inputs: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::TextInput)
+        .collect();
+    assert_eq!(inputs.len(), 1, "palette exposes one search input");
+    inputs[0].0
+}
+
 fn selected(tree: &TreeUpdate) -> NodeId {
-    let focused = node(tree, tree.focus);
-    let active = focused
+    let input_id = input(tree);
+    let active = node(tree, input_id)
         .active_descendant()
-        .expect("focused search exposes selected command");
-    assert!(
-        descendant(tree, tree.focus, active),
-        "command must descend from focused search control"
+        .expect("search exposes selected command");
+    let listboxes: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::ListBox)
+        .collect();
+    assert_eq!(listboxes.len(), 1, "palette exposes one results listbox");
+    let (listbox_id, listbox) = listboxes[0];
+    let options: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::ListBoxOption)
+        .collect();
+    assert_eq!(options.len(), listbox.children().len());
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    for (id, option) in &options {
+        assert!(ids.insert(*id), "option must be published only once");
+        let name = option.label().expect("command has an accessible name");
+        assert!(!name.is_empty());
+        assert!(names.insert(name), "command must have only one option");
+        let parents: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, parent)| parent.children().contains(id))
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(parents, vec![listbox_id], "listbox owns each option");
+        assert!(!descendant(tree, input_id, *id));
+        assert_eq!(option.size_of_set(), Some(options.len()));
+        assert_eq!(
+            option.position_in_set(),
+            Some(
+                listbox
+                    .children()
+                    .iter()
+                    .position(|child| child == id)
+                    .unwrap()
+                    + 1
+            )
+        );
+    }
+    let selected: Vec<_> = options
+        .iter()
+        .filter(|(_, option)| option.is_selected() == Some(true))
+        .collect();
+    assert_eq!(selected.len(), 1, "exactly one option is selected");
+    assert_eq!(
+        active, selected[0].0,
+        "input references selected listbox option"
     );
     let option = node(tree, active);
     assert_eq!(option.role(), Role::ListBoxOption);
@@ -128,29 +184,50 @@ fn focused_query_announces_current_selection_after_navigation_filter_and_empty_r
         .extension("palette_nav_test", probe_extension)
         .boot(cx);
     let mut visual = app.visual(cx);
+    visual.update(yard_ui::debug_enable_production_a11y);
     let bounds = visual.debug_bounds("CARD-a").unwrap();
     visual.simulate_click(bounds.center(), gpui::Modifiers::default());
     app.draw(cx);
     visual.simulate_keystrokes(TOGGLE_KEY);
     app.draw(cx);
+    let focus = visual.update(|window, cx| window.focused(cx).expect("palette input has focus"));
     let snapshot = |visual: &mut gpui::VisualTestContext| {
-        visual.update(|window, cx| {
-            // This accessor must capture the synthetic nodes published by
-            // TextInput's render path, rather than rebuild the options here.
-            command_palette::palette_input_a11y_nodes(window, cx).expect("live input snapshot")
-        })
+        assert_eq!(
+            visual.update(|window, cx| window.focused(cx)),
+            Some(focus.clone())
+        );
+        // The recorder leaves tree.focus unset; inspect the actual input node
+        // and check keyboard focus independently rather than inventing tree focus.
+        visual
+            .update(yard_ui::debug_take_production_a11y_updates)
+            .pop()
+            .expect("live palette production update")
     };
     let initial = snapshot(&mut visual);
     let first = selected(&initial);
+    assert_eq!(node(&initial, first).position_in_set(), Some(1));
     visual.simulate_keystrokes("down");
     app.draw(cx);
     let moved = snapshot(&mut visual);
-    assert_eq!(initial.focus, moved.focus);
-    assert_ne!(selected(&moved), first);
+    assert_eq!(input(&initial), input(&moved));
+    let second = selected(&moved);
+    assert_ne!(second, first);
+    assert_ne!(node(&moved, second).label(), node(&initial, first).label());
+    assert_eq!(node(&moved, second).position_in_set(), Some(2));
+    visual.simulate_keystrokes("up");
+    app.draw(cx);
+    let returned = snapshot(&mut visual);
+    assert_eq!(selected(&returned), first);
+    assert_eq!(
+        node(&returned, first).label(),
+        node(&initial, first).label()
+    );
     visual.simulate_input("quest");
     app.draw(cx);
     let filtered = snapshot(&mut visual);
     let active = selected(&filtered);
+    assert_eq!(node(&filtered, active).position_in_set(), Some(1));
+    assert_eq!(node(&filtered, active).size_of_set(), Some(1));
     assert!(
         node(&filtered, active)
             .label()
@@ -161,9 +238,9 @@ fn focused_query_announces_current_selection_after_navigation_filter_and_empty_r
     visual.simulate_input("zzzzzzzzzz");
     app.draw(cx);
     let empty = snapshot(&mut visual);
-    assert_eq!(initial.focus, empty.focus);
+    assert_eq!(input(&initial), input(&empty));
     assert!(
-        node(&empty, empty.focus).active_descendant().is_none(),
+        node(&empty, input(&empty)).active_descendant().is_none(),
         "empty results must clear the stale active descendant"
     );
     let no_matches = visual.update(|_, cx| yard_i18n::t(cx, "command_palette.empty").to_string());
@@ -184,7 +261,7 @@ fn focused_query_announces_current_selection_after_navigation_filter_and_empty_r
             || value.as_deref() == Some(no_matches.as_str()),
         "status must announce the visible no-matches message: {new_announcements:?}"
     );
-    assert!(descendant(&empty, empty.focus, *status_id));
+    assert!(descendant(&empty, input(&empty), *status_id));
     assert!(
         !empty
             .nodes

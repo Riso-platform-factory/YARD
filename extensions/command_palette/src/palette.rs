@@ -17,7 +17,7 @@ use yard_shell::Extension;
 use yard_ui::ModalSurface;
 use yard_ui::{
     Divider, KeyHint, Label, List, ListItem, ListItemSpacing, ModalView, ScrollList, TextInput,
-    TextInputEvent, h_flex,
+    TextInputEvent, h_flex, v_flex,
 };
 
 gpui::actions!(command_palette, [Toggle]);
@@ -168,6 +168,7 @@ struct CommandPalette {
     commands: Vec<CommandEntry>,
     matches: Vec<usize>,
     selected: usize,
+    accessible_listbox: yard_ui::ListBoxState,
     accessible_options: Vec<(usize, SharedString)>,
     accessible_selected: Option<usize>,
     scroll_handle: UniformListScrollHandle,
@@ -211,6 +212,7 @@ impl CommandPalette {
             commands,
             matches,
             selected: 0,
+            accessible_listbox: yard_ui::ListBoxState::default(),
             accessible_options: Vec::new(),
             accessible_selected: None,
             scroll_handle: UniformListScrollHandle::new(),
@@ -358,11 +360,15 @@ impl Render for CommandPalette {
             self.accessible_options.clone_from(&options);
             self.accessible_selected = selected;
             self.input.update(cx, |input, cx| {
-                input.set_accessible_options(options.clone(), selected);
+                input.set_accessible_listbox(self.accessible_listbox.clone());
                 cx.notify();
             });
         }
-        let status = options.is_empty().then(|| t(cx, "command_palette.empty"));
+        self.accessible_listbox.set_options(options, selected);
+        let status = self
+            .matches
+            .is_empty()
+            .then(|| t(cx, "command_palette.empty"));
         self.input
             .update(cx, |input, _| input.set_accessible_status(status));
         let palette = cx.weak_entity();
@@ -377,6 +383,7 @@ impl Render for CommandPalette {
                 .into_any_element()
         } else {
             let selected = self.selected;
+            let listbox = self.accessible_listbox.clone();
             let previous_focus = self.previous_focus.clone();
             let rows_data: Vec<(usize, SharedString, Box<dyn Action>)> = self
                 .matches
@@ -415,51 +422,62 @@ impl Render for CommandPalette {
                 .height;
             let height =
                 (row_height * count as f32).min((list_height - rem * 0.5).max(gpui::px(0.)));
-            div()
-                .id("command-palette-results")
-                .role(Role::ListBox)
-                .w_full()
-                .py_1()
-                .child(
-                    ScrollList::new(
-                        "command-palette-list",
-                        count,
-                        &self.scroll_handle,
-                        move |range, _, cx| {
-                            range
-                                .map(|index| {
-                                    let (command_index, readable, action) = &rows_data[index];
-                                    let hint = match &previous_focus {
-                                        Some(focus) => {
-                                            KeyHint::for_action_in(action.as_ref(), focus, cx)
-                                        }
-                                        None => KeyHint::for_action(action.as_ref(), cx),
-                                    };
-                                    let palette = palette.clone();
-                                    div()
-                                        .w_full()
-                                        .debug_selector(move || format!("PALETTE-ROW-{index}"))
-                                        .child(
-                                            ListItem::new(("palette-row", *command_index))
-                                                .aria_role(Role::ListBoxOption)
-                                                .aria_label(readable.clone())
-                                                .aria_selected(index == selected)
-                                                .inset(true)
-                                                .spacing(ListItemSpacing::Sparse)
-                                                .on_click(move |window, cx| {
-                                                    let _ = palette.update(cx, |this, cx| {
-                                                        this.run_match(index, window, cx);
-                                                    });
+            self.accessible_listbox
+                .element(
+                    div()
+                        .id("command-palette-results")
+                        .role(Role::ListBox)
+                        .w_full()
+                        .py_1()
+                        .child(
+                            ScrollList::new(
+                                "command-palette-list",
+                                count,
+                                &self.scroll_handle,
+                                move |range, _, cx| {
+                                    range
+                                        .map(|index| {
+                                            let (command_index, readable, action) =
+                                                &rows_data[index];
+                                            let hint = match &previous_focus {
+                                                Some(focus) => KeyHint::for_action_in(
+                                                    action.as_ref(),
+                                                    focus,
+                                                    cx,
+                                                ),
+                                                None => KeyHint::for_action(action.as_ref(), cx),
+                                            };
+                                            let palette = palette.clone();
+                                            div()
+                                                .w_full()
+                                                .debug_selector(move || {
+                                                    format!("PALETTE-ROW-{index}")
                                                 })
-                                                .child(row_content(readable.clone(), hint)),
-                                        )
-                                        .into_any_element()
-                                })
-                                .collect()
-                        },
-                    )
-                    .w_full()
-                    .h(height),
+                                                .child(
+                                                    ListItem::new(("palette-row", *command_index))
+                                                        .listbox_option(&listbox, index + 1, count)
+                                                        .aria_label(readable.clone())
+                                                        .aria_selected(index == selected)
+                                                        .inset(true)
+                                                        .spacing(ListItemSpacing::Sparse)
+                                                        .on_click(move |window, cx| {
+                                                            let _ =
+                                                                palette.update(cx, |this, cx| {
+                                                                    this.run_match(
+                                                                        index, window, cx,
+                                                                    );
+                                                                });
+                                                        })
+                                                        .child(row_content(readable.clone(), hint)),
+                                                )
+                                                .into_any_element()
+                                        })
+                                        .collect()
+                                },
+                            )
+                            .w_full()
+                            .h(height),
+                        ),
                 )
                 .into_any_element()
         };
@@ -474,19 +492,22 @@ impl Render for CommandPalette {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .child(
-                ModalSurface::new()
-                    .w(rems(38.))
-                    .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .h_9()
-                            .px_2p5()
-                            .flex_none()
-                            .overflow_hidden()
-                            .child(div().flex_1().child(self.input.clone())),
-                    )
-                    .child(Divider::horizontal())
-                    .child(body),
+                ModalSurface::new().w(rems(38.)).overflow_hidden().child(
+                    v_flex()
+                        .w_full()
+                        // Resolve option identities before the input publishes its reference.
+                        .with_dynamic_prepaint_order(|_, _| [2, 0, 1].into_iter().collect())
+                        .child(
+                            h_flex()
+                                .h_9()
+                                .px_2p5()
+                                .flex_none()
+                                .overflow_hidden()
+                                .child(div().flex_1().child(self.input.clone())),
+                        )
+                        .child(Divider::horizontal())
+                        .child(body),
+                ),
             )
     }
 }
@@ -504,5 +525,8 @@ pub fn palette_input_a11y_nodes(window: &Window, cx: &App) -> Option<gpui::acces
         .0
         .get(&window.window_handle().window_id())?
         .upgrade()?;
-    palette.read(cx).input.read(cx).accessible_nodes()
+    let input = palette.read(cx).input.read(cx).accessible_nodes()?;
+    let mut tree = yard_ui::debug_production_a11y_snapshot(window, cx);
+    tree.focus = input.focus;
+    Some(tree)
 }

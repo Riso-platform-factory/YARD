@@ -352,8 +352,7 @@ impl NumericAccessibility {
 
 /// A borderless single-line input with selection, clipboard, undo and IME composition.
 pub struct TextInput {
-    accessible_options: Vec<(usize, SharedString)>,
-    accessible_selected: Option<usize>,
+    accessible_listbox: crate::ListBoxState,
     accessible_status: Option<SharedString>,
     accessible_snapshot: Rc<RefCell<Option<gpui::accesskit::TreeUpdate>>>,
     pub(crate) spelling: EditorSpellcheck,
@@ -392,14 +391,9 @@ impl Focusable for TextInput {
 }
 
 impl TextInput {
-    /// Exposes selectable results as children of this focused search control.
-    pub fn set_accessible_options(
-        &mut self,
-        options: Vec<(usize, SharedString)>,
-        selected: Option<usize>,
-    ) {
-        self.accessible_options = options;
-        self.accessible_selected = selected;
+    /// Links this input to the selected option published by a listbox.
+    pub fn set_accessible_listbox(&mut self, listbox: crate::ListBoxState) {
+        self.accessible_listbox = listbox;
     }
 
     /// Sets a stable polite status for this control's result set.
@@ -509,8 +503,7 @@ impl TextInput {
             }
         });
         Self {
-            accessible_options: Vec::new(),
-            accessible_selected: None,
+            accessible_listbox: crate::ListBoxState::default(),
             accessible_status: None,
             accessible_snapshot: Rc::default(),
             focus,
@@ -1817,8 +1810,7 @@ impl Render for TextInput {
             };
         }
         let view = cx.weak_entity();
-        let options = self.accessible_options.clone();
-        let selected = self.accessible_selected;
+        let listbox = self.accessible_listbox.clone();
         let input = div()
             .id(ElementId::View(cx.entity_id()))
             .key_context(KEY_CONTEXT)
@@ -1977,8 +1969,7 @@ impl Render for TextInput {
         InputAccessibility {
             element: editor,
             input: cx.entity(),
-            options,
-            selected,
+            listbox,
             status: self.accessible_status.clone(),
             snapshot: self.accessible_snapshot.clone(),
             node_id: gpui::accesskit::NodeId(0),
@@ -1995,8 +1986,7 @@ fn single_line(text: &str) -> String {
 struct InputAccessibility<E> {
     element: E,
     input: Entity<TextInput>,
-    options: Vec<(usize, SharedString)>,
-    selected: Option<usize>,
+    listbox: crate::ListBoxState,
     status: Option<SharedString>,
     snapshot: Rc<RefCell<Option<gpui::accesskit::TreeUpdate>>>,
     node_id: gpui::accesskit::NodeId,
@@ -2054,6 +2044,8 @@ impl<E: Element> Element for InputAccessibility<E> {
         let input = self.input.read(cx);
         let value = input.accessible_value();
         parent.set_value(value.to_string());
+        // TODO(atspi-editable-text): Linux AT-SPI has no EditableText for a text input; the pinned AccessKit adapter does not implement it. Unblocked by an AccessKit release with EditableText, through a GPUI update.
+        // https://github.com/Riso-platform-factory/YARD/issues/83
         let run_id = self.synthetic_node_id("text-run");
         let source = input.editing.committed_text();
         let offsets: Vec<_> = source
@@ -2127,19 +2119,6 @@ impl<E: Element> Element for InputAccessibility<E> {
         });
         children.push(run_id);
         nodes.push((run_id, run));
-        for (position, (key, label)) in self.options.iter().enumerate() {
-            let id = self.synthetic_node_id(("search-option", key));
-            let mut node = Node::new(Role::ListBoxOption);
-            node.set_label(label.as_str());
-            node.set_selected(self.selected == Some(*key));
-            node.set_position_in_set(position + 1);
-            node.set_size_of_set(self.options.len());
-            if self.selected == Some(*key) {
-                parent.set_active_descendant(id);
-            }
-            children.push(id);
-            nodes.push((id, node));
-        }
         if let Some(status) = &self.status {
             let id = self.synthetic_node_id("search-status");
             let mut node = Node::new(Role::Status);
@@ -2151,10 +2130,11 @@ impl<E: Element> Element for InputAccessibility<E> {
         }
         parent.set_children(children);
         input.a11y_flags()(&mut parent);
-        nodes.push((self.node_id, parent));
-        if crate::a11y_producer::recording(window, cx) {
-            crate::a11y_producer::record(window, cx, nodes.clone());
+        if let Some(id) = self.listbox.active_descendant() {
+            parent.set_active_descendant(id);
         }
+        nodes.push((self.node_id, parent));
+        crate::a11y_producer::record(window, cx, nodes.clone());
         *self.snapshot.borrow_mut() = Some(gpui::accesskit::TreeUpdate {
             nodes,
             tree: None,

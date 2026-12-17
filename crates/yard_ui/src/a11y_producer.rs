@@ -174,6 +174,7 @@ pub struct Produced<E> {
     id: NodeId,
     node: Option<Node>,
     children: Nodes,
+    explicit_child_order: bool,
 }
 #[doc(hidden)]
 pub fn produce<E: Element>(
@@ -186,6 +187,15 @@ pub fn produce<E: Element>(
         id: NodeId(0),
         node: None,
         children: Vec::new(),
+        explicit_child_order: false,
+    }
+}
+impl<E> Produced<E> {
+    /// Uses the prepared parent's child order after publishing synthetic nodes.
+    /// Other producers retain GPUI's assembled children followed by synthetic children.
+    pub fn with_explicit_child_order(mut self) -> Self {
+        self.explicit_child_order = true;
+        self
     }
 }
 impl<E: Element> IntoElement for Produced<E> {
@@ -283,6 +293,15 @@ impl<E: Element> Element for Produced<E> {
         }
         for (id, node) in &self.children {
             builder.push_child(*id, node.clone());
+        }
+        if self.explicit_child_order
+            && let Some(prepared) = &self.node
+        {
+            // push_child appends to the native parent. Restore the exact order
+            // recorded from the prepared payload, including virtualized options.
+            builder
+                .parent_node()
+                .set_children(prepared.children().to_vec());
         }
     }
 }

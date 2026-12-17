@@ -106,7 +106,7 @@ GPUI's test window does not build the tree at `ddb90e5`, so a `TestAppContext` t
 ## Not in this slice
 
 - **Disabled state:** GPUI's elements have no `aria_disabled` at `ddb90e5`, so a disabled button is announced as enabled. `TODO(accesskit-disabled-buttons-atspi)`, unblocked by a GPUI update that adds it.
-- **The text inside an input** was added later by S34 ([settings-screen-reader.md](settings-screen-reader.md), [YARD#25](https://github.com/Riso-platform-factory/YARD/issues/25)): `TextInput` exposes its text as a `TextRun`, so on Linux a screen reader can read and edit it over AT-SPI.
+- **The text inside an input** was added later by S34 ([settings-screen-reader.md](settings-screen-reader.md), [YARD#25](https://github.com/Riso-platform-factory/YARD/issues/25)): `TextInput` exposes its text as a `TextRun`, so on Linux a screen reader can read it, with its caret and selection, over AT-SPI `Text`. `EditableText` waits on AccessKit ([YARD#83](https://github.com/Riso-platform-factory/YARD/issues/83)).
 - **Plain text.** A `Label` or `Headline` without an id is not in the tree, as before. Give it `.id(...)` to publish it as text with a stable node, for a paragraph or a status bar's text a screen reader should read. The command palette's input publishes the highlighted command and a polite "no matches" status as it changes.
 - **Headings, live regions other than toasts, and tooltips.**
 - **A check that every focusable element has a role,** as a debug assertion. GPUI already logs it once per element.

@@ -1,12 +1,12 @@
 # settings-screen-reader: Settings and text inputs for screen readers
 
-Stability row S34 (design review finding U1) with [YARD#25](https://github.com/Riso-platform-factory/YARD/issues/25). Someone using a screen reader can open Settings, hear what each field means, fix a refused value, and leave Settings, on every system. On Linux, an AT-SPI client (Orca) can read and edit the text in a text input.
+Stability row S34 (design review finding U1) with [YARD#25](https://github.com/Riso-platform-factory/YARD/issues/25). Someone using a screen reader can open Settings, hear what each field means, fix a refused value, and leave Settings, on every system. On Linux, an AT-SPI client (Orca) can read the text in a text input, with its caret and selection.
 
 ## Problem
 
 - An editable Settings field exposes its title only. Its help line and its error are drawn as plain labels, outside the accessibility tree, so a screen reader hears "Font size" but never "Must be between 8 and 72".
 - A refused value is not reported: the field does not become invalid, and nothing is announced.
-- On Linux, a `TextInput` has only the `Accessible` and `Component` interfaces over AT-SPI: no `Text` or `EditableText`. AccessKit gives those interfaces only to a node with `TextRun` children (#25). `TextArea` already builds those children.
+- On Linux, a `TextInput` has only the `Accessible` and `Component` interfaces over AT-SPI: no `Text` or `EditableText`. AccessKit gives `Text` only to a node with `TextRun` children (#25). The pinned AccessKit has no `EditableText` at all ([YARD#83](https://github.com/Riso-platform-factory/YARD/issues/83)). `TextArea` already builds those children.
 - When the command palette's highlighted command changes, a screen reader does not hear the new command.
 
 ## Contract
@@ -47,9 +47,8 @@ Stability row S34 (design review finding U1) with [YARD#25](https://github.com/R
   - a masked input never exposes its real text in any node;
   - an IME composition is not exposed.
 - **Linux AT-SPI** (runner, Xvfb with an AT-SPI bus):
-  - the "Name" input in the accessibility tour exposes the `Text` and `EditableText` interfaces;
+  - the "Name" input in the accessibility tour exposes the `Text` interface;
   - `GetText`, `GetCaretOffset`, and `SetSelection` round-trip;
-  - `InsertText` through `EditableText` changes the value.
 - **Settings tree, headless:** for a field with help and a refused value: the name, the description (help, then error), and the invalid flag; then cleared after a valid value. A reset and a repair each produce one announcement that contains no value.
 - **Palette:** the active descendant follows Up and Down and the filter; the active option's name and position are exposed.
 - **Focus:** Escape from Settings returns focus to the previous control; reset keeps focus on its field.
@@ -66,5 +65,6 @@ Docs: `accessibility.md` (the text-input row), `settings.md`, and the wiki's Acc
 ## Not in this row
 
 - Disabled state (`TODO(accesskit-disabled-buttons-atspi)`, waiting on GPUI).
+- `EditableText` on Linux (`TODO(atspi-editable-text)`, [YARD#83](https://github.com/Riso-platform-factory/YARD/issues/83)): the pinned AccessKit adapter does not implement it. A screen reader inserts text through `SetValue` or typing.
 - Capturing the tree GPUI really publishes in a headless window ([YARD#82](https://github.com/Riso-platform-factory/YARD/issues/82)), waiting on GPUI.
 - Speech recorded from VoiceOver, Narrator, or Orca on installed products. Those are checked by a person; the runner checks the tree and the interfaces.

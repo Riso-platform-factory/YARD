@@ -112,3 +112,100 @@ fn active_descendant_tracks_both_directions_and_filter_with_name_and_position(
             .is_none()
     );
 }
+
+#[gpui::test]
+fn palette_options_are_published_once_under_the_listbox(cx: &mut TestAppContext) {
+    let app = TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .extension("active_option_probe", |cx, ext| {
+            ext.on_action::<Alpha>(cx, |_, _, _| {});
+            ext.on_action::<Beta>(cx, |_, _, _| {});
+            ext.on_action::<Gamma>(cx, |_, _, _| {});
+        })
+        .boot(cx);
+    let mut visual = app.visual(cx);
+    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.dispatch_action(command_palette::Toggle);
+    app.draw(cx);
+    visual.simulate_input("active option probe");
+    app.draw(cx);
+    let published = visual.update(yard_ui::debug_take_production_a11y_updates);
+    // Check one draw's production payload, without merging separate updates or
+    // substituting the input's reconstructed snapshot.
+    let production = published
+        .last()
+        .expect("filtered palette production update");
+    let options: Vec<_> = production
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == gpui::Role::ListBoxOption)
+        .collect();
+    let labels: Vec<_> = options.iter().map(|(_, node)| node.label()).collect();
+    assert_eq!(
+        options.len(),
+        3,
+        "three matching commands must produce exactly three options: {labels:?}"
+    );
+    for command in ["alpha", "beta", "gamma"] {
+        assert_eq!(
+            options
+                .iter()
+                .filter(|(_, node)| node
+                    .label()
+                    .is_some_and(|label| label.to_lowercase().ends_with(command)))
+                .count(),
+            1,
+            "{command} must have exactly one production option"
+        );
+    }
+    let inputs: Vec<_> = production
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.active_descendant().is_some())
+        .collect();
+    assert_eq!(
+        inputs.len(),
+        1,
+        "one palette input has an active descendant"
+    );
+    let (input_id, input) = inputs[0];
+    let active_id = input.active_descendant().unwrap();
+    let selected: Vec<_> = options
+        .iter()
+        .filter(|(_, node)| node.is_selected() == Some(true))
+        .collect();
+    assert_eq!(selected.len(), 1, "exactly one palette option is selected");
+    assert_eq!(
+        active_id, selected[0].0,
+        "input must reference the single selected listbox option"
+    );
+    for (id, node) in &options {
+        assert!(
+            !input.children().contains(id),
+            "input publishes option {:?} as its child; options must belong to the listbox",
+            node.label()
+        );
+    }
+    let listboxes: Vec<_> = production
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == gpui::Role::ListBox)
+        .collect();
+    assert_eq!(listboxes.len(), 1, "palette must publish its listbox");
+    let (listbox_id, listbox) = listboxes[0];
+    for (id, _) in &options {
+        let parents: Vec<_> = production
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.children().contains(id))
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            parents,
+            vec![listbox_id],
+            "each option must be owned only by the listbox"
+        );
+    }
+    assert_ne!(input_id, listbox_id);
+    assert_eq!(listbox.children().len(), options.len());
+}

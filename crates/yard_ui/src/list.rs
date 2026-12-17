@@ -11,6 +11,64 @@ use gpui::{
 use std::rc::Rc;
 use ui::{Disableable, Toggleable};
 
+#[derive(Default)]
+struct ListBoxOptions {
+    options: Vec<(usize, SharedString)>,
+    selected: Option<usize>,
+    ids: Vec<Option<gpui::accesskit::NodeId>>,
+}
+
+/// Shared identities of the options published by a listbox.
+#[derive(Clone, Default)]
+pub struct ListBoxState(Rc<std::cell::RefCell<ListBoxOptions>>);
+
+impl ListBoxState {
+    /// Starts a draw with the full result set, including virtualized rows.
+    pub fn set_options(&self, options: Vec<(usize, SharedString)>, selected: Option<usize>) {
+        let ids = vec![None; options.len()];
+        *self.0.borrow_mut() = ListBoxOptions {
+            options,
+            selected,
+            ids,
+        };
+    }
+
+    pub(crate) fn active_descendant(&self) -> Option<gpui::accesskit::NodeId> {
+        let state = self.0.borrow();
+        state
+            .options
+            .iter()
+            .position(|(key, _)| Some(*key) == state.selected)
+            .and_then(|position| state.ids[position])
+    }
+
+    /// Prepares the listbox after its rendered options have registered their identities.
+    pub fn element<E: gpui::Element>(&self, element: E) -> impl IntoElement {
+        let state = self.clone();
+        crate::a11y_producer::produce(element, move |parent, node, _, _| {
+            let mut state = state.0.borrow_mut();
+            let mut virtualized = Vec::new();
+            for position in 0..state.options.len() {
+                if state.ids[position].is_some() {
+                    continue;
+                }
+                let (key, label) = &state.options[position];
+                let id = crate::a11y_producer::synthetic(parent, ("option", key));
+                let mut option = gpui::accesskit::Node::new(Role::ListBoxOption);
+                option.set_label(label.as_str());
+                option.set_selected(Some(*key) == state.selected);
+                option.set_position_in_set(position + 1);
+                option.set_size_of_set(state.options.len());
+                state.ids[position] = Some(id);
+                virtualized.push((id, option));
+            }
+            node.set_children(state.ids.iter().flatten().copied().collect::<Vec<_>>());
+            virtualized
+        })
+        .with_explicit_child_order()
+    }
+}
+
 /// Vertical spacing of a [`ListItem`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ListItemSpacing {
@@ -112,6 +170,7 @@ pub struct ListItem {
     aria_role: Option<Role>,
     aria_label: Option<SharedString>,
     selected: bool,
+    listbox: Option<(ListBoxState, usize, usize)>,
 }
 
 impl ListItem {
@@ -126,7 +185,15 @@ impl ListItem {
             aria_role: None,
             aria_label: None,
             selected: false,
+            listbox: None,
         }
+    }
+
+    /// Publishes this row as an option of the supplied listbox.
+    pub fn listbox_option(mut self, state: &ListBoxState, position: usize, count: usize) -> Self {
+        self.listbox = Some((state.clone(), position, count));
+        self.aria_role = Some(Role::ListBoxOption);
+        self
     }
 
     pub fn aria_role(mut self, role: Role) -> Self {
@@ -264,6 +331,34 @@ impl RenderOnce for ListItem {
                 row = row.child(crate::button::focus_ring(cx));
             }
             crate::a11y_producer::produce(row, |_, _, _, _| Vec::new()).into_any_element()
+        } else if let Some((state, position, count)) = self.listbox {
+            // Keep Zed's row layout and handlers, with one semantic option on its root.
+            let mut element = inner.render(window, cx).into_any_element();
+            let root = element
+                .downcast_mut::<Stateful<Div>>()
+                .expect("Zed list row root");
+            let mut row = std::mem::replace(root, div().id("list-option-root"))
+                .role(Role::ListBoxOption)
+                .aria_selected(selected);
+            if let Some(label) = self.aria_label {
+                row = row.aria_label(label);
+            }
+            if let Some(handler) = on_click {
+                row = row.on_click(handler);
+            }
+            *root = row;
+            let mut element = forced_list_row(element, forced, selected, disabled, cx);
+            let root = element
+                .downcast_mut::<Stateful<Div>>()
+                .expect("Zed list row root");
+            let row = std::mem::replace(root, div().id("list-option-root"));
+            crate::a11y_producer::produce(row, move |id, node, _, _| {
+                node.set_position_in_set(position);
+                node.set_size_of_set(count);
+                state.0.borrow_mut().ids[position - 1] = Some(id);
+                Vec::new()
+            })
+            .into_any_element()
         } else {
             if let Some(role) = self.aria_role {
                 inner = inner.aria_role(role);
@@ -274,17 +369,18 @@ impl RenderOnce for ListItem {
             if let Some(handler) = on_click {
                 inner = inner.on_click(handler);
             }
-            if forced {
-                forced_list_row(
-                    inner.render(window, cx).into_any_element(),
-                    forced,
-                    selected,
-                    disabled,
-                    cx,
-                )
-            } else {
-                inner.into_any_element()
-            }
+            let mut row = forced_list_row(
+                inner.render(window, cx).into_any_element(),
+                forced,
+                selected,
+                disabled,
+                cx,
+            );
+            let root = row
+                .downcast_mut::<Stateful<Div>>()
+                .expect("Zed list row root");
+            let row = std::mem::replace(root, div().id("list-row-root"));
+            crate::a11y_producer::produce(row, |_, _, _, _| Vec::new()).into_any_element()
         }
     }
 }

@@ -4,6 +4,127 @@ use gpui::{TestAppContext, Tiling, WindowButtonLayout, div};
 
 const ITEM_WIDTH: f32 = 40.;
 
+type CaptionHost = (Platform, Decorations, Option<WindowButtonLayout>);
+
+struct ClaimedPrefixBar {
+    host: CaptionHost,
+    width: Rc<Cell<Pixels>>,
+    selected_width: Pixels,
+    collapsed: Rc<Cell<bool>>,
+    room: Rc<Cell<Pixels>>,
+}
+
+impl gpui::Render for ClaimedPrefixBar {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let collapsed = self.collapsed.clone();
+        let room = self.room.clone();
+        let prefix = div()
+            .debug_selector(|| "CLAIMED-PREFIX".into())
+            .flex_none()
+            .w(if collapsed.get() { px(28.) } else { px(216.) })
+            .h_4();
+        let zone = h_flex().size_full().child(
+            div()
+                .debug_selector(|| "SELECTED-TAB".into())
+                .flex_none()
+                .w(self.selected_width)
+                .h_4(),
+        );
+        let mut bar = TitleBar::new("claimed-prefix-title-bar")
+            .window_groups([Pixels::ZERO; 2], false)
+            .zone(zone)
+            .zone_min_width(self.selected_width)
+            .left_prefix(prefix, move |available, window, cx| {
+                room.set(available);
+                // Keep the expanded requirement independent of the current
+                // prefix width, just as the application menu does.
+                let next = px(216.) > available;
+                if collapsed.get() != next {
+                    let collapsed = collapsed.clone();
+                    window.defer(cx, move |window, _| {
+                        collapsed.set(next);
+                        window.refresh();
+                    });
+                }
+            });
+        bar.host = Some(self.host);
+        v_flex().w(self.width.get()).child(bar)
+    }
+}
+
+fn settle_claimed_prefix(cx: &mut gpui::VisualTestContext) {
+    for _ in 0..4 {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn claimed_zone_menu_budget_collapses_and_expands_for_each_caption_host(cx: &mut TestAppContext) {
+    for host in [
+        (Platform::Linux, Decorations::Server, None),
+        (Platform::Mac, Decorations::Server, None),
+        (Platform::Windows, Decorations::Server, None),
+    ] {
+        for selected_width in [px(44.), px(86.)] {
+            let mut app = cx.new_app();
+            app.update(crate::init);
+            let width = Rc::new(Cell::new(px(1000.)));
+            let collapsed = Rc::new(Cell::new(false));
+            let room = Rc::new(Cell::new(Pixels::ZERO));
+            let (_, visual) = app.add_window_view(|_, _| ClaimedPrefixBar {
+                host,
+                width: width.clone(),
+                selected_width,
+                collapsed: collapsed.clone(),
+                room: room.clone(),
+            });
+            settle_claimed_prefix(visual);
+            assert!(!collapsed.get(), "{host:?}: wide menu must expand");
+            let chrome = width.get() - room.get() - selected_width;
+            // This is the Linux runner's actual caption configuration. Its
+            // menus legitimately fit at the former fixed test breakpoints.
+            if host.0 == Platform::Linux {
+                width.set(if selected_width == px(44.) {
+                    px(300.)
+                } else {
+                    px(320.)
+                });
+                settle_claimed_prefix(visual);
+                assert!(room.get() >= px(216.), "{host:?}: {:?}", room.get());
+                assert!(!collapsed.get());
+            }
+            width.set(px(216.) + selected_width + chrome - px(16.));
+            settle_claimed_prefix(visual);
+            assert!(room.get() < px(216.), "{host:?}: {:?}", room.get());
+            assert!(collapsed.get(), "{host:?}: over-budget menu must collapse");
+            assert_eq!(
+                visual.debug_bounds("CLAIMED-PREFIX").unwrap().size.width,
+                px(28.)
+            );
+            let tab = visual.debug_bounds("SELECTED-TAB").unwrap();
+            let middle = visual.debug_bounds("yard-title-middle").unwrap();
+            assert_eq!(tab.size.width, selected_width);
+            assert_eq!(
+                middle.intersect(&tab),
+                tab,
+                "{host:?}: selected tab clipped"
+            );
+            width.set(px(1000.));
+            settle_claimed_prefix(visual);
+            assert!(room.get() >= px(216.), "{host:?}");
+            assert!(!collapsed.get(), "{host:?}: widening must expand again");
+            assert_eq!(
+                visual.debug_bounds("CLAIMED-PREFIX").unwrap().size.width,
+                px(216.)
+            );
+        }
+    }
+}
+
 struct Bar {
     host: (Platform, Decorations, Option<WindowButtonLayout>),
 }

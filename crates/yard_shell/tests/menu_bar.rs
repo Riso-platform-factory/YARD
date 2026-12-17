@@ -265,6 +265,33 @@ fn assert_inside(outer: Bounds<Pixels>, inner: Bounds<Pixels>) {
     );
 }
 
+/// Measure the expanded fixture, including its actual caption controls and
+/// padding, then leave the menus 16px short of their required room.
+fn collapse_with_measured_budget(cx: &mut TestAppContext, harness: &mut Harness) {
+    bounds(&mut harness.visual, "app-menu-0");
+    assert!(
+        harness
+            .visual
+            .debug_bounds("yard-menu-bar-overflow")
+            .is_none()
+    );
+    let title = bounds(&mut harness.visual, "yard-title-bar");
+    let menu = bounds(&mut harness.visual, "yard-menu-bar");
+    let strip = bounds(&mut harness.visual, "page-tabs");
+    let selected = bounds(&mut harness.visual, "page-tab:menu-bar-root");
+    assert_inside(strip, selected);
+    let chrome = title.size.width - menu.size.width - strip.size.width;
+    let narrow = menu.size.width + selected.size.width + chrome - px(16.);
+    cx.simulate_window_resize(harness.window.into(), size(narrow, px(600.)));
+    draw(&mut harness.visual);
+    let overflow = bounds(&mut harness.visual, "yard-menu-bar-overflow");
+    let tab = bounds(&mut harness.visual, "page-tab:menu-bar-root");
+    assert_eq!(tab.size.width, selected.size.width);
+    assert_inside(bounds(&mut harness.visual, "page-tabs"), tab);
+    assert_inside(bounds(&mut harness.visual, "yard-title-left"), overflow);
+    assert!(overflow.size.width + selected.size.width + chrome <= narrow);
+}
+
 fn press_and_release(visual: &mut VisualTestContext, position: Point<Pixels>) -> (bool, bool) {
     let result = visual.update(|window, cx| {
         let down = window.dispatch_event(
@@ -709,8 +736,7 @@ fn bar_collapses_when_narrow_and_keeps_nested_submenus_and_commands_reachable(
     );
 
     // Narrow window: collapses into one "Application menu" button.
-    cx.simulate_window_resize(harness.window.into(), size(px(300.), px(600.)));
-    draw(&mut harness.visual);
+    collapse_with_measured_budget(cx, &mut harness);
     bounds(&mut harness.visual, "yard-menu-bar-overflow");
     assert!(
         harness.visual.debug_bounds("app-menu-0").is_none(),
@@ -1111,7 +1137,7 @@ fn collapsed_menu_bar_accessibility_exposes_expand_collapse_through_file_submenu
     let mut harness = setup_with(
         cx,
         Bars::default(),
-        size(px(300.), px(600.)),
+        size(px(1000.), px(600.)),
         move |cx, _| {
             cx.on_action(move |_: &NewFileAction, _| counter.set(counter.get() + 1));
             cx.on_action(|_: &EditAction, _| {});
@@ -1135,6 +1161,7 @@ fn collapsed_menu_bar_accessibility_exposes_expand_collapse_through_file_submenu
         },
     );
 
+    collapse_with_measured_budget(cx, &mut harness);
     bounds(&mut harness.visual, "yard-menu-bar-overflow");
     let (_, _, bar_items) = bar_a11y(&mut harness.visual);
     assert_eq!(bar_items.len(), 1);
@@ -1186,7 +1213,7 @@ fn collapsed_menu_bar_accessibility_exposes_expand_collapse_through_file_submenu
 
 #[gpui::test]
 fn oversized_window_title_does_not_clip_collapsed_menu_bar_trigger(cx: &mut TestAppContext) {
-    let mut harness = setup_with(cx, Bars::default(), size(px(320.), px(600.)), |cx, _| {
+    let mut harness = setup_with(cx, Bars::default(), size(px(1000.), px(600.)), |cx, _| {
         yard_shell::set_window_title(cx, "Short");
         cx.on_action(|_: &NewFileAction, _| {});
         cx.on_action(|_: &EditAction, _| {});
@@ -1204,11 +1231,12 @@ fn oversized_window_title_does_not_clip_collapsed_menu_bar_trigger(cx: &mut Test
         );
     });
 
+    collapse_with_measured_budget(cx, &mut harness);
     let baseline = bounds(&mut harness.visual, "yard-menu-bar-overflow");
     assert!(baseline.size.width > px(0.));
 
-    // In a plain, unclaimed title bar, an oversized center title must not squeeze
-    // the left group so that the compact "Application menu" trigger is clipped.
+    // An oversized root-tab title must not squeeze the left group so that the
+    // compact "Application menu" trigger is clipped.
     let wide_title = "Oversized Window Title ".repeat(12);
     cx.update(|cx| yard_shell::set_window_title(cx, &wide_title));
     draw(&mut harness.visual);

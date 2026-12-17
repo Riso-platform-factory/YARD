@@ -33,7 +33,7 @@ YARD's editor (`extensions/settings_editor/src/editor.rs`) shows a flat list of 
      | System | Network | Proxy (`network.*`) |
      | System | Extensions | Extensions (`extensions.*`) |
 
-   - An application's own sections form a last group headed by the product's name. Each section is one page, titled by its section title, with the generic settings icon, in registration order, and with one sub-group holding all its fields.
+   - An application's own sections form a last group headed by the product's name. Each section is one page, titled by its section title, with the generic settings icon, in registration order, and with one sub-group holding all its fields. An application page never shares an identity with a platform page or sub-group, even when its section key is `general` or `accessibility`: its selectors are `settings-nav:app:<key>`, `settings-subgroup:app:<key>.<key>` and `settings-card:app:<key>.<key>`. A section the application owns appears only on its own page, never also on a platform page, in a page or in search.
    - A page none of whose sections are registered is not shown. A group with no page is not shown.
 2. **The page.**
    - A breadcrumb, "Settings › <page>".
@@ -44,16 +44,16 @@ YARD's editor (`extensions/settings_editor/src/editor.rs`) shows a flat list of 
    - The title and the help (muted) are on the left; the control is on the right, aligned to the card's end.
    - "Modified", Reset, an error, and a lock keep their meaning and sit in the row.
    - Lists, maps, nested objects, and long text controls go under the title, across the card's width, as they already wrap in a narrow window (`settings-page.md` point 3).
-4. **Advanced.** A sub-group marked advanced shows one row, "Advanced ›", which expands its fields in place and collapses them again. It opens by itself when one of its fields is modified, invalid, or matches the search.
+4. **Advanced.** A sub-group marked advanced shows one row, "Advanced ›", which expands its fields in place and collapses them again. It opens by itself when one of its fields is modified, invalid, or matches the search. A saved value is invalid when it breaks the published schema at any depth: an object's properties and other values, a list's items, and a union (`anyOf`, `oneOf`) none of whose branches it matches; a value the schema allows is never called invalid. So the check reads `oneOf` as `anyOf` (two matching branches are not an error), skips keywords it does not evaluate rather than guessing, reads `pattern` and `patternProperties` with their JSON Schema (ECMA 262) meaning, where `\d`, `\w` and `\b` are ASCII, and skips a pattern it cannot read that way, compares numbers exactly (distinct large integers stay distinct; `1` equals `1.0`), and stops with "valid" when a schema is too deep or a reference cycle would make the work unbounded.
 5. **Search.** Typing in the side bar's search shows, on the right, every matching field from every page. They are grouped under breadcrumbs "<page> › <sub-group>", with the same rows. In the side bar, pages without a match are dimmed. An empty result shows "No settings match", as today. Clearing the search returns to the selected page.
-6. **Repair** (`settings-page.md` point 5). A section that cannot be read shows its warning and repair controls at the top of the page that holds it.
+6. **Repair** (`settings-page.md` point 5). A section that cannot be read shows its warning and repair controls at the top of the page that holds it. After a repair the focus goes where `settings-screen-reader.md` puts it: a repaired field keeps it; after a whole section is reset, the entry in the side bar of the page that holds that section takes it (also when the reset was done from search results while another page is selected), as the section's entry did before; when that control is gone, the nearest remaining control of the page does.
 7. **Size.**
    - The side bar has a fixed width from the spacing scale, and scrolls on its own.
    - The page column has a bounded width and is start-aligned (`ui-design-rules.md`); it scrolls on its own.
    - In a compact window (today's `compact` threshold), the side bar shows icons only, each with its title as a tooltip and accessible name.
 8. **Keyboard and screen readers.**
    - The side bar is a list of pages, grouped. Each group is named by its heading, and each page has its title as its name and its selected state.
-   - Arrow keys move between pages; Enter or a click selects; Tab moves from the side bar to the page.
+   - Arrow keys move between pages and show the page they reach, as the section list does today (the selection follows the focus); Enter or a click selects too; Tab moves from the side bar to the page. Group headings are skipped.
    - Each sub-group is a group named by its heading. Each row's control keeps the name, help, and invalid state it has today (`settings-screen-reader.md`).
    - "Advanced" is a button with its expanded state.
 9. **Translation.** Every heading, group, page title, description, "Advanced", and breadcrumb is in the catalogs, in English and Vietnamese.
@@ -64,6 +64,12 @@ YARD's editor (`extensions/settings_editor/src/editor.rs`) shows a flat list of 
 - Changing what any setting does, or its default.
 - Sub-groups and icons chosen by an application for its own sections (an API for this comes when an application needs it).
 - Orca's rows that open a sub-page ("Workspace folder ›"), and its segmented controls. YARD's controls stay as they are.
+
+**Kept across pages.** A refused value, its error, and its invalid state stay while the user visits other pages, until the value is accepted or reset (`settings-screen-reader.md`). A reset (a repair is a reset too), or a reload that brings a different value, drops the draft, its error, and any half-typed list or map entry of that field, and the control shows the effective value.
+
+**Moving through a page.** Tab into a row that is not fully in view, in a page or in search results, scrolls just enough to show it; it never jumps back to the top. A row already in view does not move, so Tab into the first field leaves the page's header where it is. Reaching the page's (or the search results') first row from below scrolls to the top, so the header shows again with it.
+
+**Search work.** A redraw that does not change the query, the language, or the settings computes the matches once at most, and shares them between the page, its sub-groups, and the side bar's dimming.
 
 ## Tests
 
@@ -81,3 +87,7 @@ YARD's editor (`extensions/settings_editor/src/editor.rs`) shows a flat list of 
 ## Parts
 
 `settings_editor/editor` (the layout, groups, rows, search, Advanced), `yard_settings/schema` if it needs to describe the `accessibility` section, `yard_ui/a11y_preferences` (describing it), the `settings_editor` catalogs. Docs: `settings-page.md`, `settings.md`, the wiki Settings page.
+
+## Status
+
+Done. Written in the production parts `settings_editor/editor`, `yard_settings/schema` (the schema check of saved values, with `regex` already in the lock) and `yard_shell/editable_settings` (sections an application owns are marked so), reviewed three times, and stamped again.

@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct StructuredInput {
     pub input: Entity<TextInput>,
-    published: String,
+    pub(super) published: String,
     _subscription: Subscription,
 }
 
@@ -34,7 +34,7 @@ impl SettingsEditor {
         &mut self,
         selector: String,
         label: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
@@ -57,6 +57,8 @@ impl SettingsEditor {
             .entry(selector.clone())
             .or_insert_with(|| cx.focus_handle())
             .clone();
+        let anchor =
+            super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
         let control_id = self.opaque_control_id(&selector);
         let button = Button::new(control_id.clone(), label)
             .with_focus_handle(focus.clone())
@@ -67,6 +69,8 @@ impl SettingsEditor {
         let view = cx.weak_entity();
         div()
             .id((control_id, "keyboard"))
+            .relative()
+            .child(anchor)
             .track_focus(&focus)
             .on_key_down(move |event, window, cx| {
                 if event.keystroke.key == "enter" || event.keystroke.key == "space" {
@@ -227,6 +231,7 @@ impl SettingsEditor {
                 },
             );
         }
+        let control_id = self.opaque_control_id(&selector);
         let state = self.structured_inputs.get_mut(&selector).unwrap();
         if !draft_input && state.published != text {
             state
@@ -247,7 +252,18 @@ impl SettingsEditor {
         });
         self.controls
             .insert(selector.clone(), state.input.focus_handle(cx));
+        let anchor = super::control_anchor(
+            &selector,
+            &state.input.focus_handle(cx),
+            &self.field_scroll,
+            window,
+            cx,
+            false,
+        );
         div()
+            .id((control_id, "anchor"))
+            .relative()
+            .child(anchor)
             .flex_1()
             .min_w(yard_ui::Space::S48.rems(cx) * 2.)
             .debug_selector(|| selector)
@@ -290,26 +306,35 @@ impl SettingsEditor {
             self.controls.insert(selector.clone(), focus.clone());
             let view = cx.weak_entity();
             let field_name = field.to_owned();
+            let anchor =
+                super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
             let control_id = self.opaque_control_id(&selector);
-            let control = Switch::new(control_id, title.clone(), value.as_bool().unwrap_or(false))
-                .with_focus_handle(focus)
-                .field_accessibility(
-                    description.clone(),
-                    self.errors
-                        .contains_key(format!("{section}.{field}").as_str()),
-                )
-                .on_toggle(move |on, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.apply_structured(
-                            section,
-                            &field_name,
-                            ScalarEdit::Value(Value::Bool(on)),
-                            &operation,
-                            cx,
-                        )
-                    });
+            let control = Switch::new(
+                control_id.clone(),
+                title.clone(),
+                value.as_bool().unwrap_or(false),
+            )
+            .with_focus_handle(focus)
+            .field_accessibility(
+                description.clone(),
+                self.errors
+                    .contains_key(format!("{section}.{field}").as_str()),
+            )
+            .on_toggle(move |on, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.apply_structured(
+                        section,
+                        &field_name,
+                        ScalarEdit::Value(Value::Bool(on)),
+                        &operation,
+                        cx,
+                    )
                 });
+            });
             return div()
+                .id((control_id, "anchor"))
+                .relative()
+                .child(anchor)
                 .debug_selector(|| selector)
                 .child(control)
                 .into_any_element();
@@ -349,9 +374,14 @@ impl SettingsEditor {
             let invalid = self
                 .errors
                 .contains_key(format!("{section}.{field}").as_str());
+            let anchor =
+                super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
             let control_id = self.opaque_control_id(&selector);
             let field = field.to_owned();
             div()
+                .id((control_id.clone(), "anchor"))
+                .relative()
+                .child(anchor)
                 .debug_selector(|| selector.clone())
                 .child(
                     Dropdown::new(control_id, title, labels, selected)
@@ -831,6 +861,7 @@ impl SettingsEditor {
                     let accepted = !matches!(outcome, WriteOutcome::Refused(_));
                     this.record_outcome(&format!("{key}.{field}"), outcome, cx);
                     if accepted {
+                        this.discard_field_draft(key, &field, cx);
                         this.announce_reset(key, &field);
                         this.pending_focus = Some(format!("field:{key}.{field}"));
                     }
@@ -854,9 +885,25 @@ impl SettingsEditor {
                 "Confirm reset",
                 window,
                 cx,
-                move |this, window, cx| {
+                move |this, _, cx| {
+                    let bad = yard_settings::invalid_fields(cx, key);
+                    let fields = if bad.iter().any(|field| field == key) {
+                        this.field_values
+                            .keys()
+                            .filter_map(|field| {
+                                field.strip_prefix(&format!("{key}.")).map(str::to_owned)
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        bad
+                    };
                     let outcome = yard_settings::repair_value(cx, key, None);
                     if !matches!(outcome, WriteOutcome::Refused(_)) {
+                        for field in fields {
+                            if !yard_settings::is_managed(cx, key, &field) {
+                                this.discard_field_draft(key, &field, cx);
+                            }
+                        }
                         this.repair_section = None;
                         this.announcements.push(yard_ui::Toast::localized(
                             yard_ui::ToastKind::Info,
@@ -868,9 +915,7 @@ impl SettingsEditor {
                                 )
                             },
                         ));
-                        if let Some(focus) = this.controls.get(&format!("section:{key}")) {
-                            focus.focus(window, cx);
-                        }
+                        this.pending_focus = Some(format!("repair-page:{key}"));
                     }
                     this.record_outcome(key, outcome, cx);
                 },

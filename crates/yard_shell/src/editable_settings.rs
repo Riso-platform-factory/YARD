@@ -9,6 +9,10 @@ impl Extension {
     pub fn register_editable_settings<T: Settings + Serialize + JsonSchema>(&self, cx: &mut App) {
         if T::KEY == self.name {
             yard_settings::register_described::<T>(cx);
+            yard_settings::update_described_schema::<T>(cx, |schema| {
+                schema.insert("x-yard-application".into(), serde_json::json!(true));
+                true
+            });
         } else {
             self.register_settings::<T>(cx);
         }

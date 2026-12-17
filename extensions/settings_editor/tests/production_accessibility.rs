@@ -78,7 +78,7 @@ fn list_reset_restores_focus_to_a_rendered_field_control(cx: &mut TestAppContext
     let mut f = Fixture::new(cx, r#"{"sample":{"folders":["override"]}}"#);
     enable(&mut f);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     f.click("reset:sample.folders");
     focused_control(&mut f, "Folders", "item:sample.folders:0");
 }
@@ -87,7 +87,7 @@ fn map_reset_restores_focus_to_a_rendered_field_control(cx: &mut TestAppContext)
     let mut f = Fixture::new(cx, r#"{"sample":{"colours":{"override":"blue"}}}"#);
     enable(&mut f);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     f.click("reset:sample.colours");
     // The default map is empty: Add is the real control in this field.
     focused_control(&mut f, "Add", "add:sample.colours");
@@ -97,7 +97,7 @@ fn language_reset_restores_focus_to_its_rendered_combobox(cx: &mut TestAppContex
     let mut f = Fixture::new(cx, r#"{"language":{"locale":"en"}}"#);
     enable(&mut f);
     f.open();
-    f.click("section:language");
+    f.click("settings-nav:general");
     f.click("reset:language.locale");
     focused_control(&mut f, "Locale", "field:language.locale");
 }
@@ -108,7 +108,7 @@ fn keyboard_field_repair_restores_focus_after_the_repair_button_disappears(
     let mut f = Fixture::new(cx, r#"{"sample":{"folders":42}}"#);
     enable(&mut f);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     f.focus("repair-field:sample.folders");
     f.visual.simulate_keystrokes("enter");
     f.draw();
@@ -127,8 +127,24 @@ fn refused_enum_marks_the_production_dropdown_invalid_and_describes_the_error(
     let mut f = Fixture::with(cx, "{}", schema::register);
     enable(&mut f);
     f.open();
-    f.click("section:schema_probe");
+    f.click("settings-nav:app:schema_probe");
     let before = f.bytes();
+    for _ in 0..8 {
+        let target = f
+            .visual
+            .debug_bounds("item:schema_probe.modes:0")
+            .expect("Modes dropdown");
+        let viewport = f.visual.update(|window, _| window.viewport_size());
+        if target.top() >= gpui::px(40.) && target.bottom() <= viewport.height - gpui::px(20.) {
+            break;
+        }
+        f.visual.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(target.center().x, viewport.height / 2.),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-200.))),
+            ..Default::default()
+        });
+        f.draw();
+    }
     f.click("item:schema_probe.modes:0");
     f.click("MENU_ITEM-refused");
     assert_eq!(f.bytes(), before);
@@ -152,7 +168,7 @@ fn production_language_combobox_carries_its_help(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, "{}");
     enable(&mut f);
     f.open();
-    f.click("section:language");
+    f.click("settings-nav:general");
     let tree = tree(&mut f);
     let dropdown = tree
         .nodes
@@ -170,7 +186,7 @@ fn production_nested_controls_have_distinct_property_names(cx: &mut TestAppConte
     let mut f = Fixture::with(cx, "{}", schema::register);
     enable(&mut f);
     f.open();
-    f.click("section:schema_probe");
+    f.click("settings-nav:app:schema_probe");
     let tree = tree(&mut f);
     for name in ["Width", "Height", "Caption"] {
         assert!(
@@ -186,7 +202,7 @@ fn feedback_publishes_one_polite_update_then_turns_live_off(cx: &mut TestAppCont
     let mut f = Fixture::new(cx, r#"{"sample":{"greeting":"PRIVATE_RESET_VALUE"}}"#);
     enable(&mut f);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     updates(&mut f);
     f.click("reset:sample.greeting");
     let published = updates(&mut f);
@@ -242,7 +258,7 @@ fn feedback_publishes_one_polite_update_then_turns_live_off(cx: &mut TestAppCont
 fn recording_is_explicit_and_drain_consumes_frames(cx: &mut TestAppContext) {
     let mut f = Fixture::without_recording(cx);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     assert!(updates(&mut f).is_empty());
     assert!(
         f.visual
@@ -263,7 +279,7 @@ fn recording_is_explicit_and_drain_consumes_frames(cx: &mut TestAppContext) {
 fn production_payload_contains_page_heading_and_labeled_field_groups(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, "{}");
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     let frames = updates(&mut f);
     let nodes: Vec<_> = frames
         .iter()
@@ -273,7 +289,7 @@ fn production_payload_contains_page_heading_and_labeled_field_groups(cx: &mut Te
     assert!(
         nodes
             .iter()
-            .any(|n| n.role() == Role::Heading && n.label() == Some("Settings"))
+            .any(|n| n.role() == Role::Heading && n.label() == Some("Sample"))
     );
     for label in ["Folders", "Colours", "Switches", "Greeting"] {
         assert!(

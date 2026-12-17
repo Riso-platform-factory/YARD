@@ -9586,6 +9586,7 @@ dependencies = [
  "libc",
  "log",
  "objc2-core-foundation",
+ "regex",
  "schemars",
  "serde",
  "serde_json",

@@ -10,7 +10,7 @@ fn string_list_keyboard_operations_commit_one_whole_value_and_refuse_invalid_ite
 ) {
     let mut f = Fixture::new(cx, "{}");
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     // The writer counter counts successful file replacements, not notifications.
     let writes = |f: &Fixture| f.visual.read(yard_settings::debug_write_count);
     let mut count = writes(&f);
@@ -69,7 +69,7 @@ fn string_list_keyboard_operations_commit_one_whole_value_and_refuse_invalid_ite
 fn colour_map_adds_and_renames_keys_and_refuses_duplicates(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r##"{"sample":{"colours":{"blue":"#0000ff"}}}"##);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     f.click("add:sample.colours");
     f.edit("new-key:sample.colours", "red");
     f.edit("new-value:sample.colours", "#ff0000");

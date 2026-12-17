@@ -687,8 +687,8 @@ fn nullable_choice_reset_option_is_named_use_default_and_distinct_from_default_v
     draw(&mut app, 2);
 
     let section_bounds = visual
-        .debug_bounds("section:nullable_choice")
-        .expect("section:nullable_choice is drawn");
+        .debug_bounds("settings-nav:app:nullable_choice")
+        .expect("settings-nav:app:nullable_choice is drawn");
     visual.simulate_click(section_bounds.center(), gpui::Modifiers::default());
     draw(&mut app, 1);
 

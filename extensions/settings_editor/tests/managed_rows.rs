@@ -215,6 +215,22 @@ fn assert_managed_row_semantics(visual: &mut VisualTestContext, value: &str, mes
         "one managed description from this frame"
     );
     let (row_id, row) = groups[0];
+    // S44 keeps policy semantics inside the same card row as the field title.
+    let field = if value == "Dark" || value == "Tối" {
+        "theme.mode"
+    } else {
+        "network.proxy"
+    };
+    let selector: &'static str = Box::leak(format!("settings-row:{field}").into_boxed_str());
+    let bounds = visual
+        .debug_bounds(selector)
+        .expect("managed field remains a Settings row");
+    let scale = visual.update(|w, _| f64::from(w.scale_factor()));
+    let managed = row.bounds().expect("managed row bounds");
+    assert!(
+        managed.x0 >= f64::from(f32::from(bounds.left())) * scale - 1.
+            && managed.x1 <= f64::from(f32::from(bounds.right())) * scale + 1.
+    );
     assert_eq!(row.description(), Some(message));
     assert!(row.label().is_some_and(|label| !label.is_empty()));
     assert_eq!(
@@ -255,7 +271,7 @@ fn attachment_and_snapshot_use_one_managed_semantics_builder() {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = Fixture::new("en");
     f.visual().update(yard_ui::debug_enable_production_a11y);
-    f.click("section:network");
+    f.click("settings-nav:network");
     let mut visual = f.visual();
     assert_managed_row_semantics(&mut visual, PROXY, "Managed by your organization");
     let snapshot = visual
@@ -299,7 +315,7 @@ impl gpui::Render for OtherModal {
 fn snapshot_does_not_reuse_settings_rows_for_another_modal() {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = Fixture::new("en");
-    f.click("section:network");
+    f.click("settings-nav:network");
     assert!(
         f.visual()
             .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
@@ -335,7 +351,7 @@ fn snapshot_does_not_reuse_settings_rows_for_another_modal() {
 fn snapshot_is_scoped_to_each_windows_editor() {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = Fixture::new("en");
-    f.click("section:network");
+    f.click("settings-nav:network");
     let first = f.window;
     let second = f.cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
@@ -347,7 +363,7 @@ fn snapshot_is_scoped_to_each_windows_editor() {
     f.draw();
     f.visual().dispatch_action(settings_editor::Open);
     f.draw();
-    f.click("section:theme");
+    f.click("settings-nav:appearance");
     for (window, expected, excluded) in [(first, PROXY, "Dark"), (second, "Dark", PROXY)] {
         f.window = window;
         f.draw();
@@ -386,7 +402,7 @@ fn rendered_editor_owner_is_released_on_dismiss_replace_and_window_close() {
             });
         });
         f.draw();
-        f.click("section:network");
+        f.click("settings-nav:network");
         assert!(owner.borrow().as_ref().unwrap().upgrade().is_some());
         assert_managed_row_semantics(&mut f.visual(), PROXY, "Managed by your organization");
         f.visual().update(|window, cx| match ending {
@@ -430,7 +446,7 @@ fn retain_network_editor(f: &mut Fixture) -> gpui::Entity<settings_editor::Setti
         });
     });
     f.draw();
-    f.click("section:network");
+    f.click("settings-nav:network");
     assert_managed_row_semantics(&mut f.visual(), PROXY, "Managed by your organization");
     owner.borrow().as_ref().unwrap().upgrade().unwrap()
 }
@@ -472,7 +488,7 @@ fn retained_editor_hidden_then_window_closed_does_not_expose_rows_in_other_windo
     f.window = others[0];
     f.visual().dispatch_action(settings_editor::Open);
     f.draw();
-    f.click("section:theme");
+    f.click("settings-nav:appearance");
     assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
     let snapshot = f
         .visual()
@@ -556,7 +572,7 @@ fn retained_editor_handle_does_not_make_replaced_rows_current() {
             failures.push("non-settings replacement must have no settings snapshot".into());
         }
         if replacement == "settings editor" {
-            f.click("section:theme");
+            f.click("settings-nav:appearance");
             assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
         }
         // Releasing the old editor must also leave the new registration intact.
@@ -598,7 +614,7 @@ fn retained_editor_handle_does_not_make_reopened_rows_stale() {
             .all(|(_, node)| node.value() != Some(PROXY)),
         "reopening must immediately replace the retained editor's rows"
     );
-    f.click("section:theme");
+    f.click("settings-nav:appearance");
     assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
     let reopened = f
         .visual()
@@ -644,9 +660,9 @@ fn locked_rows_show_effective_values_localized_description_and_no_controls() {
             ("network", "proxy", PROXY),
         ] {
             f.click(if section == "theme" {
-                "section:theme"
+                "settings-nav:appearance"
             } else {
-                "section:network"
+                "settings-nav:network"
             });
             let lines = f.lines();
             assert!(lines.contains(value) && lines.contains(message), "{lines}");
@@ -739,7 +755,10 @@ fn refused_other_caller_and_external_file_reload_keep_policy_values_in_rows() {
     .unwrap();
     f.cx.executor().advance_clock(Duration::from_secs(1));
     f.cx.run_until_parked();
-    for (selector, value) in [("section:theme", "Dark"), ("section:network", PROXY)] {
+    for (selector, value) in [
+        ("settings-nav:appearance", "Dark"),
+        ("settings-nav:network", PROXY),
+    ] {
         f.click(selector);
         assert!(f.lines().contains(value));
     }
@@ -1039,13 +1058,13 @@ fn tab_reaches_editable_sibling_and_reset_but_never_a_managed_edit_control() {
     let mut f = Fixture::new("en");
     for (section, sibling, reset, locked) in [
         (
-            "section:theme",
+            "settings-nav:appearance",
             "field:theme.enabled",
             "reset:theme.enabled",
             "field:theme.mode",
         ),
         (
-            "section:network",
+            "settings-nav:network",
             "field:network.enabled",
             "reset:network.enabled",
             "field:network.proxy",
@@ -1108,7 +1127,7 @@ fn editor_logging_redacts_policy_inputs_over_twenty_runs() {
         tracing::subscriber::with_default(trace_for_capture, || {
             tracing::callsite::rebuild_interest_cache();
             let mut f = Fixture::new("en");
-            for section in ["section:theme", "section:network"] {
+            for section in ["settings-nav:appearance", "settings-nav:network"] {
                 f.click(section);
                 f.lines();
             }
@@ -1250,11 +1269,24 @@ fn assert_managed_rows_readable_on_every_system(
             );
         }
 
+        let managed_bounds = visual
+            .debug_bounds(expected.managed_selector)
+            .expect("managed row bounds");
+        let scale = visual.update(|window, _| f64::from(window.scale_factor()));
         let matching: Vec<_> = tree
             .nodes
             .iter()
             .filter(|(_, node)| {
-                node.role() == gpui::accesskit::Role::Group && node.label() == Some(expected.title)
+                node.role() == gpui::accesskit::Role::Group
+                    && node.label() == Some(expected.title)
+                    && node.bounds().is_some_and(|bounds| {
+                        bounds.x0 >= f64::from(f32::from(managed_bounds.left())) * scale - 1.
+                            && bounds.y0 >= f64::from(f32::from(managed_bounds.top())) * scale - 1.
+                            && bounds.x1
+                                <= f64::from(f32::from(managed_bounds.right())) * scale + 1.
+                            && bounds.y1
+                                <= f64::from(f32::from(managed_bounds.bottom())) * scale + 1.
+                    })
             })
             .collect();
         if matching.len() != 1 {
@@ -1353,7 +1385,7 @@ fn managed_rows_expose_readable_values_on_every_system_in_english() {
         "Managed by your organization",
         &[
             ManagedRowExpectation {
-                section_selector: "section:theme",
+                section_selector: "settings-nav:appearance",
                 managed_selector: "managed:theme.mode",
                 field_selector: "field:theme.mode",
                 reset_selector: "reset:theme.mode",
@@ -1361,7 +1393,7 @@ fn managed_rows_expose_readable_values_on_every_system_in_english() {
                 value: "Dark",
             },
             ManagedRowExpectation {
-                section_selector: "section:network",
+                section_selector: "settings-nav:network",
                 managed_selector: "managed:network.proxy",
                 field_selector: "field:network.proxy",
                 reset_selector: "reset:network.proxy",
@@ -1369,7 +1401,7 @@ fn managed_rows_expose_readable_values_on_every_system_in_english() {
                 value: PROXY,
             },
             ManagedRowExpectation {
-                section_selector: "section:updates",
+                section_selector: "settings-nav:general",
                 managed_selector: "managed:updates.automatic",
                 field_selector: "field:updates.automatic",
                 reset_selector: "reset:updates.automatic",
@@ -1387,7 +1419,7 @@ fn managed_rows_expose_readable_values_on_every_system_in_vietnamese() {
         "Được quản lý bởi tổ chức của bạn",
         &[
             ManagedRowExpectation {
-                section_selector: "section:theme",
+                section_selector: "settings-nav:appearance",
                 managed_selector: "managed:theme.mode",
                 field_selector: "field:theme.mode",
                 reset_selector: "reset:theme.mode",
@@ -1395,7 +1427,7 @@ fn managed_rows_expose_readable_values_on_every_system_in_vietnamese() {
                 value: "Tối",
             },
             ManagedRowExpectation {
-                section_selector: "section:network",
+                section_selector: "settings-nav:network",
                 managed_selector: "managed:network.proxy",
                 field_selector: "field:network.proxy",
                 reset_selector: "reset:network.proxy",
@@ -1403,7 +1435,7 @@ fn managed_rows_expose_readable_values_on_every_system_in_vietnamese() {
                 value: PROXY,
             },
             ManagedRowExpectation {
-                section_selector: "section:updates",
+                section_selector: "settings-nav:general",
                 managed_selector: "managed:updates.automatic",
                 field_selector: "field:updates.automatic",
                 reset_selector: "reset:updates.automatic",

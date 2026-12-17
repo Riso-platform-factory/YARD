@@ -1,0 +1,197 @@
+#[path = "support/groups.rs"]
+mod support;
+use gpui::{Role, TestAppContext, px, size};
+use support::*;
+
+#[gpui::test]
+fn sidebar_contains_search_then_ordered_grouped_pages(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, "{}");
+    f.open();
+    let sidebar = bounds(&mut f, "settings-sidebar");
+    contains(sidebar, bounds(&mut f, "settings-search"));
+    let mut bottom = bounds(&mut f, "settings-search").bottom();
+    for selector in [
+        "settings-group:preferences",
+        "settings-nav:general",
+        "settings-nav:appearance",
+        "settings-nav:accessibility",
+        "settings-group:system",
+        "settings-nav:network",
+        "settings-nav:extensions",
+        "settings-group:app",
+        "settings-nav:app:sample",
+    ] {
+        let b = bounds(&mut f, selector);
+        contains(sidebar, b);
+        assert!(b.top() >= bottom, "sidebar order at {selector}");
+        bottom = if selector.starts_with("settings-group:") {
+            b.top()
+        } else {
+            b.bottom()
+        };
+    }
+}
+
+#[gpui::test]
+fn unregistered_pages_and_their_empty_group_are_hidden(cx: &mut TestAppContext) {
+    let mut f = Fixture::without_app_section(cx);
+    f.open();
+    bounds(&mut f, "settings-group:preferences");
+    assert!(f.visual.debug_bounds("settings-nav:network").is_none());
+    assert!(
+        f.visual
+            .debug_bounds("settings-nav:accessibility")
+            .is_none()
+    );
+    // Extensions is registered by the shell, so System still has one page.
+    bounds(&mut f, "settings-nav:extensions");
+    assert!(f.visual.debug_bounds("settings-group:app").is_none());
+}
+
+#[gpui::test]
+fn each_page_has_breadcrumb_headline_description_and_framed_subgroups(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, "{}");
+    f.open();
+    for &(page, title, subgroups) in PAGES {
+        click(&mut f, &format!("settings-nav:{page}"));
+        text_at(
+            &mut f,
+            "settings-breadcrumb",
+            &format!("Settings › {title}"),
+        );
+        let tree = f.tree();
+        assert_eq!(
+            node_at(&mut f, &tree, "settings-page-title", Role::Heading).label(),
+            Some(title)
+        );
+        let description = f.visual.read(|cx| {
+            yard_i18n::t(cx, &format!("settings_editor.page.{page}.description")).to_string()
+        });
+        assert_ne!(
+            description,
+            format!("settings_editor.page.{page}.description")
+        );
+        text_at(&mut f, "settings-page-description", &description);
+        let mut bottom = bounds(&mut f, "settings-page-description").bottom();
+        for &(subgroup, fields) in subgroups {
+            let group = bounds(&mut f, &format!("settings-subgroup:{page}.{subgroup}"));
+            assert!(group.top() >= bottom);
+            let card_selector = format!("settings-card:{page}.{subgroup}");
+            let card = bounds(&mut f, &card_selector);
+            contains(group, card);
+            frame(&mut f, &card_selector);
+            for field in fields {
+                let row = bounds(&mut f, &format!("settings-row:{field}"));
+                contains(card, row);
+                contains(row, bounds(&mut f, &format!("field:{field}")));
+            }
+            bottom = group.bottom();
+        }
+    }
+}
+
+#[gpui::test]
+fn application_section_is_a_page_with_its_schema_description_and_one_card(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, "{}");
+    f.open();
+    click(&mut f, "settings-nav:app:sample");
+    text_at(&mut f, "settings-group:app", "S44 Product");
+    let tree = f.tree();
+    assert_eq!(
+        node_at(
+            &mut f,
+            &tree,
+            "settings-nav:app:sample",
+            Role::ListBoxOption
+        )
+        .label(),
+        Some("Sample")
+    );
+    frame(&mut f, "settings-card:app:sample.sample");
+    for field in [
+        "folders", "colours", "switches", "sample", "enabled", "greeting",
+    ] {
+        let card = bounds(&mut f, "settings-card:app:sample.sample");
+        contains(
+            card,
+            bounds(&mut f, &format!("settings-row:sample.{field}")),
+        );
+    }
+}
+
+#[gpui::test]
+fn application_pages_keep_registration_order_and_schema_description(cx: &mut TestAppContext) {
+    let mut f = Fixture::with(cx, "{}", |cx| {
+        cx.set_app_identity("test.settings.groups", "Second Product");
+        yard_shell::set_window_title(cx, "Second Product");
+        yard_settings::register_described::<Zeta>(cx);
+        yard_settings::register_described::<Alpha>(cx);
+    });
+    f.open();
+    text_at(&mut f, "settings-group:app", "Second Product");
+    assert!(
+        bounds(&mut f, "settings-nav:app:sample").top()
+            < bounds(&mut f, "settings-nav:app:zeta").top()
+    );
+    assert!(
+        bounds(&mut f, "settings-nav:app:zeta").top()
+            < bounds(&mut f, "settings-nav:app:alpha").top()
+    );
+    click(&mut f, "settings-nav:app:zeta");
+    text_at(
+        &mut f,
+        "settings-page-description",
+        "Tools belonging to the application.",
+    );
+    text_at(&mut f, "settings-page-title", "Zeta tools");
+    frame(&mut f, "settings-card:app:zeta.zeta");
+    click(&mut f, "settings-nav:app:alpha");
+    assert!(
+        f.visual.debug_bounds("settings-page-description").is_none(),
+        "section without description omits it"
+    );
+}
+
+#[gpui::test]
+fn sidebar_stays_fixed_and_page_is_bounded_and_start_aligned(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, "{}");
+    f.open();
+    click(&mut f, "settings-nav:general");
+    let sidebar = bounds(&mut f, "settings-sidebar");
+    let card = bounds(&mut f, "settings-card:general.language");
+    cx.simulate_window_resize(f.window.into(), size(px(2200.), px(1000.)));
+    f.draw();
+    let wide_sidebar = bounds(&mut f, "settings-sidebar");
+    let wide_card = bounds(&mut f, "settings-card:general.language");
+    assert_eq!(sidebar.size.width, wide_sidebar.size.width);
+    assert_eq!(card.left(), wide_card.left(), "column stays at start");
+    let maximum = f
+        .visual
+        .read(|cx| (yard_ui::Space::S48.rems(cx) * 16.).to_pixels(yard_ui::ui_font_size(cx)));
+    assert!(wide_card.size.width <= maximum);
+    assert!(wide_card.right() < px(2200.) - wide_sidebar.size.width);
+}
+
+#[gpui::test]
+fn broken_section_repair_is_at_top_of_its_page_and_preserves_other_sections(
+    cx: &mut TestAppContext,
+) {
+    let mut f = fixture(
+        cx,
+        r#"{"network":{"proxy":42},"sample":{"greeting":"keep"}}"#,
+    );
+    let before = f.bytes();
+    f.open();
+    click(&mut f, "settings-nav:general");
+    assert!(f.visual.debug_bounds("repair-section:network").is_none());
+    click(&mut f, "settings-nav:network");
+    assert!(
+        bounds(&mut f, "repair-section:network").top()
+            < bounds(&mut f, "settings-card:network.proxy").top()
+    );
+    assert_eq!(f.bytes(), before);
+    f.click("repair-section:network");
+    f.click("repair-confirm");
+    assert_eq!(f.json()["sample"]["greeting"], "keep");
+    assert!(f.json().get("network").is_none());
+}

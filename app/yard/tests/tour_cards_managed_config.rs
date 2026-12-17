@@ -322,7 +322,11 @@ fn locked_opens_editor_and_shows_real_refused_change() {
                 .read(yard_shell::open_pages)
                 .contains(&"settings_editor.settings".to_owned())
         );
-        assert!(tour.visual().debug_bounds("section:theme").is_some());
+        assert!(
+            tour.visual()
+                .debug_bounds("settings-nav:appearance")
+                .is_some()
+        );
         private(trace);
         quit(&mut tour);
     });
@@ -442,10 +446,10 @@ fn open_updates_editor(tour: &mut BootedTour, locale: &str, automatic: bool) -> 
     tour.visual().dispatch_action(settings_editor::Open);
     tour.redraw();
     assert!(
-        tour.visual().debug_bounds("section:updates").is_some(),
+        tour.visual().debug_bounds("settings-nav:general").is_some(),
         "real startup must expose updates in the settings editor"
     );
-    press(tour, "section:updates");
+    press(tour, "settings-nav:general");
     let lines = tour.shaped_lines();
     assert!(lines.iter().any(|line| line == section_title), "{lines:?}");
     assert!(lines.iter().any(|line| line == row_title), "{lines:?}");
@@ -758,9 +762,9 @@ fn assert_managed_choice_wording(locale: &str, mode_title: &str, dark: &str, pro
     tour.redraw();
     let mut failures = Vec::new();
     // Free text retains the exact value, including punctuation and casing.
-    press(&mut tour, "section:network");
+    press(&mut tour, "settings-nav:network");
     check_readable_managed_value(&mut tour, proxy_title, PROXY, &mut failures);
-    press(&mut tour, "section:theme");
+    press(&mut tour, "settings-nav:appearance");
     // Proposed option key: settings_editor.option.theme.mode.dark. The editable
     // dropdown currently uses raw schema options too; it needs the same label.
     check_readable_managed_value(&mut tour, mode_title, dark, &mut failures);
@@ -794,7 +798,7 @@ fn assert_editable_mode_labels(locale: &str, labels: [&str; 3]) {
         );
         tour.visual().dispatch_action(settings_editor::Open);
         tour.redraw();
-        press(&mut tour, "section:theme");
+        press(&mut tour, "settings-nav:appearance");
         assert!(tour.visual().debug_bounds("field:theme.mode").is_some());
         assert!(tour.visual().debug_bounds("managed:theme.mode").is_none());
         let lines = tour.shaped_lines();
@@ -892,11 +896,22 @@ fn check_managed_row_readable_on_every_system(
         );
     }
 
+    let managed_bounds = visual
+        .debug_bounds(expected.managed_selector)
+        .expect("managed row bounds");
+    let scale = visual.update(|window, _| f64::from(window.scale_factor()));
     let matching: Vec<_> = tree
         .nodes
         .iter()
         .filter(|(_, node)| {
-            node.role() == gpui::accesskit::Role::Group && node.label() == Some(expected.title)
+            node.role() == gpui::accesskit::Role::Group
+                && node.label() == Some(expected.title)
+                && node.bounds().is_some_and(|bounds| {
+                    bounds.x0 >= f64::from(f32::from(managed_bounds.left())) * scale - 1.
+                        && bounds.y0 >= f64::from(f32::from(managed_bounds.top())) * scale - 1.
+                        && bounds.x1 <= f64::from(f32::from(managed_bounds.right())) * scale + 1.
+                        && bounds.y1 <= f64::from(f32::from(managed_bounds.bottom())) * scale + 1.
+                })
         })
         .collect();
     if matching.len() != 1 {
@@ -1029,7 +1044,7 @@ fn assert_all_managed_rows_readable_on_every_system(
         );
         tour.visual().dispatch_action(settings_editor::Open);
         tour.redraw();
-        press(&mut tour, "section:theme");
+        press(&mut tour, "settings-nav:appearance");
         check_managed_row_readable_on_every_system(
             &mut tour,
             locale,
@@ -1043,7 +1058,7 @@ fn assert_all_managed_rows_readable_on_every_system(
             },
             &mut failures,
         );
-        press(&mut tour, "section:network");
+        press(&mut tour, "settings-nav:network");
         check_managed_row_readable_on_every_system(
             &mut tour,
             locale,

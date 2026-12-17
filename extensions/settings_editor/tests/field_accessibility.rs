@@ -7,7 +7,7 @@ use support::Fixture;
 fn control_says_title_help_then_error_and_clears_invalid_after_acceptance(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, "{}");
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     assert_eq!(
         support::named(&f.tree(), "Greeting").description(),
         Some(support::GREETING_HELP)

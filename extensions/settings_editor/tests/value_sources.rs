@@ -11,7 +11,7 @@ fn override_equal_to_default_is_modified_and_reset_removes_the_key(cx: &mut Test
         r#"{"sample":{"greeting":"hello"},"other":{"enabled":false}}"#,
     );
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     support::named(&f.tree(), "Modified");
     assert!(f.visual.debug_bounds("reset:sample.greeting").is_some());
     f.click("reset:sample.greeting");
@@ -24,7 +24,7 @@ fn override_equal_to_default_is_modified_and_reset_removes_the_key(cx: &mut Test
 fn optional_boolean_has_three_distinct_saved_values(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, "{}");
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     for (choice, expected) in [
         ("MENU_ITEM-On", json!(true)),
         ("MENU_ITEM-Off", json!(false)),
@@ -65,7 +65,7 @@ fn locked_setting_keeps_name_value_and_managed_description(cx: &mut TestAppConte
         yard_settings::register_described::<Theme>(cx);
     });
     f.open();
-    f.click("section:theme");
+    f.click("settings-nav:appearance");
     let tree = f.tree();
     let row = support::named(&tree, "Mode");
     assert_eq!(row.description(), Some("Managed by your organization"));

@@ -356,7 +356,7 @@ fn opening_changing_and_refusing_in_the_editor_log_contract_groups_without_value
         // 1. `settings-editor-open` with `opened`
         visual.dispatch_action(settings_editor::Open);
         draw_frames(window, cx, 2);
-        click(&mut visual, "section:sample");
+        click(&mut visual, "settings-nav:app:sample");
         draw_frames(window, cx, 1);
 
         // 2. `settings-editor-change{section, field}` around a write (with a secret value)

@@ -26,12 +26,17 @@ struct Trace {
     lines: Arc<Mutex<Vec<String>>>,
     unexpected: Arc<Mutex<Vec<String>>>,
     next: Arc<AtomicU64>,
+    search_match_events: Arc<AtomicU64>,
 }
 #[derive(Default)]
 struct Fields(Vec<String>);
 fn allowed_spans(target: &str) -> Option<&'static [&'static str]> {
     if target.starts_with("settings_editor") {
-        Some(&["settings-editor-open", "settings-editor-change"])
+        Some(&[
+            "settings-editor-open",
+            "settings-editor-change",
+            "settings-page-select",
+        ])
     } else if target.starts_with("yard_ui::text_input") {
         Some(&[
             "text-input-keys",
@@ -80,8 +85,37 @@ impl tracing::Subscriber for Trace {
         let mut fields = Fields::default();
         event.record(&mut fields);
         let target = event.metadata().target();
+        if target.starts_with("settings_editor")
+            && fields
+                .0
+                .iter()
+                .any(|field| field == "message=settings-search-matches")
+        {
+            assert_eq!(*event.metadata().level(), tracing::Level::TRACE);
+            let mut names: Vec<_> = event.metadata().fields().iter().map(|f| f.name()).collect();
+            names.sort_unstable();
+            assert_eq!(
+                names,
+                ["count", "message"],
+                "search logging carries only a count, never query or values"
+            );
+            assert_eq!(fields.0.len(), 2, "only the message and count are recorded");
+            assert!(
+                fields.0.iter().any(|field| field
+                    .strip_prefix("count=")
+                    .is_some_and(|count| count.parse::<u64>().is_ok())),
+                "match count must be numeric: {:?}",
+                fields.0
+            );
+            self.search_match_events.fetch_add(1, Ordering::Relaxed);
+        }
         let allowed: Option<&[&str]> = if target.starts_with("settings_editor") {
-            Some(&["opened", "refused", "structured commit completed"])
+            Some(&[
+                "opened",
+                "refused",
+                "structured commit completed",
+                "settings-search-matches",
+            ])
         } else if target.starts_with("yard_ui::text_input") {
             Some(&[
                 "binding text input key",
@@ -144,8 +178,17 @@ fn settings_inputs_and_announcements_add_no_logging_or_private_text_over_twenty_
             );
             f.open();
             f.search("INPUT_PRIVATE_8e1");
+            let before_redraw = trace.search_match_events.load(Ordering::Relaxed);
+            f.visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert!(
+                trace.search_match_events.load(Ordering::Relaxed) - before_redraw <= 1,
+                "one unchanged-query redraw computes matches at most once"
+            );
             f.search("");
-            f.click("section:sample");
+            f.click("settings-nav:app:sample");
             f.edit_with_keyboard("item:sample.folders:0", "STRUCTURED_PRIVATE_94e");
             f.edit_with_keyboard(
                 "value:sample.colours:PRIVATE_CUSTOMER_NAME",
@@ -186,7 +229,7 @@ fn settings_inputs_and_announcements_add_no_logging_or_private_text_over_twenty_
                 r#"{"sample":{"folders":42,"greeting":"REPAIR_PRIVATE_7f2"}}"#,
             );
             repair.open();
-            repair.click("section:sample");
+            repair.click("settings-nav:app:sample");
             repair.click("repair-section:sample");
             repair.click("repair-confirm");
             let tree = repair
@@ -213,6 +256,10 @@ fn settings_inputs_and_announcements_add_no_logging_or_private_text_over_twenty_
             lines.contains("structured commit completed"),
             "structured write exercises its allowed message"
         );
+        assert!(
+            trace.search_match_events.load(Ordering::Relaxed) > 0,
+            "exercise the count-only TRACE search event before checking privacy"
+        );
         for private in [
             "STRUCTURED_PRIVATE_94e",
             "PRIVATE_VALUE_47c",
@@ -234,7 +281,7 @@ fn settings_inputs_and_announcements_add_no_logging_or_private_text_over_twenty_
         }
         assert!(
             trace.unexpected.lock().unwrap().is_empty(),
-            "S33/S34 add no settings editor groups or events"
+            "only approved Settings groups and events are logged"
         );
         assert!(
             !DIAGNOSTICS

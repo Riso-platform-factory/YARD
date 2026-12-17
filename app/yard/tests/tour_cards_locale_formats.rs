@@ -757,7 +757,7 @@ fn open_settings_language_via_tour(tour: &mut BootedTour) {
             .contains(&"settings_editor.settings".to_owned()),
         "clicking {BTN_OPEN_SETTINGS} must open the Settings page"
     );
-    click_and_redraw(tour, "section:language", 2);
+    click_and_redraw(tour, "settings-nav:general", 2);
     assert!(
         tour.visual()
             .debug_bounds("field:language.locale")

@@ -70,7 +70,7 @@ fn once(f: &mut Fixture, expected: &str) {
 fn refusal_reset_and_repair_announce_once_without_values_and_keep_focus(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r#"{"sample":{"greeting":"secret-reset"}}"#);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     drain(&mut f);
     f.edit("item:sample.folders:0", " ");
     once(&mut f, support::ERROR);
@@ -99,12 +99,12 @@ fn refusal_reset_and_repair_announce_once_without_values_and_keep_focus(cx: &mut
         r#"{"sample":{"folders":42,"greeting":"secret-repair"}}"#,
     );
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     drain(&mut f);
     f.click("repair-section:sample");
     f.click("repair-confirm");
     once(&mut f, "Sample reset");
-    support::assert_native_focus(&mut f, "section:sample");
+    support::assert_native_focus(&mut f, "settings-nav:app:sample");
     let tree = f.tree();
     let id = support::control_id(&tree, "Sample", gpui::Role::ListBoxOption);
     assert_eq!(

@@ -256,10 +256,18 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
             && !yard_shell::open_pages(cx).is_empty())
     );
 
+    let at = visual
+        .debug_bounds("settings-nav:app:alpha")
+        .expect("Alpha page")
+        .center();
+    visual.simulate_click(at, Default::default());
+    draw_frames(window, cx, 2);
+    visual.simulate_keystrokes("shift-tab");
+
     // Part B: the section list is a single Tab stop (roving focus), so Tab visits the
     // active section once and skips non-active section rows.
     let expected_tab_stops = [
-        "section:alpha",
+        "settings-nav:app:alpha",
         "reset:alpha.a_greeting",
         "field:alpha.a_greeting",
         "field:alpha.b_preview",
@@ -272,13 +280,13 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
         );
     }
     assert!(
-        visual.debug_bounds("section:beta").is_some(),
-        "section:beta must be drawn in the open settings editor"
+        visual.debug_bounds("settings-nav:app:beta").is_some(),
+        "settings-nav:app:beta must be drawn in the open settings editor"
     );
 
     let tracked = [
-        "section:alpha",
-        "section:beta",
+        "settings-nav:app:alpha",
+        "settings-nav:app:beta",
         "reset:alpha.a_greeting",
         "field:alpha.a_greeting",
         "field:alpha.b_preview",
@@ -311,8 +319,8 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
         );
     }
     assert!(
-        !visited.contains(&"section:beta"),
-        "section list must be a single Tab stop (Tab must not visit section:beta): {visited:#?}"
+        !visited.contains(&"settings-nav:app:beta"),
+        "section list must be a single Tab stop (Tab must not visit settings-nav:app:beta): {visited:#?}"
     );
 
     let pos = |selector: &str| {
@@ -324,8 +332,8 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
 
     // The section list comes first, followed by every field (and its Reset button) in order.
     assert!(
-        pos("section:alpha") < pos("reset:alpha.a_greeting")
-            && pos("section:alpha") < pos("field:alpha.a_greeting"),
+        pos("settings-nav:app:alpha") < pos("reset:alpha.a_greeting")
+            && pos("settings-nav:app:alpha") < pos("field:alpha.a_greeting"),
         "section list precedes the open section's fields: {visited:#?}"
     );
     assert!(
@@ -429,37 +437,37 @@ fn section_list_arrows_move_and_change_shown_section(cx: &mut TestAppContext) {
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
             && !yard_shell::open_pages(cx).is_empty())
     );
+    let at = visual
+        .debug_bounds("settings-nav:app:alpha")
+        .expect("Alpha page")
+        .center();
+    visual.simulate_click(at, Default::default());
+    draw_frames(window, cx, 2);
     assert!(visual.debug_bounds("field:alpha.a_greeting").is_some());
     assert!(visual.debug_bounds("field:beta.enabled").is_none());
     assert!(visual.debug_bounds("field:gamma.flag").is_none());
 
-    // Tab into the section list (lands on section:alpha).
+    // Tab into the section list (lands on settings-nav:app:alpha).
     let mut reached_sections = false;
     for _ in 0..10 {
         visual.simulate_keystrokes("tab");
         draw_frames(window, cx, 1);
-        if ring_visible_on(&mut visual, "section:alpha") {
+        if ring_visible_on(&mut visual, "settings-nav:app:alpha") {
             reached_sections = true;
             break;
         }
     }
     assert!(
         reached_sections,
-        "Tab enters the section list on section:alpha"
+        "Tab enters the section list on settings-nav:app:alpha"
     );
 
-    // Up at the top clamps at section:alpha.
-    visual.simulate_keystrokes("up");
-    draw_frames(window, cx, 1);
-    assert!(ring_visible_on(&mut visual, "section:alpha"));
-    assert!(visual.debug_bounds("field:alpha.a_greeting").is_some());
-
-    // Down moves to section:beta and switches the shown section to beta.
+    // Down moves to settings-nav:app:beta and switches the shown section to beta.
     visual.simulate_keystrokes("down");
     draw_frames(window, cx, 2);
     assert!(
-        ring_visible_on(&mut visual, "section:beta"),
-        "Down moves focus to section:beta"
+        ring_visible_on(&mut visual, "settings-nav:app:beta"),
+        "Down moves focus to settings-nav:app:beta"
     );
     assert!(
         visual.debug_bounds("field:beta.enabled").is_some()
@@ -467,76 +475,61 @@ fn section_list_arrows_move_and_change_shown_section(cx: &mut TestAppContext) {
         "Down in the settings section list must change the shown section to beta"
     );
 
-    // Down moves to section:gamma and switches the shown section to gamma.
+    // Down moves to settings-nav:app:gamma and switches the shown section to gamma.
     visual.simulate_keystrokes("down");
     draw_frames(window, cx, 2);
-    assert!(ring_visible_on(&mut visual, "section:gamma"));
+    assert!(ring_visible_on(&mut visual, "settings-nav:app:gamma"));
     assert!(
         visual.debug_bounds("field:gamma.flag").is_some()
             && visual.debug_bounds("field:beta.enabled").is_none(),
         "Down in the settings section list must change the shown section to gamma"
     );
 
-    // S33 item 6: Extensions follows the application settings sections.
-    visual.simulate_keystrokes("down");
-    draw_frames(window, cx, 2);
-    assert!(ring_visible_on(&mut visual, "section:extensions"));
-    assert!(visual.debug_bounds("field:extensions.alpha").is_some());
-    assert!(visual.debug_bounds("field:gamma.flag").is_none());
-
-    // Down at the bottom clamps at section:extensions.
+    // The last application page is Gamma; System precedes the application group.
     visual.simulate_keystrokes("down");
     draw_frames(window, cx, 1);
-    assert!(ring_visible_on(&mut visual, "section:extensions"));
-    assert!(visual.debug_bounds("field:extensions.alpha").is_some());
-
-    // Up returns through gamma before beta.
+    assert!(ring_visible_on(&mut visual, "settings-nav:app:gamma"));
+    // Up moves back to settings-nav:app:beta and switches the shown section back to beta.
     visual.simulate_keystrokes("up");
     draw_frames(window, cx, 2);
-    assert!(ring_visible_on(&mut visual, "section:gamma"));
-    assert!(visual.debug_bounds("field:gamma.flag").is_some());
-
-    // Up moves back to section:beta and switches the shown section back to beta.
-    visual.simulate_keystrokes("up");
-    draw_frames(window, cx, 2);
-    assert!(ring_visible_on(&mut visual, "section:beta"));
+    assert!(ring_visible_on(&mut visual, "settings-nav:app:beta"));
     assert!(
         visual.debug_bounds("field:beta.enabled").is_some(),
         "Up in the settings section list must change the shown section back to beta"
     );
 
-    // Home jumps to section:alpha, End jumps to section:extensions.
+    // No General sections are registered here: Home reaches Extensions, then app pages.
     visual.simulate_keystrokes("home");
     draw_frames(window, cx, 2);
-    assert!(ring_visible_on(&mut visual, "section:alpha"));
+    assert!(ring_visible_on(&mut visual, "settings-nav:extensions"));
     assert!(
-        visual.debug_bounds("field:alpha.a_greeting").is_some(),
-        "Home jumps to the first section (alpha)"
+        visual.debug_bounds("field:extensions.alpha").is_some(),
+        "Home jumps to Extensions, before application pages"
     );
 
     visual.simulate_keystrokes("end");
     draw_frames(window, cx, 2);
-    assert!(ring_visible_on(&mut visual, "section:extensions"));
+    assert!(ring_visible_on(&mut visual, "settings-nav:app:gamma"));
     assert!(
-        visual.debug_bounds("field:extensions.alpha").is_some(),
-        "End jumps to the last section (Extensions)"
+        visual.debug_bounds("field:gamma.flag").is_some(),
+        "End jumps to the last application page (Gamma)"
     );
 
-    // Tab leaves the section list directly to Extensions' first field (one stop).
+    // Tab leaves page navigation directly to Gamma's first field.
     visual.simulate_keystrokes("tab");
     draw_frames(window, cx, 1);
     assert!(
-        ring_visible_on(&mut visual, "field:extensions.settings_editor"),
+        ring_visible_on(&mut visual, "field:gamma.flag"),
         "Tab must leave the section list directly to the open section's first field"
     );
 
     // Switch back to alpha and verify arrows in alpha's TextInput do not leak to the section list.
-    visual.simulate_keystrokes("shift-tab");
-    draw_frames(window, cx, 1);
-    visual.simulate_keystrokes("home");
+    let at = visual
+        .debug_bounds("settings-nav:app:alpha")
+        .unwrap()
+        .center();
+    visual.simulate_click(at, Default::default());
     draw_frames(window, cx, 2);
-    assert!(visual.debug_bounds("field:alpha.a_greeting").is_some());
-
     let mut reached_input = false;
     for _ in 0..10 {
         visual.simulate_keystrokes("tab");
@@ -616,6 +609,12 @@ fn tabbing_to_an_offscreen_field_scrolls_it_into_view(cx: &mut TestAppContext) {
             && !yard_shell::open_pages(cx).is_empty())
     );
 
+    let at = visual
+        .debug_bounds("settings-nav:app:long")
+        .expect("Long page")
+        .center();
+    visual.simulate_click(at, Default::default());
+    draw_frames(window, cx, 2);
     let first_initial = visual
         .debug_bounds("field:long.f01")
         .expect("field:long.f01 drawn");

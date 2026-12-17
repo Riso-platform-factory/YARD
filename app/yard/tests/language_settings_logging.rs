@@ -188,7 +188,7 @@ fn language_dropdown_logs_settings_editor_change_and_never_logs_configured_tags(
         let mut visual = app.visual(cx);
         visual.dispatch_action(settings_editor::Open);
         draw_frames(window, cx, 2);
-        click(&mut visual, "section:language");
+        click(&mut visual, "settings-nav:general");
         draw_frames(window, cx, 1);
 
         // 2. Open the dropdown and confirm the kept planted tag (no rewrite).
@@ -470,7 +470,7 @@ fn language_dropdown_logs_exact_change_write_and_reset_groups_without_reconfirm_
         let mut visual = app.visual(cx);
         visual.dispatch_action(settings_editor::Open);
         draw_frames(window, cx, 2);
-        click(&mut visual, "section:language");
+        click(&mut visual, "settings-nav:general");
         draw_frames(window, cx, 1);
 
         // 1. Re-confirming the synthetic custom tag produces zero change/write/reset groups.
@@ -598,7 +598,7 @@ fn explicit_null_follow_system_logs_exact_change_and_reset_groups(cx: &mut TestA
         let mut visual = app.visual(cx);
         visual.dispatch_action(settings_editor::Open);
         draw_frames(window, cx, 2);
-        click(&mut visual, "section:language");
+        click(&mut visual, "settings-nav:general");
         draw_frames(window, cx, 1);
 
         focus_language_dropdown(&mut visual, window, cx);

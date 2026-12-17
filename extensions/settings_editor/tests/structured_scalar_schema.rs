@@ -11,7 +11,7 @@ use support::Fixture;
 fn fixture(cx: &mut TestAppContext) -> Fixture {
     let mut f = Fixture::with(cx, "{}", schema::register);
     f.open();
-    f.click("section:schema_probe");
+    f.click("settings-nav:app:schema_probe");
     f
 }
 
@@ -121,7 +121,7 @@ fn number_map_addition_refuses_out_of_range_values(cx: &mut TestAppContext) {
 fn nullable_enum_existing_list_item_saves_json_null(cx: &mut TestAppContext) {
     let mut f = Fixture::with(cx, "{}", nullable_schema::register);
     f.open();
-    f.click("section:enum_probe");
+    f.click("settings-nav:app:enum_probe");
     f.click("item:enum_probe.enum_list:0");
     f.click("MENU_ITEM-Follow system");
     assert_eq!(f.json()["enum_probe"]["enum_list"], json!([null]));
@@ -130,7 +130,7 @@ fn nullable_enum_existing_list_item_saves_json_null(cx: &mut TestAppContext) {
 fn nullable_enum_map_value_saves_json_null(cx: &mut TestAppContext) {
     let mut f = Fixture::with(cx, "{}", nullable_schema::register);
     f.open();
-    f.click("section:enum_probe");
+    f.click("settings-nav:app:enum_probe");
     f.click("value:enum_probe.enum_map:initial");
     f.click("MENU_ITEM-Follow system");
     assert_eq!(f.json()["enum_probe"]["enum_map"], json!({"initial":null}));
@@ -139,7 +139,7 @@ fn nullable_enum_map_value_saves_json_null(cx: &mut TestAppContext) {
 fn nullable_enum_nested_property_saves_json_null(cx: &mut TestAppContext) {
     let mut f = Fixture::with(cx, "{}", nullable_schema::register);
     f.open();
-    f.click("section:enum_probe");
+    f.click("settings-nav:app:enum_probe");
     f.click("field:enum_probe.advanced.mode");
     f.click("MENU_ITEM-Follow system");
     let saved = f.json();
@@ -150,7 +150,7 @@ fn nullable_enum_nested_property_saves_json_null(cx: &mut TestAppContext) {
 fn nullable_enum_list_draft_saves_json_null(cx: &mut TestAppContext) {
     let mut f = Fixture::with(cx, "{}", nullable_schema::register);
     f.open();
-    f.click("section:enum_probe");
+    f.click("settings-nav:app:enum_probe");
     f.focus("add:enum_probe.enum_list");
     f.visual.simulate_keystrokes("enter");
     f.draw();

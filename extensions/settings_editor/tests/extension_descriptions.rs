@@ -19,7 +19,7 @@ fn compiled_extensions_use_catalog_title_and_description_with_name_fallback(
         yard_shell::Extension::new(cx, "fallback_probe").unwrap();
     });
     f.open();
-    f.click("section:extensions");
+    f.click("settings-nav:extensions");
     let tree = f.tree();
     assert_eq!(
         support::named(&tree, "Catalog title").description(),

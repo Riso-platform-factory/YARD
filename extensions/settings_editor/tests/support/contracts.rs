@@ -89,7 +89,7 @@ impl Fixture {
         Self::with(cx, bytes, |_| {})
     }
     pub fn with(cx: &mut TestAppContext, bytes: &str, init: impl FnOnce(&mut gpui::App)) -> Self {
-        Self::build(cx, bytes, None, true, init)
+        Self::build(cx, bytes, None, true, true, init)
     }
     pub fn with_policies(
         cx: &mut TestAppContext,
@@ -97,16 +97,20 @@ impl Fixture {
         policies: &dyn yard_settings::PolicySource,
         init: impl FnOnce(&mut gpui::App),
     ) -> Self {
-        Self::build(cx, bytes, Some(policies), true, init)
+        Self::build(cx, bytes, Some(policies), true, true, init)
     }
     pub fn without_recording(cx: &mut TestAppContext) -> Self {
-        Self::build(cx, "{}", None, false, |_| {})
+        Self::build(cx, "{}", None, false, true, |_| {})
+    }
+    pub fn without_app_section(cx: &mut TestAppContext) -> Self {
+        Self::build(cx, "{}", None, true, false, |_| {})
     }
     fn build(
         cx: &mut TestAppContext,
         bytes: &str,
         policies: Option<&dyn yard_settings::PolicySource>,
         recording: bool,
+        app_section: bool,
         init: impl FnOnce(&mut gpui::App),
     ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -132,12 +136,14 @@ impl Fixture {
             let editor = Extension::new(cx, "settings_editor").unwrap();
             settings_editor::init(cx, &editor);
             let ext = Extension::new(cx, "sample").unwrap();
-            ext.register_editable_settings::<Sample>(cx);
+            if app_section {
+                ext.register_editable_settings::<Sample>(cx);
             // A homogeneous map of strings with a colour item schema.
             yard_settings::update_described_schema::<Sample>(cx, |schema| {
                 schema.as_object_mut().unwrap().get_mut("properties").unwrap()["colours"] = serde_json::json!({"type":"object", "additionalProperties":{"type":"string", "format":"color"}});
                 true
             });
+            }
             let previous = cx.focus_handle();
             let focus = previous.clone();
             ext.register(cx, "sample.card", &[], move |_, _, _, cx| cx.new(|_| Card { focus: focus.clone() }).into());

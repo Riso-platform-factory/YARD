@@ -168,7 +168,7 @@ impl Fixture {
         f.draw();
         f.visual().dispatch_action(settings_editor::Open);
         f.draw();
-        click(&mut f.visual(), "section:network");
+        click(&mut f.visual(), "settings-nav:network");
         f.draw();
         f
     }

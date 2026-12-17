@@ -10,7 +10,7 @@ use support::Fixture;
 fn stale_immediate_field_repair_never_becomes_a_section_reset(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r#"{"sample":{"folders":42,"greeting":"keep"}}"#);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     let fresh = br#"{"sample":42,"other":{"keep":true}}"#;
     std::fs::write(&f.path, fresh).unwrap();
     f.click("repair-field:sample.folders");

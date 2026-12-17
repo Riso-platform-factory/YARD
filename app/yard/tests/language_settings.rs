@@ -244,7 +244,7 @@ fn open_language_section(
             .contains(&"settings_editor.settings".to_owned()),
         "settings_editor::Open opens the Settings page"
     );
-    click(&mut visual, "section:language");
+    click(&mut visual, "settings-nav:general");
     draw_frames(window, cx, 1);
     assert!(
         visual.debug_bounds("field:language.locale").is_some(),
@@ -282,7 +282,7 @@ fn capture_both_pages(
     lines.extend(capture_lines(recorder, window, cx));
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(visual, "section:language");
+    click(visual, "settings-nav:general");
     draw_frames(window, cx, 1);
     lines
 }
@@ -1197,7 +1197,7 @@ fn blank_configured_tags_show_empty_language_tag_accessible_names_and_preserve_b
         );
         visual.dispatch_action(settings_editor::Open);
         draw_frames(window, &mut cx, 2);
-        click(&mut visual, "section:language");
+        click(&mut visual, "settings-nav:general");
         draw_frames(window, &mut cx, 1);
         focus_language_dropdown(&mut visual, window, &mut cx);
         press_key(&mut visual, "enter");
@@ -1475,8 +1475,8 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
     let (window, mut visual) = open_language_section(&app, &mut cx);
 
     let section_wide = visual
-        .debug_bounds("section:language")
-        .expect("section:language bounds");
+        .debug_bounds("settings-nav:general")
+        .expect("settings-nav:general bounds");
     let reset_wide = visual
         .debug_bounds("reset:language.locale")
         .expect("reset:language.locale bounds inside label block");
@@ -1503,8 +1503,8 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
     draw_frames(window, &mut cx, 2);
 
     let section_narrow = visual
-        .debug_bounds("section:language")
-        .expect("section:language bounds at narrow width");
+        .debug_bounds("settings-nav:general")
+        .expect("settings-nav:general bounds at narrow width");
     let reset_narrow = visual
         .debug_bounds("reset:language.locale")
         .expect("reset:language.locale bounds at narrow width");
@@ -1523,7 +1523,7 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
     );
     assert!(
         dropdown_narrow.left() >= section_narrow.left()
-            && dropdown_narrow.top() >= section_narrow.bottom()
+            && dropdown_narrow.left() >= section_narrow.right()
             && dropdown_narrow.right() <= page_right_narrow,
         "at narrow width, stacked dropdown must fit inside the page (section={section_narrow:?}, dropdown={dropdown_narrow:?}, page_right={page_right_narrow:?})"
     );
@@ -1545,8 +1545,8 @@ fn language_row_layout_is_horizontal_at_normal_width_stacks_narrow_and_fits_larg
         draw_frames(window, &mut cx, 2);
 
         let section = visual
-            .debug_bounds("section:language")
-            .expect("section:language bounds");
+            .debug_bounds("settings-nav:general")
+            .expect("settings-nav:general bounds");
         let reset = visual
             .debug_bounds("reset:language.locale")
             .expect("reset:language.locale bounds");

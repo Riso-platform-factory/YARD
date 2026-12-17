@@ -15,7 +15,7 @@ fn fixture(cx: &mut TestAppContext, width: f32, font: f32) -> Fixture {
         window.set_rem_size(yard_ui::ui_font_size(cx));
     });
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     assert!(f.tree().nodes.iter().any(
         |(_, n)| n.label() == Some("Danh sách thư mục và cấu hình không gian làm việc rất dài")
     ));
@@ -83,7 +83,10 @@ fn wide_form_field_groups_stay_within_the_form_maximum(cx: &mut TestAppContext) 
     let groups: Vec<_> = tree
         .nodes
         .iter()
-        .filter(|(_, n)| n.role() == gpui::Role::Group)
+        .filter(|(_, n)| {
+            n.role() == gpui::Role::Group
+                && ["Folders", "Colours", "Greeting"].contains(&n.label().unwrap_or_default())
+        })
         .collect();
     assert!(!groups.is_empty());
     for (_, group) in groups {

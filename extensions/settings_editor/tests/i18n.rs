@@ -348,7 +348,7 @@ fn settings_editor_opens_in_vietnamese_and_switches_live_to_english_without_reop
             && !yard_shell::open_pages(cx).is_empty()),
         "settings editor modal is open"
     );
-    click(&mut visual, "section:sample");
+    click(&mut visual, "settings-nav:app:sample");
     draw_frames(window, &mut cx, 1);
 
     // Enter 0 in page_size (min = 1) to trigger a refusal message while open in `vi`.
@@ -448,8 +448,7 @@ fn assert_lines_match_locale(
 fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
     let catalogs = CatalogPair::load();
     let language_entries: Vec<(&str, (String, String))> = [
-        "section.language",
-        "section.theme",
+        "subgroup.general.language",
         "field.language.locale",
         "help.language.locale",
     ]
@@ -457,7 +456,7 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
     .map(|key| (key, catalogs.pair(key)))
     .collect();
     let theme_entries: Vec<(&str, (String, String))> = [
-        "section.theme",
+        "subgroup.appearance.theme",
         "field.theme.mode",
         "field.theme.dark",
         "field.theme.light",
@@ -524,7 +523,7 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
     );
 
     // 1. Built-in `language` section renders in Vietnamese and switches live to English.
-    click(&mut visual, "section:language");
+    click(&mut visual, "settings-nav:general");
     draw_frames(window, &mut cx, 1);
 
     recorder.clear(&cx);
@@ -561,7 +560,7 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "vi"));
 
-    click(&mut visual, "section:theme");
+    click(&mut visual, "settings-nav:appearance");
     draw_frames(window, &mut cx, 1);
 
     recorder.clear(&cx);
@@ -684,7 +683,7 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
         "settings editor modal is open"
     );
 
-    click(&mut visual, "section:network");
+    click(&mut visual, "settings-nav:network");
     draw_frames(window, &mut cx, 1);
 
     assert_eq!(

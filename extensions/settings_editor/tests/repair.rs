@@ -22,7 +22,7 @@ fn confirmation_preserves_a_scalar_section_corrected_on_disk_without_reload(
 fn scalar_repair_preserves_a_corrected_member_named_like_the_section(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r#"{"sample":42}"#);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     f.click("repair-section:sample");
     // A field may legally have the same name as its containing section.
     let fresh = r#"{"sample":{"sample":"external","folders":["external"]}}"#;
@@ -37,7 +37,7 @@ fn scalar_repair_preserves_a_corrected_member_named_like_the_section(cx: &mut Te
 fn fresh_repair(cx: &mut TestAppContext, broken: &str) {
     let mut f = Fixture::new(cx, broken);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     f.click("repair-section:sample");
     let fresh =
         format!(r#"{{"sample":{{"folders":["external"],"greeting":"corrected"}}, {OTHER}}}"#);
@@ -59,7 +59,7 @@ fn warning_names_bad_keys_and_field_reset_only_removes_that_key(cx: &mut TestApp
     let mut f = Fixture::new(cx, &broken());
     let before = f.bytes();
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     assert_eq!(
         f.bytes(),
         before,
@@ -89,7 +89,7 @@ fn section_repair_requires_confirmation_and_keeps_valid_keys_and_other_section_b
     let mut f = Fixture::new(cx, &broken());
     let before = f.bytes();
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     f.click("repair-section:sample");
     assert_eq!(f.bytes(), before);
     f.click("repair-cancel");
@@ -105,7 +105,7 @@ fn nonobject_section_is_visible_and_untouched_until_confirmed(cx: &mut TestAppCo
     let bytes = format!(r#"{{"sample":42, {OTHER}}}"#);
     let mut f = Fixture::new(cx, &bytes);
     f.open();
-    f.click("section:sample");
+    f.click("settings-nav:app:sample");
     assert_eq!(f.bytes(), bytes.as_bytes());
     assert!(
         f.tree()

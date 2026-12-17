@@ -43,7 +43,7 @@ fn fixture(cx: &mut TestAppContext) -> Fixture {
 
 fn explained_fallback(f: &mut Fixture, field: &str) {
     f.open();
-    f.click("section:shapes");
+    f.click("settings-nav:app:shapes");
     f.search(field);
     let tree = f.tree();
     assert!(
@@ -116,7 +116,7 @@ fn nested_plain_map_with_explicit_empty_properties_uses_map_controls(cx: &mut Te
         });
     });
     f.open();
-    f.click("section:shapes");
+    f.click("settings-nav:app:shapes");
     f.search("nested");
     assert_eq!(f.bytes(), raw.as_bytes(), "rendering must not write");
     let tree = f.tree();

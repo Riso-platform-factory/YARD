@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, relative, rems,
 };
 use serde_json::Value;
@@ -17,8 +17,8 @@ use yard_i18n::{t, t_with, try_t};
 use yard_settings::{DescribedSection, WriteOutcome, WriteRefusal};
 use yard_shell::Extension;
 use yard_ui::{
-    Button, Dropdown, Label, LabelSize, List, ListItem, ModalView, Section, Switch, TextColor,
-    TextInput, TextInputEvent, h_flex, v_flex,
+    Button, Dropdown, Label, LabelSize, List, ListItem, ModalView, Switch, TextColor, TextInput,
+    TextInputEvent, h_flex, v_flex,
 };
 
 gpui::actions!(settings_editor, [Open]);
@@ -162,7 +162,7 @@ struct PublishedInput {
 /// The settings editor modal opened by [`Open`].
 ///
 /// Element IDs and GPUI debug selectors use the same names.
-/// Section selectors use `section:<section>`. Field controls use
+/// Page selectors use `settings-nav:<page>`. Field controls use
 /// `field:<section>.<field>`. Zed's context menu exposes its options by
 /// their labels through `MENU_ITEM-<label>` debug selectors.
 /// Reset buttons use `reset:<section>.<field>`.
@@ -183,7 +183,9 @@ pub struct SettingsEditor {
     _search_subscription: Subscription,
     section_scroll: ScrollHandle,
     field_scroll: ScrollHandle,
-    selected: Option<&'static str>,
+    selected: Option<String>,
+    advanced: HashMap<String, AdvancedState>,
+    field_values: HashMap<String, Value>,
     inputs: HashMap<Rc<str>, FieldInput>,
     errors: HashMap<Rc<str>, FieldError>,
     _locale_subscription: Subscription,
@@ -240,13 +242,49 @@ impl SettingsEditor {
             focus: cx.focus_handle(),
             section_scroll: ScrollHandle::new(),
             field_scroll: ScrollHandle::new(),
-            selected: sections.first().map(|section| section.key),
+            selected: settings_pages(&sections)
+                .first()
+                .map(SettingsPage::identity),
+            advanced: HashMap::new(),
+            field_values: HashMap::new(),
             inputs: HashMap::new(),
             errors: HashMap::new(),
             _observe: observe,
             _locale_subscription: locale_subscription,
             _theme_subscription: theme_subscription,
         }
+    }
+
+    fn discard_field_draft(&mut self, section: &str, field: &str, cx: &mut Context<Self>) {
+        let base = format!("{section}.{field}");
+        let belongs = |key: &str| {
+            key == base
+                || key.starts_with(&format!("{base}."))
+                || key.starts_with(&format!("{base}:"))
+        };
+        self.errors.retain(|key, _| !belongs(key));
+        if let Some(input) = self.inputs.get(base.as_str()) {
+            input
+                .input
+                .update(cx, |text, cx| text.set_text(&input.published.text, cx));
+        }
+        self.drafts.retain(|key| !belongs(key));
+        self.map_drafts.retain(|key, _| !belongs(key));
+        self.structured_inputs.retain(|key, state| {
+            let Some((kind, path)) = key.split_once(':') else {
+                return true;
+            };
+            if !belongs(path) {
+                return true;
+            }
+            if ["draft", "new-key", "new-value"].contains(&kind) {
+                return false;
+            }
+            state
+                .input
+                .update(cx, |input, cx| input.set_text(&state.published, cx));
+            true
+        });
     }
 
     fn announce_reset(&mut self, section: &'static str, field: &str) {
@@ -464,7 +502,7 @@ impl SettingsEditor {
         let field: Rc<str> = name.into();
         let id = format!("field:{key}.{name}");
         let row_id = format!("field-row:{key}.{name}");
-        let focus = scroll_focus(&row_id, index, &self.field_scroll, window, cx);
+        let (focus, anchor) = scroll_focus(&row_id, index, &self.field_scroll, window, cx);
         let value = section.value.get(name).unwrap_or(&schema["default"]);
         if yard_settings::is_managed(cx, key, name) {
             let message = t(cx, "settings_editor.managed");
@@ -538,6 +576,7 @@ impl SettingsEditor {
             .or_insert_with(|| cx.focus_handle())
             .clone();
         self.controls.insert(id.clone(), control_focus.clone());
+        let multiline = kind_for_layout(&kind, value);
         let control = match kind {
             FieldKind::Switch if nullable => {
                 let change = change.clone();
@@ -734,6 +773,7 @@ impl SettingsEditor {
                                 let accepted = !matches!(outcome, WriteOutcome::Refused(_));
                                 this.record_outcome(&format!("{key}.{field}"), outcome, cx);
                                 if accepted {
+                                    this.discard_field_draft(key, &field, cx);
                                     this.announce_reset(key, &field);
                                 }
                                 this.pending_focus = Some(format!("field:{key}.{field}"));
@@ -760,26 +800,28 @@ impl SettingsEditor {
                     })
                     .children(reset),
             )
-            .children(field_help(key, name, schema, cx).map(|help| {
-                let help = Label::new(help).color(TextColor::Muted);
-                if language_choice {
-                    help.size(LabelSize::Small)
-                } else {
-                    help
-                }
-            }));
-        let content = if language_choice && !compact {
+            .children(field_help(key, name, schema, cx).map(Label::caption));
+        let content = if !multiline && !compact {
             h_flex()
                 .w_full()
                 .items_start()
                 .gap_3()
                 .child(labels.flex_1())
-                .child(div().min_w_0().max_w(relative(0.55)).child(control))
+                .child(
+                    div()
+                        .min_w_0()
+                        .w(relative(0.5))
+                        .flex()
+                        .justify_end()
+                        .child(control),
+                )
         } else {
             v_flex().w_full().gap_1().child(labels).child(control)
         };
         let row = v_flex()
             .id(row_id)
+            .relative()
+            .child(anchor)
             .role(Role::Group)
             .aria_label(localized_field_title(key, name, cx))
             .track_focus(&focus)
@@ -788,10 +830,19 @@ impl SettingsEditor {
             .child(content)
             .children(self.errors.get(input_key.as_str()).map(|error| {
                 Label::new(error.message(self.inputs.get(input_key.as_str()), cx))
+                    .id(format!("error:{key}.{name}"))
                     .color(TextColor::Error)
             }));
         yard_ui::production_a11y_element(row, |_, _, _, _| Vec::new()).into_any_element()
     }
+}
+
+fn kind_for_layout(kind: &FieldKind, value: &Value) -> bool {
+    matches!(kind, FieldKind::FileOnly)
+        || (matches!(kind, FieldKind::Text)
+            && value
+                .as_str()
+                .is_some_and(|text| text.len() > 160 || text.contains('\n')))
 }
 
 // Mask before putting saved text into TextInput so accessibility and copy agree.
@@ -869,10 +920,13 @@ fn language_dropdown(
     };
 
     v_flex()
+        .w_full()
+        .min_w_0()
         .gap_1()
         .items_start()
         .child(
             div()
+                .min_w_0()
                 .max_w(relative(1.))
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -905,25 +959,77 @@ fn language_dropdown(
         })
 }
 
-// Scroll on entry so a focused row stays reachable without pinning manual scrolling.
+fn control_anchor(
+    id: &str,
+    focus: &FocusHandle,
+    scroll: &ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+    first: bool,
+) -> AnyElement {
+    let state = window.use_keyed_state(SharedString::from(format!("reveal:{id}")), cx, |_, _| {
+        (
+            Cell::new(false),
+            Rc::new(Cell::new(
+                None::<(gpui::Bounds<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
+            )),
+        )
+    });
+    let (previous, bounds) = state.read(cx);
+    let focused = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
+    let was_focused = previous.replace(focused);
+    if focused
+        && !was_focused
+        && let Some((mut bounds, previous_offset)) = bounds.get()
+    {
+        bounds.origin += scroll.offset() - previous_offset;
+        let viewport = scroll.bounds();
+        if bounds.size.height <= viewport.size.height {
+            let delta = if bounds.top() < viewport.top() {
+                viewport.top() - bounds.top()
+            } else if bounds.bottom() > viewport.bottom() {
+                viewport.bottom() - bounds.bottom()
+            } else {
+                gpui::Pixels::ZERO
+            };
+            if delta != gpui::Pixels::ZERO {
+                let mut offset = scroll.offset();
+                if first {
+                    offset = gpui::Point::default();
+                } else {
+                    offset.y += delta;
+                }
+                scroll.set_offset(offset);
+            }
+        }
+    }
+    let bounds = bounds.clone();
+    let scroll = scroll.clone();
+    gpui::canvas(
+        move |current, _, _| {
+            bounds.set(Some((current, scroll.offset())));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+// Reveal only on keyboard entry; later redraws and manual scrolling retain their position.
 fn scroll_focus(
     id: &str,
     index: usize,
     scroll: &ScrollHandle,
     window: &mut Window,
     cx: &mut App,
-) -> FocusHandle {
-    let id = SharedString::from(id.to_owned());
-    let state = window.use_keyed_state((id, index), cx, |_, cx| {
-        (cx.focus_handle(), Cell::new(false))
+) -> (FocusHandle, AnyElement) {
+    let state = window.use_keyed_state((SharedString::from(id.to_owned()), index), cx, |_, cx| {
+        cx.focus_handle()
     });
-    let (focus, was_focused) = state.read(cx);
-    let focused = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
-    if focused && !was_focused.get() {
-        scroll.scroll_to_item(index);
-    }
-    was_focused.set(focused);
-    focus.clone()
+    let focus = state.read(cx).clone();
+    let marker = control_anchor(id, &focus, scroll, window, cx, index == 0);
+    (focus, marker)
 }
 
 fn default_choice_label(options: &[String], cx: &App) -> SharedString {
@@ -998,6 +1104,120 @@ impl ModalView for SettingsEditor {
     }
 }
 
+#[derive(Default)]
+struct AdvancedState {
+    expanded: bool,
+    automatic: bool,
+}
+
+// Pages are independent of registration order; application sections retain theirs.
+impl SettingsPage {
+    fn identity(&self) -> String {
+        if self.group == "app" {
+            format!("app:{}", self.key)
+        } else {
+            self.key.into()
+        }
+    }
+}
+struct SettingsPage {
+    key: &'static str,
+    group: &'static str,
+    icon: yard_ui::IconName,
+    sections: Vec<&'static str>,
+}
+
+fn settings_pages(sections: &[DescribedSection]) -> Vec<SettingsPage> {
+    use yard_ui::IconName;
+    let mut pages = Vec::new();
+    for (key, group, icon, keys) in [
+        (
+            "general",
+            "preferences",
+            IconName::Settings,
+            &["language", "updates"][..],
+        ),
+        (
+            "appearance",
+            "preferences",
+            IconName::Palette,
+            &["theme"][..],
+        ),
+        (
+            "accessibility",
+            "preferences",
+            IconName::PersonArmsSpread,
+            &["accessibility"][..],
+        ),
+        ("network", "system", IconName::Globe, &["network"][..]),
+        ("extensions", "system", IconName::Plug, &["extensions"][..]),
+    ] {
+        let registered: Vec<_> = keys
+            .iter()
+            .copied()
+            .filter(|key| {
+                sections.iter().any(|s| {
+                    s.key == *key && s.schema["x-yard-application"].as_bool() != Some(true)
+                })
+            })
+            .collect();
+        if !registered.is_empty() {
+            pages.push(SettingsPage {
+                key,
+                group,
+                icon,
+                sections: registered,
+            });
+        }
+    }
+    for section in sections {
+        if section.schema["x-yard-application"].as_bool() == Some(true)
+            || !pages
+                .iter()
+                .any(|page| page.sections.contains(&section.key))
+        {
+            pages.push(SettingsPage {
+                key: section.key,
+                group: "app",
+                icon: IconName::Settings,
+                sections: vec![section.key],
+            });
+        }
+    }
+    pages
+}
+
+fn page_title(page: &SettingsPage, sections: &[DescribedSection], cx: &App) -> SharedString {
+    if page.group == "app" {
+        section_title(sections.iter().find(|s| s.key == page.key).unwrap(), cx)
+    } else {
+        t(cx, &format!("settings_editor.page.{}.title", page.key))
+    }
+}
+
+fn subgroup_for(section: &str, field: &str) -> &'static str {
+    match section {
+        "language" => "language",
+        "updates" => "updates",
+        "network" => "proxy",
+        "extensions" => "extensions",
+        "accessibility" => "accessibility",
+        "theme" => match field {
+            "ui_font_family" | "ui_font_size" | "ui_density" => "font",
+            "color_customizations" => "advanced",
+            _ => "theme",
+        },
+        _ => "",
+    }
+}
+
+fn settings_heading(title: SharedString, window: &mut Window, cx: &mut App) -> AnyElement {
+    let heading = yard_ui::SectionHeader::new(title)
+        .render(window, cx)
+        .into_element();
+    yard_ui::production_a11y_element(heading, |_, _, _, _| Vec::new()).into_any_element()
+}
+
 impl Render for SettingsEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.controls.clear();
@@ -1011,135 +1231,479 @@ impl Render for SettingsEditor {
             .0
             .insert(window.window_handle().window_id(), owner);
         let size = window.viewport_size();
-        let modal_width = size.width;
-        let compact = modal_width < rems(40.).to_pixels(yard_ui::ui_font_size(cx));
+        let compact = size.width < rems(40.).to_pixels(yard_ui::ui_font_size(cx));
         let query = fold_search(self.search.read(cx).text());
         let sections = yard_settings::described_sections(cx);
-        let matches = |section: &DescribedSection, name: &str, schema: &Value, cx: &App| {
-            query.is_empty()
-                || fold_search(&format!(
-                    "{}.{} {} {}",
-                    section.key,
-                    name,
-                    localized_field_title(section.key, name, cx),
-                    field_help(section.key, name, schema, cx).unwrap_or_default()
-                ))
-                .contains(&query)
-        };
-        let sections: Vec<_> = sections
-            .into_iter()
-            .filter(|section| {
-                query.is_empty()
-                    || section.schema["properties"]
-                        .as_object()
-                        .is_some_and(|fields| {
-                            fields
-                                .iter()
-                                .any(|(name, schema)| matches(section, name, schema, cx))
-                        })
-            })
-            .collect();
-        let mut fields = Vec::new();
         for section in &sections {
-            if (query.is_empty() && Some(section.key) != self.selected)
-                || section.schema["properties"].as_object().is_none()
-            {
-                continue;
-            }
-            fields.extend(self.repair_controls(section, window, cx));
-            for (index, (name, schema)) in section.schema["properties"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .enumerate()
-            {
-                if matches(section, name, schema, cx) {
-                    fields.push(self.render_field(
-                        section,
-                        (index, name),
-                        schema,
-                        compact,
-                        window,
-                        cx,
-                    ));
+            if let Some(properties) = section.schema["properties"].as_object() {
+                for (field, schema) in properties {
+                    let value = section.value.get(field).unwrap_or(&schema["default"]);
+                    let key = format!("{}.{}", section.key, field);
+                    if self
+                        .field_values
+                        .get(&key)
+                        .is_some_and(|previous| previous != value)
+                    {
+                        self.discard_field_draft(section.key, field, cx);
+                    }
+                    self.field_values.insert(key, value.clone());
                 }
             }
         }
-        let view = cx.weak_entity();
-        let empty = sections.is_empty();
-        let rows = sections
-            .into_iter()
-            .enumerate()
-            .map(|(index, section)| {
-                let key = section.key;
-                let id = format!("section:{key}");
-                let focus = scroll_focus(&id, index, &self.section_scroll, window, cx);
+        let pages = settings_pages(&sections);
+        if !pages
+            .iter()
+            .any(|p| Some(p.identity().as_str()) == self.selected.as_deref())
+        {
+            self.selected = pages.first().map(SettingsPage::identity);
+        }
+        let mut matched = std::collections::HashSet::new();
+        for section in &sections {
+            if let Some(properties) = section.schema["properties"].as_object() {
+                for (name, schema) in properties {
+                    if query.is_empty()
+                        || fold_search(&format!(
+                            "{}.{} {} {}",
+                            section.key,
+                            name,
+                            localized_field_title(section.key, name, cx),
+                            field_help(section.key, name, schema, cx).unwrap_or_default()
+                        ))
+                        .contains(&query)
+                    {
+                        matched.insert((section.key, name.as_str()));
+                    }
+                }
+            }
+        }
+        tracing::trace!(count = matched.len(), "settings-search-matches");
+        let matches = |section: &DescribedSection, name: &str, _: &Value, _: &App| {
+            matched.contains(&(section.key, name))
+        };
+        let mut fields = Vec::new();
+        let mut result_count = 0;
+        let mut row_index = 0;
+        for page in &pages {
+            if query.is_empty() && Some(page.identity().as_str()) != self.selected.as_deref() {
+                continue;
+            }
+            if !query.is_empty()
+                && !sections
+                    .iter()
+                    .filter(|section| page.sections.contains(&section.key))
+                    .any(|section| {
+                        section.schema["properties"]
+                            .as_object()
+                            .is_some_and(|properties| {
+                                properties
+                                    .iter()
+                                    .any(|(name, schema)| matches(section, name, schema, cx))
+                            })
+                    })
+            {
+                continue;
+            }
+            let title = page_title(page, &sections, cx);
+            if query.is_empty() {
+                fields.push(
+                    div()
+                        .debug_selector(|| "settings-breadcrumb".into())
+                        .child(
+                            Label::caption(t_with(
+                                cx,
+                                "settings_editor.breadcrumb",
+                                &[("page", &title)],
+                            ))
+                            .id("settings-breadcrumb-label"),
+                        )
+                        .into_any_element(),
+                );
+                fields.push(
+                    div()
+                        .debug_selector(|| "settings-page-title".into())
+                        .child(
+                            yard_ui::Headline::new(title.clone())
+                                .id(format!("page-title:{}", page.key)),
+                        )
+                        .into_any_element(),
+                );
+                let description = if page.group == "app" {
+                    sections
+                        .iter()
+                        .find(|s| s.key == page.key)
+                        .and_then(|s| s.schema["description"].as_str())
+                        .map(SharedString::from)
+                } else {
+                    Some(t(
+                        cx,
+                        &format!("settings_editor.page.{}.description", page.key),
+                    ))
+                };
+                if let Some(description) = description {
+                    fields.push(
+                        div()
+                            .debug_selector(|| "settings-page-description".into())
+                            .child(Label::caption(description).id("settings-description-label"))
+                            .into_any_element(),
+                    );
+                }
+            }
+            for section in sections.iter().filter(|s| page.sections.contains(&s.key)) {
+                fields.extend(self.repair_controls(section, window, cx));
+            }
+            let subgroups: Vec<&str> = if page.group == "app" {
+                vec![page.key]
+            } else {
+                match page.key {
+                    "general" => vec!["language", "updates"],
+                    "appearance" => vec!["theme", "font", "advanced"],
+                    "accessibility" => vec!["accessibility"],
+                    "network" => vec!["proxy"],
+                    "extensions" => vec!["extensions"],
+                    key => vec![key],
+                }
+            };
+            for subgroup in subgroups {
+                let mut members = Vec::new();
+                for section in sections.iter().filter(|s| page.sections.contains(&s.key)) {
+                    if let Some(properties) = section.schema["properties"].as_object() {
+                        for (index, (name, schema)) in properties.iter().enumerate() {
+                            if (page.group == "app" || subgroup_for(section.key, name) == subgroup)
+                                && matches(section, name, schema, cx)
+                            {
+                                members.push((section, index, name, schema));
+                            }
+                        }
+                    }
+                }
+                if members.is_empty() {
+                    continue;
+                }
+                if page.key == "appearance" && subgroup == "theme" {
+                    members.sort_by_key(|(_, _, name, _)| {
+                        ["mode", "light", "dark", "product_icon_theme"]
+                            .iter()
+                            .position(|field| field == name)
+                            .unwrap_or(usize::MAX)
+                    });
+                }
+                result_count += members.len();
+                let key = format!("{}.{}", page.identity(), subgroup);
+                let heading = if page.group == "app" {
+                    title.clone()
+                } else {
+                    t(cx, &format!("settings_editor.subgroup.{key}"))
+                };
+                let heading = if query.is_empty() {
+                    heading
+                } else {
+                    format!("{title} › {heading}").into()
+                };
+                let advanced = subgroup == "advanced" && page.key == "appearance";
+                let auto_open = advanced
+                    && members.iter().any(|(section, _, name, _)| {
+                        !query.is_empty()
+                            || self
+                                .errors
+                                .contains_key(format!("{}.{}", section.key, name).as_str())
+                            || yard_settings::saved_section(cx, section.key)
+                                .is_some_and(|v| v.get(*name).is_some())
+                            || yard_settings::invalid_fields(cx, section.key)
+                                .iter()
+                                .any(|f| f == *name)
+                    });
+                let state = self.advanced.entry(key.clone()).or_default();
+                if auto_open && !state.automatic {
+                    state.expanded = true;
+                    tracing::debug!(page = page.key, expanded = true, "advanced opened");
+                }
+                state.automatic = auto_open;
+                let expanded = state.expanded;
+                let mut rows = Vec::new();
+                if advanced {
+                    let id = format!("settings-advanced:{key}");
+                    let focus = self
+                        .button_handles
+                        .entry(id.clone())
+                        .or_insert_with(|| cx.focus_handle())
+                        .clone();
+                    self.controls.insert(id.clone(), focus.clone());
+                    let view = cx.weak_entity();
+                    let toggle_key = key.clone();
+                    let page_key = page.key;
+                    rows.push(
+                        div()
+                            .self_start()
+                            .p(yard_ui::Space::S8.rems(cx))
+                            .debug_selector(|| id.clone())
+                            .child(
+                                Button::new(id, t(cx, "settings_editor.advanced"))
+                                    .with_focus_handle(focus)
+                                    .aria_expanded(expanded)
+                                    .end_icon(if expanded {
+                                        yard_ui::IconName::ChevronDown
+                                    } else {
+                                        yard_ui::IconName::ChevronRight
+                                    })
+                                    .on_click(move |_, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            let expanded = !expanded;
+                                            this.advanced
+                                                .entry(toggle_key.clone())
+                                                .or_default()
+                                                .expanded = expanded;
+                                            tracing::debug!(
+                                                page = page_key,
+                                                expanded,
+                                                "advanced toggled"
+                                            );
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                if !advanced || expanded {
+                    for (section, _index, name, schema) in members {
+                        if !rows.is_empty() {
+                            rows.push(
+                                div()
+                                    .h(gpui::px(1.))
+                                    .w_full()
+                                    .bg(yard_ui::color("border_variant", cx).unwrap())
+                                    .into_any_element(),
+                            );
+                        }
+                        let row = self.render_field(
+                            section,
+                            (row_index, name),
+                            schema,
+                            compact,
+                            window,
+                            cx,
+                        );
+                        row_index += 1;
+                        // The outer row includes the managed treatment as well as editable controls.
+                        rows.push(
+                            div()
+                                .debug_selector(|| format!("settings-row:{}.{}", section.key, name))
+                                .w_full()
+                                .p(yard_ui::Space::S8.rems(cx))
+                                .child(row)
+                                .into_any_element(),
+                        );
+                    }
+                }
+                let card_id = format!("settings-card:{key}");
+                let card = yard_ui::raised_frame(v_flex(), cx)
+                    .id(card_id.clone())
+                    .debug_selector(|| card_id)
+                    .w_full()
+                    .children(rows);
+                let group_id = format!("settings-subgroup:{key}");
+                let group = v_flex()
+                    .id(group_id.clone())
+                    .debug_selector(|| group_id)
+                    .role(Role::Group)
+                    .aria_label(heading.clone())
+                    .w_full()
+                    .gap(yard_ui::Space::S8.rems(cx))
+                    .child(settings_heading(heading, window, cx))
+                    .child(card);
+                fields.push(
+                    yard_ui::production_a11y_element(group, |_, _, _, _| Vec::new())
+                        .into_any_element(),
+                );
+            }
+        }
+        let mut groups = Vec::new();
+        for group in ["preferences", "system", "app"] {
+            let group_pages: Vec<_> = pages
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.group == group)
+                .collect();
+            if group_pages.is_empty() {
+                continue;
+            }
+            let heading = if group == "app" {
+                yard_shell::application_window_title(cx)
+                    .cloned()
+                    .unwrap_or_else(|| t(cx, "settings_editor.title"))
+            } else {
+                t(cx, &format!("settings_editor.group.{group}"))
+            };
+            let mut rows = Vec::new();
+            for (index, page) in group_pages {
+                let key = page.key;
+                let title = page_title(page, &sections, cx);
+                let id = format!("settings-nav:{}", page.identity());
+                let (focus, anchor) = scroll_focus(&id, index, &self.section_scroll, window, cx);
                 self.controls.insert(id.clone(), focus.clone());
-                let selected = Some(key) == self.selected;
-                let title = section_title(&section, cx);
-                let view = view.clone();
-                div().debug_selector(|| id.clone()).child(
-                    ListItem::new(id)
-                        .track_focus(&focus)
-                        .aria_role(Role::ListBoxOption)
-                        .aria_label(title.clone())
-                        .aria_selected(selected)
-                        .toggle_state(selected)
-                        .child(Label::new(title))
-                        .on_click(move |window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                if this.selected != Some(key) {
-                                    this.commit_focused(window, cx);
-                                    if !window.last_input_was_keyboard() {
-                                        focus.focus(window, cx);
-                                    }
-                                    this.field_scroll.set_offset(gpui::Point::default());
-                                    this.selected = Some(key);
-                                    this.inputs.clear();
-                                    this.errors.clear();
-                                    cx.notify();
-                                }
-                            });
-                        }),
-                )
-            })
-            .collect::<Vec<_>>();
-        if let Some(selector) = self.pending_focus.take() {
-            let fallback = self.selected.map(|section| format!("section:{section}"));
+                let identity = page.identity();
+                let selected = Some(identity.as_str()) == self.selected.as_deref();
+                let dimmed = !query.is_empty()
+                    && !sections
+                        .iter()
+                        .filter(|s| page.sections.contains(&s.key))
+                        .any(|s| {
+                            s.schema["properties"].as_object().is_some_and(|props| {
+                                props.iter().any(|(n, v)| matches(s, n, v, cx))
+                            })
+                        });
+                let view = cx.weak_entity();
+                let row = ListItem::new(id.clone())
+                    .track_focus(&focus)
+                    .aria_role(Role::ListBoxOption)
+                    .aria_label(title.clone())
+                    .aria_selected(selected)
+                    .toggle_state(selected)
+                    .child(
+                        h_flex()
+                            .gap(yard_ui::Space::S8.rems(cx))
+                            .child(yard_ui::Icon::new(page.icon).color(if dimmed {
+                                TextColor::Disabled
+                            } else {
+                                TextColor::Default
+                            }))
+                            .when(!compact, |row| {
+                                row.child(Label::new(title.clone()).color(if dimmed {
+                                    TextColor::Disabled
+                                } else {
+                                    TextColor::Default
+                                }))
+                            }),
+                    )
+                    .on_click(move |window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            let _group =
+                                tracing::info_span!("settings-page-select", page = key).entered();
+                            this.commit_focused(window, cx);
+                            if !window.last_input_was_keyboard() {
+                                focus.focus(window, cx);
+                            }
+                            if this.selected.as_deref() != Some(identity.as_str()) {
+                                this.field_scroll.set_offset(gpui::Point::default());
+                                this.selected = Some(identity.clone());
+                            }
+                            cx.notify();
+                        });
+                    });
+                rows.push(
+                    div()
+                        .id(format!("nav-wrapper:{key}"))
+                        .relative()
+                        .child(anchor)
+                        .debug_selector(|| id)
+                        .when(compact, |row| {
+                            row.tooltip(yard_ui::Tooltip::text(title.clone()))
+                        })
+                        .child(row)
+                        .into_any_element(),
+                );
+            }
+            let id = format!("settings-group:{group}");
+            let group = v_flex()
+                .id(id.clone())
+                .debug_selector(|| id)
+                .role(Role::Group)
+                .aria_label(heading.clone())
+                .w_full()
+                .gap(yard_ui::Space::S4.rems(cx))
+                .when(!compact, |element| {
+                    element.child(settings_heading(heading, window, cx))
+                })
+                .children(rows);
+            groups.push(
+                yard_ui::production_a11y_element(group, |_, _, _, _| Vec::new()).into_any_element(),
+            );
+        }
+        if let Some(mut selector) = self.pending_focus.take() {
+            let section = selector.strip_prefix("repair-page:").or_else(|| {
+                selector
+                    .strip_prefix("field:")
+                    .and_then(|field| field.split('.').next())
+            });
+            let page = section
+                .and_then(|section| pages.iter().find(|page| page.sections.contains(&section)));
+            let fallback = page
+                .map(|page| format!("settings-nav:{}", page.identity()))
+                .or_else(|| {
+                    if section.is_none() {
+                        self.selected
+                            .as_ref()
+                            .map(|key| format!("settings-nav:{key}"))
+                    } else {
+                        None
+                    }
+                });
+            if selector.starts_with("repair-page:")
+                && let Some(target) = &fallback
+            {
+                selector = target.clone();
+            }
             if let Some(focus) = self
                 .controls
                 .get(&selector)
                 .or_else(|| {
-                    fallback
-                        .as_ref()
-                        .and_then(|selector| self.controls.get(selector))
+                    if selector.starts_with("field:") {
+                        let section = selector.strip_prefix("field:")?.split('.').next()?;
+                        self.controls
+                            .iter()
+                            .filter(|(id, _)| {
+                                page.map_or_else(
+                                    || id.starts_with(&format!("field:{section}.")),
+                                    |page| {
+                                        page.sections.iter().any(|section| {
+                                            id.starts_with(&format!("field:{section}."))
+                                        })
+                                    },
+                                )
+                            })
+                            .min_by_key(|(id, _)| *id)
+                            .map(|(_, focus)| focus)
+                    } else {
+                        None
+                    }
                 })
+                .or_else(|| fallback.as_ref().and_then(|id| self.controls.get(id)))
                 .cloned()
             {
                 window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
         }
-        let height = (size.height - rems(8.).to_pixels(yard_ui::ui_font_size(cx)))
+        let height = (size.height - rems(5.).to_pixels(yard_ui::ui_font_size(cx)))
             .max(rems(6.).to_pixels(yard_ui::ui_font_size(cx)));
-        let root = v_flex()
+        let root = h_flex()
             .id("settings-editor")
             .role(Role::Pane)
             .aria_label(t(cx, "settings_editor.title"))
             .size_full()
             .p(yard_ui::Space::S16.rems(cx))
-            .gap(yard_ui::Space::S12.rems(cx))
+            .gap(yard_ui::Space::S16.rems(cx))
             .track_focus(&self.focus)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        yard_ui::Headline::new(t(cx, "settings_editor.title"))
-                            .size(yard_ui::HeadlineSize::Small),
-                    )
+            .child(List::navigation(
+                v_flex()
+                    .id("settings-sidebar")
+                    .debug_selector(|| "settings-sidebar".into())
+                    .role(Role::ListBox)
+                    .aria_label(t(cx, "settings_editor.sections"))
+                    .w(if compact {
+                        yard_ui::Space::S48.rems(cx)
+                    } else {
+                        yard_ui::Space::S48.rems(cx) * 5.
+                    })
+                    .flex_shrink_0()
+                    .h(height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.section_scroll)
+                    .gap(yard_ui::Space::S12.rems(cx))
                     .child(
                         div()
                             .debug_selector(|| "settings-search".into())
-                            .flex_1()
+                            .min_w_0()
+                            .w_full()
                             .child(
                                 yard_ui::TextField::frame(
                                     self.search.focus_handle(cx).is_focused(window),
@@ -1148,85 +1712,38 @@ impl Render for SettingsEditor {
                                 .child(self.search.clone()),
                             ),
                     )
-                    .when(!self.page, |root| {
-                        root.child(div().debug_selector(|| "settings-close".into()).child(
-                            Button::new("settings-close", t(cx, "settings_editor.close")).on_click(
-                                {
-                                    let view = cx.weak_entity();
-                                    move |window, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            this.commit_focused(window, cx);
-                                            if this.page {
-                                                this.ext.close_page(
-                                                    window,
-                                                    cx,
-                                                    "settings_editor.settings",
-                                                );
-                                            } else {
-                                                cx.emit(DismissEvent);
-                                            }
-                                        });
-                                    }
-                                },
-                            ),
-                        ))
-                    }),
-            )
+                    .children(groups),
+                true,
+            ))
             .child(
-                Section::new().child(
-                    h_flex()
-                        .w_full()
-                        .h(height)
-                        .when(compact, |body| body.flex_col())
-                        .items_start()
-                        .gap_4()
-                        .child(List::navigation(
-                            v_flex()
-                                .id("settings-sections")
-                                .role(Role::ListBox)
-                                .aria_label(t(cx, "settings_editor.sections"))
-                                .w_1_4()
-                                .h_full()
-                                .when(compact, |nav| {
-                                    nav.w_full().h(yard_ui::Space::S48.rems(cx) * 3.)
-                                })
-                                .overflow_y_scroll()
-                                .track_scroll(&self.section_scroll)
-                                .children(rows),
-                            true,
+                v_flex()
+                    .id("settings-fields")
+                    .max_w(yard_ui::Space::S48.rems(cx) * 16.)
+                    .h(height)
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .gap(yard_ui::Space::S16.rems(cx))
+                    .pr_2()
+                    .track_scroll(&self.field_scroll)
+                    .when(result_count == 0, |panel| {
+                        let message = if query.is_empty() {
+                            t(cx, "settings_editor.empty")
+                        } else {
+                            t(cx, "settings_editor.no_matches")
+                        };
+                        panel.child(yard_ui::production_a11y_element(
+                            div()
+                                .id("settings-no-matches")
+                                .debug_selector(|| "settings-no-matches".into())
+                                .role(Role::Label)
+                                .aria_label(message.clone())
+                                .aria_value(message.clone())
+                                .child(Label::new(message)),
+                            |_, _, _, _| Vec::new(),
                         ))
-                        .child(
-                            v_flex()
-                                .id("settings-fields")
-                                .max_w(yard_ui::Space::S48.rems(cx) * 16.)
-                                .h_full()
-                                .when(compact, |fields| fields.w_full().h_0())
-                                .min_w_0()
-                                .flex_1()
-                                .overflow_y_scroll()
-                                .gap_3()
-                                .pr_2()
-                                .when(empty, |panel| {
-                                    let message = if query.is_empty() {
-                                        t(cx, "settings_editor.empty")
-                                    } else {
-                                        t(cx, "settings_editor.no_matches")
-                                    };
-                                    panel.child(yard_ui::production_a11y_element(
-                                        div()
-                                            .id("settings-no-matches")
-                                            .debug_selector(|| "settings-no-matches".into())
-                                            .role(Role::Label)
-                                            .aria_label(message.clone())
-                                            .aria_value(message.clone())
-                                            .child(Label::new(message)),
-                                        |_, _, _, _| Vec::new(),
-                                    ))
-                                })
-                                .track_scroll(&self.field_scroll)
-                                .children(fields),
-                        ),
-                ),
+                    })
+                    .children(fields),
             );
         yard_ui::production_a11y_element(root, |_, _, _, _| Vec::new())
     }

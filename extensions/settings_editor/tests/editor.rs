@@ -130,6 +130,33 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
     visual.simulate_click(bounds.center(), gpui::Modifiers::default());
 }
 
+fn reveal(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+    window: gpui::WindowHandle<yard_shell::Shell>,
+    cx: &mut TestAppContext,
+) {
+    for _ in 0..12 {
+        let target = visual.debug_bounds(selector).expect("control to reveal");
+        let viewport = visual.update(|window, _| window.viewport_size());
+        if target.top() >= gpui::px(40.) && target.bottom() <= viewport.height - gpui::px(20.) {
+            return;
+        }
+        let delta = if target.top() < gpui::px(40.) {
+            160.
+        } else {
+            -160.
+        };
+        visual.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(target.center().x, viewport.height / 2.),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(delta))),
+            ..Default::default()
+        });
+        draw_frames(window, cx, 2);
+    }
+    panic!("could not reveal {selector}");
+}
+
 fn read_json(path: &Path) -> Value {
     let bytes = fs::read(path).unwrap();
     serde_json::from_slice(&bytes).unwrap()
@@ -215,10 +242,10 @@ fn settings_editor_edits_validates_resets_and_follows_settings_file(cx: &mut Tes
         "settings_editor::Open opens the page"
     );
     assert!(
-        visual.debug_bounds("section:sample").is_some(),
+        visual.debug_bounds("settings-nav:app:sample").is_some(),
         "the sample section is listed"
     );
-    click(&mut visual, "section:sample");
+    click(&mut visual, "settings-nav:app:sample");
     draw_frames(window, cx, 1);
 
     // Contract item 3: a shallow object exposes its nested fields in the app.
@@ -409,7 +436,7 @@ fn refused_write_from_switch_and_dropdown_shows_message_and_keeps_saved_value(
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(&mut visual, "section:sample");
+    click(&mut visual, "settings-nav:app:sample");
     draw_frames(window, cx, 1);
 
     assert!(visual.debug_bounds("reset:sample.preview").is_none());
@@ -508,7 +535,7 @@ fn clearing_nullable_text_field_resets_it(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(&mut visual, "section:nullable_sample");
+    click(&mut visual, "settings-nav:app:nullable_sample");
     draw_frames(window, cx, 1);
 
     assert_eq!(
@@ -582,7 +609,7 @@ fn nested_object_edits_in_app_without_creating_a_file_until_a_change(cx: &mut Te
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(&mut visual, "section:sample");
+    click(&mut visual, "settings-nav:app:sample");
     draw_frames(window, cx, 1);
 
     // Contract item 3: focus the nested control without opening a file.
@@ -649,7 +676,7 @@ fn describing_wrong_type_for_same_key_does_not_panic_editor(cx: &mut TestAppCont
             && !yard_shell::open_pages(cx).is_empty()),
         "editor page opens without panicking"
     );
-    assert!(visual.debug_bounds("section:sample").is_none());
+    assert!(visual.debug_bounds("settings-nav:app:sample").is_none());
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -705,7 +732,7 @@ fn escape_closes_open_dropdown_menu_and_keeps_settings_modal_open(cx: &mut TestA
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(&mut visual, "section:sample");
+    click(&mut visual, "settings-nav:app:sample");
     draw_frames(window, cx, 1);
 
     click(&mut visual, "field:sample.sort");
@@ -768,7 +795,7 @@ fn up_down_and_enter_choose_dropdown_option_in_settings_editor(cx: &mut TestAppC
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(&mut visual, "section:choice_sample");
+    click(&mut visual, "settings-nav:app:choice_sample");
     draw_frames(window, cx, 1);
 
     // From `first` (0): Down -> `second` (1), Down -> `third` (2), Up -> `second` (1), Enter selects `second`.
@@ -854,7 +881,7 @@ fn submitting_empty_nullable_text_field_clears_empty_string_override(cx: &mut Te
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(&mut visual, "section:nullable_sample");
+    click(&mut visual, "settings-nav:app:nullable_sample");
     draw_frames(window, cx, 1);
 
     cx.read(|cx| {
@@ -957,7 +984,7 @@ fn nullable_choice_with_use_default_variant_names_reset_option_use_default_setti
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(&mut visual, "section:colliding_nullable_choice");
+    click(&mut visual, "settings-nav:app:colliding_nullable_choice");
     draw_frames(window, cx, 1);
 
     assert!(
@@ -1086,18 +1113,19 @@ fn theme_color_customizations_suggests_color_keys_and_edits_a_key_value_list(
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(&mut visual, "section:theme");
+    click(&mut visual, "settings-nav:appearance");
     draw_frames(window, cx, 1);
 
     assert!(!path.exists());
-    // The object field is at the end of the scrollable theme section.
-    let mode = visual.debug_bounds("field:theme.mode").unwrap();
-    visual.simulate_event(gpui::ScrollEvent {
-        position: mode.center(),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
-        ..Default::default()
-    });
-    draw_frames(window, cx, 1);
+    reveal(
+        &mut visual,
+        "settings-advanced:appearance.advanced",
+        window,
+        cx,
+    );
+    click(&mut visual, "settings-advanced:appearance.advanced");
+    draw_frames(window, cx, 2);
+    reveal(&mut visual, "add:theme.color_customizations", window, cx);
     // Contract item 3: a homogeneous map uses an in-app key/value list.
     click(&mut visual, "add:theme.color_customizations");
     draw_frames(window, cx, 2);
@@ -1179,7 +1207,7 @@ fn theme_dropdowns_keep_missing_selection_and_follow_catalog_updates(cx: &mut Te
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
-    click(&mut visual, "section:theme");
+    click(&mut visual, "settings-nav:appearance");
     draw_frames(window, cx, 1);
 
     let saved = read_json(&settings);

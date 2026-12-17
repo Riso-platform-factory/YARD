@@ -75,7 +75,7 @@ ext.register_editable_settings::<MySettings>(cx);
 
 - **A platform extension, as `command_palette` is.** It reaches YARD only through `yard_shell`'s handle, `yard_ui`, and `yard_settings`.
 - **It opens as a modal** with the action `settings_editor::Open`, bound to cmd-, on macOS and ctrl-, elsewhere. The action also appears in the command palette.
-- **A list of described sections on the left;** the selected section's fields on the right.
+- **A list of described sections on the left;** the selected section's fields on the right. Since [settings-groups](./settings-groups.md) the left side is a side bar of grouped pages and each page shows framed cards of rows.
 - **Each field shows its title** (the field name, made readable: `page_size` becomes "Page size"), its help, and a control by its schema:
 
   | Schema | Control | Writes |

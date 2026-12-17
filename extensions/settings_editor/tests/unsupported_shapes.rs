@@ -56,7 +56,7 @@ fn assert_fallback(cx: &mut TestAppContext, field: &str, raw_selector: &'static 
             .register_editable_settings::<Shapes>(cx);
     });
     f.open();
-    f.click("section:shapes");
+    f.click("settings-nav:app:shapes");
     f.search(field);
     let tree = f.tree();
     assert!(

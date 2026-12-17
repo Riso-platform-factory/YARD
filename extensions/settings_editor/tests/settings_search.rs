@@ -239,7 +239,7 @@ fn filters_title_help_and_key_in_english_and_vietnamese_without_writing(cx: &mut
             assert!(f.visual.debug_bounds("field:sample.greeting").is_none());
         }
         f.search("no-such-setting-7e2");
-        assert!(f.visual.debug_bounds("section:sample").is_none());
+        assert!(f.visual.debug_bounds("settings-nav:app:sample").is_some());
         assert!(f.visual.debug_bounds("field:sample.folders").is_none());
         if locale == "en" {
             support::named(&f.tree(), "No settings match");

@@ -8,10 +8,10 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "4ab3b8e0951cedd3",
+      "extensions/settings_editor/src/editor.rs": "ec73e6e0f2bac5eb",
       "extensions/settings_editor/src/editor/fields.rs": "265a937135509392",
       "extensions/settings_editor/src/editor/labels.rs": "b3b1a2f72315cea7",
-      "extensions/settings_editor/src/editor/structured.rs": "09c1862f8ceee2d6"
+      "extensions/settings_editor/src/editor/structured.rs": "7c76c887a7dbbd4e"
     },
     "promoted": "2026-12-17"
   },
@@ -271,9 +271,9 @@
   },
   "yard_settings/schema": {
     "files": {
-      "crates/yard_settings/src/schema.rs": "21b57a5d1ffa82d6"
+      "crates/yard_settings/src/schema.rs": "97b70b2d1aa63810"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-17"
   },
   "yard_settings/sections": {
     "files": {
@@ -363,9 +363,9 @@
   },
   "yard_shell/editable_settings": {
     "files": {
-      "crates/yard_shell/src/editable_settings.rs": "7b2336d5f72064b7"
+      "crates/yard_shell/src/editable_settings.rs": "5adbd27e5ffacfa3"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-17"
   },
   "yard_shell/extension_data": {
     "files": {

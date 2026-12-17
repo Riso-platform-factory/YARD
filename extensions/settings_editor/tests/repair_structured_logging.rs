@@ -105,7 +105,7 @@ fn lifecycle_groups_surround_structured_writes_and_repairs_with_safe_fields(
             r#"{"sample":{"colours":{"PRIVATE_KEY_87":"PRIVATE_VALUE_12"}}}"#,
         );
         f.open();
-        f.click("section:sample");
+        f.click("settings-nav:app:sample");
         f.edit_with_keyboard("item:sample.folders:0", "PRIVATE_ITEM_35");
         f.focus("item:sample.folders:0");
         f.visual.simulate_keystrokes(support::ALL);
@@ -124,7 +124,7 @@ fn lifecycle_groups_surround_structured_writes_and_repairs_with_safe_fields(
             r#"{"sample":{"folders":42,"greeting":"PRIVATE_REPAIR_99"}}"#,
         );
         repair.open();
-        repair.click("section:sample");
+        repair.click("settings-nav:app:sample");
         repair.visual.update(|_, cx| {
             assert_eq!(
                 yard_settings::repair_value(cx, "sample", Some("folders")),
@@ -149,7 +149,7 @@ fn lifecycle_groups_surround_structured_writes_and_repairs_with_safe_fields(
         let mut numeric_app = cx.new_app();
         let mut numeric = Fixture::with(&mut numeric_app, "{}", schema::register);
         numeric.open();
-        numeric.click("section:schema_probe");
+        numeric.click("settings-nav:app:schema_probe");
         numeric.edit_with_keyboard("item:schema_probe.numbers:0", "101");
     });
     let c = trace.0.lock().unwrap();

@@ -80,7 +80,7 @@ fn real_theme_map_warnings_name_keys_but_never_values_over_twenty_runs(cx: &mut 
                     yard_ui::describe_theme_settings(cx);
                 });
                 f.open();
-                f.click("section:theme");
+                f.click("settings-nav:appearance");
                 f.search("color_customizations");
                 DIAGNOSTICS.lock().unwrap().clear();
                 trace.lines.lock().unwrap().clear();

@@ -18,10 +18,11 @@ The first rows came from an independent architecture review. A second review of 
 - **Order:** rows run in waves:
   1. **Wave 0–1:** the first batch of fixable YARD issues, then S24 to S27, S10, and S19. When this wave is done, the first local end-app starts; the waves after it run beside that app.
   2. **Wave 2:** the remaining batches of fixable issues, with S33 and S34.
-  3. **Wave 3, the user's work:** S9, S28, S3, S4, S6, S29 to S32, S11.
-  4. **Wave 4, checks:** S17, S20 to S23, S18.
-  5. **Wave 5, structure:** S2, S5, S8, S12, S13, S14, S35 to S37.
-  6. **Deferred while nothing is released:** S15, S16, S38 to S42.
+  3. **Wave 2b, tabs and showcase (the user, 17 December 2026):** S43, S44, S45, S46, in that order.
+  4. **Wave 3, the user's work:** S9, S28, S3, S4, S6, S29 to S32, S11.
+  5. **Wave 4, checks:** S17, S20 to S23, S18.
+  6. **Wave 5, structure:** S2, S5, S8, S12, S13, S14, S35 to S37.
+  7. **Deferred while nothing is released:** S15, S16, S38 to S42.
 - **Process:** each row follows Workflow B in `AGENTS.md`.
 - **Refactors:** a refactor that only moves code is stamped as moved once `S12` lands. Until then, it is shown to the user as a move.
 
@@ -72,11 +73,15 @@ Status is one of the statuses of the platform roadmap.
 | S40 | `update-setting-truth` | The update setting shows only when an updater runs, and turning it off stops it. | P4 | M | none | deferred: nothing is released |
 | S41 | `release-features` | A release build uses the app's own features and the lock file, and writes a build manifest. | R4 | M | none | deferred: nothing is released |
 | S42 | `required-policy` | Managed policy can be required for chosen operations, and a policy that cannot be read is reported. | P5 | M | none | deferred: no managed deployment |
+| S43 | `page-tabs` | Every open page is a tab in the middle of the title bar: the root first, then each page (Settings included), closable, switched by click and keys, remembered in the session. `PageBars::title_bar` goes away; Escape no longer closes a page. | user | M | none | planned: [page-tabs](./page-tabs.md) |
+| S44 | `settings-groups` | Settings arranged as Orca arranges its own: a side bar with search and grouped pages, each page with a breadcrumb, a description, and sub-groups in framed cards of rows; "Advanced" folds rare settings; Accessibility gets its page. | user | M | S43 | planned: [settings-groups](./settings-groups.md) |
+| S45 | `tour-tabs` | `cargo run -p yard dev` opens one window whose root lists every tour; each opens as a tab and acts only when opened or when its buttons are pressed. Tours about the window or startup run in their own window from their tab. Variables still open their tab, so the runner keeps working. [Tour Tabs](./tour-tabs.md) | user | L | S43 | planned |
+| S46 | `tour-gifs` | `examples/screenshot` records each tour's storyboard off screen into `docs/src/images/tours/<tour>.gif`, shown at the top of the feature's page and on a Tours page, as the README shows the sample app. [Tour GIFs](./tour-gifs.md) | user | L | S45 | planned |
 
 ## Not in scope
 
 - A non-GPL UI kit: YARD keeps Zed's GPL UI.
-- Window kinds (a preferences or inspector window with its own root): there is one kind of window, and Settings is a page in the main window. A row of its own when an application needs another kind.
+- Window kinds (a preferences or inspector window with its own root): there is one kind of window, and Settings is a page, shown as a tab, in the main window. A row of its own when an application needs another kind.
 
 ## Source
 

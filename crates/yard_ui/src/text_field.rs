@@ -15,16 +15,35 @@ use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
 
 thread_local! {
-    static FRAME_OWNS_INSET: Cell<bool> = const { Cell::new(false) };
+    static FIELD_FRAME_FOCUSED: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-pub(crate) fn frame_owns_inset() -> bool {
-    FRAME_OWNS_INSET.get()
+pub(crate) fn in_field_frame() -> bool {
+    FIELD_FRAME_FOCUSED.get().is_some()
+}
+
+// Only a frame with its own editor focused replaces a keyboard focus ring.
+// An independent popup can be focused while its owning field is not.
+pub(crate) fn field_frame_has_focus() -> bool {
+    FIELD_FRAME_FOCUSED.get() == Some(true)
+}
+
+// Cached descendants can render during prepaint. Keep the frame scope in
+// every phase, restoring it before processing siblings or leaving nested frames.
+fn with_field_frame<T>(focused: bool, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FIELD_FRAME_FOCUSED.set(self.0);
+        }
+    }
+    let _restore = Restore(FIELD_FRAME_FOCUSED.replace(Some(focused)));
+    f()
 }
 
 /// The padded field frame, also usable around a multiline editor.
 #[derive(IntoElement)]
-pub struct TextFieldFrame(Div);
+pub struct TextFieldFrame(Div, bool);
 
 impl InteractiveElement for TextFieldFrame {
     fn interactivity(&mut self) -> &mut Interactivity {
@@ -43,7 +62,7 @@ impl ParentElement for TextFieldFrame {
         self.0.extend(
             elements
                 .into_iter()
-                .map(|element| FramedEditor(element).into_any_element()),
+                .map(|element| FramedEditor(element, self.1).into_any_element()),
         );
     }
 }
@@ -54,7 +73,7 @@ impl RenderOnce for TextFieldFrame {
     }
 }
 
-struct FramedEditor(AnyElement);
+struct FramedEditor(AnyElement, bool);
 
 impl IntoElement for FramedEditor {
     type Element = Self;
@@ -83,16 +102,10 @@ impl Element for FramedEditor {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        // The editor reads this while rendering and carries the resolved inset
-        // into prepaint. Restore the scope before laying out sibling elements.
-        struct Restore(bool);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                FRAME_OWNS_INSET.set(self.0);
-            }
-        }
-        let _restore = Restore(FRAME_OWNS_INSET.replace(true));
-        (self.0.request_layout(window, cx), ())
+        (
+            with_field_frame(self.1, || self.0.request_layout(window, cx)),
+            (),
+        )
     }
 
     fn prepaint(
@@ -104,7 +117,7 @@ impl Element for FramedEditor {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.0.prepaint(window, cx);
+        with_field_frame(self.1, || self.0.prepaint(window, cx));
     }
 
     fn paint(
@@ -117,7 +130,7 @@ impl Element for FramedEditor {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.0.paint(window, cx);
+        with_field_frame(self.1, || self.0.paint(window, cx));
     }
 }
 
@@ -193,8 +206,9 @@ impl TextField {
     }
 
     /// The shared frame for text editors that provide their own editing surface.
+    /// `focused` reflects the field editor, excluding independent popup content.
     pub fn frame(focused: bool, cx: &App) -> TextFieldFrame {
-        TextFieldFrame(Self::frame_with_error(focused, false, false, cx))
+        TextFieldFrame(Self::frame_with_error(focused, false, false, cx), focused)
     }
 
     fn frame_with_error(focused: bool, invalid: bool, disabled: bool, cx: &App) -> Div {

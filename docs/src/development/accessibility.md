@@ -62,6 +62,7 @@ Each change below is to a production part, as `close-guard` did. It is shown in 
 - **`yard_ui/modal_layer`:** the layer's own focus element gets an id and the role `Group`, so focus on the layer is never reported as the whole window.
 - **`yard_ui/toast_layer`:**
   - A toast's message (its icon and text) has the role `Alert` for a warning or an error, and `Status` for info, so a screen reader announces it. Its text is its name and its value.
+  - A `Role::Label` node takes its native name from its value: AccessKit's adapters read the value for labels. A label that publishes its own node sets both `aria_label` and `aria_value` to its text, as the Settings "No settings match" message does.
   - Its buttons sit beside the message, not inside it, so they are not part of what is announced.
   - Its dismiss button is named "Dismiss".
 - **`yard_ui/window_controls`:** the drawn window buttons on Linux and Windows are named "Minimize", "Maximize" or "Restore", and "Close". Each button's id includes its slot, so a layout that repeats a button does not collide. A screen reader's click runs the same lifecycle group as a mouse click.

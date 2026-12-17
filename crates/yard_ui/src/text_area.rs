@@ -1740,7 +1740,7 @@ impl Render for TextArea {
             .rems()
             .to_pixels(crate::ui_font_size(cx));
         let line_height = (font_size * 1.618).round();
-        let padding = if crate::text_field::frame_owns_inset() {
+        let padding = if crate::text_field::in_field_frame() {
             gpui::Size::default()
         } else {
             size(Space::S8.px(window, cx), Space::S4.px(window, cx))
@@ -1901,7 +1901,9 @@ impl Render for TextArea {
             },
         )
         .when(
-            self.focus.is_focused(window) && window.last_input_was_keyboard(),
+            !crate::text_field::field_frame_has_focus()
+                && self.focus.is_focused(window)
+                && window.last_input_was_keyboard(),
             |area| area.child(crate::button::focus_ring(cx)),
         );
         let area = crate::text_input::context_menu::editor_menu(

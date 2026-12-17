@@ -1952,7 +1952,7 @@ impl Render for TextInput {
             },
         )
         .child(TextElement { input: cx.entity() })
-        .when(self.show_focus_ring && !self.disabled && self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
+        .when(self.show_focus_ring && !crate::text_field::field_frame_has_focus() && !self.disabled && self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
             input.child(crate::button::focus_ring(cx))
         });
         let editor = if self.is_disabled() {

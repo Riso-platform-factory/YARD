@@ -139,6 +139,7 @@ Zed draws every icon from one set: `assets/icons/*.svg` with `IconName` in `crat
     - **Settings row:** a label block (with a small muted description under it) and a trailing intrinsic control.
     - **Text entry:** the caption, field, and hint stacked together.
     - **Fields:** framed, with the shared field height, an 8 px horizontal and 4 px vertical inset, and the focused border.
+      A `TextInput` or `TextArea` placed in `TextField::frame(focused, cx)` draws no keyboard ring of its own while the frame's editor has focus, so the field shows focus once, by the frame. Pass `focused` for the field's own editor only. An independent input in popup content under the frame keeps its ring.
 14. **Dialogs and pickers keep their header and footer visible and scroll only the body.**
 
 ### States and motion

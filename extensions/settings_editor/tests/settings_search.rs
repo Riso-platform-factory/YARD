@@ -1,3 +1,5 @@
+#[path = "../../../crates/yard_ui/tests/support/focus_frame.rs"]
+mod focus_frame;
 #[path = "support/recording_text.rs"]
 mod recording_text;
 #[path = "support/contracts.rs"]
@@ -6,6 +8,79 @@ use gpui::TestAppContext;
 use recording_text::RecordingTextSystem;
 use std::sync::Arc;
 use support::Fixture;
+
+// AccessKit's static-text adapters derive a Label's name from its value.
+fn at_name(node: &gpui::accesskit::Node) -> Option<&str> {
+    if node.role() == gpui::Role::Label {
+        node.value()
+    } else {
+        node.label()
+    }
+}
+
+fn assert_no_matches_name(cx: &mut TestAppContext, locale: &str, message: &str) {
+    let mut f = Fixture::new(cx, &format!(r#"{{"language":{{"locale":"{locale}"}}}}"#));
+    f.open();
+    f.search("no-such-setting-7e2");
+    let bounds = f
+        .visual
+        .debug_bounds("settings-no-matches")
+        .expect("empty message drawn");
+    let scale = f.visual.update(|window, _| window.scale_factor());
+    let center = bounds.center();
+    let (x, y) = (
+        f64::from(f32::from(center.x) * scale),
+        f64::from(f32::from(center.y) * scale),
+    );
+    let tree = f.tree();
+    let nodes: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.bounds()
+                .is_some_and(|b| b.x0 <= x && x <= b.x1 && b.y0 <= y && y <= b.y1)
+                && (node.label() == Some(message) || node.value() == Some(message))
+        })
+        .collect();
+    assert_eq!(nodes.len(), 1, "one empty message at settings-no-matches");
+    let node = &nodes[0].1;
+    assert_eq!(node.role(), gpui::Role::Label);
+    assert_eq!(
+        node.value(),
+        Some(message),
+        "{locale}: static text value supplies its native name"
+    );
+    assert_eq!(at_name(node), Some(message), "{locale}: screen reader name");
+}
+
+#[gpui::test]
+fn english_no_matches_message_has_a_screen_reader_name(cx: &mut TestAppContext) {
+    assert_no_matches_name(cx, "en", "No settings match");
+}
+
+#[gpui::test]
+fn vietnamese_no_matches_message_has_a_screen_reader_name(cx: &mut TestAppContext) {
+    assert_no_matches_name(cx, "vi", "Không có cài đặt phù hợp");
+}
+
+#[gpui::test]
+fn settings_search_paints_one_keyboard_focus_frame(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, "{}");
+    f.open();
+    f.focus("settings-search");
+    f.visual.simulate_keystrokes("right");
+    f.draw();
+    support::assert_native_focus(&mut f, "settings-search");
+    assert!(
+        f.visual
+            .update(|window, _| window.last_input_was_keyboard())
+    );
+    let bounds = f
+        .visual
+        .debug_bounds("settings-search")
+        .expect("search drawn");
+    focus_frame::assert_frame(&mut f.visual, bounds);
+}
 
 fn recorded_app() -> (TestAppContext, RecordingTextSystem) {
     let recorder = RecordingTextSystem::default();

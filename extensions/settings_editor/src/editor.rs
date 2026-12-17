@@ -1217,6 +1217,7 @@ impl Render for SettingsEditor {
                                             .debug_selector(|| "settings-no-matches".into())
                                             .role(Role::Label)
                                             .aria_label(message.clone())
+                                            .aria_value(message.clone())
                                             .child(Label::new(message)),
                                         |_, _, _, _| Vec::new(),
                                     ))

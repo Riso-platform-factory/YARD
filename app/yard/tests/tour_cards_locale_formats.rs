@@ -1269,7 +1269,7 @@ fn formats_logging_emits_formatter_init_once_per_kind_and_style_and_leaks_nothin
 
 fn capture_settings_and_card(tour: &mut BootedTour) -> Vec<String> {
     let mut lines = tour.shaped_lines();
-    tour.visual().simulate_keystrokes("escape");
+    tour.visual().dispatch_action(yard_shell::ClosePage);
     draw_frames(tour, 2);
     assert!(
         !tour

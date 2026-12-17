@@ -220,7 +220,9 @@ fn tab_and_shift_tab_in_palette_unaffected_when_window_has_a_toolbar(cx: &mut Te
         .boot(cx);
     let mut visual = app.visual(cx);
 
-    // Move focus onto a toolbar member in the window before opening the palette.
+    // The root page tab precedes the toolbar member in the window.
+    visual.simulate_keystrokes("tab");
+    app.draw(cx);
     visual.simulate_keystrokes("tab");
     app.draw(cx);
     let toolbar_member_focus = visual.update(|window, cx| {

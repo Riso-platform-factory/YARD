@@ -43,9 +43,7 @@ fn a_window_starts_on_the_root_and_registering_builds_no_page_view(cx: &mut Test
 }
 
 #[gpui::test]
-fn open_stacks_close_shows_the_page_below_and_an_open_page_moves_to_the_top(
-    cx: &mut TestAppContext,
-) {
+fn open_preserves_tab_order_and_close_returns_to_previous_selection(cx: &mut TestAppContext) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
     for (id, stack) in [
@@ -59,7 +57,7 @@ fn open_stacks_close_shows_the_page_below_and_an_open_page_moves_to_the_top(
     }
 
     open(window, cx, "one");
-    assert_eq!(open_ids(window, cx), ["two", "three", "one"]);
+    assert_eq!(open_ids(window, cx), ["one", "two", "three"]);
     assert_eq!(shown(&mut visual), Some("one"));
     for id in ["one", "two", "three"] {
         assert_eq!(constructions(cx, id), 1, "moving a page builds no new view");
@@ -147,7 +145,7 @@ fn a_page_belongs_to_the_extension_that_registered_it(cx: &mut TestAppContext) {
         window,
         cx,
         "other",
-        PageBars::new().title_bar([status_item("stolen", "Stolen")]),
+        PageBars::new().status_bar([status_item("stolen", "Stolen")]),
     );
     no_zones(&mut visual);
 }
@@ -549,7 +547,16 @@ fn an_untracked_page_leaves_the_body_focus_and_a_hidden_root_pane_is_never_resto
         opened_focus.is_none() || opened_focus == fallback,
         "an untracked page leaves focus blurred or with the shell: {opened_focus:?}"
     );
-    assert_eq!(closed_focus, fallback, "the remembered pane is hidden");
+    assert_ne!(opened_focus.as_ref(), Some(&right));
+    let left = visual
+        .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
+        .expect("the first remaining root control");
+    assert_eq!(
+        closed_focus,
+        Some(left),
+        "a hidden remembered pane falls back to the root's first control"
+    );
+    assert_ne!(closed_focus.as_ref(), Some(&right));
 }
 
 #[gpui::test]
@@ -570,12 +577,9 @@ fn reregistering_a_page_redraws_its_new_factory_and_releases_old_views_and_claim
             window,
             cx,
             "one",
-            PageBars::new()
-                .title_bar(Tabs::new([tab("old")]))
-                .status_bar([status_item("old-status", "Old status")]),
+            PageBars::new().status_bar([status_item("old-status", "Old status")]),
         );
         bounds(visual, "page-one");
-        bounds(visual, TITLE_ZONE);
         bounds(visual, STATUS_ZONE);
         assert_eq!(window_lifetime(cx, window, "one"), (1, 0));
         visual.update(|window, cx| {
@@ -600,7 +604,7 @@ fn reregistering_a_page_redraws_its_new_factory_and_releases_old_views_and_claim
             keystroke: Keystroke::parse("f12").unwrap(),
         });
         bounds(visual, "replacement-page");
-        absent(visual, &["page-one", TITLE_ZONE, STATUS_ZONE]);
+        absent(visual, &["page-one", STATUS_ZONE]);
         assert_eq!(window_lifetime(cx, window, "one"), (1, 1));
     }
 }

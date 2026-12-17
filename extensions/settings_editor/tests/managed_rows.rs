@@ -305,7 +305,7 @@ fn snapshot_does_not_reuse_settings_rows_for_another_modal() {
             .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
             .is_some()
     );
-    f.visual().simulate_keystrokes("escape");
+    f.visual().dispatch_action(yard_shell::ClosePage);
     f.draw();
     assert!(
         f.visual()
@@ -374,7 +374,7 @@ fn rendered_editor_owner_is_released_on_dismiss_replace_and_window_close() {
     let mut failures = Vec::new();
     for ending in ["dismiss", "replace", "window-close"] {
         let mut f = Fixture::new("en");
-        f.visual().simulate_keystrokes("escape");
+        f.visual().dispatch_action(yard_shell::ClosePage);
         f.draw();
         let owner = std::rc::Rc::new(std::cell::RefCell::new(None));
         let recorded = owner.clone();
@@ -418,7 +418,7 @@ fn rendered_editor_owner_is_released_on_dismiss_replace_and_window_close() {
 
 // Capture a caller-owned strong handle independently of the modal layer's owner.
 fn retain_network_editor(f: &mut Fixture) -> gpui::Entity<settings_editor::SettingsEditor> {
-    f.visual().simulate_keystrokes("escape");
+    f.visual().dispatch_action(yard_shell::ClosePage);
     f.draw();
     let owner = std::rc::Rc::new(std::cell::RefCell::new(None));
     let recorded = owner.clone();

@@ -43,7 +43,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
     ext.bind_keys(cx, &[(OPEN_KEY, Box::new(Open), "Shell")]);
     ext.register_page(
         cx,
-        yard_shell::Page::new("settings_editor.settings").title(t(cx, "settings_editor.title")),
+        yard_shell::Page::new("settings_editor.settings").title_key("settings_editor.title"),
         {
             let ext = ext.clone();
             move |window, cx| {
@@ -1129,13 +1129,6 @@ impl Render for SettingsEditor {
             .p(yard_ui::Space::S16.rems(cx))
             .gap(yard_ui::Space::S12.rems(cx))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.page {
-                    this.commit_focused(window, cx);
-                    this.ext.close_page(window, cx, "settings_editor.settings");
-                    cx.stop_propagation();
-                }
-            }))
             .child(
                 h_flex()
                     .gap_3()
@@ -1155,21 +1148,29 @@ impl Render for SettingsEditor {
                                 .child(self.search.clone()),
                             ),
                     )
-                    .child(div().debug_selector(|| "settings-close".into()).child(
-                        Button::new("settings-close", t(cx, "settings_editor.close")).on_click({
-                            let view = cx.weak_entity();
-                            move |window, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.commit_focused(window, cx);
-                                    if this.page {
-                                        this.ext.close_page(window, cx, "settings_editor.settings");
-                                    } else {
-                                        cx.emit(DismissEvent);
+                    .when(!self.page, |root| {
+                        root.child(div().debug_selector(|| "settings-close".into()).child(
+                            Button::new("settings-close", t(cx, "settings_editor.close")).on_click(
+                                {
+                                    let view = cx.weak_entity();
+                                    move |window, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.commit_focused(window, cx);
+                                            if this.page {
+                                                this.ext.close_page(
+                                                    window,
+                                                    cx,
+                                                    "settings_editor.settings",
+                                                );
+                                            } else {
+                                                cx.emit(DismissEvent);
+                                            }
+                                        });
                                     }
-                                });
-                            }
-                        }),
-                    )),
+                                },
+                            ),
+                        ))
+                    }),
             )
             .child(
                 Section::new().child(

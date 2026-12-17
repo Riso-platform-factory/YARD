@@ -92,6 +92,20 @@ fn shell_keys() -> Vec<Key> {
         ("ctrl-y", "Redo", Some("Shell")),
         ("ctrl-shift-z", "Redo", Some("Shell")),
     ]);
+    // The page navigation keys belong to the shell alongside its layout keys.
+    keys.extend([
+        ("ctrl-tab", "SelectNextPage", Some("Shell")),
+        ("ctrl-shift-tab", "SelectPreviousPage", Some("Shell")),
+        (
+            if cfg!(target_os = "macos") {
+                "cmd-w"
+            } else {
+                "ctrl-w"
+            },
+            "ClosePage",
+            Some("Shell"),
+        ),
+    ]);
     keys.extend([
         ("f6", "FocusNextRegion", None),
         ("shift-f6", "FocusPreviousRegion", None),

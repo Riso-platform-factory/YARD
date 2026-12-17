@@ -1,4 +1,4 @@
-//! window-bars part C: a page claiming the middle of the title bar and of the status bar.
+//! Page claims occupy the status bar; title navigation belongs to the shell.
 #[path = "window_bars_support/pages.rs"]
 mod pages;
 mod window_bars_support;
@@ -17,17 +17,13 @@ use yard_shell::Extension;
 use yard_test::{capture_logs, press_key};
 
 fn both(window: AnyWindowHandle, cx: &mut TestAppContext, id: &str) {
-    // `Tabs`, `[Item; N]`, and `Vec<Item>` convert into `Zone`; `AnyView` and
-    // `View` have no conversion and cannot be passed to `title_bar` or `status_bar`.
     set_bars(
         window,
         cx,
         id,
-        PageBars::new()
-            .title_bar(Zone::from(recording(
-                Tabs::new([tab("a"), tab("b")]).selected("a"),
-            )))
-            .status_bar(vec![status_item("branch", "main")]),
+        PageBars::new().status_bar(Zone::from(recording(
+            Tabs::new([tab("a"), tab("b")]).selected("a"),
+        ))),
     );
 }
 
@@ -58,56 +54,22 @@ fn a_claim_takes_all_the_room_between_the_groups_of_each_bar(cx: &mut TestAppCon
     let before = bar_groups(&mut visual);
     open(window, cx, "one");
     no_zones(&mut visual);
-
     both(window, cx, "one");
-    let title = title_zone(&mut visual);
-    let status = status_zone(&mut visual);
-    let tab_b = bounds(&mut visual, "yard-tab-b");
-    let branch = bounds(&mut visual, "yard-item-branch");
-    bounds(&mut visual, "yard-tab-a");
-    assert_eq!(title.intersect(&tab_b), tab_b);
-    assert_eq!(status.intersect(&branch), branch);
-
-    // In `Plain` bars, the side groups hug their controls instead of keeping
-    // blank `flex_1` space, so the zone gets the whole middle.
-    assert!(
-        bounds(&mut visual, "yard-title-left").right()
-            <= bounds(&mut visual, "yard-item-probe-title-center").right() + px(24.)
-    );
-    assert!(
-        bounds(&mut visual, "yard-title-right").left()
-            >= bounds(&mut visual, "yard-item-probe-title-right").left() - px(24.)
-    );
-    assert!(
-        bounds(&mut visual, "yard-status-left").right()
-            <= bounds(&mut visual, "yard-item-probe-status-center").right() + px(24.)
-    );
-    assert!(
-        bounds(&mut visual, "yard-status-right").left()
-            >= bounds(&mut visual, "yard-item-probe-status-right").left() - px(24.)
-    );
-
-    // Each bar claims on its own, and releasing restores the exact group bounds.
-    set_bars(
-        window,
-        cx,
-        "one",
-        PageBars::new().title_bar(Tabs::new([tab("a")])),
-    );
-    title_zone(&mut visual);
-    absent(&mut visual, &[STATUS_ZONE, "yard-item-branch"]);
-    assert_eq!(bar_groups(&mut visual)[1], before[1]);
-
-    set_bars(
-        window,
-        cx,
-        "one",
-        PageBars::new().status_bar([status_item("branch", "main")]),
-    );
-    status_zone(&mut visual);
-    absent(&mut visual, &[TITLE_ZONE, "yard-tab-a"]);
+    let zone = status_zone(&mut visual);
+    for selector in ["yard-tab-a", "yard-tab-b"] {
+        let tab = bounds(&mut visual, selector);
+        assert_eq!(zone.intersect(&tab), tab);
+    }
     assert_eq!(bar_groups(&mut visual)[0], before[0]);
-
+    set_bars(
+        window,
+        cx,
+        "one",
+        PageBars::new().status_bar(vec![status_item("branch", "main")]),
+    );
+    let branch = bounds(&mut visual, "yard-item-branch");
+    assert_eq!(status_zone(&mut visual).intersect(&branch), branch);
+    absent(&mut visual, &["yard-tab-a", "yard-tab-b"]);
     set_bars(window, cx, "one", PageBars::new());
     no_zones(&mut visual);
     assert_eq!(bar_groups(&mut visual), before);
@@ -132,17 +94,31 @@ fn joined_bars_align_both_zones_with_the_body_between_open_side_bars(cx: &mut Te
     both(window, &mut cx, "one");
 
     let body = bounds(&mut visual, BODY);
-    let title = title_zone(&mut visual);
+    let title = bounds(&mut visual, "page-tabs");
+    let center = bounds(&mut visual, "yard-item-probe-title-center");
     let status = status_zone(&mut visual);
     assert_eq!(
+        center.left(),
+        body.left(),
+        "the center item follows the joined left group"
+    );
+    assert_eq!(
         (title.left(), title.right()),
-        (body.left(), body.right()),
-        "joined title zone lines up with the body"
+        (center.right(), body.right()),
+        "page tabs follow the relocated center item and end at the body's edge"
     );
     assert_eq!(
         (status.left(), status.right()),
         (body.left(), body.right()),
         "joined status zone lines up with the body"
+    );
+    visual.update(|_, cx| ext(cx).set_item_hidden(cx, "probe-title-center", true));
+    draw(window, &mut cx);
+    let title = bounds(&mut visual, "page-tabs");
+    assert_eq!(
+        (title.left(), title.right()),
+        (body.left(), body.right()),
+        "without a center item page tabs span the body"
     );
 }
 
@@ -154,7 +130,6 @@ fn a_claim_keeps_the_zone_exact_when_the_window_is_resized(cx: &mut TestAppConte
     both(window, cx, "one");
     for width in [1200., 900., 700.] {
         resize(window, cx, width, 900.);
-        title_zone(&mut visual);
         status_zone(&mut visual);
     }
 }
@@ -191,7 +166,7 @@ fn center_items_move_to_the_end_of_the_left_group_and_come_back(cx: &mut TestApp
     let before = selectors.map(|selector| bounds(&mut visual, selector));
     for item in &before[..2] {
         assert_eq!(
-            bounds(&mut visual, "yard-title-middle").intersect(item),
+            bounds(&mut visual, "yard-title-left").intersect(item),
             *item
         );
     }
@@ -243,33 +218,16 @@ fn center_items_move_to_the_end_of_the_left_group_and_come_back(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_claim_in_the_title_bar_hides_the_window_title_until_released(cx: &mut TestAppContext) {
+fn status_claims_leave_the_root_title_tab_drawn(cx: &mut TestAppContext) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
-    cx.update(|cx| yard_shell::set_window_title(cx, "Window bars probe"));
-    visual.update(|_, cx| {
-        let ext = ext(cx);
-        for id in ["probe-title-center", "probe-status-center"] {
-            ext.set_item_hidden(cx, id, true);
-        }
-    });
-    draw(window, cx);
-    bounds(&mut visual, "WINDOW-TITLE-Window bars probe");
-
+    bounds(&mut visual, "page-tab:document");
     open(window, cx, "one");
-    // Claiming only the status bar leaves the window title in the title bar.
-    set_bars(
-        window,
-        cx,
-        "one",
-        PageBars::new().status_bar([status_item("branch", "main")]),
-    );
-    bounds(&mut visual, "WINDOW-TITLE-Window bars probe");
-
     both(window, cx, "one");
-    absent(&mut visual, &["WINDOW-TITLE-Window bars probe"]);
+    bounds(&mut visual, "page-tab:document");
+    bounds(&mut visual, "page-tab:one");
     set_bars(window, cx, "one", PageBars::new());
-    bounds(&mut visual, "WINDOW-TITLE-Window bars probe");
+    bounds(&mut visual, "page-tab:document");
 }
 
 #[gpui::test]
@@ -279,7 +237,7 @@ fn closing_the_page_releases_the_claim(cx: &mut TestAppContext) {
     let normal = center_items(&mut visual);
     open(window, cx, "one");
     both(window, cx, "one");
-    title_zone(&mut visual);
+    status_zone(&mut visual);
     close(window, cx, "one");
     no_zones(&mut visual);
     assert_eq!(center_items(&mut visual), normal);
@@ -295,7 +253,6 @@ fn another_page_showing_over_a_claim_releases_it_and_the_last_claim_comes_back(
     let normal = center_items(&mut visual);
     open(window, cx, "one");
     both(window, cx, "one");
-    let title = title_zone(&mut visual);
     let status = status_zone(&mut visual);
 
     open(window, cx, "two");
@@ -310,7 +267,7 @@ fn another_page_showing_over_a_claim_releases_it_and_the_last_claim_comes_back(
         PageBars::new().status_bar([status_item("two-status", "two")]),
     );
     status_zone(&mut visual);
-    absent(&mut visual, &[TITLE_ZONE, "yard-item-branch"]);
+    absent(&mut visual, &["yard-tab-a"]);
     open(window, cx, "three");
     no_zones(&mut visual);
     close(window, cx, "three");
@@ -319,17 +276,15 @@ fn another_page_showing_over_a_claim_releases_it_and_the_last_claim_comes_back(
 
     // Closing the page above brings the last claim of the page below back.
     close(window, cx, "two");
-    assert_eq!(title_zone(&mut visual), title);
     assert_eq!(status_zone(&mut visual), status);
     bounds(&mut visual, "yard-tab-b");
-    bounds(&mut visual, "yard-item-branch");
+    bounds(&mut visual, "yard-tab-a");
     absent(&mut visual, &["yard-item-two-status"]);
 
     // So does opening it again to the top.
     open(window, cx, "two");
     open(window, cx, "one");
-    assert_eq!(title_zone(&mut visual), title);
-    bounds(&mut visual, "yard-item-branch");
+    bounds(&mut visual, "yard-tab-a");
 }
 
 #[gpui::test]
@@ -355,18 +310,13 @@ fn set_page_bars_again_replaces_the_claim(cx: &mut TestAppContext) {
         window,
         cx,
         "one",
-        PageBars::new()
-            .title_bar([status_item("swap", "Swapped")])
-            .status_bar(Tabs::new([tab("s1"), tab("s2")])),
+        PageBars::new().status_bar(Tabs::new([tab("s1"), tab("s2")])),
     );
-    let title = title_zone(&mut visual);
     let status = status_zone(&mut visual);
     absent(
         &mut visual,
         &["yard-tab-a", "yard-tab-b", "yard-item-branch"],
     );
-    let swapped = bounds(&mut visual, "yard-item-swap");
-    assert_eq!(title.intersect(&swapped), swapped);
     let s1 = bounds(&mut visual, "yard-tab-s1");
     assert_eq!(status.intersect(&s1), s1);
 
@@ -374,10 +324,10 @@ fn set_page_bars_again_replaces_the_claim(cx: &mut TestAppContext) {
         window,
         cx,
         "one",
-        PageBars::new().title_bar(Tabs::new([tab("a"), tab("b"), tab("c")])),
+        PageBars::new().status_bar(Tabs::new([tab("a"), tab("b"), tab("c")])),
     );
     bounds(&mut visual, "yard-tab-c");
-    absent(&mut visual, &[STATUS_ZONE, "yard-tab-s1", "yard-item-swap"]);
+    absent(&mut visual, &["yard-tab-s1", "yard-item-swap"]);
 }
 
 #[gpui::test]
@@ -390,7 +340,7 @@ fn a_claim_belongs_to_its_window(cx: &mut TestAppContext) {
     open(second, cx, "one");
 
     both(first, cx, "one");
-    title_zone(&mut one);
+    status_zone(&mut one);
     no_zones(&mut two);
     bounds(&mut two, "yard-title-middle");
 
@@ -398,12 +348,12 @@ fn a_claim_belongs_to_its_window(cx: &mut TestAppContext) {
         second,
         cx,
         "one",
-        PageBars::new().title_bar(Tabs::new([tab("x"), tab("y")])),
+        PageBars::new().status_bar(Tabs::new([tab("x"), tab("y")])),
     );
     bounds(&mut two, "yard-tab-x");
     bounds(&mut one, "yard-tab-a");
     absent(&mut one, &["yard-tab-x"]);
-    absent(&mut two, &["yard-tab-a", STATUS_ZONE]);
+    absent(&mut two, &["yard-tab-a"]);
 
     // Changing it in the first window leaves the second's alone.
     set_bars(first, cx, "one", PageBars::new());
@@ -488,28 +438,26 @@ fn page_items_run_actions_and_ignore_their_placement(cx: &mut TestAppContext) {
         window,
         cx,
         "one",
-        PageBars::new()
-            .title_bar([
-                Item::new("p-action")
-                    .at(Bar::Activity(End::Top))
-                    .text("Run")
-                    .on_click(Click::action(PageAction)),
-                Item::new("p-right")
-                    .at(Bar::Title(Side::Right))
-                    .text("Right"),
-            ])
-            .status_bar([Item::new("p-status")
+        PageBars::new().status_bar([
+            Item::new("p-action")
+                .at(Bar::Activity(End::Top))
+                .text("Run")
+                .on_click(Click::action(PageAction)),
+            Item::new("p-right")
+                .at(Bar::Title(Side::Right))
+                .text("Right"),
+            Item::new("p-status")
                 .at(Bar::Title(Side::Left))
                 .text("Status")
-                .on_click(Click::action(PageAction))]),
+                .on_click(Click::action(PageAction)),
+        ]),
     );
     // `at` does not send an item to the Activity Bar or to the other bar.
     absent(&mut visual, &[ACTIVITY]);
-    let title = title_zone(&mut visual);
     let status = status_zone(&mut visual);
     for (selector, zone) in [
-        ("yard-item-p-action", title),
-        ("yard-item-p-right", title),
+        ("yard-item-p-action", status),
+        ("yard-item-p-right", status),
         ("yard-item-p-status", status),
     ] {
         let item = bounds(&mut visual, selector);
@@ -544,17 +492,18 @@ fn page_items_open_popups_that_close_with_escape_or_when_the_claim_ends(cx: &mut
         window,
         cx,
         "one",
-        PageBars::new()
-            .title_bar([popup_item("p-title", Bar::Status(Side::Right))])
-            .status_bar([popup_item("p-status", Bar::Title(Side::Left))]),
+        PageBars::new().status_bar([
+            popup_item("p-title", Bar::Title(Side::Right)),
+            popup_item("p-status", Bar::Title(Side::Left)),
+        ]),
     );
     click(&mut visual, "yard-item-p-title");
     app.draw(cx);
     let item = bounds(&mut visual, "yard-item-p-title");
     let popup = bounds(&mut visual, "yard-popup-p-title");
     assert!(
-        popup.top() >= item.bottom(),
-        "a title bar popup opens below its item"
+        popup.bottom() <= item.top(),
+        "a claimed status popup opens above its item"
     );
     press_key(&mut visual, "escape");
     app.draw(cx);
@@ -618,7 +567,7 @@ fn queue_a_frame(cx: &mut TestAppContext, step: u8) {
                     window,
                     cx,
                     "one",
-                    PageBars::new().title_bar(Tabs::new([tab("a")])),
+                    PageBars::new().status_bar(Tabs::new([tab("a")])),
                 ),
                 _ => ext.close_page(window, cx, "one"),
             }
@@ -639,10 +588,10 @@ fn queue_a_frame(cx: &mut TestAppContext, step: u8) {
         }
         1 => {
             bounds(&mut visual, "yard-tab-a");
-            absent(&mut foreground, &[TITLE_ZONE, "yard-tab-a"]);
+            absent(&mut foreground, &[STATUS_ZONE, "yard-tab-a"]);
         }
         _ => {
-            absent(&mut visual, &["page-one", TITLE_ZONE]);
+            absent(&mut visual, &["page-one", STATUS_ZONE]);
         }
     }
 }
@@ -699,7 +648,7 @@ fn assert_accessible_page_and_tabs(tree: &Value) {
             .any(|node| node["aria"]["role"] == "Main" && node["aria"]["label"] == "Document")
     );
     let title = one_a11y(nodes, |aria| {
-        aria["role"] == "Group" && aria["label"] == "Title Bar"
+        aria["role"] == "Group" && aria["label"] == "Status Bar"
     });
     let mut in_title = Vec::new();
     descendants(nodes, title, &mut in_title);
@@ -754,7 +703,7 @@ fn headless_page_and_tabs_a11y_tree_reports_main_title_tab_list_and_selected_sta
             window,
             cx,
             "one",
-            PageBars::new().title_bar(
+            PageBars::new().status_bar(
                 Tabs::new([
                     Tab::new("a", "Alpha"),
                     Tab::new("b", "Bravo").closable(),
@@ -929,7 +878,9 @@ struct PopupFactories(Vec<&'static str>);
 impl gpui::Global for PopupFactories {}
 
 #[gpui::test]
-fn same_id_page_items_in_both_bars_dispatch_and_anchor_independently(cx: &mut TestAppContext) {
+fn registered_title_and_claimed_status_items_with_same_id_dispatch_and_anchor_independently(
+    cx: &mut TestAppContext,
+) {
     use yard_ui::IconName;
 
     fn claim_items(kind: &'static str, left: &'static str, right: &'static str) -> [Item; 3] {
@@ -944,14 +895,22 @@ fn same_id_page_items_in_both_bars_dispatch_and_anchor_independently(cx: &mut Te
 
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
+    cx.update(|cx| {
+        let ext = ext(cx);
+        for (index, item) in claim_items("title", "title-before", "title-after")
+            .into_iter()
+            .enumerate()
+        {
+            ext.register_item(cx, item.at(Bar::Title(Side::Left)).order(index as i32));
+        }
+    });
+    draw(window, cx);
     open(window, cx, "one");
     set_bars(
         window,
         cx,
         "one",
-        PageBars::new()
-            .title_bar(claim_items("title", "title-before", "title-after"))
-            .status_bar(claim_items("status", "status-before", "status-after")),
+        PageBars::new().status_bar(claim_items("status", "status-before", "status-after")),
     );
 
     let mut opened = Vec::new();

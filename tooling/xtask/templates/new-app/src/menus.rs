@@ -87,6 +87,13 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
             MenuItem::action(t(cx, "app.menu.focus_down"), yard_shell::FocusDown),
         ]),
         window_menu.items(vec![
+            MenuItem::action(t(cx, "app.menu.next_page"), yard_shell::SelectNextPage),
+            MenuItem::action(
+                t(cx, "app.menu.previous_page"),
+                yard_shell::SelectPreviousPage,
+            ),
+            MenuItem::action(t(cx, "app.menu.close_page"), yard_shell::ClosePage),
+            MenuItem::separator(),
             MenuItem::action(t(cx, "app.menu.minimize"), yard_shell::Minimize),
             MenuItem::action(t(cx, "app.menu.zoom_window"), yard_shell::Zoom),
         ]),

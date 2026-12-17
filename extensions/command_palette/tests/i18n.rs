@@ -871,3 +871,62 @@ fn command_palette_with_focused_text_input_hides_internal_markers_and_localizes_
         "Vietnamese palette must not show English Undo/Redo or raw names, got {vi_lines:?}"
     );
 }
+
+fn page_action_uses_searchable_vietnamese_name(key: &str, action_name: &str) {
+    let en = parse_flat_json_object(include_str!("../../../app/yard/locales/en.json"));
+    let vi = parse_flat_json_object(include_str!("../../../app/yard/locales/vi.json"));
+    let english = en.get(key).expect("English Window menu label");
+    let vietnamese = vi.get(key).expect("Vietnamese Window menu label");
+    assert_ne!(vietnamese, english);
+    let recorder = RecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        Arc::new(recorder.clone()),
+    );
+    let app = TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .extension("input_host", init_input_host)
+        .boot(&mut cx);
+    write_locale_setting(&app, &mut cx, "vi");
+    let mut visual = app.visual(&cx);
+    let available = visual.update(|window, cx| window.available_actions(cx));
+    assert!(
+        available.iter().any(|action| action.name() == action_name),
+        "{action_name} must be available before the modal opens"
+    );
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(&mut cx);
+    let labels = collect_palette_lines(&app, &mut visual, &mut cx, &recorder, available.len() + 4);
+    assert!(
+        labels.contains(vietnamese),
+        "{action_name} must show the Vietnamese Window menu name {vietnamese:?}: {labels:?}"
+    );
+    assert!(
+        !labels.contains(english),
+        "{action_name} must not show English under vi"
+    );
+    visual.simulate_keystrokes(SELECT_ALL);
+    visual.simulate_input(vietnamese);
+    app.draw(&mut cx);
+    recorder.clear(&cx);
+    app.draw(&mut cx);
+    let found = recorder.snapshot();
+    assert!(
+        found.contains(vietnamese),
+        "searching the Vietnamese name must find {action_name}: {found:?}"
+    );
+    assert!(visual.debug_bounds("PALETTE-ROW-0").is_some());
+}
+#[test]
+fn next_page_has_a_searchable_vietnamese_name() {
+    page_action_uses_searchable_vietnamese_name("menu.next_page", "yard::SelectNextPage");
+}
+#[test]
+fn previous_page_has_a_searchable_vietnamese_name() {
+    page_action_uses_searchable_vietnamese_name("menu.previous_page", "yard::SelectPreviousPage");
+}
+#[test]
+fn close_page_has_a_searchable_vietnamese_name() {
+    page_action_uses_searchable_vietnamese_name("menu.close_page", "yard::ClosePage");
+}

@@ -296,3 +296,56 @@ pub fn double_click(visual: &mut VisualTestContext, position: Point<Pixels>) {
 pub fn rect(left: Pixels, top: Pixels, right: Pixels, bottom: Pixels) -> Bounds<Pixels> {
     Bounds::new(point(left, top), size(right - left, bottom - top))
 }
+
+/// A blank point found between actual controls, including relocated center items.
+pub fn blank_bar_space(visual: &mut VisualTestContext, bar: &'static str) -> Point<Pixels> {
+    let area = bounds(visual, bar);
+    let [left, right] = if bar == TITLE {
+        visual.update(|window, cx| yard_ui::caption_footprint(window, cx))
+    } else {
+        [px(0.), px(0.)]
+    };
+    let controls: Vec<_> = [
+        "yard-item-probe-title-left",
+        "yard-item-probe-title-center",
+        "yard-item-probe-title-right",
+        "yard-item-probe-status-left",
+        "yard-item-probe-status-center",
+        "yard-item-probe-status-right",
+        TOGGLE_LEFT,
+        TOGGLE_RIGHT,
+        "yard-view-icon-outline",
+        "yard-view-icon-history",
+        "page-tab:document",
+    ]
+    .into_iter()
+    .filter_map(|selector| visual.debug_bounds(selector))
+    .collect();
+    let y = area.center().y;
+    let start = area.left() + left + px(2.);
+    let end = area.right() - right - px(2.);
+    let mut spans: Vec<_> = controls
+        .iter()
+        .filter(|control| control.top() <= y && y <= control.bottom())
+        .map(|control| (control.left().max(start), control.right().min(end)))
+        .filter(|(left, right)| left < right)
+        .collect();
+    spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let mut edge = start;
+    let mut gaps = Vec::new();
+    for (left, right) in spans {
+        if left > edge {
+            gaps.push((edge, left));
+        }
+        edge = edge.max(right);
+    }
+    if edge < end {
+        gaps.push((edge, end));
+    }
+    let (left, right) = gaps
+        .into_iter()
+        .max_by(|a, b| (a.1 - a.0).partial_cmp(&(b.1 - b.0)).unwrap())
+        .expect("blank space between drawn controls");
+    assert!(right - left > px(4.));
+    point((left + right) / 2., y)
+}

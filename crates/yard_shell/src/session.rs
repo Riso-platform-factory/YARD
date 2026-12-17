@@ -51,6 +51,7 @@ pub struct SessionWindow {
     pub(super) side_bars: [Option<SideBarState>; 2],
     /// The pages open above the root, bottom to top.
     pub(super) pages: Vec<String>,
+    pub(super) selected_page: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -69,6 +70,8 @@ struct SavedWindow {
     side_bars: [Option<SideBarState>; 2],
     #[serde(default)]
     pages: Vec<String>,
+    #[serde(default)]
+    selected_page: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,6 +147,7 @@ pub fn saved_session(cx: &App, file: &Path) -> Option<Vec<SessionWindow>> {
                 layers,
                 file: file.to_path_buf(),
                 side_bars: window.side_bars,
+                selected_page: window.selected_page,
                 pages: window.pages,
             }
         })
@@ -193,7 +197,22 @@ fn restore_display(displays: &[Rc<dyn PlatformDisplay>], saved: Option<&str>) ->
 
 type DecodedWindow = (SavedWindow, BTreeMap<String, Vec<Operation>>);
 
-fn decode_session(value: serde_json::Value) -> Result<Vec<DecodedWindow>, String> {
+fn decode_session(mut value: serde_json::Value) -> Result<Vec<DecodedWindow>, String> {
+    if let Some(windows) = value
+        .get_mut("windows")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for window in windows {
+            if window.is_object() && window.get("selected_page").is_none() {
+                window["selected_page"] = window
+                    .get("pages")
+                    .and_then(serde_json::Value::as_array)
+                    .and_then(|pages| pages.last())
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+            }
+        }
+    }
     let saved: SavedSession = serde_json::from_value(value).map_err(|error| error.to_string())?;
     saved
         .windows
@@ -238,6 +257,7 @@ struct KeptWindow {
     layers: BTreeMap<String, Vec<Operation>>,
     side_bars: [Option<SideBarState>; 2],
     pages: Vec<String>,
+    selected_page: Option<String>,
 }
 
 #[derive(Default)]
@@ -368,6 +388,7 @@ pub(super) fn window_closed(cx: &mut App, id: WindowId) {
             layers,
             side_bars: side_bars::stored(cx, id),
             pages: pages::stored(cx, id),
+            selected_page: pages::selected(cx, id),
         });
     }
     queue_save(cx);
@@ -386,6 +407,7 @@ pub fn kept_session_window(cx: &App) -> Option<SessionWindow> {
         file: state.file.clone()?,
         side_bars: kept.side_bars.clone(),
         pages: kept.pages.clone(),
+        selected_page: kept.selected_page.clone(),
     })
 }
 
@@ -396,8 +418,10 @@ fn saved_window(
     layers: &BTreeMap<String, Vec<Operation>>,
     side_bars: [Option<SideBarState>; 2],
     pages: Vec<String>,
+    selected_page: Option<String>,
 ) -> SavedWindow {
     SavedWindow {
+        selected_page,
         side_bars,
         pages,
         bounds: bounds.into(),
@@ -477,6 +501,7 @@ fn write(cx: &mut App) -> Option<Task<()>> {
                 &kept.layers,
                 kept.side_bars.clone(),
                 kept.pages.clone(),
+                kept.selected_page.clone(),
             )
         });
         (state.windows.clone(), kept)
@@ -495,6 +520,7 @@ fn write(cx: &mut App) -> Option<Task<()>> {
                         &layers,
                         side_bars::stored(cx, id),
                         pages::stored(cx, id),
+                        pages::selected(cx, id),
                     )
                 })
                 .ok_or("the window has no shell layout")

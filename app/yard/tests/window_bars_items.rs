@@ -51,7 +51,7 @@ fn items_go_in_their_groups_and_sort_by_order_then_id(cx: &mut TestAppContext) {
             &["yard-item-probe-title-left", TOGGLE_LEFT][..],
         ),
         (
-            "yard-title-middle",
+            "yard-title-left",
             &["yard-item-alpha", "yard-item-beta", "yard-item-late"][..],
         ),
         (

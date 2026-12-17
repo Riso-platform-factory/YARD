@@ -882,11 +882,11 @@ fn known_chrome_and_buttons() -> Vec<&'static str> {
     known
 }
 
-fn collect_non_chrome_items(lines_14: &[String], out: &mut BTreeSet<String>) {
+fn collect_non_chrome_items(lines_14: &[String], out: &mut BTreeSet<String>, root_tab_title: &str) {
     let known = known_chrome_and_buttons();
     for line in lines_14 {
         let trimmed = line.trim();
-        if trimmed.chars().count() >= 2 && !known.contains(&trimmed) {
+        if trimmed.chars().count() >= 2 && trimmed != root_tab_title && !known.contains(&trimmed) {
             out.insert(trimmed.to_owned());
         }
     }
@@ -1485,12 +1485,17 @@ fn groups_case_exercises_compound_edit_fake_clock_grouping_and_branch_drop() {
         let sandbox = Sandbox::new(Some("groups"));
         let mut session = sandbox.boot();
         let win = session.first;
+        // Read chrome independently of shaping caches and font-size collector order.
+        let root_tab_title = session
+            .visual(win)
+            .window_title()
+            .expect("root page tab title");
 
         let mut seen_item_names: BTreeSet<String> = BTreeSet::new();
         session.press(win, LIST);
 
         let initial_14 = session.lines_at_size(win, 14.);
-        collect_non_chrome_items(&initial_14, &mut seen_item_names);
+        collect_non_chrome_items(&initial_14, &mut seen_item_names, &root_tab_title);
         assert!(
             seen_item_names.len() >= 4,
             "groups case must start with at least 4 items so 3 Move Down steps work without hitting the end; initial_14={initial_14:?}"
@@ -1503,7 +1508,7 @@ fn groups_case_exercises_compound_edit_fake_clock_grouping_and_branch_drop() {
         // 1. "Add Two Items" adds two items as one undo entry and undoes in one step.
         session.press(win, ADD_TWO.0);
         let after_add_two = session.lines_at_size(win, 14.);
-        collect_non_chrome_items(&after_add_two, &mut seen_item_names);
+        collect_non_chrome_items(&after_add_two, &mut seen_item_names, &root_tab_title);
         assert_eq!(
             after_add_two.len(),
             initial_14.len() + 2,
@@ -1640,7 +1645,7 @@ fn groups_case_exercises_compound_edit_fake_clock_grouping_and_branch_drop() {
         // 4. Add an item, Undo, then add another item -> Redo is disabled (old branch dropped).
         session.press(win, ADD_ITEM.0);
         let branch_a = session.lines_at_size(win, 14.);
-        collect_non_chrome_items(&branch_a, &mut seen_item_names);
+        collect_non_chrome_items(&branch_a, &mut seen_item_names, &root_tab_title);
         assert_eq!(branch_a.len(), initial_14.len() + 1);
 
         session.send_key(win, UNDO_KEY);
@@ -1653,7 +1658,7 @@ fn groups_case_exercises_compound_edit_fake_clock_grouping_and_branch_drop() {
 
         session.press(win, ADD_ITEM.0);
         let branch_b = session.lines_at_size(win, 14.);
-        collect_non_chrome_items(&branch_b, &mut seen_item_names);
+        collect_non_chrome_items(&branch_b, &mut seen_item_names, &root_tab_title);
         assert_eq!(branch_b.len(), initial_14.len() + 1);
         assert_eq!(
             session.peek_edit_menu(win),

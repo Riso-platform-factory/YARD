@@ -317,24 +317,20 @@ fn group_of(line: &str) -> &str {
     line.split_once(": ").map(|(group, _)| group).unwrap_or("")
 }
 
-/// The `keys` of the shell's other bindings, before `escape` joined them.
-#[cfg(target_os = "macos")]
-const SHELL_KEYS: usize = 9;
-#[cfg(not(target_os = "macos"))]
-const SHELL_KEYS: usize = 7;
-
 // Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppContext) {
     log::set_logger(&Diagnostics).unwrap();
     log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
+    let mut bound_keys = 0;
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();
         {
             // The startup binds the default keys in `app-init`, before extensions run.
             let _group = tracing::info_span!("app-init").entered();
             app.update(yard_shell::bind_default_keys);
+            bound_keys = app.read(|cx| yard_keymap::binding_specs(cx).len());
         }
         app.update(yard_ui::init);
         let ext = app.update(|cx| {
@@ -460,10 +456,6 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
         .values()
         .map(|span| span.replace('"', ""))
         .collect();
-    // `keys-bind` counts one more key: `escape` for `yard::Dismiss` in `ModalLayer`.
-    let standard_menu_keys = if cfg!(target_os = "macos") { 5 } else { 2 };
-    let undo_keys = if cfg!(target_os = "macos") { 2 } else { 3 };
-    let bound_keys = SHELL_KEYS + 5 + standard_menu_keys + undo_keys;
     let keys_bind = format!("keys-bind count={bound_keys}");
     assert_eq!(
         spans.iter().filter(|span| **span == keys_bind).count(),

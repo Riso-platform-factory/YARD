@@ -86,7 +86,7 @@ fn stack(cx: &mut TestAppContext, home: &TestApp, init: Init, ids: &[&str]) {
 }
 
 #[gpui::test]
-fn the_stack_round_trips_in_order_and_the_top_page_shows(cx: &mut TestAppContext) {
+fn tabs_round_trip_in_order_and_the_selected_page_shows(cx: &mut TestAppContext) {
     let home = builder(Bars::default(), pages).boot(cx);
     stack(cx, &home, pages, &["one", "two", "three", "one"]);
 
@@ -94,11 +94,11 @@ fn the_stack_round_trips_in_order_and_the_top_page_shows(cx: &mut TestAppContext
     restart(&mut run, &home, &[("probe", pages)]);
     let window = run.windows()[0];
     let mut visual = activate(window, &mut run);
-    assert_eq!(open_ids(window, &mut run), ["two", "three", "one"]);
+    assert_eq!(open_ids(window, &mut run), ["one", "two", "three"]);
     assert_eq!(shown(&mut visual), Some("one"));
     assert_eq!(constructions(&run, "one"), 1);
     close(window, &mut run, "one");
-    assert_eq!(shown(&mut visual), Some("three"));
+    assert_eq!(shown(&mut visual), None);
     close(window, &mut run, "three");
     close(window, &mut run, "two");
     assert_eq!(shown(&mut visual), None);
@@ -136,8 +136,8 @@ fn a_remembered_page_that_is_not_registered_is_skipped(cx: &mut TestAppContext) 
     assert_eq!(open_ids(window, &mut run), ["one", "three"]);
     assert_eq!(shown(&mut visual), Some("three"));
 
-    // Reopening one and two moves them above three in the saved stack.
-    // With two missing on restart, one shows and three stays below it.
+    // Reopening one and two preserves tab order and changes only selection.
+    // With two missing on restart, one shows and three keeps its place.
     drop(visual);
     drop(run);
     stack(cx, &home, pages, &["one", "two"]);
@@ -145,7 +145,7 @@ fn a_remembered_page_that_is_not_registered_is_skipped(cx: &mut TestAppContext) 
     restart(&mut run, &home, &[("probe", without_two)]);
     let window = run.windows()[0];
     let mut visual = activate(window, &mut run);
-    assert_eq!(open_ids(window, &mut run), ["three", "one"]);
+    assert_eq!(open_ids(window, &mut run), ["one", "three"]);
     assert_eq!(shown(&mut visual), Some("one"));
 
     // Nothing registered at all: only the root.

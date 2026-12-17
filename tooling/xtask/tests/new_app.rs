@@ -1989,6 +1989,9 @@ fn new_app_includes_standard_menus_and_complete_en_catalog() {
         "Hide",
         "SelectNextTab",
         "SelectPreviousTab",
+        "SelectNextPage",
+        "SelectPreviousPage",
+        "ClosePage",
         "FocusLeft",
         "FocusRight",
         "FocusUp",
@@ -2051,6 +2054,9 @@ fn new_app_includes_standard_menus_and_complete_en_catalog() {
         "View",
         "Minimize",
         "Zoom",
+        "Select Next Page",
+        "Select Previous Page",
+        "Close Page",
     ] {
         assert!(
             values.contains(&required_label),

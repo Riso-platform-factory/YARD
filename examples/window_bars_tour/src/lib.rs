@@ -238,8 +238,7 @@ fn claim_everywhere(ext: &Extension, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// The page claims the title bar's middle with its tabs, and the status bar's
-/// middle with an item naming the selected tab.
+/// The page claims the status bar's middle with its document tabs.
 fn claim_bars(ext: &Extension, window: &mut Window, cx: &mut App) {
     let workspace = cx.global::<Workspace>();
     let selected = workspace.selected;
@@ -270,16 +269,7 @@ fn claim_bars(ext: &Extension, window: &mut Window, cx: &mut App) {
             tracing::debug!("closed");
             claim_everywhere(&close_ext, window, cx);
         });
-    ext.set_page_bars(
-        window,
-        cx,
-        WORKSPACE,
-        PageBars::new()
-            .title_bar(tabs)
-            .status_bar([Item::new("tour-workspace-tab")
-                .text(format!("Workspace · {selected}"))
-                .tooltip("The selected tab")]),
-    );
+    ext.set_page_bars(window, cx, WORKSPACE, PageBars::new().status_bar(tabs));
 }
 
 /// The "Workspace" page: its title, the selected tab, and a button that closes it.

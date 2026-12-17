@@ -244,8 +244,8 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
-            (1, 0, 0, true),
-            "the title stays visible alongside a left item"
+            (1, 0, 0, false),
+            "the root tab replaces the standalone title"
         );
         app.update(|cx| {
             for node in ["window", "title_bar", "body"] {
@@ -268,27 +268,27 @@ fn the_title_bar_logs_its_frame_title_refusals_and_draws(cx: &mut TestAppContext
             })
             .unwrap();
         let drawn = lines_of(&trace, || draw(window, &mut app));
-        assert_eq!(drawn_bar(&drawn), (1, 0, 0, true));
+        assert_eq!(drawn_bar(&drawn), (1, 0, 0, false));
         app.update(|cx| ext.set_item_hidden(cx, "center_item", false));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
-            (1, 1, 0, false),
-            "a shown center item replaces the title"
+            (2, 0, 0, false),
+            "a center contribution moves into the left group"
         );
         app.update(|cx| ext.set_item_hidden(cx, "center_item", true));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
-            (1, 0, 0, true),
-            "hiding the center item shows the title again"
+            (1, 0, 0, false),
+            "hiding the center contribution leaves one left item"
         );
         app.update(|cx| ext.set_item_hidden(cx, "center_item", false));
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(
             drawn_bar(&drawn),
-            (1, 1, 0, false),
-            "showing the center item again hides the title"
+            (2, 0, 0, false),
+            "showing the center contribution restores two left items"
         );
     });
     let captured = trace.0.lock().unwrap();

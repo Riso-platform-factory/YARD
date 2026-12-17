@@ -106,10 +106,8 @@ fn rows(visual: &mut VisualTestContext) -> usize {
     index
 }
 
-/// The commands the palette must list for the current focus, in display
-/// order: every available action once, without `NoAction`, `Unbind`, or the
-/// palette's `Toggle`, by readable name.
-fn expected_commands(visual: &mut VisualTestContext) -> Vec<String> {
+/// Available commands, excluding the palette toggle and internal markers.
+fn available_commands(visual: &mut VisualTestContext) -> Vec<String> {
     visual.update(|window, cx| {
         let mut names: Vec<String> = window
             .available_actions(cx)
@@ -124,17 +122,41 @@ fn expected_commands(visual: &mut VisualTestContext) -> Vec<String> {
         });
         names.sort();
         names.dedup();
-        names.sort_by_key(|name| command_palette::humanize_action_name(name));
         names
     })
 }
 
-/// The row index of `name` in `expected` order.
-fn row_of(expected: &[String], name: &str) -> usize {
-    expected
+/// Find the target in the palette's actual displayed order, including translations.
+fn click_command(
+    window: gpui::WindowHandle<yard_shell::Shell>,
+    cx: &mut TestAppContext,
+    visual: &mut VisualTestContext,
+    label: &str,
+) {
+    visual.update(yard_ui::debug_enable_production_a11y);
+    draw(window, cx);
+    let tree = visual
+        .update(|window, cx| command_palette::palette_input_a11y_nodes(window, cx))
+        .expect("open palette accessibility tree");
+    let matches: Vec<_> = tree
+        .nodes
         .iter()
-        .position(|candidate| candidate == name)
-        .unwrap_or_else(|| panic!("{name} is listed"))
+        .filter(|(_, node)| node.role() == gpui::Role::ListBoxOption && node.label() == Some(label))
+        .collect();
+    assert_eq!(matches.len(), 1, "one displayed command named {label:?}");
+    let index = matches[0]
+        .1
+        .position_in_set()
+        .expect("row position in the displayed list");
+    // A command may be outside the virtualized viewport until scrolled into view.
+    for _ in 0..=index {
+        if visual.debug_bounds(row(index)).is_some() {
+            break;
+        }
+        visual.simulate_keystrokes("down");
+        draw(window, cx);
+    }
+    click(visual, row(index));
 }
 
 /// The runs recorded so far.
@@ -256,7 +278,7 @@ fn the_list_holds_the_cards_and_the_shells_actions_by_readable_name(cx: &mut Tes
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     click(&mut visual, "CARD-a");
     draw(window, cx);
-    let expected = expected_commands(&mut visual);
+    let expected = available_commands(&mut visual);
     for name in [
         "palette_test::Banquet",
         "palette_test::Bequest",
@@ -278,7 +300,12 @@ fn the_list_holds_the_cards_and_the_shells_actions_by_readable_name(cx: &mut Tes
     }
     visual.simulate_keystrokes(TOGGLE_KEY);
     draw(window, cx);
-    click(&mut visual, row(row_of(&expected, "palette_test::Banquet")));
+    click_command(
+        window,
+        cx,
+        &mut visual,
+        &command_palette::humanize_action_name("palette_test::Banquet"),
+    );
     draw(window, cx);
     assert_eq!(
         recorded(&runs),
@@ -289,7 +316,8 @@ fn the_list_holds_the_cards_and_the_shells_actions_by_readable_name(cx: &mut Tes
     // `yard: focus right` moves the focus from `a` to `b`.
     visual.simulate_keystrokes(TOGGLE_KEY);
     draw(window, cx);
-    click(&mut visual, row(row_of(&expected, "yard::FocusRight")));
+    let label = cx.read(|cx| yard_i18n::t(cx, "command_palette.action.focus_right"));
+    click_command(window, cx, &mut visual, &label);
     draw(window, cx);
     assert_eq!(
         focused(&mut visual).as_deref(),
@@ -409,10 +437,14 @@ fn a_click_on_a_row_runs_it_and_escape_runs_nothing(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     click(&mut visual, "CARD-a");
     draw(window, cx);
-    let expected = expected_commands(&mut visual);
     visual.simulate_keystrokes(TOGGLE_KEY);
     draw(window, cx);
-    click(&mut visual, row(row_of(&expected, "palette_test::Bequest")));
+    click_command(
+        window,
+        cx,
+        &mut visual,
+        &command_palette::humanize_action_name("palette_test::Bequest"),
+    );
     draw(window, cx);
     assert_eq!(
         recorded(&runs),

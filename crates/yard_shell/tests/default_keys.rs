@@ -142,7 +142,10 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         let shell = gpui::KeyBindingContextPredicate::parse("Shell").unwrap();
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
-        let table: [(&dyn gpui::Action, &[&str]); 10] = [
+        let table: [(&dyn gpui::Action, &[&str]); 13] = [
+            (&yard_shell::SelectNextPage, &["ctrl-tab"]),
+            (&yard_shell::SelectPreviousPage, &["ctrl-shift-tab"]),
+            (&yard_shell::ClosePage, &["cmd-w"]),
             (&ToggleZoom, &["shift-escape"]),
             (&SelectNextTab, &["cmd-}", "alt-cmd-right"]),
             (&SelectPreviousTab, &["cmd-{", "alt-cmd-left"]),
@@ -185,6 +188,6 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].keystrokes()[0].unparse(os), "escape");
         assert_eq!(bindings[0].predicate().as_deref(), Some(&modal_layer));
-        assert_eq!(keymap.bindings().len(), 21, "every bound key");
+        assert_eq!(keymap.bindings().len(), 24, "every bound key");
     });
 }

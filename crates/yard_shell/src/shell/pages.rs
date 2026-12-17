@@ -6,6 +6,7 @@ use gpui::{AnyElement, ScrollHandle, WeakFocusHandle, WindowId};
 pub struct Page {
     id: String,
     title: SharedString,
+    title_key: Option<SharedString>,
 }
 
 impl Page {
@@ -14,13 +15,27 @@ impl Page {
         let id = id.into();
         Self {
             title: id.clone().into(),
+            title_key: None,
             id,
         }
     }
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = title.into();
+        self.title_key = None;
         self
+    }
+
+    /// Resolves the page title in the current language on each draw.
+    pub fn title_key(mut self, key: impl Into<SharedString>) -> Self {
+        self.title_key = Some(key.into());
+        self
+    }
+
+    fn label(&self, cx: &App) -> SharedString {
+        self.title_key
+            .as_ref()
+            .map_or_else(|| self.title.clone(), |key| yard_i18n::t(cx, key))
     }
 }
 
@@ -115,22 +130,16 @@ impl<const N: usize> From<[Item; N]> for Zone {
     }
 }
 
-/// The middle of the title bar and of the status bar, as a page claims them.
+/// The middle of the status bar, as a page claims it.
 #[derive(Clone, Default)]
 pub struct PageBars {
-    title: Option<Zone>,
     status: Option<Zone>,
 }
 
 impl PageBars {
-    /// No claim: both bars keep their middle.
+    /// No status bar claim.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn title_bar(mut self, zone: impl Into<Zone>) -> Self {
-        self.title = Some(zone.into());
-        self
     }
 
     pub fn status_bar(mut self, zone: impl Into<Zone>) -> Self {
@@ -157,8 +166,12 @@ struct RegisteredPage {
 
 #[derive(Default)]
 struct WindowPages {
-    /// The pages open above the root, bottom to top.
+    /// The open page tabs, in order after the root.
     stack: Vec<String>,
+    selected: Option<String>,
+    reveal_selection: bool,
+    previous: BTreeMap<Option<String>, Option<String>>,
+    focus: BTreeMap<String, WeakFocusHandle>,
     views: BTreeMap<String, AnyView>,
     claims: BTreeMap<String, PageBars>,
     /// Each page's claim number: a page's items are keyed by it, so a new
@@ -173,6 +186,9 @@ struct WindowPages {
     /// The focus move due once the body shows its change, decided by the
     /// first page operation since the last draw and done once.
     transition: Option<Transition>,
+    focus_owner: Option<Option<String>>,
+    focus_subscriptions: Vec<gpui::Subscription>,
+    strip_bounds: Option<Bounds<Pixels>>,
 }
 
 struct Transition {
@@ -230,7 +246,12 @@ pub fn open_pages(cx: &App) -> Vec<String> {
 
 /// The page showing in the window, if not the root.
 pub(super) fn top(cx: &App, window: WindowId) -> Option<String> {
-    stack(cx, window).pop()
+    cx.try_global::<PageRegistry>()?
+        .windows
+        .get(&window)?
+        .selected
+        .clone()
+        .filter(|id| registered(cx, id).is_some())
 }
 
 /// The pages open in the window, for the session.
@@ -239,7 +260,19 @@ pub(crate) fn stored(cx: &App, window: WindowId) -> Vec<String> {
 }
 
 /// Restores the window's pages from the session, skipping those not registered.
-pub(super) fn restore(cx: &mut App, window: WindowId, ids: Vec<String>) {
+pub(super) fn restore(cx: &mut App, window: WindowId, ids: Vec<String>, selected: Option<String>) {
+    // A skipped selection falls back to its nearest surviving left neighbour.
+    let selected = selected.and_then(|selected| {
+        ids.iter()
+            .position(|id| id == &selected)
+            .and_then(|at| {
+                ids[..=at]
+                    .iter()
+                    .rev()
+                    .find(|id| registered(cx, id).is_some())
+            })
+            .cloned()
+    });
     let ids: Vec<_> = ids
         .into_iter()
         .filter(|id| {
@@ -250,7 +283,21 @@ pub(super) fn restore(cx: &mut App, window: WindowId, ids: Vec<String>) {
             known
         })
         .collect();
-    window_pages(cx, window).stack = ids;
+    let _group = tracing::info_span!(
+        "page-select",
+        page = selected.as_deref().unwrap_or("root"),
+        via = "restore"
+    )
+    .entered();
+    let pages = window_pages(cx, window);
+    pages.stack = ids;
+    pages.selected = selected;
+    pages.reveal_selection = true;
+    pages.transition = Some(Transition {
+        recorded: None,
+        from: None,
+        follows: true,
+    });
 }
 
 pub(super) fn forget(cx: &mut App, window: WindowId) {
@@ -265,7 +312,7 @@ pub(super) fn body(window: &mut Window, cx: &mut App) -> Option<(AnyView, Shared
     let id = top(cx, window_id)?;
     let (title, factory) = {
         let page = registered(cx, &id)?;
-        (page.page.title.clone(), page.factory.clone())
+        (page.page.label(cx), page.factory.clone())
     };
     if let Some(view) = window_pages(cx, window_id).views.get(&id).cloned() {
         return Some((view, title));
@@ -293,6 +340,55 @@ pub(super) fn transition_due(cx: &App, window: WindowId) -> bool {
         .is_some_and(|pages| pages.transition.is_some())
 }
 
+/// Remembers body focus independently of later page-selection decisions.
+pub(super) fn track_focus(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let Some(body) = side_bars::region_focus(cx, id, 3) else {
+        return;
+    };
+    if window_pages(cx, id).focus_subscriptions.is_empty() {
+        let enter = window.on_focus_in(&body, cx, move |window, cx| {
+            remember_focus(window, cx);
+        });
+        let leave = window.on_focus_out(&body, cx, move |event, _, cx| {
+            let pages = window_pages(cx, id);
+            if let Some(owner) = pages.focus_owner.take() {
+                if let Some(owner) = owner {
+                    pages.focus.insert(owner, event.blurred);
+                } else {
+                    pages.root_focus = Some(event.blurred);
+                }
+            }
+        });
+        window_pages(cx, id).focus_subscriptions = vec![enter, leave];
+    }
+    remember_focus(window, cx);
+}
+
+fn remember_focus(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let Some(body) = side_bars::region_focus(cx, id, 3) else {
+        return;
+    };
+    let Some(focused) = window
+        .focused(cx)
+        .filter(|focus| focus != &body && body.contains(focus, window))
+    else {
+        return;
+    };
+    if transition_due(cx, id) {
+        return;
+    }
+    let owner = top(cx, id);
+    let pages = window_pages(cx, id);
+    pages.focus_owner = Some(owner.clone());
+    if let Some(owner) = owner {
+        pages.focus.insert(owner, focused.downgrade());
+    } else {
+        pages.root_focus = Some(focused.downgrade());
+    }
+}
+
 /// Starts the batch of page operations that ends at the body's next draw,
 /// unless one is already started: its focus and its page are the ones that
 /// count.
@@ -305,7 +401,13 @@ fn begin_transition(window: &Window, cx: &mut App, window_id: WindowId) {
     let from = top(cx, window_id);
     let follows = !modal && focus_in_body(window, cx, window_id, focused.as_ref(), from.is_none());
     let pages = window_pages(cx, window_id);
-    if from.is_none() {
+    if follows
+        && let Some(from) = &from
+        && let Some(focused) = &focused
+    {
+        pages.focus.insert(from.clone(), focused.downgrade());
+    }
+    if from.is_none() && follows && focused.is_some() {
         // The root remembers its exact focused handle as a page covers it.
         pages.root_focus = focused
             .as_ref()
@@ -331,7 +433,7 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
     };
     let to = top(cx, window_id);
     let root_focus = if to.is_none() {
-        window_pages(cx, window_id).root_focus.take()
+        window_pages(cx, window_id).root_focus.clone()
     } else {
         None
     };
@@ -361,8 +463,16 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
         tracing::debug!("the focus was moved on purpose");
         return;
     }
-    if to.is_some() {
+    if let Some(to) = &to {
+        let remembered = window_pages(cx, window_id)
+            .focus
+            .get(to)
+            .and_then(|handle| handle.upgrade());
         let container = container(cx, window_id);
+        if let Some(handle) = remembered.filter(|handle| container.contains(handle, window)) {
+            handle.focus(window, cx);
+            return;
+        }
         // The wrapper only starts the search: it never keeps the focus.
         container.focus(window, cx);
         window.focus_next(cx);
@@ -382,13 +492,27 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
             body.as_ref()
                 .is_some_and(|body| body.contains(handle, window))
         });
-    match handle.or(fallback) {
-        Some(handle) => {
-            handle.focus(window, cx);
-            tracing::debug!("focus back in the root");
+    if let Some(handle) = handle {
+        handle.focus(window, cx);
+    } else if let Some(body) = body {
+        body.focus(window, cx);
+        window.focus_next(cx);
+        if !window
+            .focused(cx)
+            .is_some_and(|focus| focus != body && body.contains(&focus, window))
+        {
+            if let Some(fallback) = fallback {
+                fallback.focus(window, cx);
+            } else {
+                window.blur(cx);
+            }
         }
-        None => tracing::debug!("no focus to restore"),
+    } else if let Some(fallback) = fallback {
+        fallback.focus(window, cx);
+    } else {
+        window.blur(cx);
     }
+    tracing::debug!("focus restored in the root");
 }
 
 /// Whether `focused` is in the body: the root's tree when it shows, else the
@@ -413,7 +537,7 @@ fn focus_in_body(
 
 /// The showing page's title.
 pub(super) fn title(cx: &App, window: WindowId) -> Option<SharedString> {
-    Some(registered(cx, &top(cx, window)?)?.page.title.clone())
+    Some(registered(cx, &top(cx, window)?)?.page.label(cx))
 }
 
 /// The showing page's claim on a bar's middle, if any.
@@ -425,11 +549,7 @@ pub(super) fn claim(cx: &App, window: WindowId, title: bool) -> Option<Zone> {
         .get(&window)?
         .claims
         .get(&id)?;
-    if title {
-        bars.title.clone()
-    } else {
-        bars.status.clone()
-    }
+    if title { None } else { bars.status.clone() }
 }
 
 fn generation(cx: &App, window: WindowId, page: &str) -> u64 {
@@ -465,14 +585,19 @@ pub(super) fn claimed_item(
 pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: bool) -> AnyElement {
     let window_id = window.window_handle().window_id();
     let selector = if title {
-        "yard-title-zone"
+        "page-tabs"
     } else {
         "yard-status-zone"
     };
     tracing::trace!(zone = selector, "rendering page zone");
+    let mut reveal = None;
     let content = match zone.0 {
         ZoneKind::Tabs(tabs) => {
-            let page = top(cx, window_id).unwrap_or_default();
+            let page = if title {
+                String::new()
+            } else {
+                top(cx, window_id).unwrap_or_default()
+            };
             let scroll = window_pages(cx, window_id)
                 .scroll
                 .entry((page, title))
@@ -484,17 +609,59 @@ pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: boo
                 on_select,
                 on_close,
             } = tabs;
+            if title && window_pages(cx, window_id).reveal_selection {
+                let index = tabs
+                    .iter()
+                    .position(|tab| Some(&tab.id) == selected.as_ref())
+                    .unwrap_or(0);
+                scroll.scroll_to_item(index);
+                window_pages(cx, window_id).reveal_selection = false;
+            }
+            if title {
+                let index = tabs
+                    .iter()
+                    .position(|tab| Some(&tab.id) == selected.as_ref())
+                    .unwrap_or(0);
+                reveal = Some((scroll.clone(), index));
+            }
             let tabs = tabs
                 .into_iter()
                 .map(|tab| {
                     let id = tab.id.clone();
+                    let selector_id = if title {
+                        match PageIdentity::from_tab(&id) {
+                            PageIdentity::Root => root_id(cx),
+                            PageIdentity::Page(id) => id,
+                        }
+                    } else {
+                        id.to_string()
+                    };
+                    let close_label = yard_i18n::t_with(
+                        cx,
+                        "yard_shell.close_named_page",
+                        &[("title", tab.label.as_ref())],
+                    );
                     let mut element = yard_ui::Tab::new(format!("yard-tab-{id}"), tab.label)
                         .selected(selected.as_ref() == Some(&id))
-                        .debug_selectors(format!("yard-tab-{id}"), format!("yard-tab-close-{id}"));
+                        .debug_selectors(
+                            if title {
+                                format!("page-tab:{selector_id}")
+                            } else {
+                                format!("yard-tab-{id}")
+                            },
+                            if title {
+                                format!("page-tab-close:{selector_id}")
+                            } else {
+                                format!("yard-tab-close-{id}")
+                            },
+                        );
                     // In the title bar a tab is a control; the zone's blank
                     // space stays caption space.
                     if title {
-                        element = element.caption_control();
+                        element = element
+                            .caption_control()
+                            .close_label(close_label)
+                            .show_close_when_selected();
                     }
                     // The callbacks run in their own window's scope.
                     if let Some(on_select) = on_select.clone() {
@@ -516,10 +683,15 @@ pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: boo
                     element
                 })
                 .collect();
-            yard_ui::TabBar::new(format!("{selector}-tabs"))
+            let mut bar = yard_ui::TabBar::new(format!("{selector}-tabs"))
                 .track_scroll(&scroll)
-                .tabs(tabs)
-                .into_any_element()
+                .tabs(tabs);
+            if title {
+                bar = bar
+                    .transparent_background()
+                    .aria_label(yard_i18n::t(cx, "yard_shell.pages"));
+            }
+            bar.into_any_element()
         }
         ZoneKind::Items(items) => {
             let page = top(cx, window_id).unwrap_or_default();
@@ -532,6 +704,22 @@ pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: boo
         }
     };
     yard_ui::h_flex()
+        .when_some(reveal, |zone, (scroll, index)| {
+            zone.on_children_prepainted(move |bounds, window, cx| {
+                let Some(bounds) = bounds.first().copied() else {
+                    return;
+                };
+                let pages = window_pages(cx, window_id);
+                if pages.strip_bounds != Some(bounds) {
+                    pages.strip_bounds = Some(bounds);
+                    scroll.scroll_to_item(index);
+                    let handle = window.window_handle();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, _| window.refresh());
+                    });
+                }
+            })
+        })
         .id(selector)
         .debug_selector(move || selector.into())
         .size_full()
@@ -637,7 +825,7 @@ impl Extension {
         }
     }
 
-    /// Shows the page in the window's body, on top of its pages.
+    /// Opens a tab after the selected one, or selects its existing tab.
     pub fn open_page(&self, window: &mut Window, cx: &mut App, id: &str) {
         let _scope = window_scope(window, cx);
         let _group = tracing::info_span!("page-open", page = id).entered();
@@ -654,46 +842,37 @@ impl Extension {
             window_pages(cx, window_id).views.insert(id.into(), view);
         }
         let pages = window_pages(cx, window_id);
-        pages.stack.retain(|open| open != id);
-        pages.stack.push(id.into());
+        if !pages.stack.iter().any(|open| open == id) {
+            let at = pages
+                .selected
+                .as_ref()
+                .and_then(|id| pages.stack.iter().position(|open| open == id))
+                .map_or(0, |at| at + 1);
+            pages.stack.insert(at, id.into());
+        }
+        select(window, cx, Some(id.into()), "open");
         tracing::debug!("opened");
         changed(window, cx);
     }
 
-    /// Removes the page from the window; the page below it shows again.
+    /// Closes a tab, returning to its previous selection when it was selected.
     pub fn close_page(&self, window: &mut Window, cx: &mut App, id: &str) {
         let _scope = window_scope(window, cx);
-        let _group = tracing::info_span!("page-close", page = id).entered();
-        if !self.own_page(cx, id) {
-            return;
-        }
-        let window_id = window.window_handle().window_id();
-        if !window_pages(cx, window_id)
-            .stack
-            .iter()
-            .any(|open| open == id)
-        {
-            tracing::info!(reason = "the page is not open", "refused");
-            return;
-        }
-        // Closing a page under the top changes nothing on screen, and leaves
-        // a pending transition alone.
-        if top(cx, window_id).as_deref() == Some(id) {
-            begin_transition(window, cx, window_id);
-        }
-        window_pages(cx, window_id).stack.retain(|open| open != id);
-        tracing::debug!("closed");
-        changed(window, cx);
+        let identity = if registered(cx, id).is_none() && id == root_id(cx) {
+            PageIdentity::Root
+        } else {
+            PageIdentity::Page(id.into())
+        };
+        close(window, cx, identity, "close", Some(self));
     }
 
-    /// Sets what the page shows in the middle of the bars of this window,
-    /// while it shows there. `PageBars::new()` releases both.
+    /// Sets the selected page's status bar claim in this window.
+    /// `PageBars::new()` releases the claim.
     pub fn set_page_bars(&self, window: &mut Window, cx: &mut App, id: &str, bars: PageBars) {
         let _scope = window_scope(window, cx);
         let _group = tracing::info_span!(
             "page-bars",
             page = id,
-            title_bar = kind(bars.title.as_ref()),
             status_bar = kind(bars.status.as_ref())
         )
         .entered();
@@ -701,9 +880,6 @@ impl Extension {
             return;
         }
         let bars = PageBars {
-            title: bars
-                .title
-                .map(|zone| zone_items(zone, Bar::Title(Side::Center))),
             status: bars
                 .status
                 .map(|zone| zone_items(zone, Bar::Status(Side::Center))),
@@ -714,7 +890,7 @@ impl Extension {
         let pages = window_pages(cx, window_id);
         *pages.generations.entry(id.into()).or_default() += 1;
         pages.claims.insert(id.into(), bars);
-        if pages.stack.last().map(String::as_str) != Some(id) {
+        if pages.selected.as_deref() != Some(id) {
             tracing::debug!("kept until the page shows");
         } else {
             tracing::debug!("claimed");
@@ -747,6 +923,168 @@ fn zone_items(zone: Zone, bar: Bar) -> Zone {
 pub fn page_is_visible(window: &Window, cx: &App, id: &str) -> bool {
     cx.try_global::<PageRegistry>()
         .and_then(|registry| registry.windows.get(&window.window_handle().window_id()))
-        .and_then(|pages| pages.stack.last())
+        .and_then(|pages| pages.selected.as_deref())
         .is_some_and(|page| page == id)
+}
+
+#[derive(Clone)]
+enum PageIdentity {
+    Root,
+    Page(String),
+}
+impl PageIdentity {
+    fn tab_id(&self) -> String {
+        match self {
+            Self::Root => "root".into(),
+            Self::Page(id) => format!("page:{id}"),
+        }
+    }
+    fn from_tab(id: &str) -> Self {
+        match id.strip_prefix("page:") {
+            Some(id) => Self::Page(id.into()),
+            None => Self::Root,
+        }
+    }
+}
+
+fn root_id(cx: &App) -> String {
+    window_state(cx)
+        .borrow()
+        .extension_root
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "root".into())
+}
+
+pub(crate) fn selected(cx: &App, window: WindowId) -> Option<String> {
+    top(cx, window)
+}
+
+fn select(window: &mut Window, cx: &mut App, id: Option<String>, via: &str) {
+    let _scope = window_scope(window, cx);
+    let page = id.clone().unwrap_or_else(|| root_id(cx));
+    let _group = tracing::info_span!("page-select", page, via).entered();
+    let window_id = window.window_handle().window_id();
+    begin_transition(window, cx, window_id);
+    let pages = window_pages(cx, window_id);
+    if pages.selected != id {
+        pages.previous.insert(id.clone(), pages.selected.clone());
+        pages.selected = id;
+    }
+    pages.reveal_selection = true;
+    tracing::debug!("selected");
+    changed(window, cx);
+}
+
+fn close(
+    window: &mut Window,
+    cx: &mut App,
+    identity: PageIdentity,
+    via: &str,
+    owner: Option<&Extension>,
+) {
+    let _scope = window_scope(window, cx);
+    let page = match &identity {
+        PageIdentity::Root => root_id(cx),
+        PageIdentity::Page(id) => id.clone(),
+    };
+    let _group = tracing::info_span!("page-close", page, via).entered();
+    let PageIdentity::Page(id) = identity else {
+        tracing::info!(reason = "the root cannot be closed", "refused");
+        return;
+    };
+    let id = id.as_str();
+    if let Some(owner) = owner
+        && !owner.own_page(cx, id)
+    {
+        return;
+    }
+    let window_id = window.window_handle().window_id();
+    let Some(at) = stack(cx, window_id).iter().position(|open| open == id) else {
+        tracing::info!(reason = "root or page is not open", "refused");
+        return;
+    };
+    if top(cx, window_id).as_deref() == Some(id) {
+        let pages = window_pages(cx, window_id);
+        let next = match pages.previous.get(&Some(id.to_string())) {
+            Some(None) => None,
+            Some(Some(previous)) if pages.stack.contains(previous) => Some(previous.clone()),
+            _ => at.checked_sub(1).map(|left| pages.stack[left].clone()),
+        };
+        select(window, cx, next, "close");
+    }
+    window_pages(cx, window_id).stack.retain(|open| open != id);
+    window_pages(cx, window_id).reveal_selection = true;
+    tracing::debug!("closed");
+    changed(window, cx);
+}
+
+pub(super) fn close_selected(window: &mut Window, cx: &mut App) {
+    let _scope = window_scope(window, cx);
+    if has_modal(window, cx) {
+        tracing::info!("modal keeps page keys");
+        return;
+    }
+    let identity = top(cx, window.window_handle().window_id())
+        .map(PageIdentity::Page)
+        .unwrap_or(PageIdentity::Root);
+    close(window, cx, identity, "key", None);
+}
+
+pub(super) fn adjacent(window: &mut Window, cx: &mut App, forward: bool) {
+    let _scope = window_scope(window, cx);
+    if has_modal(window, cx) {
+        tracing::info!("modal keeps page keys");
+        return;
+    }
+    let window_id = window.window_handle().window_id();
+    let mut ids = vec![None];
+    ids.extend(stack(cx, window_id).into_iter().map(Some));
+    let at = ids
+        .iter()
+        .position(|id| *id == top(cx, window_id))
+        .unwrap_or(0);
+    let next = if forward {
+        (at + 1) % ids.len()
+    } else {
+        (at + ids.len() - 1) % ids.len()
+    };
+    select(window, cx, ids[next].clone(), "key");
+}
+
+pub(super) fn page_tabs(window: &Window, cx: &mut App) -> AnyElement {
+    let window_id = window.window_handle().window_id();
+    let selected = top(cx, window_id)
+        .map(PageIdentity::Page)
+        .unwrap_or(PageIdentity::Root)
+        .tab_id();
+    let mut entries = vec![Tab::new(
+        PageIdentity::Root.tab_id(),
+        effective_window_title(window, cx).unwrap_or_default(),
+    )];
+    entries.extend(stack(cx, window_id).into_iter().filter_map(|id| {
+        Some(
+            Tab::new(
+                PageIdentity::Page(id.clone()).tab_id(),
+                registered(cx, &id)?.page.label(cx),
+            )
+            .closable(),
+        )
+    }));
+    let tabs = Tabs::new(entries)
+        .selected(selected)
+        .on_select(|id, window, cx| {
+            let selected = match PageIdentity::from_tab(id) {
+                PageIdentity::Root => None,
+                PageIdentity::Page(id) => Some(id),
+            };
+            let via = if window.last_input_was_keyboard() {
+                "key"
+            } else {
+                "click"
+            };
+            select(window, cx, selected, via);
+        })
+        .on_close(|id, window, cx| close(window, cx, PageIdentity::from_tab(id), "click", None));
+    zone_element(window, cx, Zone::from(tabs), true)
 }

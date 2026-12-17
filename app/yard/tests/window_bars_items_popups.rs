@@ -365,7 +365,12 @@ fn f6_leaves_the_popup_and_drops_its_view(cx: &mut TestAppContext) {
     bounds(&mut visual, "yard-popup-status-left");
     press_key(&mut visual, "f6");
     app.draw(cx);
+    let page_tab = focused(&mut visual);
+    assert!(visual.debug_bounds("page-tab:document").is_some());
+    press_key(&mut visual, "f6");
+    app.draw(cx);
     let document = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+    assert_ne!(page_tab, document);
     assert_eq!(focused(&mut visual), document);
     absent(&mut visual, &["yard-popup-status-left"]);
     assert_eq!(counts(cx), (1, 1));
@@ -524,7 +529,7 @@ fn opening_a_modal_releases_the_popup_and_the_overlap_accepts_modal_clicks(
 ) {
     fn fixture(cx: &mut App, ext: &Extension) {
         root(cx, ext);
-        popup_item(cx, ext, "center", Bar::Title(Side::Center), 300., 210.);
+        popup_item(cx, ext, "center", Bar::Title(Side::Center), 900., 210.);
     }
     let app = large_app(cx, Bars::default(), fixture);
     let mut visual = app.visual(cx);

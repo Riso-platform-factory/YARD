@@ -722,19 +722,14 @@ impl RenderOnce for IconButton {
             std::convert::identity,
         ));
         if self.parent_focus {
-            return forced_button(
-                button
-                    .when(crate::forced_colors_active(cx), |b| {
-                        b.style(ui::ButtonStyle::Subtle)
-                            .selected_style(ui::ButtonStyle::Subtle)
-                    })
-                    .render(window, cx)
-                    .into_any_element(),
-                self.style,
-                self.disabled,
-                self.toggled,
-                cx,
-            );
+            return ButtonControl {
+                inner: button,
+                disabled: self.disabled,
+                style: self.style,
+                selected: self.toggled,
+            }
+            .render(window, cx)
+            .into_any_element();
         }
         let (focus, toolbar) = crate::toolbar::toolbar_control(
             self.focus

@@ -29,6 +29,33 @@ type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 type TabModifier = Box<dyn FnOnce(ui::Tab) -> ui::Tab>;
 type BarModifier = Box<dyn Fn(Stateful<Div>) -> Stateful<Div>>;
 
+/// Preserves the pinned tab bar's layout and interactions while letting its parent paint.
+#[derive(IntoElement)]
+struct TransparentTabBar(ui::TabBar);
+
+impl RenderOnce for TransparentTabBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut element = self.0.render(window, cx).into_element();
+        let root = (&mut element as &mut dyn std::any::Any)
+            .downcast_mut::<Stateful<Div>>()
+            .expect("Zed tab bar root");
+        root.style().background = None;
+        element
+    }
+}
+
+fn tab_background(
+    mut tab: Stateful<Div>,
+    selected: bool,
+    transparent: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    if transparent && !selected && !crate::forced_colors_active(cx) {
+        tab.style().background = None;
+    }
+    tab
+}
+
 struct DragPreview(AnyView);
 
 impl Render for DragPreview {
@@ -48,6 +75,9 @@ pub struct Tab {
     on_close: Option<OnClose>,
     selectors: Option<(SharedString, SharedString)>,
     caption_control: bool,
+    close_label: Option<SharedString>,
+    show_selected_close: bool,
+    transparent_background: bool,
     /// The strip a caption control scrolls with the wheel, on Windows.
     caption_scroll: Option<ScrollHandle>,
     modifiers: Vec<TabModifier>,
@@ -64,9 +94,18 @@ impl Tab {
             on_close: None,
             selectors: None,
             caption_control: false,
+            close_label: None,
+            show_selected_close: false,
+            transparent_background: false,
             caption_scroll: None,
             modifiers: Vec::new(),
         }
+    }
+
+    /// Shows the parent surface behind an unselected tab, preserving forced colors.
+    pub fn transparent_background(mut self) -> Self {
+        self.transparent_background = true;
+        self
     }
 
     pub fn icon(mut self, icon: impl Into<IconId>) -> Self {
@@ -103,6 +142,18 @@ impl Tab {
     /// move or maximize the window, and on Windows it masks the native caption.
     pub fn caption_control(mut self) -> Self {
         self.caption_control = true;
+        self
+    }
+
+    /// Overrides the accessible close name for a specialized tab.
+    pub fn close_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.close_label = Some(label.into());
+        self
+    }
+
+    /// Keeps a selected page tab's close button visible without hovering.
+    pub fn show_close_when_selected(mut self) -> Self {
+        self.show_selected_close = true;
         self
     }
 
@@ -222,7 +273,10 @@ impl Tab {
             let close = on_close.clone();
             let button = IconButton::new("close tab", IconName::Close)
                 .with_parent_focus()
-                .aria_label(tab_close_label(&self.label, cx))
+                .aria_label(
+                    self.close_label
+                        .unwrap_or_else(|| tab_close_label(&self.label, cx)),
+                )
                 .shape(IconButtonShape::Square)
                 .icon_color(TextColor::Muted)
                 .size(ButtonSize::None)
@@ -233,7 +287,7 @@ impl Tab {
                     close(window, cx);
                 });
             // GPUI dispatches accessibility clicks through the button hitbox.
-            let button = if accessibility_active {
+            let button = if accessibility_active || self.selected && self.show_selected_close {
                 button
             } else {
                 button.visible_on_hover()
@@ -257,8 +311,10 @@ impl Tab {
 impl RenderOnce for Tab {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let selected = self.selected;
+        let transparent = self.transparent_background;
         self.element(ui::TabPosition::First, 0, window.is_a11y_active(), cx)
             .render(window, cx)
+            .map(|tab| tab_background(tab, selected, transparent, cx))
             .when(crate::forced_colors_active(cx) && selected, |tab| {
                 let palette = crate::colors::overlay_palette(cx).unwrap();
                 tab.bg(palette[4]).border_b_2().border_color(palette[5])
@@ -272,6 +328,7 @@ struct BarTab {
     position: ui::TabPosition,
     index: usize,
     tab_stop: bool,
+    a11y_tabs: Rc<std::cell::RefCell<Vec<gpui::accesskit::NodeId>>>,
     mouse_focus: Option<FocusHandle>,
 }
 
@@ -286,6 +343,7 @@ impl RenderOnce for BarTab {
             self.tab.on_click.clone(),
         );
         let selected = self.tab.selected;
+        let transparent = self.tab.transparent_background;
         let tab = self
             .tab
             .element(self.position, self.index, window.is_a11y_active(), cx);
@@ -300,6 +358,7 @@ impl RenderOnce for BarTab {
                 }
             })
             .render(window, cx)
+            .map(|tab| tab_background(tab, selected, transparent, cx))
             .when(crate::forced_colors_active(cx), |tab| {
                 tab.when(selected, |t| {
                     t.bg(crate::colors::overlay_palette(cx).unwrap()[4])
@@ -307,6 +366,11 @@ impl RenderOnce for BarTab {
                         .border_color(crate::colors::overlay_palette(cx).unwrap()[5])
                 })
             });
+        let a11y_tabs = self.a11y_tabs;
+        let tab = crate::a11y_producer::produce(tab.into_element(), move |id, _, _, _| {
+            a11y_tabs.borrow_mut().push(id);
+            Vec::new()
+        });
         div().relative().flex_none().child(tab).when(
             focus.is_focused(window) && window.last_input_was_keyboard(),
             |tab| tab.child(crate::button::focus_ring(cx)),
@@ -323,6 +387,8 @@ pub struct TabBar {
     scroll_handle: Option<ScrollHandle>,
     end_children: Vec<AnyElement>,
     mouse_focus: Option<FocusHandle>,
+    label: Option<SharedString>,
+    transparent_background: bool,
 }
 
 impl TabBar {
@@ -334,7 +400,22 @@ impl TabBar {
             scroll_handle: None,
             end_children: Vec::new(),
             mouse_focus: None,
+            label: None,
+            transparent_background: false,
         }
+    }
+
+    /// Lets the parent paint empty space and unselected tabs.
+    /// Selected and forced-color tabs retain their component styling.
+    pub fn transparent_background(mut self) -> Self {
+        self.transparent_background = true;
+        self
+    }
+
+    /// Names the tab list for assistive technology.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// Lays the tabs in a row that scrolls along `handle`, as Zed's `TabBar` does.
@@ -374,7 +455,9 @@ impl TabBar {
         self
     }
 
-    fn element(self, cx: &App) -> RovingGroup {
+    fn element(self, cx: &App) -> impl gpui::Element {
+        let a11y_tabs = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let children = a11y_tabs.clone();
         let selected_index = self.tabs.iter().position(|tab| tab.selected).unwrap_or(0);
         let count = self.tabs.len();
         let bar_id = self.id.clone();
@@ -387,6 +470,9 @@ impl TabBar {
                 ui::TabPosition::Middle(index.cmp(&selected_index))
             };
             let mut tab = tab;
+            if self.transparent_background {
+                tab = tab.transparent_background();
+            }
             if tab.caption_control {
                 tab.caption_scroll = self.scroll_handle.clone();
             }
@@ -395,6 +481,7 @@ impl TabBar {
                 position,
                 index,
                 tab_stop: index == selected_index,
+                a11y_tabs: a11y_tabs.clone(),
                 mouse_focus: self.mouse_focus.clone(),
             }
         });
@@ -428,19 +515,30 @@ impl TabBar {
                 Some(handle) => bar.track_scroll(handle),
                 None => bar,
             };
-            bar.into_any_element()
+            if self.transparent_background {
+                TransparentTabBar(bar).into_any_element()
+            } else {
+                bar.into_any_element()
+            }
         };
         let bar = div()
             .id(self.id)
             .tab_group()
             .role(Role::TabList)
+            .when_some(self.label, |bar, label| bar.aria_label(label))
             // The AT-SPI and UI Automation adapters look up the count on ancestors.
             .aria_size_of_set(count)
             .flex()
             .flex_none()
             .w_full()
             .child(bar);
-        RovingGroup::new(bar, RovingKind::Tabs, true)
+        crate::a11y_producer::produce(
+            RovingGroup::new(bar, RovingKind::Tabs, true),
+            move |_, node, _, _| {
+                node.set_children(std::mem::take(&mut *children.borrow_mut()));
+                Vec::new()
+            },
+        )
     }
 }
 

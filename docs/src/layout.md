@@ -195,7 +195,7 @@ ext.set_item_hidden(cx, "sync", true);
 
 ### Pages
 
-The body shows one **page** at a time in each window. The application's root (`place_root`, with its layout tree) is the first page. An extension can register its own pages and show them over it:
+The body shows one **page** at a time in each window, and every open page is a tab in the middle of the title bar ([page-tabs](development/page-tabs.md)). The application's root (`place_root`, with its layout tree) is the first tab. An extension can register its own pages and open them as tabs:
 
 ```rust
 ext.register_page(cx, Page::new("workspace").title("Workspace"),
@@ -203,26 +203,23 @@ ext.register_page(cx, Page::new("workspace").title("Workspace"),
 
 ext.open_page(window, cx, "workspace");
 ext.set_page_bars(window, cx, "workspace", PageBars::new()
-    .title_bar(Tabs::new([Tab::new("a.rs", "a.rs"), Tab::new("b.rs", "b.rs").closable()])
-        .selected("a.rs")
-        .on_select(|id, window, cx| ..)
-        .on_close(|id, window, cx| ..))
     .status_bar([Item::new("branch").text("main")]));
 ext.close_page(window, cx, "workspace");
 ```
 
-**The stack:**
-- `open_page` puts the page on top. Opening an open page moves it to the top.
-- `close_page` shows the page below. The root cannot be closed.
+**The tabs:**
+- `open_page` adds the page's tab after the selected one and selects it. Opening an open page selects its tab.
+- `close_page`, the tab's close button, a middle click, or `yard::ClosePage` (`cmd-w` / `ctrl-w`) closes it; the tab selected before it shows again. The root cannot be closed.
+- `ctrl-tab` and `ctrl-shift-tab` (`yard::SelectNextPage`, `yard::SelectPreviousPage`) switch tabs. Escape does not close a page.
 - A page's view is created when it first opens in a window, and kept while the window lives.
-- The root's tree stays alive under a page, but counts as hidden. Zoom and layout actions are refused while a page shows.
-- The pages open in each window are remembered in the session.
+- The root's tree stays alive while another tab is selected, but counts as hidden. Zoom and layout actions are refused meanwhile.
+- The tabs open in each window, their order, and the selected one are remembered in the session.
 
 **The middle of the bars:**
-- The open page may claim the middle of the title bar, of the status bar, or of both, with `Tabs` (a tab list the shell draws) or with items.
-- While a middle is claimed, it takes all the room between the two groups. Items placed in the center move to the end of the left group, and the window's title is not shown.
-- The claim ends when the page closes or another page shows over it, and comes back when the page shows again.
-- Tabs and items in a claimed middle are controls. The middle's blank space still drags the window.
+- The title bar's middle holds the page tabs; the window's title is the root tab's label. Items placed in the center move to the end of the left group.
+- The selected page may claim the middle of the status bar with `Tabs` (a tab list the shell draws) or with items. It takes all the room between the two groups.
+- The claim ends when the page closes or another tab is selected, and comes back when the page is selected again.
+- Tabs and items are controls. The blank space still drags the window.
 
 **Focus:**
 - **Opening a page:** if the focus was in the root, or nowhere, it moves to the page's first focusable control. The exact control that had it is remembered.

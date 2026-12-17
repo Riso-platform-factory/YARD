@@ -65,6 +65,17 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
     support::assert_native_focus(&mut f, "settings-search");
     f.visual.simulate_keystrokes("escape");
     f.draw();
+    assert_eq!(
+        f.visual.read(yard_shell::open_pages),
+        page,
+        "Escape keeps Settings open"
+    );
+    f.visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-w"
+    });
+    f.draw();
     assert!(f.visual.read(yard_shell::open_pages).is_empty());
     assert!(f.visual.update(|window, _| f.previous.is_focused(window)));
     f.visual.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -79,8 +90,17 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
         search_id
     );
     support::assert_native_focus(&mut f, "settings-search");
-    f.visual.simulate_keystrokes("escape");
+    let at = f
+        .visual
+        .debug_bounds("page-tab:settings_editor.settings")
+        .expect("Settings tab")
+        .center();
+    f.visual
+        .simulate_mouse_down(at, gpui::MouseButton::Middle, Default::default());
+    f.visual
+        .simulate_mouse_up(at, gpui::MouseButton::Middle, Default::default());
     f.draw();
+    assert!(f.visual.read(yard_shell::open_pages).is_empty());
     f.visual.dispatch_action(palette::Toggle);
     f.draw();
     f.visual.simulate_input("Settings");
@@ -93,7 +113,7 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
         search_id
     );
     support::assert_native_focus(&mut f, "settings-search");
-    f.click("settings-close");
+    f.click("page-tab-close:settings_editor.settings");
     assert!(f.visual.read(yard_shell::open_pages).is_empty());
     assert!(f.visual.update(|window, _| f.previous.is_focused(window)));
     let mut other = gpui::VisualTestContext::from_window(other.into(), cx);

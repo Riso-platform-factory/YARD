@@ -119,7 +119,11 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
                 MenuEntry::Action("Undo".to_owned(), "yard::Undo", Some(MenuOsAction::Undo)),
                 MenuEntry::Action("Redo".to_owned(), "yard::Redo", Some(MenuOsAction::Redo)),
                 MenuEntry::Action("Cut".to_owned(), "text_input::Cut", Some(MenuOsAction::Cut)),
-                MenuEntry::Action("Copy".to_owned(), "text_input::Copy", Some(MenuOsAction::Copy)),
+                MenuEntry::Action(
+                    "Copy".to_owned(),
+                    "text_input::Copy",
+                    Some(MenuOsAction::Copy)
+                ),
                 MenuEntry::Action(
                     "Paste".to_owned(),
                     "text_input::Paste",
@@ -153,8 +157,20 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
             ],
         );
 
+        let window_entries = menu_entries(&menus[4]);
+        for (expected, action_name) in [
+            ("Select Next Page", "yard::SelectNextPage"),
+            ("Select Previous Page", "yard::SelectPreviousPage"),
+            ("Close Page", "yard::ClosePage"),
+        ] {
+            assert!(window_entries.contains(&MenuEntry::Action(
+                expected.to_owned(),
+                action_name,
+                None
+            )));
+        }
         assert_eq!(
-            action_entries(&menu_entries(&menus[4])),
+            action_entries(&window_entries).into_iter().filter(|entry| !matches!(entry, MenuEntry::Action(_, action, _) if ["yard::SelectNextPage", "yard::SelectPreviousPage", "yard::ClosePage"].contains(action))).collect::<Vec<_>>(),
             vec![
                 MenuEntry::Action("Minimize".to_owned(), "yard::Minimize", None),
                 MenuEntry::Action("Zoom".to_owned(), "yard::Zoom", None),
@@ -229,11 +245,7 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
                     "yard::Undo",
                     Some(MenuOsAction::Undo),
                 ),
-                MenuEntry::Action(
-                    "Làm lại".to_owned(),
-                    "yard::Redo",
-                    Some(MenuOsAction::Redo),
-                ),
+                MenuEntry::Action("Làm lại".to_owned(), "yard::Redo", Some(MenuOsAction::Redo),),
                 MenuEntry::Action("Cắt".to_owned(), "text_input::Cut", Some(MenuOsAction::Cut)),
                 MenuEntry::Action(
                     "Sao chép".to_owned(),
@@ -260,11 +272,7 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
                 MenuEntry::Action("Ẩn khung".to_owned(), "yard::Hide", None),
                 MenuEntry::Separator,
                 MenuEntry::Action("Chọn thẻ tiếp theo".to_owned(), "yard::SelectNextTab", None),
-                MenuEntry::Action(
-                    "Chọn thẻ trước".to_owned(),
-                    "yard::SelectPreviousTab",
-                    None,
-                ),
+                MenuEntry::Action("Chọn thẻ trước".to_owned(), "yard::SelectPreviousTab", None,),
                 MenuEntry::Separator,
                 MenuEntry::Action(
                     "Chuyển tiêu điểm sang trái".to_owned(),
@@ -289,8 +297,16 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
             ],
         );
 
+        let vi_window = menu_entries(&vi_menus[4]);
+        for action_name in [
+            "yard::SelectNextPage",
+            "yard::SelectPreviousPage",
+            "yard::ClosePage",
+        ] {
+            assert!(vi_window.iter().any(|entry| matches!(entry, MenuEntry::Action(label, action, _) if *action == action_name && !label.is_empty() && !label.starts_with("app."))));
+        }
         assert_eq!(
-            action_entries(&menu_entries(&vi_menus[4])),
+            action_entries(&vi_window).into_iter().filter(|entry| !matches!(entry, MenuEntry::Action(_, action, _) if ["yard::SelectNextPage", "yard::SelectPreviousPage", "yard::ClosePage"].contains(action))).collect::<Vec<_>>(),
             vec![
                 MenuEntry::Action("Thu nhỏ".to_owned(), "yard::Minimize", None),
                 MenuEntry::Action("Phóng to".to_owned(), "yard::Zoom", None),

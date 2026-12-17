@@ -174,11 +174,9 @@ fn assert_inside(outer: gpui::Bounds<gpui::Pixels>, inner: gpui::Bounds<gpui::Pi
     );
 }
 
-/// The drawn bounds of the title text `Tour`, if the bar shows it. The bar's
-/// title label carries the selector `WINDOW-TITLE-<title>` so the drawn text is
-/// checked on screen.
+/// The drawn bounds of the root tab, which carries the window title.
 fn drawn_title(visual: &mut gpui::VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
-    visual.debug_bounds("WINDOW-TITLE-Tour")
+    visual.debug_bounds("page-tab:root")
 }
 
 #[test]
@@ -209,7 +207,7 @@ fn the_bar_sits_on_top_and_the_body_and_root_fill_below(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn the_window_title_is_drawn_in_the_middle_only_while_center_is_empty(cx: &mut TestAppContext) {
+fn the_root_title_tab_stays_drawn_when_center_items_move_left(cx: &mut TestAppContext) {
     let (ext, window) = open_app(cx, |cx, ext| {
         yard_shell::set_window_title(cx, "Tour");
         ext.place_root(cx, "root", "tour.card");
@@ -231,6 +229,17 @@ fn the_window_title_is_drawn_in_the_middle_only_while_center_is_empty(cx: &mut T
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     let bar = node_bounds(&mut visual, "title_bar").expect("the bar is drawn");
     let title = drawn_title(&mut visual).expect("the text Tour is drawn in the bar");
+    visual.update(yard_ui::debug_enable_production_a11y);
+    draw(window, cx);
+    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
+    assert!(
+        frames
+            .last()
+            .expect("AccessKit frame")
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == gpui::Role::Tab && node.label() == Some("Tour"))
+    );
     assert_inside(bar, title);
     let middle = visual
         .debug_bounds("yard-title-middle")
@@ -246,11 +255,7 @@ fn the_window_title_is_drawn_in_the_middle_only_while_center_is_empty(cx: &mut T
     );
     cx.update(|cx| ext.set_item_hidden(cx, "center_item", false));
     draw(window, cx);
-    assert_eq!(
-        drawn_title(&mut visual),
-        None,
-        "a shown center item replaces the title"
-    );
+    assert!(drawn_title(&mut visual).is_some());
     cx.update(|cx| ext.set_item_hidden(cx, "center_item", true));
     draw(window, cx);
     assert!(
@@ -259,11 +264,7 @@ fn the_window_title_is_drawn_in_the_middle_only_while_center_is_empty(cx: &mut T
     );
     cx.update(|cx| ext.set_item_hidden(cx, "center_item", false));
     draw(window, cx);
-    assert_eq!(
-        drawn_title(&mut visual),
-        None,
-        "showing the center item again hides the title"
-    );
+    assert!(drawn_title(&mut visual).is_some());
 }
 
 #[gpui::test]
@@ -316,11 +317,8 @@ fn bar_items_are_drawn_inside_the_bar_in_slot_order(cx: &mut TestAppContext) {
         center.right() <= right.left(),
         "{center:?} overlaps or is right of {right:?}"
     );
-    let middle = bar.center().x;
-    assert!(
-        center.center().x >= middle - gpui::px(10.) && center.center().x <= middle + gpui::px(10.),
-        "{center:?} is in the middle of {bar:?}"
-    );
+    let left_group = visual.debug_bounds("yard-title-left").expect("left group");
+    assert_inside(left_group, center);
     if cfg!(target_os = "macos") {
         // The left of the bar keeps room for the traffic lights.
         assert!(

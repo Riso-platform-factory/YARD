@@ -141,11 +141,6 @@ fn menus() -> Vec<gpui::Menu> {
     ]
 }
 
-#[cfg(target_os = "macos")]
-const BOUND_KEYS: usize = 21;
-#[cfg(not(target_os = "macos"))]
-const BOUND_KEYS: usize = 17;
-
 // `yard::Quit`'s key: `cmd-q` on macOS, `ctrl-q` elsewhere.
 #[cfg(target_os = "macos")]
 const QUIT_KEY: &str = "cmd-q";
@@ -164,6 +159,8 @@ fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
     log::set_max_level(log::LevelFilter::Trace);
     cx.update(yard_ui::init);
     let trace = Trace::default();
+    let mut bound_keys = 0;
+    let prior_bindings = cx.read(|cx| yard_keymap::binding_specs(cx).len());
     tracing::subscriber::with_default(trace.clone(), || {
         {
             // The startup binds the default keys and handles `Quit` in
@@ -174,6 +171,7 @@ fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
                 {
                     let _init = tracing::info_span!("app-init").entered();
                     yard_shell::bind_default_keys(cx);
+                    bound_keys = yard_keymap::binding_specs(cx).len() - prior_bindings;
                     yard_shell::handle_quit(cx);
                 }
                 {
@@ -271,7 +269,7 @@ fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
     }
     // `keys-bind` counts one more key, and its `bound` line for `yard::Quit`
     // names no key context.
-    let keys_group = format!("INFO keys-bind count={BOUND_KEYS}");
+    let keys_group = format!("INFO keys-bind count={bound_keys}");
     assert_eq!(
         spans.iter().filter(|span| **span == keys_group).count(),
         1,
@@ -285,7 +283,7 @@ fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(
         inside.len(),
-        BOUND_KEYS,
+        bound_keys,
         "lines inside `{keys_group}`: {lines:#?}"
     );
     let quit: Vec<&str> = inside

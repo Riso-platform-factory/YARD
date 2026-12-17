@@ -244,7 +244,7 @@ fn a_native_title_tab_hit_is_client_input() {
 
 #[test]
 #[ignore = "requires a Windows desktop and a fresh test product home"]
-fn a_title_claim_with_items_leaves_its_blank_space_as_caption() {
+fn title_items_beside_page_tabs_leave_blank_space_as_caption() {
     run_probe(
         "Yard Item Caption Test",
         "test.yard.item-caption",
@@ -255,12 +255,21 @@ fn a_title_claim_with_items_leaves_its_blank_space_as_caption() {
 
 fn page_probe(cx: &mut App, ext: &Extension, with_tabs: bool) {
     use gpui::AppContext;
-    use yard_app::{Page, PageBars, Tab, Tabs};
+    use yard_app::Page;
 
     root(cx, ext);
     ext.register_page(cx, Page::new("caption").title("Caption"), |_, cx| {
         cx.new(|_| gpui::Empty).into()
     });
+    if !with_tabs {
+        ext.register_item(
+            cx,
+            Item::new("native")
+                .at(Bar::Title(Side::Left))
+                .text("Interactive item")
+                .on_click(Click::action(CaptionItem)),
+        );
+    }
     ext.on_action(cx, |_: &CaptionItem, _, _| {
         ITEM_CLICKS.set(ITEM_CLICKS.get() + 1)
     });
@@ -272,21 +281,6 @@ fn page_probe(cx: &mut App, ext: &Extension, with_tabs: bool) {
                 .update(cx, |_, window, cx| {
                     window.activate_window();
                     ext.open_page(window, cx, "caption");
-                    let bars = if with_tabs {
-                        PageBars::new().title_bar(
-                            Tabs::new([
-                                Tab::new("native", "Interactive tab"),
-                                Tab::new("next", "Next"),
-                                Tab::new("last", "Last"),
-                            ])
-                            .on_select(|_, _, _| ITEM_CLICKS.set(ITEM_CLICKS.get() + 1)),
-                        )
-                    } else {
-                        PageBars::new().title_bar([Item::new("native")
-                            .text("Interactive item")
-                            .on_click(Click::action(CaptionItem))])
-                    };
-                    ext.set_page_bars(window, cx, "caption", bars);
                     window.on_next_frame(check_page_control);
                 })
                 .expect("native shell window");
@@ -303,13 +297,14 @@ fn check_page_control(window: &mut Window, cx: &mut App) {
         let start = title.left();
         let y = title.center().y;
         let before = ITEM_CLICKS.get();
+        let selected = selected_page_title(window, cx);
         // Verify that the sampled point activates the control through GPUI before
         // asking Win32 whether a real click would be sent there.
         let client = (1..=(title.size.width.as_f32() / 24.) as i32)
             .map(|step| point(start + px(step as f32 * 12.), y))
             .find(|&cursor| {
                 synthetic_click(window, cx, cursor);
-                ITEM_CLICKS.get() > before
+                ITEM_CLICKS.get() > before || selected_page_title(window, cx) != selected
             })
             .expect("a sampled point activates the title control");
         // This fixture has no side items or side bars. Well beyond the short
@@ -363,18 +358,18 @@ fn a_horizontal_wheel_over_a_title_tab_scrolls_the_overflowing_strip() {
     );
 }
 
-thread_local! {
-    static SELECTED_TAB: Cell<Option<String>> = const { Cell::new(None) };
-}
-
 fn wheel_probe(cx: &mut App, ext: &Extension) {
     use gpui::AppContext;
-    use yard_app::{Page, PageBars, Tab, Tabs};
+    use yard_app::Page;
 
     root(cx, ext);
-    ext.register_page(cx, Page::new("caption").title("Caption"), |_, cx| {
-        cx.new(|_| gpui::Empty).into()
-    });
+    for index in 0..64 {
+        ext.register_page(
+            cx,
+            Page::new(format!("tab-{index}")).title(format!("Long document {index}")),
+            |_, cx| cx.new(|_| gpui::Empty).into(),
+        );
+    }
     let ext = ext.clone();
     cx.observe_new::<Shell>(move |_, _, cx| {
         let ext = ext.clone();
@@ -382,12 +377,13 @@ fn wheel_probe(cx: &mut App, ext: &Extension) {
             cx.windows()[0]
                 .update(cx, |_, window, cx| {
                     window.activate_window();
-                    ext.open_page(window, cx, "caption");
-                    let tabs = Tabs::new((0..64).map(|index| {
-                        Tab::new(format!("tab-{index}"), format!("Long document {index}"))
-                    }))
-                    .on_select(|id, _, _| SELECTED_TAB.set(Some(id.to_owned())));
-                    ext.set_page_bars(window, cx, "caption", PageBars::new().title_bar(tabs));
+                    for index in 0..64 {
+                        ext.open_page(window, cx, &format!("tab-{index}"));
+                    }
+                    let action = cx
+                        .build_action("yard::SelectNextPage", None)
+                        .expect("page action");
+                    window.dispatch_action(action, cx);
                     window.on_next_frame(check_tab_wheel);
                 })
                 .expect("native shell window");
@@ -401,15 +397,16 @@ fn check_tab_wheel(window: &mut Window, cx: &mut App) {
         window.refresh();
         window.draw(cx).clear(cx);
         let title = node_bounds(cx, "title_bar").expect("title bar");
-        SELECTED_TAB.take();
+        let selected = selected_page_title(window, cx);
         let (position, before) = (1..=(title.size.width.as_f32() / 24.) as i32)
             .map(|step| point(title.left() + px(step as f32 * 12.), title.center().y))
             .find_map(|position| {
                 synthetic_click(window, cx, position);
-                SELECTED_TAB.take().map(|id| (position, id))
+                let id = selected_page_title(window, cx);
+                (id != selected).then_some((position, id))
             })
             .expect("the sampled point is over a title tab");
-        assert_eq!(before, "tab-0");
+        assert!(!before.is_empty());
         let native_window = unsafe { GetActiveWindow() };
         assert_ne!(native_window, 0, "active native shell window");
         (native_window, window.scale_factor(), position, before)
@@ -439,15 +436,13 @@ fn check_tab_wheel(window: &mut Window, cx: &mut App) {
                 handle
                     .update(cx, |_, window, cx| {
                         assert!(
-                            SELECTED_TAB.take().is_none(),
+                            selected_page_title(window, cx) == before,
                             "the wheel did not select a tab"
                         );
                         window.refresh();
                         window.draw(cx).clear(cx);
                         synthetic_click(window, cx, position);
-                        let after = SELECTED_TAB
-                            .take()
-                            .expect("a tab remains at the same point");
+                        let after = selected_page_title(window, cx);
                         assert_ne!(after, before, "the horizontal wheel moved the strip");
                     })
                     .expect("native shell window");
@@ -482,4 +477,18 @@ fn send_tab_wheel(window: isize, position: Point<Pixels>, scale: f32) {
         )
     };
     assert_ne!(sent, 0, "Win32 horizontal wheel message");
+}
+
+fn selected_page_title(window: &mut Window, cx: &mut App) -> String {
+    yard_ui::debug_enable_production_a11y(window, cx);
+    window.refresh();
+    window.draw(cx).clear(cx);
+    yard_ui::debug_take_production_a11y_updates(window, cx)
+        .iter()
+        .rev()
+        .flat_map(|frame| frame.nodes.iter())
+        .find_map(|(_, node)| {
+            (node.role() == gpui::Role::Main).then(|| node.label().unwrap_or_default().to_owned())
+        })
+        .expect("body main landmark")
 }

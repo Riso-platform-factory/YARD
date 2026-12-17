@@ -29,12 +29,15 @@ Every visible layout node can take keyboard focus, and actions run against the f
 |---|---|---|---|---|
 | `yard::ToggleLeftSideBar` | `cmd-b` | `ctrl-b` | *(global)* | Open or close the left side bar |
 | `yard::ToggleRightSideBar` | `cmd-alt-b` | `ctrl-alt-b` | *(global)* | Open or close the right side bar |
+| `yard::SelectNextPage` | `ctrl-tab` | `ctrl-tab` | `Shell` | Select the next [page tab](./development/page-tabs.md) in the title bar, wrapping around |
+| `yard::SelectPreviousPage` | `ctrl-shift-tab` | `ctrl-shift-tab` | `Shell` | Select the previous page tab, wrapping around |
+| `yard::ClosePage` | `cmd-w` | `ctrl-w` | `Shell` | Close the selected page tab (the root's tab cannot be closed) |
 | `yard::FocusNextRegion` | `f6` | `f6` | *(global)* | Move the focus to the next [region](./layout.md#focus) that holds something focusable |
 | `yard::FocusPreviousRegion` | `shift-f6` | `shift-f6` | *(global)* | Move the focus to the previous region |
 
 Directional focus chords (`cmd-k cmd-left`, etc.) wait up to one second for the second keystroke. Focus moves by `4px` probes from the midpoint of the focused node's edge, crossing container chrome such as tab bars, and stops without wrapping when no leaf node lies in that direction.
 
-`yard::SelectNextTab` and `yard::SelectPreviousTab` target the nearest ancestor `yard.tabs` container of the focused node, wrap around past the first or last tab, exit zoom if a zoomed node lives inside that container, and move keyboard focus to that tabs container.
+The page actions do nothing while a modal is open. `yard::SelectNextTab` and `yard::SelectPreviousTab` are not page actions: they target the nearest ancestor `yard.tabs` container of the focused node, wrap around past the first or last tab, exit zoom if a zoomed node lives inside that container, and move keyboard focus to that tabs container.
 
 ### Text Input
 

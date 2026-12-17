@@ -56,7 +56,6 @@ fn title_and_status_groups_keep_slot_order_and_caption_clearance(cx: &mut TestAp
                     "yard-title-left",
                     &["yard-item-probe-title-left", TOGGLE_LEFT][..],
                 ),
-                ("yard-title-middle", &["yard-item-probe-title-center"][..]),
                 (
                     "yard-title-right",
                     &["yard-item-probe-title-right", TOGGLE_RIGHT][..],
@@ -70,6 +69,37 @@ fn title_and_status_groups_keep_slot_order_and_caption_clearance(cx: &mut TestAp
                     let child = bounds(&mut visual, member);
                     assert_eq!(child.intersect(&area), child, "{member} belongs to {group}");
                 }
+            }
+            let left_group = bounds(&mut visual, "yard-title-left");
+            let center = bounds(&mut visual, "yard-item-probe-title-center");
+            let tabs = bounds(&mut visual, "page-tabs");
+            assert_eq!(
+                title.intersect(&center),
+                center,
+                "the center item is fully visible"
+            );
+            if meet == Meet::Joined {
+                assert_eq!(
+                    center.left(),
+                    left_group.right(),
+                    "the center item follows the fixed left group"
+                );
+                assert!(
+                    center.right() <= tabs.left(),
+                    "the center item precedes the page tabs"
+                );
+                let middle = bounds(&mut visual, "yard-title-middle");
+                assert_eq!(
+                    middle.intersect(&center),
+                    center,
+                    "the center item is unclipped in the middle"
+                );
+            } else {
+                assert_eq!(
+                    left_group.intersect(&center),
+                    center,
+                    "the center item remains in the flexible left group"
+                );
             }
             let status_middle_group = bounds(&mut visual, "yard-status-middle");
             assert!(
@@ -96,9 +126,7 @@ fn title_and_status_groups_keep_slot_order_and_caption_clearance(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn the_title_replaces_an_empty_middle_even_when_the_left_group_has_content(
-    cx: &mut TestAppContext,
-) {
+fn root_title_tab_stays_when_center_items_move_to_the_left(cx: &mut TestAppContext) {
     fn title_center(cx: &mut gpui::App, ext: &Extension) {
         root(cx, ext);
         text_item(
@@ -121,13 +149,13 @@ fn the_title_replaces_an_empty_middle_even_when_the_left_group_has_content(
     let mut visual = app.visual(cx);
     cx.update(|cx| yard_shell::set_window_title(cx, "Window bars probe"));
     app.draw(cx);
-    absent(&mut visual, &["WINDOW-TITLE-Window bars probe"]);
+    bounds(&mut visual, "page-tab:document");
     visual.update(|_, cx| {
         let ext = cx.global::<Probe>().0.clone();
         ext.set_item_hidden(cx, "probe-title-center", true);
     });
     app.draw(cx);
-    let title = bounds(&mut visual, "WINDOW-TITLE-Window bars probe");
+    let title = bounds(&mut visual, "page-tab:document");
     let middle = bounds(&mut visual, "yard-title-middle");
     assert_eq!(title.intersect(&middle), title);
     bounds(&mut visual, "yard-item-probe-title-left");
@@ -202,19 +230,7 @@ fn appkit_keeps_drag_ownership_for_a_plain_title(cx: &mut TestAppContext) {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn blank_left_title(visual: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
-    let title = bounds(visual, TITLE);
-    let item = bounds(visual, "yard-item-probe-title-left");
-    let toggle = bounds(visual, TOGGLE_LEFT);
-    let segment_end = bounds(visual, LEFT).right();
-    let (start, end) = if toggle.left() - item.right() > segment_end - toggle.right() {
-        (item.right(), toggle.left())
-    } else {
-        (toggle.right(), segment_end)
-    };
-    assert!(end - start > px(8.));
-    let at = gpui::point((start + end) / 2., title.center().y);
-    assert!(title.contains(&at) && !toggle.contains(&at) && !item.contains(&at));
-    at
+    blank_bar_space(visual, TITLE)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

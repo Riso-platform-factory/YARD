@@ -286,7 +286,7 @@ fn shell_title_label_and_input_have_room_at_225_percent(cx: &mut TestAppContext)
         .extension("a11y_probe", input_extension)
         .boot(cx);
     let mut visual = app.visual(cx);
-    let title = "WINDOW-TITLE-Text Scale";
+    let title = "page-tab:root";
     let title_height = bounds(&mut visual, title).size.height;
     focus_input(&mut visual);
     // The caret spans the input line, while the probe wrapper fills the shell body.

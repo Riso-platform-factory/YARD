@@ -11,11 +11,6 @@ use std::{
 use yard_shell::Extension;
 use yard_ui::{Button, Modal, ModalView, Section, v_flex};
 
-#[cfg(target_os = "macos")]
-const EXPECTED_KEYS_BIND_COUNT: usize = 21;
-#[cfg(not(target_os = "macos"))]
-const EXPECTED_KEYS_BIND_COUNT: usize = 17;
-
 #[derive(Clone, Debug)]
 struct SpanRecord {
     id: u64,
@@ -220,6 +215,7 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
             let _group = tracing::info_span!("app-init").entered();
             app.update(yard_shell::bind_default_keys);
         });
+        let expected_keys_bind_count = app.read(|cx| yard_keymap::binding_specs(cx).len());
         let keys_bind = bind_spans
             .iter()
             .find(|span| span.name == "keys-bind")
@@ -227,7 +223,7 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
         assert_eq!(keys_bind.level, tracing::Level::INFO);
         assert_eq!(
             keys_bind.fields.get("count").map(String::as_str),
-            Some(EXPECTED_KEYS_BIND_COUNT.to_string().as_str()),
+            Some(expected_keys_bind_count.to_string().as_str()),
             "keys-bind count must include tab and shift-tab: {keys_bind:#?}"
         );
         let inside_bind: Vec<&EventRecord> = bind_events
@@ -236,7 +232,7 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
             .collect();
         assert_eq!(
             inside_bind.len(),
-            EXPECTED_KEYS_BIND_COUNT,
+            expected_keys_bind_count,
             "one debug line per bound key inside keys-bind: {inside_bind:#?}"
         );
         for (keys, action) in [

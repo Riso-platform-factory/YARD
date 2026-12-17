@@ -272,7 +272,7 @@ fn capture_both_pages(
     visual: &mut VisualTestContext,
 ) -> Vec<String> {
     let mut lines = capture_lines(recorder, window, cx);
-    visual.simulate_keystrokes("escape");
+    visual.dispatch_action(yard_shell::ClosePage);
     draw_frames(window, cx, 2);
     assert!(
         !visual
@@ -1183,13 +1183,17 @@ fn blank_configured_tags_show_empty_language_tag_accessible_names_and_preserve_b
         );
 
         // Reopening the settings editor and confirming again still keeps the original bytes.
-        visual.simulate_keystrokes("escape");
+        visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-w"
+        });
         draw_frames(window, &mut cx, 2);
         assert!(
             !visual
                 .read(yard_shell::open_pages)
                 .contains(&"settings_editor.settings".to_owned()),
-            "Escape closes the Settings page"
+            "The close-page key closes the Settings tab"
         );
         visual.dispatch_action(settings_editor::Open);
         draw_frames(window, &mut cx, 2);

@@ -148,7 +148,9 @@ impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // GPUI uses a fixed caption height on Windows. Keep it as the minimum
         // while giving the bar contents room to grow with the UI font.
-        let height = ui::utils::platform_title_bar_height(window).max(1.75 * window.rem_size());
+        let height = ui::utils::platform_title_bar_height(window)
+            .max(1.75 * window.rem_size())
+            .max(crate::tab_bar_height(cx));
         let fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
         let protect = self.protect_caption;
         let decorations = window.window_decorations();

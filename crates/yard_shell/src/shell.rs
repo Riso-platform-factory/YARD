@@ -34,7 +34,10 @@ gpui::actions!(
     ]
 );
 
-gpui::actions!(yard, [Dismiss]);
+gpui::actions!(
+    yard,
+    [Dismiss, SelectNextPage, SelectPreviousPage, ClosePage]
+);
 gpui::actions!(yard, [Quit]);
 gpui::actions!(yard, [OpenRecent]);
 gpui::actions!(yard, [Minimize, Zoom, ToggleFullScreen, ToggleAlwaysOnTop]);
@@ -735,6 +738,7 @@ impl Render for WindowFrame {
             body
         })
         .children(self.slots.views("body"));
+        let body = yard_ui::production_a11y_element(body.into_element(), |_, _, _, _| Vec::new());
         let title = region(0, yard_ui::v_flex().w_full().flex_none())
             .child(keep_focus(yard_ui::v_flex().w_full()).children(self.slots.views("title_bar")));
         let status = region(5, yard_ui::v_flex().w_full().flex_none())
@@ -814,24 +818,20 @@ impl Render for TitleBarFrame {
         let mut left = items::elements(cx, Bar::Title(Side::Left));
         let mut center = items::elements(cx, Bar::Title(Side::Center));
         let right = items::elements(cx, Bar::Title(Side::Right));
-        let claim = pages::claim(cx, window.window_handle().window_id(), true);
+        let config = side_bars::config(cx);
+        let segments = side_bars::segments(config.title, cx, window);
+        if segments[0] == Pixels::ZERO {
+            left.append(&mut center);
+        }
         tracing::trace!(
             left = left.len(),
             center = center.len(),
             right = right.len(),
-            title = center.is_empty() && claim.is_none(),
+            title = false,
             "rendering title bar",
         );
-        // A page's claim takes the middle: the center items join the left group.
-        if claim.is_some() {
-            left.append(&mut center);
-        }
-        let config = side_bars::config(cx);
         let mut bar = yard_ui::TitleBar::new(SharedString::from(self.node.to_string()))
-            .window_groups(
-                side_bars::segments(config.title, cx, window),
-                config.title == Meet::Joined,
-            );
+            .window_groups(segments, config.title == Meet::Joined);
         if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
             bar = (provider.attach)(bar, window, cx);
         }
@@ -844,22 +844,20 @@ impl Render for TitleBarFrame {
         for icon in side_bars::icons(cx, SideBar::Left, ViewIcons::TitleBar) {
             bar = bar.left(icon);
         }
-        if let Some(zone) = claim {
-            bar = bar.zone(pages::zone_element(window, cx, zone, true));
-        } else if center.is_empty() {
-            let title = effective_window_title(window, cx).unwrap_or_default();
-            let selector = format!("WINDOW-TITLE-{title}");
-            bar = bar.center(
-                div().debug_selector(move || selector.clone()).child(
-                    yard_ui::Label::new(title)
-                        .size(yard_ui::LabelSize::Small)
-                        .color(yard_ui::TextColor::Muted),
-                ),
-            );
-        }
-        for item in center {
-            bar = bar.center(item);
-        }
+        let tabs = pages::page_tabs(window, cx);
+        bar = if center.is_empty() {
+            bar.zone(tabs)
+        } else {
+            // Keep the joined group's cut aligned with its side bar. Center
+            // contributions precede the scrolling tabs outside that fixed cut.
+            bar.zone(
+                yard_ui::h_flex()
+                    .size_full()
+                    .min_w_0()
+                    .child(yard_ui::h_flex().flex_none().gap_1().children(center))
+                    .child(div().flex_1().min_w_0().h_full().child(tabs)),
+            )
+        };
         for icon in side_bars::icons(cx, SideBar::Right, ViewIcons::TitleBar) {
             bar = bar.right(icon);
         }
@@ -3796,6 +3794,23 @@ pub fn init(cx: &mut App) {
 
 /// Binds the shell's default keys, including the application-wide quit key.
 pub fn bind_default_keys(cx: &mut App) {
+    let page_keys: [(&str, Box<dyn Action>, Option<&str>); 3] = [
+        ("ctrl-tab", Box::new(SelectNextPage), Some("Shell")),
+        (
+            "ctrl-shift-tab",
+            Box::new(SelectPreviousPage),
+            Some("Shell"),
+        ),
+        (
+            if cfg!(target_os = "macos") {
+                "cmd-w"
+            } else {
+                "ctrl-w"
+            },
+            Box::new(ClosePage),
+            Some("Shell"),
+        ),
+    ];
     #[cfg(target_os = "macos")]
     const DEFAULT_KEYS: &[(&str, LayoutAction)] = &[
         ("shift-escape", LayoutAction::ToggleZoom),
@@ -3842,7 +3857,8 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl-y", Box::new(Redo), Some("Shell")),
         ("ctrl-shift-z", Box::new(Redo), Some("Shell")),
     ];
-    let count = DEFAULT_KEYS.len() + 5 + standard_menu_keys.len() + undo_keys.len();
+    let count =
+        DEFAULT_KEYS.len() + 5 + standard_menu_keys.len() + undo_keys.len() + page_keys.len();
     let _group = tracing::info_span!("keys-bind", count).entered();
     let mut keys: Vec<(&str, Box<dyn Action>, Option<&str>)> = DEFAULT_KEYS
         .iter()
@@ -3875,6 +3891,7 @@ pub fn bind_default_keys(cx: &mut App) {
     keys.push((new_window_key, Box::new(NewWindow), Some("Shell")));
     keys.extend(standard_menu_keys);
     keys.extend(undo_keys);
+    keys.extend(page_keys);
     register_shell_keys(cx, keys);
 }
 
@@ -8428,7 +8445,7 @@ fn create_shell(
     let _window = window_scope(window, cx);
     if let Some(saved) = saved {
         side_bars::restore_state(cx, id, saved.side_bars.clone());
-        pages::restore(cx, id, saved.pages.clone());
+        pages::restore(cx, id, saved.pages.clone(), saved.selected_page.clone());
     }
     let item_subscriptions = Rc::new(RefCell::new(BTreeMap::new()));
     owned_state.borrow_mut().item_window =
@@ -9863,7 +9880,10 @@ impl Render for Shell {
                 }
             });
         }
-        cx.defer_in(window, |shell, window, cx| shell.sync_focus(window, cx));
+        cx.defer_in(window, |shell, window, cx| {
+            pages::track_focus(window, cx);
+            shell.sync_focus(window, cx);
+        });
         window.set_rem_size(yard_ui::ui_font_size(cx));
         let action_handlers = cx
             .try_global::<Registry>()
@@ -9970,6 +9990,9 @@ impl Render for Shell {
                 let _window_scope = window_scope(window, cx);
                 layout_action(LayoutAction::Hide, None, window, cx);
             })
+            .on_action(|_: &SelectNextPage, window, cx| pages::adjacent(window, cx, true))
+            .on_action(|_: &SelectPreviousPage, window, cx| pages::adjacent(window, cx, false))
+            .on_action(|_: &ClosePage, window, cx| pages::close_selected(window, cx))
             .on_action(|_: &SelectNextTab, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 layout_action(LayoutAction::SelectNextTab, None, window, cx);

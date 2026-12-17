@@ -33,21 +33,23 @@ fn request_window(
     pending.now_or_never().expect("opening completed")
 }
 
-fn assert_title(
-    cx: &TestAppContext,
-    window: AnyWindowHandle,
-    expected: &str,
-    selector: &'static str,
-) {
+fn assert_title(cx: &TestAppContext, window: AnyWindowHandle, expected: &str) {
     let mut visual = VisualTestContext::from_window(window, cx);
     assert_eq!(visual.window_title().as_deref(), Some(expected));
+    visual.update(yard_ui::debug_enable_production_a11y);
     visual.update(|window, cx| {
         window.refresh();
         let _ = window.draw(cx);
     });
+    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
     assert!(
-        visual.debug_bounds(selector).is_some(),
-        "missing {selector}"
+        frames
+            .last()
+            .expect("root tab accessibility frame")
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == gpui::Role::Tab && node.label() == Some(expected)),
+        "root tab label {expected:?}"
     );
 }
 
@@ -65,15 +67,15 @@ fn the_options_opener_applies_a_title_to_the_new_window(cx: &mut TestAppContext)
     });
     assert_eq!(observed.borrow_mut().pop(), Some(Some("Notes".into())));
     assert!(observed.borrow().is_empty());
-    assert_title(&cx, initial, "Notes", "WINDOW-TITLE-Notes");
+    assert_title(&cx, initial, "Notes");
     cx.update(|cx| yard_shell::set_window_title(cx, "Projects"));
 
     let mut opened_windows = Vec::new();
-    for (title, expected, selector) in [
-        (Some("Draft"), "Draft", "WINDOW-TITLE-Draft"),
-        (Some(""), "Projects", "WINDOW-TITLE-Projects"),
-        (Some(" \t "), "Projects", "WINDOW-TITLE-Projects"),
-        (None, "Projects", "WINDOW-TITLE-Projects"),
+    for (title, expected) in [
+        (Some("Draft"), "Draft"),
+        (Some(""), "Projects"),
+        (Some(" \t "), "Projects"),
+        (None, "Projects"),
     ] {
         let opened = request_window(
             &cx,
@@ -87,21 +89,21 @@ fn the_options_opener_applies_a_title_to_the_new_window(cx: &mut TestAppContext)
         assert_ne!(opened, initial);
         assert_eq!(observed.borrow_mut().pop(), Some(Some(expected.into())));
         assert!(observed.borrow().is_empty(), "exactly one creation attempt");
-        assert_title(&cx, opened, expected, selector);
-        assert_title(&cx, initial, "Projects", "WINDOW-TITLE-Projects");
+        assert_title(&cx, opened, expected);
+        assert_title(&cx, initial, "Projects");
         opened_windows.push(opened);
     }
 
     cx.update(|cx| yard_shell::set_window_title(cx, "Calendar"));
     cx.run_until_parked();
-    assert_title(&cx, opened_windows[0], "Draft", "WINDOW-TITLE-Draft");
+    assert_title(&cx, opened_windows[0], "Draft");
     for window in [
         initial,
         opened_windows[1],
         opened_windows[2],
         opened_windows[3],
     ] {
-        assert_title(&cx, window, "Calendar", "WINDOW-TITLE-Calendar");
+        assert_title(&cx, window, "Calendar");
     }
 }
 
@@ -171,8 +173,8 @@ fn rejected_and_refused_opens_leave_the_next_window_title_unchanged(cx: &mut Tes
         *observed.borrow(),
         [Some("Refused title".into()), Some("Notes".into())]
     );
-    assert_title(&cx, sibling, "Notes", "WINDOW-TITLE-Notes");
-    assert_title(&cx, initial, "Notes", "WINDOW-TITLE-Notes");
+    assert_title(&cx, sibling, "Notes");
+    assert_title(&cx, initial, "Notes");
 }
 
 #[gpui::test]
@@ -197,7 +199,7 @@ fn kept_and_disk_restores_do_not_reuse_the_windows_own_title(root: &mut TestAppC
     cx.run_until_parked();
     let mut visual = VisualTestContext::from_window(initial, &cx);
     visual.update(|window, cx| extension.set_window_title(window, "Private draft", cx));
-    assert_title(&cx, initial, "Private draft", "WINDOW-TITLE-Private draft");
+    assert_title(&cx, initial, "Private draft");
     assert!(!visual.simulate_close());
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
@@ -208,11 +210,11 @@ fn kept_and_disk_restores_do_not_reuse_the_windows_own_title(root: &mut TestAppC
     cx.run_until_parked();
     let [reopened] = cx.windows().try_into().expect("one kept window reopened");
     assert_eq!(*initial_observed.borrow(), [Some("Workspace".into())]);
-    assert_title(&cx, reopened, "Workspace", "WINDOW-TITLE-Workspace");
+    assert_title(&cx, reopened, "Workspace");
 
     let mut visual = VisualTestContext::from_window(reopened, &cx);
     visual.update(|window, cx| extension.set_window_title(window, "Private draft", cx));
-    assert_title(&cx, reopened, "Private draft", "WINDOW-TITLE-Private draft");
+    assert_title(&cx, reopened, "Private draft");
     cx.quit();
     cx.run_until_parked();
     let session_file = fixture.paths.session_file();
@@ -232,15 +234,10 @@ fn kept_and_disk_restores_do_not_reuse_the_windows_own_title(root: &mut TestAppC
         .try_into()
         .expect("one disk window restored");
     assert_eq!(*observed.borrow(), [Some("Notes".into())]);
-    assert_title(&restored, restored_window, "Notes", "WINDOW-TITLE-Notes");
+    assert_title(&restored, restored_window, "Notes");
     restored.update(|cx| yard_shell::set_window_title(cx, "Archive"));
     restored.run_until_parked();
-    assert_title(
-        &restored,
-        restored_window,
-        "Archive",
-        "WINDOW-TITLE-Archive",
-    );
+    assert_title(&restored, restored_window, "Archive");
 
     assert!(!VisualTestContext::from_window(restored_window, &restored).simulate_close());
     restored.run_until_parked();
@@ -258,5 +255,5 @@ fn kept_and_disk_restores_do_not_reuse_the_windows_own_title(root: &mut TestAppC
         *observed.borrow(),
         [Some("Notes".into()), Some("New draft".into())]
     );
-    assert_title(&restored, own, "New draft", "WINDOW-TITLE-New draft");
+    assert_title(&restored, own, "New draft");
 }

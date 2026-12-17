@@ -54,5 +54,10 @@
   "background_jobs.quit_keep": "Giữ ứng dụng mở",
   "background_jobs.quit_cancel": "Hủy tác vụ và thoát",
   "background_jobs.quit_wait": "Đợi và thoát",
-  "background_jobs.quit_timeout": "Ứng dụng vẫn mở vì các tác vụ nền chưa kết thúc."
+  "background_jobs.quit_timeout": "Ứng dụng vẫn mở vì các tác vụ nền chưa kết thúc.",
+  "pages": "Các trang",
+  "close_named_page": "Đóng {title}",
+  "action.next_page": "Chọn trang tiếp theo",
+  "action.previous_page": "Chọn trang trước",
+  "action.close_page": "Đóng trang"
 }

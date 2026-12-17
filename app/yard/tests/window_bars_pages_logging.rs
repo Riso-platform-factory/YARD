@@ -104,23 +104,19 @@ fn page_registration_open_close_and_bar_claims_log_groups_and_fields(cx: &mut Te
             window,
             cx,
             "one",
-            PageBars::new()
-                .title_bar(Tabs::new([tab("a"), tab("b")]).selected("a"))
-                .status_bar([status_item("branch", "main")]),
+            PageBars::new().status_bar([status_item("branch", "main")]),
         );
         set_bars(
             window,
             cx,
             "one",
-            PageBars::new()
-                .title_bar([status_item("swap", "Swapped")])
-                .status_bar(Tabs::new([tab("s1")])),
+            PageBars::new().status_bar(Tabs::new([tab("s1")])),
         );
         set_bars(
             window,
             cx,
             "one",
-            PageBars::new().title_bar(Tabs::new([tab("a")])),
+            PageBars::new().status_bar(Tabs::new([tab("a")])),
         );
         set_bars(
             window,
@@ -138,7 +134,6 @@ fn page_registration_open_close_and_bar_claims_log_groups_and_fields(cx: &mut Te
                 assert_eq!(g.level, Level::INFO);
                 (
                     field(g, "page").to_owned(),
-                    field(g, "title_bar").to_ascii_lowercase(),
                     field(g, "status_bar").to_ascii_lowercase(),
                 )
             })
@@ -146,11 +141,11 @@ fn page_registration_open_close_and_bar_claims_log_groups_and_fields(cx: &mut Te
         assert_eq!(
             claims,
             [
-                ("one".into(), "tabs".into(), "items".into()),
-                ("one".into(), "items".into(), "tabs".into()),
-                ("one".into(), "tabs".into(), "none".into()),
-                ("one".into(), "none".into(), "items".into()),
-                ("one".into(), "none".into(), "none".into()),
+                ("one".into(), "items".into()),
+                ("one".into(), "tabs".into()),
+                ("one".into(), "tabs".into()),
+                ("one".into(), "items".into()),
+                ("one".into(), "none".into()),
             ]
         );
 
@@ -225,7 +220,7 @@ fn page_and_layout_refusals_log_at_info_without_warnings_or_errors(cx: &mut Test
                 window,
                 cx,
                 id,
-                PageBars::new().title_bar([status_item("stolen", "Stolen")]),
+                PageBars::new().status_bar([status_item("stolen", "Stolen")]),
             );
             assert_info_refusal(trace, g_mark, l_mark, &format!("set_page_bars {id}"));
         }
@@ -310,14 +305,12 @@ fn drawing_pages_tabs_and_page_items_logs_nothing_above_trace(cx: &mut TestAppCo
                     window,
                     cx,
                     "one",
-                    PageBars::new()
-                        .title_bar(Tabs::new(MANY.map(tab)).selected("t00"))
-                        .status_bar([Item::new("p-popup").text("Details").on_click(Click::popup(
-                            |_, cx| {
-                                let focus = cx.focus_handle().tab_index(0).tab_stop(true);
-                                cx.new(|_| LogPopup(focus)).into()
-                            },
-                        ))]),
+                    PageBars::new().status_bar([Item::new("p-popup").text("Details").on_click(
+                        Click::popup(|_, cx| {
+                            let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                            cx.new(|_| LogPopup(focus)).into()
+                        }),
+                    )]),
                 ),
                 _ => {
                     click(&mut visual, "yard-item-p-popup");

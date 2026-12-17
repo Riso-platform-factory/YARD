@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, OnceLock},
 };
 use tour_cards_support::{
     BootedTour, RenderTrace, TourSpec, contains_rect, lock_tests,
@@ -659,21 +659,18 @@ fn topmost_card_and_menu_follow_the_active_window_and_show_unavailability() {
 }
 
 fn assert_title(tour: &mut Tour, window: AnyWindowHandle, title: &str) {
-    static DEFAULT_SELECTOR: LazyLock<String> =
-        LazyLock::new(|| format!("WINDOW-TITLE-{}", yard::startup::application().product.name));
-    draw(window, &mut tour.cx);
     let mut visual = tour.visual(window);
+    visual.update(yard_ui::debug_enable_production_a11y);
+    draw(window, &mut tour.cx);
     assert_eq!(visual.window_title().as_deref(), Some(title));
-    // The debug selector uses the full text of the drawn title.
+    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let frame = frames.last().expect("production AccessKit frame");
     assert!(
-        visual
-            .debug_bounds(match title {
-                NOTES => "WINDOW-TITLE-Tour: Notes",
-                DRAFT => "WINDOW-TITLE-Tour: Draft",
-                _ => DEFAULT_SELECTOR.as_str(),
-            })
-            .is_some(),
-        "missing drawn title {title:?}"
+        frame
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == gpui::Role::Tab && node.label() == Some(title)),
+        "missing root tab label {title:?}"
     );
 }
 

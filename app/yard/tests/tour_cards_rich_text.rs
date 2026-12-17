@@ -965,6 +965,7 @@ fn truncate_tour_clamps_one_line_and_multiline_inside_link_and_code_with_plain_e
     draw(window, &mut tour.cx);
 
     let mut visited = Vec::new();
+    let mut chrome_stops = 0usize;
     let mut card_ring_stops = 0usize;
     let mut cut_link_hits = 0usize;
     for _ in 0..40 {
@@ -977,6 +978,11 @@ fn truncate_tour_clamps_one_line_and_multiline_inside_link_and_code_with_plain_e
             break;
         }
         visited.push(focused);
+        let title = bounds(&mut visual, "yard-title-bar");
+        if !focused_border_quads_in(&mut visual, title).is_empty() {
+            chrome_stops += 1;
+            continue;
+        }
         if !focused_border_quads_in(&mut visual, card.dilate(px(4.))).is_empty() {
             card_ring_stops += 1;
         }
@@ -1008,9 +1014,9 @@ fn truncate_tour_clamps_one_line_and_multiline_inside_link_and_code_with_plain_e
         "no trailing link or other element inside the truncate card may receive tab focus"
     );
     assert_eq!(
-        visited.len(),
+        visited.len() - chrome_stops,
         1,
-        "trailing link past the cut must be absent from the tab sequence (only the visible cut link may be visited; visited={})",
+        "trailing link past the cut must be absent from the tab sequence (excluding title bar stops, only the visible cut link may be visited; visited={})",
         visited.len()
     );
 

@@ -13,7 +13,7 @@ use window_bars_support::*;
 
 fn claim(window: AnyWindowHandle, cx: &mut TestAppContext, tabs: Tabs) {
     open(window, cx, "one");
-    set_bars(window, cx, "one", PageBars::new().title_bar(tabs));
+    set_bars(window, cx, "one", PageBars::new().status_bar(tabs));
 }
 
 fn closable(id: &'static str, label: &'static str) -> Tab {
@@ -86,7 +86,7 @@ fn tabs_are_a_list_in_order_inside_the_zone_and_draw_their_labels() {
         ])
         .selected("b"),
     );
-    let zone = title_zone(&mut visual);
+    let zone = status_zone(&mut visual);
     let mut edge = zone.left();
     for selector in ["yard-tab-a", "yard-tab-b", "yard-tab-c"] {
         let tab = bounds(&mut visual, selector);
@@ -123,7 +123,7 @@ fn the_selected_tab_is_shown_selected_and_follows_selection_changes(cx: &mut Tes
         window,
         cx,
         "one",
-        PageBars::new().title_bar(Tabs::new(four()).selected("c")),
+        PageBars::new().status_bar(Tabs::new(four()).selected("c")),
     );
     let b_when_c = tab_paint(&mut visual, "yard-tab-b");
     let c_when_c = tab_paint(&mut visual, "yard-tab-c");
@@ -137,14 +137,14 @@ fn the_selected_tab_is_shown_selected_and_follows_selection_changes(cx: &mut Tes
         window,
         cx,
         "one",
-        PageBars::new().title_bar(Tabs::new(four())),
+        PageBars::new().status_bar(Tabs::new(four())),
     );
     assert_ne!(tab_paint(&mut visual, "yard-tab-b"), b_when_b);
     assert_ne!(tab_paint(&mut visual, "yard-tab-c"), c_when_c);
 }
 
 #[gpui::test]
-fn clicking_a_tab_calls_on_select_with_its_id_in_either_bar(cx: &mut TestAppContext) {
+fn clicking_a_status_tab_calls_on_select_with_its_id(cx: &mut TestAppContext) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
     open(window, cx, "one");
@@ -152,25 +152,20 @@ fn clicking_a_tab_calls_on_select_with_its_id_in_either_bar(cx: &mut TestAppCont
         window,
         cx,
         "one",
-        PageBars::new()
-            .title_bar(recording(
-                Tabs::new([
-                    Tab::new("a", "Alpha"),
-                    closable("b", "Bravo"),
-                    Tab::new("c", "Charlie"),
-                ])
-                .selected("a"),
-            ))
-            .status_bar(recording(
-                Tabs::new([Tab::new("s1", "First"), Tab::new("s2", "Second")]).selected("s1"),
-            )),
+        PageBars::new().status_bar(recording(
+            Tabs::new([
+                Tab::new("a", "Alpha"),
+                closable("b", "Bravo"),
+                Tab::new("c", "Charlie"),
+            ])
+            .selected("a"),
+        )),
     );
     click(&mut visual, "yard-tab-c");
     click(&mut visual, "yard-tab-b");
     click(&mut visual, "yard-tab-a");
-    click(&mut visual, "yard-tab-s2");
     let calls = calls(cx);
-    assert_eq!(calls.selected, ["c", "b", "a", "s2"]);
+    assert_eq!(calls.selected, ["c", "b", "a"]);
     assert!(calls.closed.is_empty());
 }
 
@@ -241,7 +236,7 @@ fn apply(window: &mut Window, cx: &mut App) {
         apply(window, cx);
     });
     let ext = ext(cx);
-    ext.set_page_bars(window, cx, "one", PageBars::new().title_bar(tabs));
+    ext.set_page_bars(window, cx, "one", PageBars::new().status_bar(tabs));
 }
 
 #[gpui::test]
@@ -271,7 +266,7 @@ fn a_page_can_change_its_tabs_from_the_callbacks(cx: &mut TestAppContext) {
     let a = bounds(&mut visual, "yard-tab-a");
     let c = bounds(&mut visual, "yard-tab-c");
     assert!(a.right() <= c.left());
-    title_zone(&mut visual);
+    status_zone(&mut visual);
 }
 
 #[gpui::test]
@@ -280,21 +275,21 @@ fn tabs_that_do_not_fit_scroll_inside_a_zone_that_stays_put(cx: &mut TestAppCont
     let mut visual = app.visual(cx);
     claim(window, cx, Tabs::new([tab("t00")]));
     let (left, right, zone) = (
-        bounds(&mut visual, "yard-title-left"),
-        bounds(&mut visual, "yard-title-right"),
-        title_zone(&mut visual),
+        bounds(&mut visual, "yard-status-left"),
+        bounds(&mut visual, "yard-status-right"),
+        status_zone(&mut visual),
     );
 
     set_bars(
         window,
         cx,
         "one",
-        PageBars::new().title_bar(recording(Tabs::new(MANY.map(tab)).selected("t00"))),
+        PageBars::new().status_bar(recording(Tabs::new(MANY.map(tab)).selected("t00"))),
     );
     // The tabs scroll first: the groups and the zone do not move.
-    assert_eq!(bounds(&mut visual, "yard-title-left"), left);
-    assert_eq!(bounds(&mut visual, "yard-title-right"), right);
-    assert_eq!(title_zone(&mut visual), zone);
+    assert_eq!(bounds(&mut visual, "yard-status-left"), left);
+    assert_eq!(bounds(&mut visual, "yard-status-right"), right);
+    assert_eq!(status_zone(&mut visual), zone);
     let first = bounds(&mut visual, "yard-tab-t00");
     let last = bounds(&mut visual, "yard-tab-t29");
     assert!(
@@ -321,9 +316,9 @@ fn tabs_that_do_not_fit_scroll_inside_a_zone_that_stays_put(cx: &mut TestAppCont
         "the end of the list came into view"
     );
     assert!(zone.intersect(&scrolled_last).size.width > px(0.));
-    assert_eq!(title_zone(&mut visual), zone);
-    assert_eq!(bounds(&mut visual, "yard-title-left"), left);
-    assert_eq!(bounds(&mut visual, "yard-title-right"), right);
+    assert_eq!(status_zone(&mut visual), zone);
+    assert_eq!(bounds(&mut visual, "yard-status-left"), left);
+    assert_eq!(bounds(&mut visual, "yard-status-right"), right);
 
     // A tab that is scrolled into view can be clicked.
     click(&mut visual, "yard-tab-t29");
@@ -389,181 +384,4 @@ fn tab_callbacks_read_the_clicked_windows_page_stack_while_another_window_is_act
             ),
         ]
     );
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[gpui::test]
-fn pressing_and_dragging_a_joined_title_tab_does_not_move_the_window(cx: &mut TestAppContext) {
-    use gpui::MouseButton;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    use yard_app::Meet;
-    use yard_test::capture_trace;
-
-    capture_trace(|trace| {
-        let app = large_app(cx, both_open().title_bar(Meet::Joined), pages);
-        let mut visual = app.visual(cx);
-        claim(
-            app.window().into(),
-            cx,
-            recording(Tabs::new([Tab::new("caption", "Caption tab")])),
-        );
-        click(&mut visual, "yard-tab-caption");
-        assert_eq!(calls(cx).selected, ["caption"]);
-        let from = bounds(&mut visual, "yard-tab-caption").center();
-        let mark = trace.groups().len();
-        visual.simulate_mouse_move(from, None, Default::default());
-        visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
-        app.draw(cx);
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            visual.simulate_mouse_move(
-                point(from.x + px(8.), from.y),
-                MouseButton::Left,
-                Default::default(),
-            );
-        }));
-        let moves: Vec<_> = trace.groups()[mark..]
-            .iter()
-            .filter(|group| {
-                group.name == "window-control"
-                    && group
-                        .fields
-                        .get("action")
-                        .is_some_and(|action| action == "move")
-            })
-            .cloned()
-            .collect();
-        assert!(
-            moves.is_empty() && result.is_ok(),
-            "a title tab started a window move: {moves:?}"
-        );
-        visual.simulate_mouse_up(from, MouseButton::Left, Default::default());
-    });
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[gpui::test]
-fn double_clicking_a_joined_title_tab_does_not_maximize(cx: &mut TestAppContext) {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    use yard_app::Meet;
-    use yard_test::capture_trace;
-
-    capture_trace(|trace| {
-        let app = large_app(cx, both_open().title_bar(Meet::Joined), pages);
-        let mut visual = app.visual(cx);
-        claim(
-            app.window().into(),
-            cx,
-            recording(Tabs::new([Tab::new("caption", "Caption tab")])),
-        );
-        let at = bounds(&mut visual, "yard-tab-caption").center();
-        visual.simulate_mouse_move(at, None, Default::default());
-        let mark = trace.groups().len();
-        let result = catch_unwind(AssertUnwindSafe(|| double_click(&mut visual, at)));
-        let maximizes: Vec<_> = trace.groups()[mark..]
-            .iter()
-            .filter(|group| {
-                group.name == "window-control"
-                    && group
-                        .fields
-                        .get("action")
-                        .is_some_and(|action| action == "maximize")
-            })
-            .cloned()
-            .collect();
-        assert!(
-            maximizes.is_empty() && result.is_ok(),
-            "a title tab maximized the window: {maximizes:?}"
-        );
-        assert!(!visual.update(|window, _| window.is_maximized()));
-        assert!(!calls(cx).selected.is_empty());
-    });
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn blank_caption_in_the_claim(
-    visual: &mut VisualTestContext,
-    cx: &mut TestAppContext,
-    window: AnyWindowHandle,
-) -> gpui::Point<Pixels> {
-    claim(
-        window,
-        cx,
-        recording(Tabs::new([tab("a"), tab("b"), tab("c")])),
-    );
-    let zone = title_zone(visual);
-    let last = bounds(visual, "yard-tab-c");
-    assert!(
-        zone.right() - last.right() > px(100.),
-        "the tabs leave a wide blank area"
-    );
-    let blank = point((last.right() + zone.right()) / 2., last.center().y);
-    assert!(zone.contains(&blank) && !last.contains(&blank));
-    blank
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[gpui::test]
-fn dragging_blank_space_after_title_tabs_reaches_the_window_move(cx: &mut TestAppContext) {
-    use gpui::MouseButton;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    use yard_app::Meet;
-    use yard_test::capture_trace;
-
-    capture_trace(|trace| {
-        let app = large_app(cx, both_open().title_bar(Meet::Joined), pages);
-        let mut visual = app.visual(cx);
-        let from = blank_caption_in_the_claim(&mut visual, cx, app.window().into());
-        visual.simulate_mouse_move(from, None, Default::default());
-        visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
-        app.draw(cx);
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            visual.simulate_mouse_move(
-                point(from.x + px(8.), from.y),
-                MouseButton::Left,
-                Default::default(),
-            );
-        }));
-        assert!(
-            trace
-                .groups()
-                .iter()
-                .any(|group| group.name == "window-control"
-                    && group.fields.get("action").map(String::as_str) == Some("move")),
-            "blank space in the claimed title zone should start a window move"
-        );
-        assert!(
-            result.is_err(),
-            "the drag reached the headless platform's native boundary"
-        );
-        assert!(calls(cx).selected.is_empty());
-    });
-}
-
-#[cfg(target_os = "linux")]
-#[gpui::test]
-fn double_clicking_blank_space_after_title_tabs_maximizes(cx: &mut TestAppContext) {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    use yard_app::Meet;
-    use yard_test::capture_trace;
-
-    capture_trace(|trace| {
-        let app = large_app(cx, both_open().title_bar(Meet::Joined), pages);
-        let mut visual = app.visual(cx);
-        let at = blank_caption_in_the_claim(&mut visual, cx, app.window().into());
-        visual.simulate_mouse_move(at, None, Default::default());
-        let result = catch_unwind(AssertUnwindSafe(|| double_click(&mut visual, at)));
-        assert!(
-            trace
-                .groups()
-                .iter()
-                .any(|group| group.name == "window-control"
-                    && group.fields.get("action").map(String::as_str) == Some("maximize")),
-            "blank space in the claimed title zone should maximize"
-        );
-        assert!(
-            result.is_err(),
-            "maximize reached the headless platform's native boundary"
-        );
-        assert!(calls(cx).selected.is_empty());
-    });
 }

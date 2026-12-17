@@ -100,7 +100,7 @@ impl Render for PageSurface {
     }
 }
 
-fn register_doc_component(cx: &mut App, ext: &Extension) {
+pub fn register_doc_component(cx: &mut App, ext: &Extension) {
     cx.set_global(Probe(ext.clone()));
     ext.register(cx, "probe.doc", &[], |node, _, _, cx| {
         let selector = node.to_string();
@@ -257,7 +257,7 @@ pub fn set_bars(window: AnyWindowHandle, cx: &mut TestAppContext, id: &str, bars
     draw(window, cx);
 }
 
-/// The pages open above the root in `window`, bottom to top.
+/// The non-root pages in `window`, in tab order.
 pub fn open_ids(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     window
         .update(cx, |_, window, _| window.activate_window())
@@ -383,7 +383,7 @@ pub fn status_zone(visual: &mut VisualTestContext) -> Bounds<Pixels> {
 }
 
 pub fn no_zones(visual: &mut VisualTestContext) {
-    absent(visual, &[TITLE_ZONE, STATUS_ZONE]);
+    absent(visual, &[STATUS_ZONE]);
 }
 
 pub fn tab(id: &'static str) -> Tab {

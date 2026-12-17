@@ -54,5 +54,10 @@
   "background_jobs.quit_keep": "Keep Open",
   "background_jobs.quit_cancel": "Cancel Jobs and Quit",
   "background_jobs.quit_wait": "Wait and Quit",
-  "background_jobs.quit_timeout": "The application is still open because background jobs have not finished."
+  "background_jobs.quit_timeout": "The application is still open because background jobs have not finished.",
+  "pages": "Pages",
+  "close_named_page": "Close {title}",
+  "action.next_page": "Select Next Page",
+  "action.previous_page": "Select Previous Page",
+  "action.close_page": "Close Page"
 }

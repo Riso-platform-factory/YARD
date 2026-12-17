@@ -149,7 +149,7 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
             ],
         );
 
-        // Title Bar stays painted even without a focusable contribution.
+        // The root page tab keeps the title bar in the keyboard cycle.
         fn status_only(cx: &mut gpui::App, ext: &yard_shell::Extension) {
             root(cx, ext);
             text_item(
@@ -167,6 +167,11 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
         bounds(&mut visual, TITLE);
         let body = node_focus(&mut visual, "document");
         let status = control_focus(&mut visual, "yard-item-probe-status-left");
+        press_key(&mut visual, "f6");
+        app.draw(&mut minimal);
+        let title = focused(&mut visual);
+        assert_ne!(title, body);
+        assert_ne!(title, status);
         focus(&mut visual, &body);
         app.draw(&mut minimal);
         cycle(
@@ -174,7 +179,11 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
             &app,
             &mut visual,
             trace,
-            &[("body", Some(body)), ("statusbar", Some(status))],
+            &[
+                ("body", Some(body)),
+                ("statusbar", Some(status)),
+                ("titlebar", Some(title)),
+            ],
         );
     });
 }
@@ -192,24 +201,12 @@ fn blank_bar_space_leaves_keyboard_focus_in_the_body(cx: &mut TestAppContext) {
         let document = node_focus(&mut visual, "document");
         focus(&mut visual, &document);
         app.draw(&mut cx);
-        let title = bounds(&mut visual, TITLE);
-        let status = bounds(&mut visual, STATUS);
         let activity = bounds(&mut visual, ACTIVITY);
+        let blank_title = blank_bar_space(&mut visual, TITLE);
+        let blank_status = blank_bar_space(&mut visual, STATUS);
         for (region, at) in [
-            (
-                TITLE,
-                point(
-                    bounds(&mut visual, "yard-item-probe-title-center").left() - px(40.),
-                    title.center().y,
-                ),
-            ),
-            (
-                STATUS,
-                point(
-                    bounds(&mut visual, "yard-item-probe-status-center").left() - px(40.),
-                    status.center().y,
-                ),
-            ),
+            (TITLE, blank_title),
+            (STATUS, blank_status),
             (
                 ACTIVITY,
                 point(activity.center().x, activity.bottom() - px(30.)),

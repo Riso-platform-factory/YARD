@@ -58,7 +58,7 @@ The extension draws none of these.
 ## The title bar's three groups
 
 - **Left group:** the window controls on macOS, then the items placed on the left, then the left side bar's toggle.
-- **Middle:** the page's zone (see below). Without a claim, it holds the items placed in the center, or the window's title when there is none.
+- **Middle:** the window's page tabs ([page-tabs](./page-tabs.md)): the root's tab, labelled with the window's title, then one tab per open page. The window's title is not drawn on its own. Items placed in the center go to the end of the left group, or right after it when it has a fixed width (joined to a side bar). The strip paints no background of its own, so the title bar's color shows through.
 - **Right group:** the right side bar's view icons while it is open, then the items placed on the right, then its toggle, then the window controls on Windows and Linux.
 - **Blank space** anywhere in the bar drags the window, and a double-click maximizes or restores it.
 
@@ -72,46 +72,45 @@ ext.register_page(cx, Page::new("workspace").title("Workspace"),
 
 ext.open_page(window, cx, "workspace");
 
-// From the page, while it is open in that window:
+// From the page, while it is selected in that window:
 ext.set_page_bars(window, cx, "workspace", PageBars::new()
-    .title_bar(Tabs::new([Tab::new("a.rs", "a.rs"), Tab::new("b.rs", "b.rs").closable()])
+    .status_bar(Tabs::new([Tab::new("a.rs", "a.rs"), Tab::new("b.rs", "b.rs").closable()])
         .selected("a.rs")
         .on_select(|id, window, cx| ..)
-        .on_close(|id, window, cx| ..))
-    .status_bar([Item::new("branch").text("main")]));
+        .on_close(|id, window, cx| ..)));
 
 ext.close_page(window, cx, "workspace");
 ```
 
 **A page's id is unique in the application:** a second extension registering a taken id is refused with an `ERROR` (also in the diagnostic log), and the first stays. The same extension registering it again replaces it.
 
-**One page shows at a time in each window:**
-- The application's root (`place_root`, with its layout tree) is the first page, at the bottom. It cannot be closed.
-- `open_page` shows an extension's page in the body and puts it on top of the window's pages. Opening a page that is already open moves it to the top.
-- `close_page` removes the page; the page below it shows again.
+**Every open page is a tab in the title bar; the selected one shows** ([page-tabs](./page-tabs.md)):
+- The application's root (`place_root`, with its layout tree) is the first tab. It cannot be closed.
+- `open_page` adds the page's tab right after the selected tab and selects it. Opening a page that is already open selects its tab.
+- `close_page`, the tab's close button, a middle click and `yard::ClosePage` close it; the tab selected before it is selected again, else its left neighbour.
+- `yard::SelectNextPage` / `yard::SelectPreviousPage` (`ctrl-tab` / `ctrl-shift-tab`) switch tabs; `yard::ClosePage` is `cmd-w` on macOS and `ctrl-w` elsewhere. They do nothing while a modal is open.
 - A page's view is created the first time it opens in a window, and kept while the window lives, so its state survives closing and opening.
-- The root's layout tree stays alive under a page. Zoom and layout actions refuse with an `INFO` while another page shows.
+- The root's layout tree stays alive while another tab is selected. Zoom and layout actions refuse with an `INFO` meanwhile.
 
-**The open page may claim the middle** of the title bar, of the status bar, or of both:
-- A bar's middle takes a `Tabs` or a list of `Item`s.
+**The selected page may claim the middle of the status bar** (the title bar's middle belongs to the page tabs):
+- The middle takes a `Tabs` or a list of `Item`s.
 - `Tabs` is a tab navigation the shell draws, with a selected tab, closable tabs, and select and close callbacks. A page's items work as bar items do (clicks, popups), and belong to the page; their placement is ignored.
 - It cannot give a view.
 
 **While the middle is claimed:**
 - It takes all the room between the two groups.
-- Items placed in the center move to the end of the left group's items, before the left side bar's toggle, and the window's title is not shown.
+- Items placed in the center move to the end of the left group's items.
 - When room runs short, the tabs scroll first, then the groups clip as they do today.
 
 **Releasing:**
-- The claim ends when the page closes, when another page shows over it, or when it calls `set_page_bars` with `PageBars::new()`. The middle returns to what it held.
+- The claim ends when the page closes, when another tab is selected, or when it calls `set_page_bars` with `PageBars::new()`. The middle returns to what it held.
 - The page changes its claim by calling `set_page_bars` again, for example when its tabs change. A page that shows again gets its last claim back.
 
 **Focus across pages:**
-- **When a page opens:** the focus moves to the page's first focusable control, or leaves the body if the page has none. This happens when the focus was in the root, or nowhere. The exact focused control is remembered for the root.
+- **When a tab is selected:** the focus moves to the control that last had it in that page, or its first focusable control, or out of the body if it has none. This happens when the focus was in the body, or nowhere. Each page, the root included, remembers its last focused control as the focus moves; a remembered control that is gone counts as none.
 - **Focus elsewhere is left alone:** a focus in a bar or a side bar stays where it is, and nothing moves while a modal is open.
-- **When the root shows again:** the remembered control takes the focus back if the focus was inside the closed page, or nowhere.
 - **A deliberate focus change wins:** focusing another control in the same update as a page operation keeps that focus. A blur in the same update is not told apart from the shell's own fallback, so the page transition still runs; to keep the focus out of the page, focus something else. `TODO(window-bars)`: tell an explicit blur apart once GPUI reports why the focus was lost.
-- **Tabs and items in a claimed middle** are controls: pressing them does not drag the window. The middle's blank space still does.
+- **Page tabs, and tabs and items in a claimed middle,** are controls: pressing them does not drag the window, and selecting one does not leave the focus on it. The blank space still drags.
 
 **Remembered per window, in the session:** the pages open above the root, in order. A remembered page that is no longer registered is skipped.
 

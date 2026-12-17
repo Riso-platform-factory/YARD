@@ -14,7 +14,7 @@ Stability row S33 (design review finding P3) with the remaining parts of [YARD#7
 
 ## Contract
 
-1. **A page, not a modal.** `settings_editor` contributes a Settings page to the main window's body through the pages API (`docs/src/development/window-bars.md`). `settings_editor::Open` (Cmd+, / Ctrl+,, the menu item) shows that page in the active window, focusing its search field; opening it again focuses the existing page. Escape or the page's close button returns to the previous page, and focus goes back where it was. The `TODO(settings-ui)` about a separate window is removed.
+1. **A page, not a modal.** `settings_editor` contributes a Settings page to the main window's body through the pages API (`docs/src/development/window-bars.md`). `settings_editor::Open` (Cmd+, / Ctrl+,, the menu item) shows that page in the active window, focusing its search field; opening it again focuses the existing page. Since [page-tabs](./page-tabs.md) the page is a tab in the title bar: it closes with its tab (close button, middle click, `cmd-w` / `ctrl-w`), and the tab selected before it shows again with its focus. Escape no longer closes it, and the page has no close button of its own. The `TODO(settings-ui)` about a separate window is removed.
 2. **Search.** A search field at the top filters every section's fields by title, help, and key (case- and accent-insensitive, in the current language). Sections with no match are hidden; an empty result shows "No settings match". The filter does not change any value.
 3. **Structured values.** A field whose schema is an array of strings, numbers, or enum values gets a list control: add, remove, reorder (keyboard and pointer), each item edited with the control its item schema implies. An object whose values share one schema (a map) gets a key/value list with the same operations. Other objects show their properties as nested fields. Each change is written through the settings writer as one value, so `Settings::validate` and the type check apply. Deeper or mixed shapes keep "Edit in settings.json" only for developers; the help text says so.
    - **Supported shapes.** Lists and maps of scalars or enums, and objects whose properties are supported shapes. Anything else (a list of lists, a list of objects, a map of lists, a free-form JSON value) shows "Edit in settings.json" with a line saying the editor cannot show this shape.
@@ -28,7 +28,7 @@ Stability row S33 (design review finding P3) with the remaining parts of [YARD#7
 
 ## Tests
 
-- Opening Settings from the menu, the key, and the palette shows one page in the active window with the search field focused; Escape returns to the previous page and its focus.
+- Opening Settings from the menu, the key, and the palette shows one page in the active window with the search field focused; closing its tab returns to the previous tab and its focus; Escape does not close it.
 - Search filters by title, help, and key, in English and Vietnamese, and "No settings match" when nothing matches.
 - A list of strings: add, edit, remove, reorder by keyboard; each change writes one value; an invalid item is refused with the editor's error, and nothing is written.
 - A map of string to colour: add and rename a key, refuse a duplicate key.

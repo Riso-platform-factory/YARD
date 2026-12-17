@@ -25,5 +25,8 @@
   "menu.select_all": "Select All",
   "menu.minimize": "Minimize",
   "menu.zoom_window": "Zoom",
-  "menu.window": "Window"
+  "menu.window": "Window",
+  "menu.next_page": "Select Next Page",
+  "menu.previous_page": "Select Previous Page",
+  "menu.close_page": "Close Page"
 }

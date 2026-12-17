@@ -343,7 +343,7 @@ fn open_page_tabs(visual: &mut VisualTestContext) {
             window,
             cx,
             "fc.page",
-            PageBars::new().title_bar(
+            PageBars::new().status_bar(
                 Tabs::new([
                     Tab::new("alpha", "Alpha").closable(),
                     Tab::new("bravo", "Bravo").closable(),

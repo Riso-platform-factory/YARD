@@ -25,5 +25,8 @@
   "menu.select_all": "Chọn tất cả",
   "menu.minimize": "Thu nhỏ",
   "menu.zoom_window": "Phóng to",
-  "menu.window": "Cửa sổ"
+  "menu.window": "Cửa sổ",
+  "menu.next_page": "Chọn trang tiếp theo",
+  "menu.previous_page": "Chọn trang trước",
+  "menu.close_page": "Đóng trang"
 }

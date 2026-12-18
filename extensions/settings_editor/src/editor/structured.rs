@@ -71,7 +71,6 @@ impl SettingsEditor {
             .id((control_id, "keyboard"))
             .relative()
             .child(anchor)
-            .track_focus(&focus)
             .on_key_down(move |event, window, cx| {
                 if event.keystroke.key == "enter" || event.keystroke.key == "space" {
                     let _ = view.update(cx, |this, cx| action(this, window, cx));

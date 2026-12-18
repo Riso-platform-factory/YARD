@@ -1428,15 +1428,20 @@ impl Render for SettingsEditor {
                         .or_insert_with(|| cx.focus_handle())
                         .clone();
                     self.controls.insert(id.clone(), focus.clone());
+                    let anchor = control_anchor(&id, &focus, &self.field_scroll, window, cx, false);
                     let view = cx.weak_entity();
                     let toggle_key = key.clone();
                     let page_key = page.key;
                     rows.push(
                         div()
+                            .relative()
                             .self_start()
                             .p(yard_ui::Space::S8.rems(cx))
                             .debug_selector(|| id.clone())
+                            .child(anchor)
                             .child(
+                                // TODO(atspi-expanded): Linux AT-SPI reports no expanded state for the Advanced button. Unblocked by an AccessKit release that maps expanded to AT-SPI, reached through a GPUI update.
+                                // https://github.com/Riso-platform-factory/YARD/issues/85
                                 Button::new(id, t(cx, "settings_editor.advanced"))
                                     .with_focus_handle(focus)
                                     .aria_expanded(expanded)

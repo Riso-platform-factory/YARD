@@ -266,3 +266,335 @@ fn invalid_nested_color_opens_advanced_and_offers_repair(cx: &mut TestAppContext
 fn invalid_theme_scope_opens_advanced_and_offers_repair(cx: &mut TestAppContext) {
     assert_nested_invalid_color(cx, serde_json::json!({"[One Dark]":42}));
 }
+
+fn press_key(visual: &mut gpui::VisualTestContext, key: &str) {
+    let os = visual.read(|cx| cx.platform_info().os);
+    let keystroke = gpui::Keystroke::parse_with_os(key, os)
+        .expect("valid keystroke")
+        .with_simulated_ime();
+    visual.update(|window, cx| window.dispatch_keystroke(keystroke.clone(), cx));
+    visual.simulate_event(gpui::KeyUpEvent { keystroke });
+}
+
+fn page_scroll_viewport(f: &mut Fixture) -> Rect {
+    let sidebar = bounds(f, "settings-sidebar");
+    let crumb = bounds(f, "settings-breadcrumb");
+    let (pad, max_w, window_w) = f.visual.update(|w, cx| {
+        let rem = yard_ui::ui_font_size(cx);
+        (
+            yard_ui::Space::S16.rems(cx).to_pixels(rem),
+            (yard_ui::Space::S48.rems(cx) * 16.).to_pixels(rem),
+            w.viewport_size().width,
+        )
+    });
+    let left = crumb.left();
+    let right = (window_w - pad).min(left + max_w);
+    gpui::Bounds::from_corners(
+        gpui::point(left, sidebar.top()),
+        gpui::point(right, sidebar.bottom()),
+    )
+}
+
+fn is_control_focused(f: &mut Fixture, selector: &str) -> bool {
+    f.visual.update(|w, cx| {
+        settings_editor::debug_control_focus(w, cx, selector)
+            .is_some_and(|handle| handle.is_focused(w))
+    })
+}
+
+fn scroll_offset(f: &mut Fixture, initial_breadcrumb_top: gpui::Pixels) -> gpui::Pixels {
+    initial_breadcrumb_top - bounds(f, "settings-breadcrumb").top()
+}
+
+fn tab_until_focused(
+    f: &mut Fixture,
+    key: &str,
+    target: &str,
+    initial_breadcrumb_top: gpui::Pixels,
+) -> (gpui::Pixels, Rect, gpui::Pixels, Rect) {
+    for _ in 0..80 {
+        let scroll_before = scroll_offset(f, initial_breadcrumb_top);
+        let before = bounds(f, target);
+        f.visual.simulate_keystrokes(key);
+        f.draw();
+        if is_control_focused(f, target) {
+            return (
+                scroll_before,
+                before,
+                scroll_offset(f, initial_breadcrumb_top),
+                bounds(f, target),
+            );
+        }
+    }
+    panic!("{key} never reached {target}");
+}
+
+fn assert_scrolled_down_just_enough(
+    target: &str,
+    viewport: Rect,
+    row_pad: gpui::Pixels,
+    before: Rect,
+    after: Rect,
+    scroll_before: gpui::Pixels,
+    scroll_after: gpui::Pixels,
+) {
+    assert!(
+        before.bottom() > viewport.bottom(),
+        "{target} must start below the scroll viewport before Tab: {before:?} vs {viewport:?}"
+    );
+    contains(viewport, after);
+    let needed = before.bottom() - viewport.bottom();
+    let moved = scroll_after - scroll_before;
+    assert!(
+        moved >= needed - px(1.) && moved <= needed + row_pad + px(1.),
+        "Tab onto {target} must scroll down only as much as needed: \
+         moved={moved:?}, needed={needed:?}, row_pad={row_pad:?}, \
+         scroll={scroll_before:?}->{scroll_after:?}, bounds={before:?}->{after:?}, viewport={viewport:?}"
+    );
+}
+
+fn assert_scrolled_up_just_enough(
+    target: &str,
+    viewport: Rect,
+    row_pad: gpui::Pixels,
+    before: Rect,
+    after: Rect,
+    scroll_before: gpui::Pixels,
+    scroll_after: gpui::Pixels,
+) {
+    assert!(
+        before.top() < viewport.top(),
+        "{target} must start above the scroll viewport before Shift-Tab: {before:?} vs {viewport:?}"
+    );
+    contains(viewport, after);
+    let needed = viewport.top() - before.top();
+    let moved = scroll_before - scroll_after;
+    assert!(
+        moved >= needed - px(1.) && moved <= needed + row_pad + px(1.),
+        "Shift-Tab onto {target} must scroll up only as much as needed: \
+         moved={moved:?}, needed={needed:?}, row_pad={row_pad:?}, \
+         scroll={scroll_before:?}->{scroll_after:?}, bounds={before:?}->{after:?}, viewport={viewport:?}"
+    );
+    assert!(
+        scroll_after > px(0.),
+        "Shift-Tab onto non-first row {target} must not jump back to the top: \
+         scroll={scroll_before:?}->{scroll_after:?}"
+    );
+}
+
+#[gpui::test]
+fn tab_into_appearance_advanced_and_its_field_scrolls_just_enough(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, "{}");
+    cx.simulate_window_resize(f.window.into(), size(px(1024.), px(420.)));
+    f.open();
+    click(&mut f, "settings-nav:appearance");
+
+    let viewport = page_scroll_viewport(&mut f);
+    let initial_breadcrumb_top = bounds(&mut f, "settings-breadcrumb").top();
+    assert!(
+        (initial_breadcrumb_top - viewport.top()).abs() <= px(1.),
+        "page starts at top of scroll viewport: breadcrumb={initial_breadcrumb_top:?}, viewport={viewport:?}"
+    );
+    let row_pad = f.visual.read(|cx| {
+        yard_ui::Space::S8
+            .rems(cx)
+            .to_pixels(yard_ui::ui_font_size(cx))
+    });
+
+    let advanced = "settings-advanced:appearance.advanced";
+    let advanced_initial = bounds(&mut f, advanced);
+    assert!(
+        advanced_initial.top() > viewport.bottom(),
+        "Advanced must start below the fold: {advanced_initial:?} vs {viewport:?}"
+    );
+
+    // Tab into the first visible field leaves the header and scroll position untouched.
+    f.visual.simulate_keystrokes("tab");
+    f.draw();
+    assert!(
+        is_control_focused(&mut f, "field:theme.mode"),
+        "first Tab from Appearance navigation enters theme.mode"
+    );
+    assert!(
+        scroll_offset(&mut f, initial_breadcrumb_top).abs() <= px(1.),
+        "Tab into an already-visible first field must not scroll"
+    );
+
+    // Tab forward until Advanced is focused: it must scroll just enough to enter the viewport.
+    let (scroll_before, adv_before, scroll_after, adv_after) =
+        tab_until_focused(&mut f, "tab", advanced, initial_breadcrumb_top);
+    assert_scrolled_down_just_enough(
+        advanced,
+        viewport,
+        row_pad,
+        adv_before,
+        adv_after,
+        scroll_before,
+        scroll_after,
+    );
+    f.draw();
+    assert_eq!(
+        bounds(&mut f, advanced),
+        adv_after,
+        "redraw keeps focused Advanced in view without jumping back to the top"
+    );
+
+    // Expand Advanced via keyboard; its first field starts below the fold.
+    press_key(&mut f.visual, "enter");
+    f.draw();
+    let tree = f.tree();
+    assert_eq!(
+        node_at(&mut f, &tree, advanced, Role::Button).is_expanded(),
+        Some(true)
+    );
+    let first_field = "field:theme.color_customizations";
+    let field_before = bounds(&mut f, first_field);
+    assert!(
+        field_before.bottom() > viewport.bottom(),
+        "first field under Advanced must start below the fold after expanding: {field_before:?} vs {viewport:?}"
+    );
+
+    // Tab into Advanced's first field scrolls just enough to show it.
+    let scroll_before = scroll_offset(&mut f, initial_breadcrumb_top);
+    f.visual.simulate_keystrokes("tab");
+    f.draw();
+    assert!(
+        is_control_focused(&mut f, first_field),
+        "Tab from expanded Advanced enters {first_field}"
+    );
+    let scroll_after = scroll_offset(&mut f, initial_breadcrumb_top);
+    let field_after = bounds(&mut f, first_field);
+    assert_scrolled_down_just_enough(
+        first_field,
+        viewport,
+        row_pad,
+        field_before,
+        field_after,
+        scroll_before,
+        scroll_after,
+    );
+    let color_row_top = bounds(&mut f, "settings-row:theme.color_customizations").top() + row_pad;
+    assert!(
+        color_row_top >= viewport.top() - px(1.),
+        "expanded field row header sits inside scroll viewport: top={color_row_top:?}, viewport={viewport:?}"
+    );
+    f.draw();
+    assert_eq!(
+        bounds(&mut f, first_field),
+        field_after,
+        "redraw keeps focused {first_field} in view"
+    );
+
+    // Shift-Tab back up through Advanced and every preceding Appearance field.
+    let reverse_stops = [
+        advanced,
+        "field:theme.ui_density",
+        "field:theme.ui_font_size",
+        "field:theme.ui_font_family",
+        "field:theme.product_icon_theme",
+        "field:theme.dark",
+        "field:theme.light",
+        "field:theme.mode",
+    ];
+    let mut scrolled_up_non_first = 0usize;
+    for target in reverse_stops {
+        let scroll_before = scroll_offset(&mut f, initial_breadcrumb_top);
+        let before = bounds(&mut f, target);
+        f.visual.simulate_keystrokes("shift-tab");
+        f.draw();
+        assert!(
+            is_control_focused(&mut f, target),
+            "Shift-Tab must move focus up to {target}"
+        );
+        let scroll_after = scroll_offset(&mut f, initial_breadcrumb_top);
+        let after = bounds(&mut f, target);
+        contains(viewport, after);
+        if target == "field:theme.mode" {
+            assert!(
+                scroll_after <= px(1.),
+                "reaching the first row from below scrolls back to the top: scroll={scroll_after:?}"
+            );
+            assert!(
+                bounds(&mut f, "settings-breadcrumb").top() >= viewport.top() - px(1.),
+                "page header shows again when Shift-Tab returns to the first row"
+            );
+        } else if before.top() < viewport.top() - px(1.) {
+            assert_scrolled_up_just_enough(
+                target,
+                viewport,
+                row_pad,
+                before,
+                after,
+                scroll_before,
+                scroll_after,
+            );
+            scrolled_up_non_first += 1;
+        } else {
+            assert!(
+                (scroll_after - scroll_before).abs() <= px(1.),
+                "Shift-Tab onto already-visible {target} must not scroll: \
+                 scroll={scroll_before:?}->{scroll_after:?}"
+            );
+        }
+        f.draw();
+        assert_eq!(
+            bounds(&mut f, target),
+            after,
+            "redraw keeps {target} in view after Shift-Tab"
+        );
+    }
+    assert!(
+        scrolled_up_non_first > 0,
+        "Shift-Tab must exercise upward minimal scrolling on off-screen rows"
+    );
+
+    // Populate color_customizations so tabbing to the bottom pushes Advanced above the viewport,
+    // then verify Shift-Tab back up onto Advanced scrolls it up just enough without jumping to top.
+    let outcome = f.visual.update(|_, cx| {
+        yard_settings::write_value(
+            cx,
+            "theme",
+            "color_customizations",
+            serde_json::json!({
+                "c1": "#111111",
+                "c2": "#222222",
+                "c3": "#333333",
+                "c4": "#444444",
+                "c5": "#555555",
+                "c6": "#666666",
+                "c7": "#777777",
+                "c8": "#888888",
+            }),
+        )
+    });
+    assert!(matches!(outcome, yard_settings::WriteOutcome::Written));
+    f.draw();
+
+    tab_until_focused(
+        &mut f,
+        "tab",
+        "add:theme.color_customizations",
+        initial_breadcrumb_top,
+    );
+    assert!(
+        bounds(&mut f, advanced).top() < viewport.top(),
+        "Advanced must sit above the scroll viewport after tabbing to the end of color_customizations"
+    );
+    let (scroll_before, adv_before, scroll_after, adv_after) =
+        tab_until_focused(&mut f, "shift-tab", advanced, initial_breadcrumb_top);
+    assert_scrolled_up_just_enough(
+        advanced,
+        viewport,
+        row_pad,
+        adv_before,
+        adv_after,
+        scroll_before,
+        scroll_after,
+    );
+    f.draw();
+    assert_eq!(
+        bounds(&mut f, advanced),
+        adv_after,
+        "redraw keeps Advanced in view after Shift-Tab scrolling up"
+    );
+}

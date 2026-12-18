@@ -8,12 +8,12 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "ec73e6e0f2bac5eb",
+      "extensions/settings_editor/src/editor.rs": "7d6a41340f91dfdf",
       "extensions/settings_editor/src/editor/fields.rs": "265a937135509392",
       "extensions/settings_editor/src/editor/labels.rs": "b3b1a2f72315cea7",
-      "extensions/settings_editor/src/editor/structured.rs": "7c76c887a7dbbd4e"
+      "extensions/settings_editor/src/editor/structured.rs": "5615c16229bc2195"
     },
-    "promoted": "2026-12-17"
+    "promoted": "2026-12-18"
   },
   "yard/menus": {
     "files": {

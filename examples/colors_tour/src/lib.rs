@@ -11,10 +11,6 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("COLORS_TOUR").as_deref() != Ok("on") {
-        return;
-    }
-    let _group = tracing::info_span!("colors-tour-init").entered();
     ext.register_colors(
         cx,
         &[
@@ -27,14 +23,25 @@ pub fn init(cx: &mut App, ext: &Extension) {
                 .dark(rgb(0x1e3a8a)), // ui-rules: fixture registers colors
         ],
     );
-    ext.register(cx, "colors_tour.page", &[], |_, _, _, cx| {
-        let card = cx.new(|_| ColorsPage);
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Colors".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "colors_tour.page");
-    ext.place_root(cx, "colors-tour", "colors_tour.page");
-    tracing::debug!("registered the color swatches");
+    crate::tour_page::register(
+        cx,
+        ext,
+        "colors_tour",
+        "Colors",
+        "COLORS_TOUR",
+        &["on"],
+        move |_selected_case, _window, cx| {
+            let _group = tracing::info_span!("colors-tour-init").entered();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| ColorsPage);
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Colors".into()))
+                    .into()
+            };
+
+            tracing::debug!("registered the color swatches");
+            Some(view)
+        },
+    );
 }
 
 struct ColorsPage;
@@ -76,3 +83,6 @@ impl Render for ColorsPage {
             ))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

@@ -17,36 +17,46 @@ struct State {
 }
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("AUTOSTART_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-    let _group = tracing::info_span!("autostart-tour-init").entered();
-    let state = Rc::new(RefCell::new(State {
-        status: ext.launch_at_login(cx),
-        enabled_during_run: false,
-    }));
-    let quit_state = state.clone();
-    let extension = ext.clone();
-    cx.on_app_quit(move |cx| {
-        if quit_state.borrow().enabled_during_run {
-            let _ = extension.set_launch_at_login(false, cx);
-        }
-        async {}
-    })
-    .detach();
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "autostart_tour",
+        "Autostart",
+        "AUTOSTART_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
 
-    let extension = ext.clone();
-    ext.register(cx, "autostart_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Card {
-            extension: extension.clone(),
-            state: state.clone(),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Autostart".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "autostart_tour.card");
-    ext.place_root(cx, "autostart-tour-card", "autostart_tour.card");
-    tracing::debug!("placed the autostart tour card");
+            let _group = tracing::info_span!("autostart-tour-init").entered();
+            let state = Rc::new(RefCell::new(State {
+                status: ext.launch_at_login(cx),
+                enabled_during_run: false,
+            }));
+            let quit_state = state.clone();
+            let extension = ext.clone();
+            cx.on_app_quit(move |cx| {
+                if quit_state.borrow().enabled_during_run {
+                    let _ = extension.set_launch_at_login(false, cx);
+                }
+                async {}
+            })
+            .detach();
+
+            let extension = ext.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Card {
+                    extension: extension.clone(),
+                    state: state.clone(),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Autostart".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the autostart tour card");
+            Some(view)
+        },
+    );
 }
 
 struct Card {

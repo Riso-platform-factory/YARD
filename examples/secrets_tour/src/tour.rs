@@ -3,7 +3,6 @@ use gpui::{
     Window, div,
 };
 use std::{cell::Cell, rc::Rc};
-use tracing::Instrument as _;
 use yard_shell::{Extension, MAX_SECRET_BYTES, SecretError};
 use yard_ui::{
     ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
@@ -15,61 +14,56 @@ const FIRST_VALUE: &[u8] = b"first tour value";
 const SECOND_VALUE: &[u8] = b"replacement tour value";
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("SECRETS_TOUR").as_deref() != Ok("1") {
-        return;
-    }
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "secrets_tour",
+        "Secrets",
+        "SECRETS_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
 
-    let span = tracing::info_span!("secrets-tour-init");
-    let _group = span.enter();
-    let cleanup = ext.delete_secret(KEY, cx);
-    let extension = ext.clone();
-    let wrote_secret = Rc::new(Cell::new(false));
-    let wrote_before_quit = wrote_secret.clone();
-    cx.on_app_quit(move |cx| {
-        let cleanup = wrote_before_quit
-            .get()
-            .then(|| extension.delete_secret(KEY, cx));
-        async move {
-            if let Some(cleanup) = cleanup {
-                let _ = cleanup.await;
-            }
-        }
-    })
-    .detach();
+            let span = tracing::info_span!("secrets-tour-init");
+            let _group = span.enter();
+            let extension = ext.clone();
+            let wrote_secret = Rc::new(Cell::new(false));
+            let wrote_before_quit = wrote_secret.clone();
+            cx.on_app_quit(move |cx| {
+                let cleanup = wrote_before_quit
+                    .get()
+                    .then(|| extension.delete_secret(KEY, cx));
+                async move {
+                    if let Some(cleanup) = cleanup {
+                        let _ = cleanup.await;
+                    }
+                }
+            })
+            .detach();
 
-    let card = cx.new(|_| Card {
-        extension: ext.clone(),
-        wrote_secret,
-        status: "Deleting any existing tour entry…".into(),
-        pending: true,
-        diagnostic: false,
-    });
-    let view = card.downgrade();
-    ext.register(cx, "secrets_tour.card", &[], move |_, _, _, cx| {
-        cx.new(|_| CardScroll::new(card.clone()).with_title(|_| "Secrets".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "secrets_tour.card");
-    ext.place_root(cx, "secrets-tour-card", "secrets_tour.card");
-    tracing::debug!("placed the secrets tour card");
-
-    let init_group = span.clone();
-    cx.spawn(async move |cx| {
-        async move {
-            let status = match cleanup.await {
-                Ok(()) => String::new(),
-                Err(error) => format!("Startup cleanup · {}", error_text(error)),
+            let card = cx.new(|_| Card {
+                extension: ext.clone(),
+                wrote_secret,
+                status: "Ready".into(),
+                pending: false,
+                diagnostic: false,
+            });
+            let view: gpui::AnyView = {
+                cx.new(|_| CardScroll::new(card.clone()).with_title(|_| "Secrets".into()))
+                    .into()
             };
-            let _ = view.update(cx, |card, cx| card.finish(status, cx));
-        }
-        .instrument(init_group)
-        .await;
-    })
-    .detach();
+
+            tracing::debug!("placed the secrets tour card");
+
+            Some(view)
+        },
+    );
 }
 
 #[derive(Clone, Copy)]
 enum Action {
+    StartClean,
     Set,
     Get,
     Overwrite,
@@ -109,7 +103,7 @@ impl Action {
         let task = match self {
             Self::Set => extension.set_secret(KEY, FIRST_VALUE, cx),
             Self::Overwrite => extension.set_secret(KEY, SECOND_VALUE, cx),
-            Self::Delete => extension.delete_secret(KEY, cx),
+            Self::StartClean | Self::Delete => extension.delete_secret(KEY, cx),
             Self::Oversized => extension.set_secret(KEY, &[b'x'; MAX_SECRET_BYTES + 1], cx),
             Self::InvalidKey => extension.set_secret("bad key!", FIRST_VALUE, cx),
             Self::Get => unreachable!(),
@@ -120,7 +114,7 @@ impl Action {
                 Ok(()) => {
                     match self {
                         Self::Set | Self::Overwrite => wrote_secret.set(true),
-                        Self::Delete => wrote_secret.set(false),
+                        Self::StartClean | Self::Delete => wrote_secret.set(false),
                         _ => {}
                     }
                     "Ok".into()
@@ -156,7 +150,12 @@ impl Card {
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
-        let [set, get, overwrite, delete, oversized, invalid] = [
+        let [clean, set, get, overwrite, delete, oversized, invalid] = [
+            (
+                "secrets-tour-start-clean",
+                "Start clean",
+                Action::StartClean,
+            ),
             ("secrets-tour-set", "Set", Action::Set),
             ("secrets-tour-get", "Get", Action::Get),
             ("secrets-tour-overwrite", "Overwrite", Action::Overwrite),
@@ -181,7 +180,7 @@ impl Render for Card {
                 })
         });
 
-        let storage = [set, get, overwrite, delete];
+        let storage = [clean, set, get, overwrite, delete];
         let validation = [oversized, invalid];
         TourCard::new()
             .debug_selector(|| "secrets-tour-card".into())

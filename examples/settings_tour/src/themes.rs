@@ -7,20 +7,10 @@ use yard_ui::{
     Space, StatusLine, TextColor, ThemeAppearance, choose_theme, theme_picker_list, v_flex,
 };
 
-pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
-    let case = std::env::var("SETTINGS_TOUR").unwrap_or_default();
-    if case != "themes" {
-        crate::tour::init(cx, ext);
-        return;
-    }
-    let _group = tracing::info_span!("settings-tour", case).entered();
-    ext.register(cx, "settings_tour.themes", &[], |_, _, _, cx| {
-        let card = cx.new(|_| Themes);
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Settings".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "settings_tour.themes");
-    ext.place_root(cx, "root", "settings_tour.themes");
+pub fn build(cx: &mut App) -> gpui::AnyView {
+    let card = cx.new(|_| Themes);
+    cx.new(|_| CardScroll::new(card).with_title(|_| "Settings".into()))
+        .into()
 }
 
 struct Themes;

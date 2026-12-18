@@ -302,10 +302,11 @@ impl LiveTour {
                     "scale_text": false
                 }
             }));
-        for &(name, init) in registered_extensions() {
+        for (name, init) in tour_cards_support::instrument_extensions(registered_extensions()) {
             builder = builder.extension(name, init);
         }
         let app = builder.boot(&mut cx);
+        tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
         let window: AnyWindowHandle = app.window().into();
         resize(window, &mut cx, 1400., 1000.);
         let mut tour = Self {
@@ -844,10 +845,31 @@ fn unknown_global_shortcuts_tour_case_warns_draws_nothing_and_registers_nothing(
                 );
             }
         }
-        assert_eq!(
+        tour_cards_support::assert_refused_text(
             tour.shaped_lines(),
-            baseline_text,
-            "unknown {ENV} case must draw nothing beyond the empty shell"
+            &baseline_text,
+            "global_shortcuts_tour",
+            true,
+        );
+        assert!(
+            tour.cx
+                .read(yard_shell::open_pages)
+                .contains(&"tour:global_shortcuts_tour".into())
+        );
+        tour.visual().update(yard_ui::debug_enable_production_a11y);
+        tour.redraw();
+        let frames = tour
+            .visual()
+            .update(yard_ui::debug_take_production_a11y_updates);
+        assert!(
+            frames
+                .last()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == gpui::Role::Tab
+                    && node.label() == Some("Global shortcuts")
+                    && node.is_selected() == Some(true))
         );
         assert!(
             tour.backend().active_chords().is_empty(),

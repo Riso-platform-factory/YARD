@@ -3,3 +3,6 @@
 mod tour;
 
 pub use tour::init;
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

@@ -12,6 +12,33 @@ use tour_cards_support::{
 use yard_test::press_key;
 
 fn settle_secrets_tour(tour: &mut BootedTour) {
+    click_named_button(tour, "Start clean");
+    tour.cx.run_until_parked();
+    tour.redraw();
+}
+
+fn click_named_button(tour: &mut BootedTour, name: &str) {
+    tour.visual().update(yard_ui::debug_enable_production_a11y);
+    tour.redraw();
+    let frames = tour
+        .visual()
+        .update(yard_ui::debug_take_production_a11y_updates);
+    let rect = frames
+        .last()
+        .expect("button AccessKit frame")
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == gpui::Role::Button && n.label() == Some(name))
+        .and_then(|(_, n)| n.bounds())
+        .unwrap_or_else(|| panic!("missing named button {name}"));
+    let scale = tour.visual().update(|window, _| window.scale_factor()) as f64;
+    tour.visual().simulate_click(
+        gpui::point(
+            gpui::px(((rect.x0 + rect.x1) / 2. / scale) as f32),
+            gpui::px(((rect.y0 + rect.y1) / 2. / scale) as f32),
+        ),
+        Default::default(),
+    );
     tour.cx.run_until_parked();
     tour.redraw();
 }
@@ -392,16 +419,13 @@ fn batch2_secrets_tour() {
 
     // Check 6: README first two rows (click Set -> `Ok`, click Get -> `16 bytes · first tour value`).
     let mut tour = BootedTour::open(SECRETS_TOUR, true, 16., 1400., 1600.);
-    let mut visual = tour.visual();
-    let body = bounds(&mut visual, BODY);
-    drop(visual);
-    tour.activate_nth_button_in(body, 0);
+    click_named_button(&mut tour, "Set");
     let after_set = tour.shaped_lines();
     assert!(
         after_set.iter().any(|line| line == "Ok"),
         "secrets_tour: clicking Set must report `Ok`; got {after_set:?}",
     );
-    tour.activate_nth_button_in(body, 1);
+    click_named_button(&mut tour, "Get");
     let after_get = tour.shaped_lines();
     assert!(
         after_get
@@ -757,13 +781,13 @@ fn batch2_window_bars_tour() {
 fn batch2_window_tour() {
     let _lock = lock_tests();
 
-    // Check 6: README Feature 1 (`WINDOW_TOUR=title-bar` places `CARD-root` and bar items `title` & `ping`),
-    // plus `status-items` bar-only exclusion (places bar items without a card).
+    // Each bar case has a page-local card region. The tour must leave
+    // application-root placement to its host (this fixture has no root).
     let title_bar = BootedTour::open_with_env(WINDOW_TOUR, Some("title-bar"), 16., 1400., 1600.);
     let mut visual = title_bar.visual();
     assert!(
-        visual.debug_bounds("CARD-root").is_some(),
-        "window_tour: `title-bar` case must keep `CARD-root` region bounds",
+        visual.debug_bounds("window-tour-card").is_some(),
+        "window_tour: `title-bar` case must show its page card",
     );
     assert!(
         visual.debug_bounds("yard-item-title").is_some()
@@ -782,11 +806,18 @@ fn batch2_window_tour() {
         "window_tour: `status-items` must register status bar items",
     );
     assert!(
-        visual.debug_bounds("CARD-root").is_none()
-            && visual.debug_bounds("window-tour-card").is_none(),
-        "window_tour: `status-items` bar-only case must draw no root card",
+        visual.debug_bounds("CARD-root").is_some()
+            && visual.debug_bounds("window-tour-card").is_some(),
+        "window_tour: `status-items` must show its page card and keep the application root",
     );
     drop(visual);
+    assert!(
+        status_items
+            .cx
+            .read(|cx| yard_shell::node_focus_handle(cx, "root"))
+            .is_none(),
+        "the page tour must not place an application root"
+    );
     drop(status_items);
 
     // Checks 1-5: tour card template (and verify `title-bar` also renders `window-tour-card`).

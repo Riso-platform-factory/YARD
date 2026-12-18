@@ -6,7 +6,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs::{self, OpenOptions},
     io::{self, Write as _},
     path::{Path, PathBuf},
@@ -30,38 +30,62 @@ struct Peer(Extension);
 impl Global for Peer {}
 
 pub fn peer(cx: &mut App, extension: &Extension) {
-    if std::env::var(VARIABLE).as_deref() == Ok("unsaved") {
-        cx.set_global(Peer(extension.clone()));
-    }
+    cx.set_global(Peer(extension.clone()));
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _group = tracing::info_span!("documents-tour-init").entered();
-    let home = std::env::var_os("YARD_HOME")
-        .filter(|path| !path.is_empty())
-        .and_then(|path| std::path::absolute(path).ok());
-    let case = match value.to_str() {
-        Some("recent") => Case::Recent(Recent::new(extension, home.as_deref(), cx)),
-        Some("unsaved") => Case::Unsaved,
-        Some("watch") => Case::Watch,
-        Some("data") => Case::Data,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
     let owner = extension.clone();
-    extension.register(cx, "documents_tour.card", &[], move |_, _, window, cx| {
-        let card = cx.new(|cx| Tour::new(&case, owner.clone(), home.clone(), window, cx));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Documents".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "documents_tour.card");
-    extension.place_root(cx, "documents-tour", "documents_tour.card");
-    tracing::debug!("placed the documents tour card");
+    let routes = Rc::new(RefCell::new(Vec::new()));
+    let installed = Rc::new(Cell::new(false));
+    crate::tour_page::register_with(
+        cx,
+        extension,
+        "documents_tour",
+        "Documents",
+        "DOCUMENTS_TOUR",
+        &["recent", "unsaved", "watch", "data"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _group = tracing::info_span!("documents-tour-init").entered();
+            let home = std::env::var_os("YARD_HOME")
+                .filter(|path| !path.is_empty())
+                .and_then(|path| std::path::absolute(path).ok());
+            let case = match value.to_str() {
+                Some("recent") => Case::Recent(Recent::new(
+                    extension,
+                    home.as_deref(),
+                    &routes,
+                    &installed,
+                    cx,
+                )),
+                Some("unsaved") => Case::Unsaved,
+                Some("watch") => Case::Watch,
+                Some("data") => Case::Data,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+            let owner = extension.clone();
+            let (view, card): (gpui::AnyView, _) = {
+                let card = cx.new(|cx| Tour::new(&case, owner.clone(), home.clone(), _window, cx));
+                let view = cx
+                    .new(|_| CardScroll::new(card.clone()).with_title(|_| "Documents".into()))
+                    .into();
+                (view, card)
+            };
+
+            tracing::debug!("placed the documents tour card");
+            Some(crate::tour_page::Content::holding_window(
+                view,
+                card,
+                |tour, cx| tour.stop(cx),
+                |tour, window, cx| tour.resume(window, cx),
+            ))
+        },
+    );
 }
 
 enum Case {
@@ -74,6 +98,9 @@ enum Case {
 struct Recent {
     path: Option<PathBuf>,
     status: String,
+    active: bool,
+    samples: Option<PathBuf>,
+    task: Option<gpui::Task<()>>,
 }
 
 const RECENT_NOTES: [(&str, &str, &str); 3] = [
@@ -83,45 +110,62 @@ const RECENT_NOTES: [(&str, &str, &str); 3] = [
 ];
 
 impl Recent {
-    fn new(extension: &Extension, home: Option<&Path>, cx: &mut App) -> Entity<Self> {
+    fn new(
+        extension: &Extension,
+        home: Option<&Path>,
+        routes: &Rc<RefCell<Vec<gpui::WeakEntity<Recent>>>>,
+        installed: &Cell<bool>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let recent = cx.new(|_| Self {
             path: None,
             status: home.map_or(NEED_HOME, |_| "No note opened yet").into(),
+            active: true,
+            samples: home.map(|home| home.join(SAMPLES)),
+            task: None,
         });
-        let samples = home.map(|home| home.join(SAMPLES));
-        let view = recent.clone();
-        extension.on_open_files(cx, &["note"], move |paths, cx| {
-            let Some(samples) = &samples else { return };
-            for path in paths {
-                let Some((folder, _, _)) = RECENT_NOTES
-                    .iter()
-                    .find(|(folder, name, _)| samples.join(folder).join(name) == *path)
-                else {
-                    continue;
-                };
-                let _group = tracing::info_span!("documents-tour-open-note").entered();
-                let result = (|| {
-                    existing_directory(samples)?;
-                    existing_directory(&samples.join(folder))?;
-                    read_fixture(path)
-                })();
-                view.update(cx, |recent, cx| {
-                    match result {
-                        Ok(text) => {
-                            recent.path = Some(path.clone());
-                            recent.status = text;
-                            tracing::debug!("opened note");
-                        }
-                        Err(_) => {
-                            recent.path = None;
-                            recent.status = "Could not read the note".into();
-                            log::warn!("Could not read the tour note");
-                        }
+        routes.borrow_mut().retain(|view| view.upgrade().is_some());
+        routes.borrow_mut().push(recent.downgrade());
+        if !installed.replace(true) {
+            let routes = routes.clone();
+            extension.on_open_files(cx, &["note"], move |paths, cx| {
+                for view in routes.borrow().iter().filter_map(|view| view.upgrade()) {
+                    if !view.read(cx).active {
+                        continue;
                     }
-                    cx.notify();
-                });
-            }
-        });
+                    let Some(samples) = view.read(cx).samples.clone() else {
+                        continue;
+                    };
+                    for path in paths {
+                        let Some((folder, _, _)) = RECENT_NOTES
+                            .iter()
+                            .find(|(folder, name, _)| samples.join(folder).join(name) == *path)
+                        else {
+                            continue;
+                        };
+                        let _group = tracing::info_span!("documents-tour-open-note").entered();
+                        let result = existing_directory(&samples)
+                            .and_then(|()| existing_directory(&samples.join(folder)))
+                            .and_then(|()| read_fixture(path));
+                        view.update(cx, |recent, cx| {
+                            match result {
+                                Ok(text) => {
+                                    recent.path = Some(path.clone());
+                                    recent.status = text;
+                                    tracing::debug!("opened note");
+                                }
+                                Err(_) => {
+                                    recent.path = None;
+                                    recent.status = "Could not read the note".into();
+                                    log::warn!("Could not read the tour note");
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                }
+            });
+        }
         recent
     }
 
@@ -148,11 +192,18 @@ impl Recent {
             // The recent store reads the volume from the file when the write runs.
             // Keep the note there until the subsequent queued read sees the record.
             let recorded = recent_documents(cx);
-            let recent = recent.clone();
+            let recent = recent.downgrade();
+            let closing = recent.clone();
             let group = tracing::Span::current();
-            cx.spawn(async move |cx| {
+            let task = cx.spawn(async move |cx| {
                 async {
                     let recorded = recorded.await;
+                    if !recent
+                        .read_with(cx, |recent, _| recent.active)
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
                     let result = if recorded.iter().any(|entry| entry.path == path) {
                         existing_directory(&samples)
                             .and_then(|()| existing_directory(&folder))
@@ -160,7 +211,7 @@ impl Recent {
                     } else {
                         Err(io::Error::other("recent record missing"))
                     };
-                    recent.update(cx, |recent, cx| {
+                    let _ = recent.update(cx, |recent, cx| {
                         if result.is_err() {
                             log::warn!("Could not finish the missing-note fixture");
                         }
@@ -177,8 +228,8 @@ impl Recent {
                 }
                 .instrument(group)
                 .await
-            })
-            .detach();
+            });
+            let _ = closing.update(cx, |recent, _| recent.task = Some(task));
         }
         Ok(())
     }
@@ -187,6 +238,69 @@ impl Recent {
 struct Note {
     editor: Entity<TextArea>,
     _edits: Option<gpui::Subscription>,
+    tracked: Option<yard_shell::TrackedDocument>,
+    owner: Extension,
+    title: &'static str,
+    path: Option<PathBuf>,
+    dirty: bool,
+}
+
+impl Note {
+    fn stop(&mut self, cx: &mut App) {
+        self._edits = None;
+        if let Some(tracked) = self.tracked.take() {
+            self.dirty = tracked.is_dirty(cx);
+            tracked.remove(cx);
+        }
+    }
+
+    fn resume(&mut self, fail: &Rc<Cell<bool>>, window: &mut Window, cx: &mut App) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let saved_text = Rc::new(Cell::new(Some(self.editor.read(cx).text().to_owned())));
+        let input = self.editor.downgrade();
+        let fail = fail.clone();
+        let tracked = self
+            .owner
+            .track_document(window, cx, self.title, move |_, cx| {
+                let Some(input) = input.upgrade() else {
+                    return gpui::Task::ready(SaveResult::Cancelled);
+                };
+                let text = input.read(cx).text().to_owned();
+                let path = path.clone();
+                let fail = fail.replace(false);
+                cx.background_spawn(async move {
+                    let result = if fail {
+                        OpenOptions::new()
+                            .write(true)
+                            .open(path.parent().unwrap())
+                            .and_then(|mut file| file.write_all(text.as_bytes()))
+                    } else {
+                        existing_directory(path.parent().unwrap())
+                            .and_then(|()| write_fixture(&path, &text))
+                    };
+                    match result {
+                        Ok(()) => SaveResult::Saved,
+                        Err(_) => SaveResult::Failed,
+                    }
+                })
+            });
+        if self.dirty {
+            tracked.set_dirty(cx);
+        }
+        self.tracked = Some(tracked.clone());
+        self._edits = Some(cx.subscribe(
+            &self.editor,
+            move |editor, event: &TextInputEvent, cx| {
+                if *event == TextInputEvent::Changed
+                    && saved_text.take().as_deref() != Some(editor.read(cx).text())
+                {
+                    tracked.set_dirty(cx);
+                }
+            },
+        ));
+    }
 }
 
 struct Unsaved {
@@ -224,47 +338,17 @@ impl Unsaved {
                 editor.set_text(text, cx);
                 editor
             });
-            let edits = fixture.map(|(path, text)| {
-                let saved_text = Rc::new(Cell::new(Some(text)));
-                let input = editor.downgrade();
-                let fail = fail_next_save.clone();
-                let tracked = owner.track_document(window, cx, title, move |_, cx| {
-                    let Some(input) = input.upgrade() else {
-                        return gpui::Task::ready(SaveResult::Cancelled);
-                    };
-                    let text = input.read(cx).text().to_owned();
-                    let path = path.clone();
-                    let fail = fail.replace(false);
-                    cx.background_spawn(async move {
-                        // A directory cannot be opened as the note's output file.
-                        let result = if fail {
-                            OpenOptions::new()
-                                .write(true)
-                                .open(path.parent().unwrap())
-                                .and_then(|mut file| file.write_all(text.as_bytes()))
-                        } else {
-                            existing_directory(path.parent().unwrap())
-                                .and_then(|()| write_fixture(&path, &text))
-                        };
-                        match result {
-                            Ok(()) => SaveResult::Saved,
-                            Err(_) => SaveResult::Failed,
-                        }
-                    })
-                });
-                cx.subscribe(&editor, move |editor, event: &TextInputEvent, cx| {
-                    if *event == TextInputEvent::Changed {
-                        // Initialization can deliver Changed after the subscription is attached.
-                        if saved_text.take().as_deref() != Some(editor.read(cx).text()) {
-                            tracked.set_dirty(cx);
-                        }
-                    }
-                })
-            });
-            Note {
+            let mut note = Note {
                 editor,
-                _edits: edits,
-            }
+                _edits: None,
+                tracked: None,
+                owner: owner.clone(),
+                title,
+                path: fixture.map(|(path, _)| path),
+                dirty: false,
+            };
+            note.resume(&fail_next_save, window, cx);
+            note
         });
         tracing::debug!("prepared editable notes");
         Self {
@@ -316,7 +400,7 @@ impl Action {
 
 enum Contents {
     Recent(Entity<Recent>),
-    Unsaved(Unsaved),
+    Unsaved(Box<Unsaved>),
     Watch(Option<FileWatchSubscription>),
     Data,
     Closed,
@@ -328,6 +412,9 @@ struct Tour {
     contents: Contents,
     status: String,
     fixture_status: String,
+    observation: Option<gpui::Subscription>,
+    watch_mode: Option<bool>,
+    task: Option<gpui::Task<()>>,
 }
 
 impl Tour {
@@ -338,13 +425,14 @@ impl Tour {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut observation = None;
         let (contents, status) = match case {
             Case::Recent(recent) => {
-                cx.observe(recent, |_, _, cx| cx.notify()).detach();
+                observation = Some(cx.observe(recent, |_, _, cx| cx.notify()));
                 (Contents::Recent(recent.clone()), "")
             }
             Case::Unsaved => (
-                Contents::Unsaved(Unsaved::new(home.as_deref(), &owner, window, cx)),
+                Contents::Unsaved(Box::new(Unsaved::new(home.as_deref(), &owner, window, cx))),
                 "The next save will write to disk.",
             ),
             Case::Watch => (Contents::Watch(None), "No active watch"),
@@ -357,12 +445,63 @@ impl Tour {
             contents,
             status: status.into(),
             fixture_status: "No events yet".into(),
+            observation,
+            watch_mode: None,
+            task: None,
+        }
+    }
+
+    fn stop(&mut self, cx: &mut App) {
+        self.observation = None;
+        self.task = None;
+        match &mut self.contents {
+            Contents::Recent(recent) => recent.update(cx, |recent, _| {
+                recent.active = false;
+                recent.task = None;
+            }),
+            Contents::Unsaved(edits) => {
+                for note in &mut edits.notes {
+                    note.stop(cx);
+                }
+            }
+            Contents::Watch(subscription) => {
+                subscription.take();
+            }
+            _ => {}
+        }
+    }
+
+    fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &mut self.contents {
+            Contents::Recent(recent) => {
+                recent.update(cx, |recent, _| recent.active = true);
+                self.observation = Some(cx.observe(recent, |_, _, cx| cx.notify()));
+            }
+            Contents::Unsaved(edits) => {
+                for note in &mut edits.notes {
+                    note.resume(&edits.fail_next_save, window, cx);
+                }
+            }
+            Contents::Watch(_) => {
+                if let (Some(home), Some(polling)) = (self.home.clone(), self.watch_mode) {
+                    let status = self.status.clone();
+                    let fixture_status = self.fixture_status.clone();
+                    if self.watch(&home, polling, false, cx).is_ok()
+                        && matches!(self.contents, Contents::Watch(Some(_)))
+                    {
+                        self.status = status;
+                        self.fixture_status = fixture_status;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
     fn activate(&mut self, action: Action, cx: &mut Context<Self>) {
         let _group = tracing::info_span!("documents-tour-action").entered();
         if matches!(action, Action::Close) {
+            self.stop(cx);
             self.contents = Contents::Closed;
             cx.notify();
             tracing::debug!("closed card");
@@ -387,7 +526,7 @@ impl Tour {
                 self.status = "Requested one save failure.".into();
                 Ok(())
             }
-            (Contents::Watch(_), Action::Watch(polling)) => self.watch(&home, polling, cx),
+            (Contents::Watch(_), Action::Watch(polling)) => self.watch(&home, polling, true, cx),
             (Contents::Watch(_), mutation) => self.mutate_note(&home, mutation),
             (Contents::Data, Action::BlockData) => self.block_data(&home),
             (Contents::Data, data_action) => {
@@ -403,11 +542,20 @@ impl Tour {
         cx.notify();
     }
 
-    fn watch(&mut self, home: &Path, polling: bool, cx: &mut Context<Self>) -> io::Result<()> {
+    fn watch(
+        &mut self,
+        home: &Path,
+        polling: bool,
+        prepare: bool,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
         let folder = home.join(SAMPLES);
         let path = folder.join("watched.note");
-        let prepared =
-            ensure_directory(&folder).and_then(|()| create_fixture(&path, "Watch this note"));
+        let prepared = if prepare {
+            ensure_directory(&folder).and_then(|()| create_fixture(&path, "Watch this note"))
+        } else {
+            Ok(())
+        };
         if let Err(error) = prepared {
             self.status = "Could not prepare the watched note".into();
             return Err(error);
@@ -439,6 +587,7 @@ impl Tour {
         };
         match started {
             Ok(subscription) => {
+                self.watch_mode = Some(polling);
                 self.contents = Contents::Watch(Some(subscription));
                 self.status = if polling {
                     "Watching by polling"
@@ -506,7 +655,7 @@ impl Tour {
         let request = self.owner.data_dir(cx);
         self.status = "Checking the data folder".into();
         let group = tracing::Span::current();
-        cx.spawn(async move |tour, cx| {
+        self.task = Some(cx.spawn(async move |tour, cx| {
             async {
                 let status = match request.await {
                     Ok(folder) if folder == expected => {
@@ -539,8 +688,7 @@ impl Tour {
             }
             .instrument(group)
             .await
-        })
-        .detach();
+        }));
     }
 
     fn block_data(&mut self, home: &Path) -> io::Result<()> {
@@ -776,3 +924,6 @@ fn write_fixture(path: &Path, text: &str) -> io::Result<()> {
     regular_file(path)?;
     fs::write(path, text)
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

@@ -257,15 +257,15 @@ fn cards_are_inert_until_enabled_and_use_the_template() {
 }
 
 #[test]
-fn unknown_case_warns_and_draws_nothing() {
+fn unknown_case_warns_and_draws_one_refusal_card() {
     let _lock = lock_tests();
     let baseline = BootedTour::open_custom(&[], None, &[], 16., 1400., 1200.).shaped_lines();
     capture_logs(|trace| {
         let mut tour = open(Some(UNKNOWN));
         let draw = RenderTrace::default();
         tour.redraw_capturing(&draw);
-        assert_eq!(draw.snapshot().cards, 0);
-        assert_eq!(tour.shaped_lines(), baseline);
+        assert_eq!(draw.snapshot().cards, 1);
+        tour_cards_support::assert_refused_page(&mut tour, &baseline, "clipboard_dnd_tour", true);
         assert_idle_clipboard(&tour);
         assert!(
             trace.warnings().iter().any(|warning| warning.contains(ENV))

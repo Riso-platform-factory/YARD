@@ -312,7 +312,7 @@ impl Sandbox {
     }
 
     fn boot(&self) -> Session {
-        let extensions = registered_extensions();
+        let extensions = tour_cards_support::instrument_extensions(registered_extensions());
         let text = Arc::new(TextRecorder::default());
         let mut cx = TestAppContext::build_with_text_system(
             gpui::TestDispatcher::new(0),
@@ -339,7 +339,7 @@ impl Sandbox {
                 cx,
                 app,
                 paths,
-                extensions,
+                &extensions,
                 yard::menus::menus,
                 &RefCell::new(yard_app::OpenUrls::default()),
                 yard_app::Backends {
@@ -356,6 +356,7 @@ impl Sandbox {
             yard_shell::force_menu_bar(cx, true);
             AnyWindowHandle::from(window)
         });
+        tour_cards_support::open_requested_tour_pages(first, &mut cx);
         resize(first, &mut cx, 960., 780.);
         let mut session = Session { cx, first, text };
         session.activate(first);
@@ -878,7 +879,9 @@ fn assert_no_network_or_file_dialog_spans(trace: &Trace, context: &str) {
 
 fn known_chrome_and_buttons() -> Vec<&'static str> {
     let mut known: Vec<&'static str> = ALL_BUTTONS.iter().map(|(_, label)| *label).collect();
-    known.extend(["Yard", "YARD", "File", "Edit", "View", "Window", TITLE]);
+    known.extend([
+        "Yard", "YARD", "File", "Edit", "View", "Window", TITLE, "list", "groups", "saved",
+    ]);
     known
 }
 
@@ -897,7 +900,7 @@ fn collect_non_chrome_items(lines_14: &[String], out: &mut BTreeSet<String>, roo
 // ---------------------------------------------------------------------------
 
 #[test]
-fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
+fn unset_draws_nothing_unknown_draws_one_refusal_card_and_warns() {
     let _lock = lock_tests();
     let mut env = Environment::new();
     env.set_str(ENV, None);
@@ -912,12 +915,21 @@ fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
             let render = RenderTrace::default();
             tour.redraw_capturing(&render);
 
-            assert_eq!(render.snapshot().cards, 0, "case={case:?}");
+            assert_eq!(
+                render.snapshot().cards,
+                usize::from(case.is_some()),
+                "case={case:?}"
+            );
             assert!(
                 tour.visual().debug_bounds(spec.card_selector()).is_none(),
                 "case={case:?} must not draw a card"
             );
-            assert_eq!(tour.shaped_lines(), baseline, "case={case:?}");
+            tour_cards_support::assert_refused_page(
+                &mut tour,
+                &baseline,
+                "undo_stack_tour",
+                case.is_some(),
+            );
             assert_eq!(tour.cx.windows().len(), 1);
             assert!(
                 groups_named(trace, "undo-stack-edit").is_empty()
@@ -1047,7 +1059,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
         let lines = tour.shaped_lines();
         assert_eq!(
             lines.iter().filter(|line| line.as_str() == TITLE).count(),
-            1,
+            2,
             "{case}: expected exactly one {TITLE:?} card title; shaped={lines:?}"
         );
 
@@ -1809,6 +1821,7 @@ fn saved_case_exercises_saved_state_second_window_and_close_prompt() {
             .into_iter()
             .find(|&handle| handle != win1)
             .expect("second window handle");
+        tour_cards_support::open_requested_tour_pages(win2, &mut session.cx);
         resize(win2, &mut session.cx, 960., 780.);
         session.activate(win2);
 

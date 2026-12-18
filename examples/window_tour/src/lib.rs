@@ -18,91 +18,137 @@ use yard_ui::{
     Section, Space, v_flex,
 };
 
-#[cfg(feature = "dev")]
 use yard_ui::{
     ActionRow, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, StatusLine,
 };
 
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
-    let case = std::env::var("WINDOW_TOUR").unwrap_or_default();
-    if case.is_empty() {
-        return;
-    }
-    let _group = tracing::info_span!("window-tour", case).entered();
-    match case.as_str() {
-        "title-bar" | "status-bar" | "status-items" => {
-            let status = case != "title-bar";
-            let card_ext = ext.clone();
-            ext.register(cx, "window_tour.card", &[], move |node, _, _, cx| {
-                let card = cx.new(|_| Card {
-                    status,
-                    modals: false,
-                    toasts: false,
-                    prompts: false,
-                    ext: card_ext.clone(),
-                    node: node.to_string(),
-                    size: Size::default(),
-                });
-                CardRegion::wrap(card, cx)
-            });
-            ext.register_title::<CardRegion>(cx, "window_tour.card");
-            if case != "status-items" {
-                ext.place_root(cx, "root", "window_tour.card");
+    ext.on_action(cx, |_: &Ping, _, _| tracing::info!("ping"));
+    let owner = ext.clone();
+    crate::tour_page::register_with(
+        cx,
+        ext,
+        "window_tour",
+        "Window",
+        "WINDOW_TOUR",
+        &[
+            "title-bar",
+            "status-bar",
+            "status-items",
+            "modal-layer",
+            "toasts",
+            "prompts",
+        ],
+        move |selected_case, _window, cx| {
+            let ext = &owner;
+            let mut view: Option<AnyView> = None;
+
+            let case = selected_case.to_owned();
+            if case.is_empty() {
+                return None;
             }
-            let bar = if status { Bar::Status } else { Bar::Title };
-            ext.register_item(
-                cx,
-                Item::new("title").at(bar(Side::Left)).text("window_tour"),
-            );
-            ext.on_action(cx, |_: &Ping, _, _| tracing::info!("ping"));
-            ext.register_item(
-                cx,
-                Item::new("ping")
-                    .at(bar(Side::Right))
-                    .text("ping")
-                    .on_click(Click::action(Ping)),
-            );
-        }
-        "modal-layer" | "toasts" => {
-            let modals = case == "modal-layer";
-            let toasts = case == "toasts";
-            let card_ext = ext.clone();
-            ext.register(cx, "window_tour.card", &[], move |node, _, _, cx| {
-                let card = cx.new(|_| Card {
-                    status: false,
-                    modals,
-                    toasts,
-                    prompts: false,
-                    ext: card_ext.clone(),
-                    node: node.to_string(),
-                    size: Size::default(),
-                });
-                CardRegion::wrap(card, cx)
-            });
-            ext.register_title::<CardRegion>(cx, "window_tour.card");
-            ext.place_root(cx, "root", "window_tour.card");
-        }
-        "prompts" => {
-            let card_ext = ext.clone();
-            ext.register(cx, "window_tour.card", &[], move |node, _, _, cx| {
-                let card = cx.new(|_| Card {
-                    status: false,
-                    modals: false,
-                    toasts: false,
-                    prompts: true,
-                    ext: card_ext.clone(),
-                    node: node.to_string(),
-                    size: Size::default(),
-                });
-                CardRegion::wrap(card, cx)
-            });
-            ext.register_title::<CardRegion>(cx, "window_tour.card");
-            ext.place_root(cx, "root", "window_tour.card");
-        }
-        _ => log::warn!(
-            "unknown WINDOW_TOUR case {case:?}; known cases: title-bar, status-bar, status-items, modal-layer, toasts, prompts"
-        ),
-    }
+            let _group = tracing::info_span!("window-tour", case).entered();
+            match case.as_str() {
+                "title-bar" | "status-bar" | "status-items" => {
+                    let status = case != "title-bar";
+                    let card_ext = ext.clone();
+                    view = Some({
+                        let node = "root";
+
+                        let card = cx.new(|_| Card {
+                            status,
+                            modals: false,
+                            toasts: false,
+                            prompts: false,
+                            ext: card_ext.clone(),
+                            node: node.to_string(),
+                            size: Size::default(),
+                        });
+                        CardRegion::wrap(card, cx)
+                    });
+
+                    let bar = if status { Bar::Status } else { Bar::Title };
+                    ext.register_item(
+                        cx,
+                        Item::new("title").at(bar(Side::Left)).text("window_tour"),
+                    );
+                    ext.register_item(
+                        cx,
+                        Item::new("ping")
+                            .at(bar(Side::Right))
+                            .text("ping")
+                            .on_click(Click::action(Ping)),
+                    );
+                    ext.set_item_hidden(cx, "title", false);
+                    ext.set_item_hidden(cx, "ping", false);
+                    cx.set_global(StatusItemsHidden(false));
+                }
+                "modal-layer" | "toasts" => {
+                    let modals = case == "modal-layer";
+                    let toasts = case == "toasts";
+                    let card_ext = ext.clone();
+                    view = Some({
+                        let node = "root";
+
+                        let card = cx.new(|_| Card {
+                            status: false,
+                            modals,
+                            toasts,
+                            prompts: false,
+                            ext: card_ext.clone(),
+                            node: node.to_string(),
+                            size: Size::default(),
+                        });
+                        CardRegion::wrap(card, cx)
+                    });
+                }
+                "prompts" => {
+                    let card_ext = ext.clone();
+                    view = Some({
+                        let node = "root";
+
+                        let card = cx.new(|_| Card {
+                            status: false,
+                            modals: false,
+                            toasts: false,
+                            prompts: true,
+                            ext: card_ext.clone(),
+                            node: node.to_string(),
+                            size: Size::default(),
+                        });
+                        CardRegion::wrap(card, cx)
+                    });
+                }
+                _ => log::warn!(
+                    "unknown WINDOW_TOUR case {case:?}; known cases: title-bar, status-bar, status-items, modal-layer, toasts, prompts"
+                ),
+            }
+
+            view.map(|view| {
+                let bars = matches!(case.as_str(), "title-bar" | "status-bar" | "status-items");
+                let closing = ext.clone();
+                let opening = ext.clone();
+                crate::tour_page::Content::kept(
+                    view,
+                    move |cx| {
+                        if bars {
+                            closing.set_item_hidden(cx, "title", true);
+                            closing.set_item_hidden(cx, "ping", true);
+                        }
+                    },
+                    move |cx| {
+                        if bars {
+                            let hidden = cx
+                                .try_global::<StatusItemsHidden>()
+                                .is_some_and(|items| items.0);
+                            opening.set_item_hidden(cx, "title", hidden);
+                            opening.set_item_hidden(cx, "ping", hidden);
+                        }
+                    },
+                )
+            })
+        },
+    );
 }
 
 gpui::actions!(window_tour, [Ping]);
@@ -417,7 +463,6 @@ impl Render for Card {
 }
 
 impl Card {
-    #[cfg(feature = "dev")]
     fn render_content(
         &self,
         actions: Vec<Div>,
@@ -461,30 +506,6 @@ impl Card {
             ))
             .into_any_element()
     }
-
-    // The title bar logging test also exercises this tour with dev disabled.
-    #[cfg(not(feature = "dev"))]
-    fn render_content(
-        &self,
-        actions: Vec<Div>,
-        size: String,
-        focused: bool,
-        cx: &App,
-    ) -> AnyElement {
-        let palette = yard_ui::palette(cx);
-        v_flex()
-            .size_full()
-            .p(Space::S8.rems(cx))
-            .gap(Space::S4.rems(cx))
-            .bg(palette.background)
-            .border_1()
-            .border_color(palette.border)
-            .children(actions)
-            .child(Label::new(self.node.clone()))
-            .child(Label::new(size))
-            .children(focused.then(|| Label::new("focused")))
-            .into_any_element()
-    }
 }
 
 struct CardRegion {
@@ -497,10 +518,7 @@ impl CardRegion {
     fn wrap(card: Entity<Card>, cx: &mut App) -> AnyView {
         let node = card.read(cx).node.clone();
         let weak = card.downgrade();
-        #[cfg(feature = "dev")]
         let content = cx.new(|_| CardScroll::new(card)).into();
-        #[cfg(not(feature = "dev"))]
-        let content = card.into();
         cx.new(|_| Self {
             node,
             card: weak,
@@ -536,3 +554,6 @@ impl yard_shell::Titled for CardRegion {
         "Window".into()
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

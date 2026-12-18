@@ -800,7 +800,7 @@ impl Sandbox {
     }
 
     fn boot(&self) -> Session {
-        let extensions = extensions_with_guards();
+        let extensions = tour_cards_support::instrument_extensions(&extensions_with_guards());
         let text = Arc::new(TextRecorder::default());
         let mut cx = TestAppContext::build_with_text_system(
             gpui::TestDispatcher::new(0),
@@ -831,6 +831,7 @@ impl Sandbox {
             let [first] = cx.windows().try_into().expect("one initial window");
             first
         });
+        tour_cards_support::open_requested_tour_pages(first, &mut cx);
         cx.simulate_window_resize(first, size(px(1000.), px(700.)));
         draw(first, &mut cx);
         Session { cx, first, text }
@@ -1078,7 +1079,7 @@ fn field_u64(event: &EventRecord, name: &str) -> u64 {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
+fn unset_draws_nothing_unknown_draws_one_refusal_card_and_warns() {
     let _lock = lock_tests();
     install_and_reset_capture();
     let mut environment = Environment::new();
@@ -1095,9 +1096,18 @@ fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
         let mut tour = BootedTour::open_with_env(spec, case, 16., 1400., 1200.);
         let render = RenderTrace::default();
         tour.redraw_capturing(&render);
-        assert_eq!(render.snapshot().cards, 0, "case={case:?}");
+        assert_eq!(
+            render.snapshot().cards,
+            usize::from(case.is_some()),
+            "case={case:?}"
+        );
         assert!(tour.visual().debug_bounds(spec.card_selector()).is_none());
-        assert_eq!(tour.shaped_lines(), baseline);
+        tour_cards_support::assert_refused_page(
+            &mut tour,
+            &baseline,
+            "documents_tour",
+            case.is_some(),
+        );
         assert_eq!(tour.cx.windows().len(), 1);
         assert!(!tour.cx.did_prompt_for_paths());
         assert!(!tour.cx.did_prompt_for_new_path());
@@ -1189,7 +1199,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
         let lines = tour.shaped_lines();
         assert_eq!(
             lines.iter().filter(|line| line.as_str() == TITLE).count(),
-            1,
+            2,
             "{case}: expected exactly one {TITLE:?} card title"
         );
         let mut visual = tour.visual();

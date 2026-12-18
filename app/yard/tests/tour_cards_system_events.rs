@@ -257,10 +257,11 @@ impl LiveTour {
                     "scale_text": false
                 }
             }));
-        for &(name, init) in registered_extensions() {
+        for (name, init) in tour_cards_support::instrument_extensions(registered_extensions()) {
             builder = builder.extension(name, init);
         }
         let app = builder.boot(&mut cx);
+        tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
         let backend = preinstalled_backend.unwrap_or_else(|| app.system_events_backend().clone());
         let window: AnyWindowHandle = app.window().into();
         resize(window, &mut cx, 1400., 1200.);
@@ -551,7 +552,7 @@ fn assert_valid_tour_reason(reason: &str) {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
+fn unset_draws_nothing_unknown_draws_one_refusal_card_and_warns() {
     let _lock = lock_tests();
     let mut env = Environment::new();
     env.set(ENV, None);
@@ -565,12 +566,21 @@ fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
             let mut tour = BootedTour::open_with_env(spec, case, 16., 1400., 1200.);
             let render = RenderTrace::default();
             tour.redraw_capturing(&render);
-            assert_eq!(render.snapshot().cards, 0, "case={case:?}");
+            assert_eq!(
+                render.snapshot().cards,
+                usize::from(case.is_some()),
+                "case={case:?}"
+            );
             assert!(
                 tour.visual().debug_bounds(spec.card_selector()).is_none(),
                 "case={case:?} must not draw a card"
             );
-            assert_eq!(tour.shaped_lines(), baseline, "case={case:?}");
+            tour_cards_support::assert_refused_page(
+                &mut tour,
+                &baseline,
+                "system_events_tour",
+                case.is_some(),
+            );
             assert_eq!(tour.cx.windows().len(), 1);
             assert_eq!(
                 tour.app.system_events_backend().keep_awake_request_count(),
@@ -631,7 +641,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
         let lines = tour.shaped_lines();
         assert_eq!(
             lines.iter().filter(|line| line.as_str() == TITLE).count(),
-            1,
+            2,
             "observe: expected exactly one {TITLE:?} card title"
         );
         let mut visual = tour.visual();
@@ -673,7 +683,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
         let lines = tour.shaped_lines();
         assert_eq!(
             lines.iter().filter(|line| line.as_str() == TITLE).count(),
-            1,
+            2,
             "keep-awake: expected exactly one {TITLE:?} card title"
         );
         assert!(

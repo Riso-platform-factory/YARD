@@ -161,7 +161,7 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
 
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
-        let _ext = cx.update(|cx| {
+        let ext = cx.update(|cx| {
             yard_shell::bind_default_keys(cx);
             let ext = yard_shell::Extension::new(cx, "window_tour").unwrap();
             window_tour::init(cx, &ext);
@@ -169,7 +169,13 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
         });
         if matches!(
             mode.as_str(),
-            "title-bar" | "status-bar" | "status-items" | "modal-layer" | "toasts" | "prompts"
+            "title-bar"
+                | "status-bar"
+                | "status-items"
+                | "modal-layer"
+                | "toasts"
+                | "prompts"
+                | "unknown"
         ) {
             let window = cx.update(|cx| {
                 cx.open_window(
@@ -183,6 +189,12 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
             });
             cx.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(600.)));
             let handle = AnyWindowHandle::from(window);
+            handle
+                .update(cx, |_, window, cx| {
+                    ext.open_page(window, cx, "tour:window_tour")
+                })
+                .unwrap();
+            assert_eq!(cx.read(yard_shell::open_pages), ["tour:window_tour"]);
             handle
                 .update(cx, |_, window, cx| {
                     window.refresh();
@@ -236,7 +248,7 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                     assert!(!yard_shell::has_toast(window, cx));
                 });
             } else if mode == "modal-layer" {
-                let card = visual.debug_bounds("CARD-root").unwrap();
+                let card = visual.debug_bounds("window-tour-card").unwrap();
                 visual.simulate_click(
                     gpui::point(card.right() - gpui::px(10.), card.bottom() - gpui::px(10.)),
                     Default::default(),
@@ -291,13 +303,20 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                     let _ = window.draw(cx);
                     assert!(!yard_shell::has_modal(window, cx));
                 });
+            } else if mode == "unknown" {
+                assert!(visual.debug_bounds("window-tour-card").is_none());
+                assert!(visual.debug_bounds("yard-item-ping").is_none());
             } else if mode != "prompts" {
                 let ping = visual
                     .debug_bounds("yard-item-ping")
                     .expect("ping item is drawn in its bar");
                 visual.simulate_click(ping.center(), Default::default());
                 if mode == "status-bar" {
-                    let before = visual.debug_bounds("CARD-root").unwrap();
+                    let before = visual.debug_bounds("window-tour-card").unwrap();
+                    let region_before = visual
+                        .update(|_, cx| yard_shell::node_bounds(cx, "body"))
+                        .unwrap();
+                    let status_height = visual.debug_bounds("yard-status-bar").unwrap().size.height;
                     let toggle = visual
                         .debug_bounds("STATUS-VISIBILITY")
                         .expect("visibility toggle");
@@ -311,8 +330,16 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                         let _ = window.draw(cx);
                     });
                     assert!(visual.debug_bounds("yard-item-ping").is_none());
-                    assert!(
-                        visual.debug_bounds("CARD-root").unwrap().size.height > before.size.height
+                    let region_after = visual
+                        .update(|_, cx| yard_shell::node_bounds(cx, "body"))
+                        .unwrap();
+                    assert_eq!(
+                        region_after.size.height - region_before.size.height,
+                        status_height
+                    );
+                    assert_eq!(
+                        visual.debug_bounds("window-tour-card").unwrap().size.height,
+                        before.size.height
                     );
                     visual.simulate_click(toggle.center(), Default::default());
                     visual.update(|window, cx| {
@@ -321,7 +348,7 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                     });
                     assert!(visual.debug_bounds("yard-item-ping").is_some());
                     assert!(visual.debug_bounds("yard-item-title").is_some());
-                    assert_eq!(visual.debug_bounds("CARD-root").unwrap(), before);
+                    assert_eq!(visual.debug_bounds("window-tour-card").unwrap(), before);
                 }
             }
         }
@@ -351,7 +378,8 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 !captured
                     .lines
                     .iter()
-                    .any(|line| line.contains("extension=window_tour")),
+                    .any(|line| line.contains("message=node placed")
+                        && line.contains("extension=window_tour")),
                 "expected no window_tour placements when WINDOW_TOUR={mode:?}, got {:?}",
                 captured.lines
             );
@@ -362,7 +390,6 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
         }
         "title-bar" => {
             for expected in [
-                "root-place node=\"root\" component=\"window_tour.card\": DEBUG message=node placed node=root component=window_tour.card extension=window_tour parent=body slot=children",
                 "item-register extension=\"window_tour\" id=\"title\" bar=\"title\" side=\"left\": DEBUG message=registered",
                 "item-register extension=\"window_tour\" id=\"ping\" bar=\"title\" side=\"right\": DEBUG message=registered",
                 "extension-action extension=\"window_tour\" action=\"window_tour::Ping\": INFO message=ping",
@@ -383,7 +410,7 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 .lines
                 .iter()
                 .any(|line| line.contains("node=root component=window_tour.card"));
-            assert_eq!(root_placed, mode == "status-bar");
+            assert!(!root_placed, "a page tour must not claim the root");
             for expected in [
                 "item-register extension=\"window_tour\" id=\"title\" bar=\"status\" side=\"left\": DEBUG message=registered",
                 "item-register extension=\"window_tour\" id=\"ping\" bar=\"status\" side=\"right\": DEBUG message=registered",
@@ -405,8 +432,8 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 captured
                     .lines
                     .iter()
-                    .any(|line| line.contains("node=root component=window_tour.card")),
-                "missing root card placement in {:#?}",
+                    .any(|line| line.contains("page=\"tour:window_tour\"")),
+                "missing tour page opening in {:#?}",
                 captured.lines
             );
             for span in [
@@ -510,8 +537,8 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 captured
                     .lines
                     .iter()
-                    .any(|line| line.contains("node=root component=window_tour.card")),
-                "missing root card placement in {:#?}",
+                    .any(|line| line.contains("page=\"tour:window_tour\"")),
+                "missing tour page opening in {:#?}",
                 captured.lines
             );
             for span in [

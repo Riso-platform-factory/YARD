@@ -31,57 +31,100 @@ impl Settings for TourSettings {
 }
 
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
-    let case = std::env::var("SETTINGS_TOUR").unwrap_or_default();
-    if case.is_empty() {
-        return;
-    }
-    let _group = tracing::info_span!("settings-tour", case).entered();
-    let show_card = matches!(case.as_str(), "card" | "guest" | "twice");
-    let show_card = show_card || case == "write";
-    match case.as_str() {
-        _ if show_card => {
-            ext.register_settings::<TourSettings>(cx);
-            let write = case == "write";
-            ext.register(cx, "settings_tour.card", &[], move |_, _, _, cx| {
-                let card = cx.new(|cx| {
-                    let card = cx.weak_entity();
-                    let subscription = yard_settings::observe::<TourSettings>(cx, move |cx| {
-                        let _ = card.update(cx, |_, cx| cx.notify());
-                    });
-                    Card {
-                        write,
-                        _subscription: subscription,
-                    }
-                });
-                cx.new(|_| CardScroll::new(card).with_title(|_| "Settings".into()))
-                    .into()
-            });
-            ext.register_title::<CardScroll>(cx, "settings_tour.card");
-            if case == "twice" {
-                ext.register_settings::<TourSettings>(cx);
+    ext.register_settings::<TourSettings>(cx);
+    let owner = ext.clone();
+    crate::tour_page::register_with(
+        cx,
+        ext,
+        "settings_tour",
+        "Settings",
+        "SETTINGS_TOUR",
+        &["card", "twice", "guest", "write", "themes"],
+        move |selected_case, _window, cx| {
+            let ext = &owner;
+            let mut view = None;
+
+            let case = selected_case.to_owned();
+            if case.is_empty() {
+                return view;
             }
-            ext.place_root(cx, "root", "settings_tour.card");
-        }
-        _ => log::warn!(
-            "unknown SETTINGS_TOUR case {case:?}; known cases: card, guest, twice, write, themes"
-        ),
-    }
+            let _group = tracing::info_span!("settings-tour", case).entered();
+            if selected_case == "themes" {
+                return Some(crate::tour_page::Content::kept(
+                    crate::themes::build(cx),
+                    |_| {},
+                    |_| {},
+                ));
+            }
+            let show_card = matches!(case.as_str(), "card" | "guest" | "twice");
+            let show_card = show_card || case == "write";
+            match case.as_str() {
+                _ if show_card => {
+                    let write = case == "write";
+                    view = Some({
+                        let card = cx.new(|cx| {
+                            let mut card = Card {
+                                write,
+                                _subscription: None,
+                            };
+                            card.resume(cx);
+                            card
+                        });
+                        let view = cx
+                            .new(|_| {
+                                CardScroll::new(card.clone()).with_title(|_| "Settings".into())
+                            })
+                            .into();
+                        crate::tour_page::Content::holding(
+                            view,
+                            card,
+                            |card, _| {
+                                card._subscription = None;
+                            },
+                            |card, cx| card.resume(cx),
+                        )
+                    });
+
+                    if case == "twice" {
+                        ext.register_settings::<TourSettings>(cx);
+                    }
+                    if case == "guest"
+                        && let Some(guest) = cx.try_global::<Guest>().map(|guest| guest.0.clone())
+                    {
+                        let _group = tracing::info_span!("settings-guest", case).entered();
+                        guest.register_settings::<TourSettings>(cx);
+                    }
+                }
+                _ => log::warn!(
+                    "unknown SETTINGS_TOUR case {case:?}; known cases: card, guest, twice, write, themes"
+                ),
+            }
+
+            view
+        },
+    );
 }
 
+struct Guest(yard_shell::Extension);
+impl gpui::Global for Guest {}
+
 pub fn guest_init(cx: &mut App, ext: &yard_shell::Extension) {
-    let case = std::env::var("SETTINGS_TOUR").unwrap_or_default();
-    if case != "guest" {
-        return;
-    }
-    let _group = tracing::info_span!("settings-guest", case).entered();
-    ext.register_settings::<TourSettings>(cx);
+    cx.set_global(Guest(ext.clone()));
 }
 
 struct Card {
     write: bool,
-    _subscription: gpui::Subscription,
+    _subscription: Option<gpui::Subscription>,
 }
 
+impl Card {
+    fn resume(&mut self, cx: &mut Context<Self>) {
+        let card = cx.weak_entity();
+        self._subscription = Some(yard_settings::observe::<TourSettings>(cx, move |cx| {
+            let _ = card.update(cx, |_, cx| cx.notify());
+        }));
+    }
+}
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering card");

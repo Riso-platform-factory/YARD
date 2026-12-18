@@ -20,29 +20,40 @@ type Tree = TreeView<usize>;
 type Node = TreeNode<usize>;
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(case) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let create = match case.to_str() {
-        Some("large") => Tour::large,
-        Some("lazy") => Tour::lazy,
-        Some("selection") => Tour::selection,
-        Some("empty") => Tour::empty,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case {case:?}");
-            tracing::warn!(variable = VARIABLE, "unknown tree view tour case");
-            return;
-        }
-    };
-    let _span = tracing::info_span!("tree-view-tour-init").entered();
-    extension.register(cx, "tree_view_tour.card", &[], move |_, _, _, cx| {
-        let tour = cx.new(create);
-        cx.new(|_| CardScroll::new(tour).with_title(|_| "Tree view".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "tree_view_tour.card");
-    extension.place_root(cx, "tree-view-tour", "tree_view_tour.card");
-    tracing::debug!("placed the tree view tour card");
+    let owner = extension.clone();
+    crate::tour_page::register(
+        cx,
+        extension,
+        "tree_view_tour",
+        "Tree view",
+        "TREE_VIEW_TOUR",
+        &["large", "lazy", "selection", "empty"],
+        move |_selected_case, _window, cx| {
+            let _extension = &owner;
+
+            let case = std::ffi::OsString::from(_selected_case);
+            let create = match case.to_str() {
+                Some("large") => Tour::large,
+                Some("lazy") => Tour::lazy,
+                Some("selection") => Tour::selection,
+                Some("empty") => Tour::empty,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case {case:?}");
+                    tracing::warn!(variable = VARIABLE, "unknown tree view tour case");
+                    return None;
+                }
+            };
+            let _span = tracing::info_span!("tree-view-tour-init").entered();
+            let view: gpui::AnyView = {
+                let tour = cx.new(create);
+                cx.new(|_| CardScroll::new(tour).with_title(|_| "Tree view".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the tree view tour card");
+            Some(view)
+        },
+    );
 }
 
 fn node(id: usize, label: impl Into<gpui::SharedString>, children: TreeChildren<usize>) -> Node {
@@ -556,3 +567,6 @@ impl Render for Tour {
             .children(groups)
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

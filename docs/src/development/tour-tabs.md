@@ -28,7 +28,7 @@ The root holds:
 Each row shows:
 - the tour's title;
 - its one-line description;
-- a tag, either **Own window** (point 5) or **Uses the system**. **Uses the system** marks a tour with a button that reaches outside the application, such as the clipboard, the tray, notifications, secrets, print, file dialogs, a login item, or the network.
+- a tag, either **Own window** (point 5) or **Uses the system**. **Uses the system** marks a tour with a button that reaches outside the application, such as the clipboard, the tray, notifications, secrets, print, file dialogs, a login item, the network, the file manager, or the browser.
 
 Rows are sorted by title inside a group.
 
@@ -160,7 +160,7 @@ The native window's title stays the product's name.
 
 Open tour tabs and the selected one are restored as [Page Tabs](./page-tabs.md) point 10 says. A restored tab that is not selected does nothing until it is selected (point 3).
 
-When a variable is set, the session's tour tabs are not restored, so a run with a variable always starts the same way.
+When a variable is set, no window restores the session's tabs: the first window opens the variables' tabs, and any other restored window opens with its root alone. A run with a variable always starts the same way.
 
 ### 8. Logging
 

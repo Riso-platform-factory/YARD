@@ -25,20 +25,6 @@ enum Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _group = tracing::info_span!("undo-stack-tour-init").entered();
-    let case = match value.to_str() {
-        Some("list") => Case::List,
-        Some("groups") => Case::Groups,
-        Some("saved") => Case::Saved,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
     for (locale, catalog) in [
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
@@ -48,14 +34,70 @@ pub fn init(cx: &mut App, extension: &Extension) {
             .expect("valid undo stack tour catalog");
     }
     let owner = extension.clone();
-    extension.register(cx, "undo_stack_tour.card", &[], move |_, _, window, cx| {
-        let card = cx.new(|cx| Tour::new(case, owner.clone(), window, cx));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Undo stack".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "undo_stack_tour.card");
-    extension.place_root(cx, "undo-stack-tour", "undo_stack_tour.card");
-    tracing::debug!("placed the tour card");
+    crate::tour_page::register_with(
+        cx,
+        extension,
+        "undo_stack_tour",
+        "Undo stack",
+        "UNDO_STACK_TOUR",
+        &["list", "groups", "saved"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _group = tracing::info_span!("undo-stack-tour-init").entered();
+            let case = match value.to_str() {
+                Some("list") => Case::List,
+                Some("groups") => Case::Groups,
+                Some("saved") => Case::Saved,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+            let owner = extension.clone();
+            let card = cx.new(|cx| Tour::new(case, owner.clone(), _window, cx));
+            let view: gpui::AnyView = {
+                cx.new(|_| CardScroll::new(card.clone()).with_title(|_| "Undo stack".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the tour card");
+            Some(crate::tour_page::Content::holding_window(
+                view,
+                card,
+                |tour, cx| {
+                    tour.retrack = tour.document.is_some();
+                    if let Some(document) = tour.document.take() {
+                        document.remove(cx);
+                    }
+                },
+                |tour, window, cx| {
+                    if tour.retrack {
+                        let view = cx.weak_entity();
+                        let document = tour.owner.track_document(
+                            window,
+                            cx,
+                            "Tour list document",
+                            move |_, cx| {
+                                Task::ready(
+                                    view.update(cx, |tour, cx| tour.save(cx))
+                                        .map_or(SaveResult::Cancelled, |()| SaveResult::Saved),
+                                )
+                            },
+                        );
+                        tour.stack.update(cx, |stack, cx| {
+                            stack.track(document.clone());
+                            stack.sync(cx);
+                        });
+                        tour.document = Some(document);
+                        tour.retrack = false;
+                    }
+                },
+            ))
+        },
+    );
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -204,6 +246,7 @@ struct Tour {
     stack: Entity<UndoStack<ItemList>>,
     binding: Option<Subscription>,
     document: Option<TrackedDocument>,
+    retrack: bool,
     saved_snapshot: ItemList,
     scope: FocusHandle,
     list_focus: FocusHandle,
@@ -254,6 +297,7 @@ impl Tour {
             stack,
             binding: Some(binding),
             document,
+            retrack: false,
             saved_snapshot: ItemList::default(),
             scope,
             list_focus: cx.focus_handle().tab_stop(true),
@@ -448,3 +492,6 @@ impl Render for Tour {
             .into_any_element()
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

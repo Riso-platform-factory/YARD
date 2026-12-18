@@ -25,8 +25,8 @@ enum Mode {
     Peek,
 }
 
-fn mode() -> Option<Mode> {
-    match std::env::var("DATA_TOUR").as_deref() {
+fn mode(case: &str) -> Option<Mode> {
+    match Ok::<_, ()>(case) {
         Ok("on") => Some(Mode::On),
         Ok("old") => Some(Mode::Old),
         Ok("peek") => Some(Mode::Peek),
@@ -34,47 +34,63 @@ fn mode() -> Option<Mode> {
     }
 }
 
+struct Peer(Extension);
+impl gpui::Global for Peer {}
+
 pub fn peer(cx: &mut App, ext: &Extension) {
-    if mode().is_none() {
-        return;
-    }
-    let _group = tracing::info_span!("data-peer-init").entered();
-    ext.migrate_data(cx, PEER_MIGRATIONS);
-    tracing::debug!("queued peer migration");
+    cx.set_global(Peer(ext.clone()));
 }
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    let Some(mode) = mode() else {
-        return;
-    };
-    let _group = tracing::info_span!("data-tour-init").entered();
-    let migrations = if matches!(mode, Mode::Old) {
-        &MIGRATIONS[..1]
-    } else {
-        MIGRATIONS
-    };
-    ext.migrate_data(cx, migrations);
-    tracing::debug!(steps = migrations.len(), "queued tour migrations");
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "data_tour",
+        "Data store",
+        "DATA_TOUR",
+        &["on", "old", "peek"],
+        move |selected_case, _window, cx| {
+            let ext = &owner;
+            let mut view = None;
 
-    let tour = ext.clone();
-    ext.register(cx, "data_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|cx| {
-            let mut card = Card {
-                extension: tour.clone(),
-                notes: Vec::new(),
-                status: String::from("loading"),
-                pending: false,
-                peek_status: matches!(mode, Mode::Peek).then(|| "No requests yet".into()),
+            let Some(mode) = mode(selected_case) else {
+                return view;
             };
-            card.request(Action::Load, cx);
-            card
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Data store".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "data_tour.card");
-    ext.place_root(cx, "data-tour-card", "data_tour.card");
-    tracing::debug!("placed the data tour card");
+            let _group = tracing::info_span!("data-tour-init").entered();
+            let migrations = if matches!(mode, Mode::Old) {
+                &MIGRATIONS[..1]
+            } else {
+                MIGRATIONS
+            };
+            if let Some(peer) = cx.try_global::<Peer>().map(|peer| peer.0.clone()) {
+                peer.migrate_data(cx, PEER_MIGRATIONS);
+            }
+            ext.migrate_data(cx, migrations);
+            tracing::debug!(steps = migrations.len(), "queued tour migrations");
+
+            let tour = ext.clone();
+            view = Some({
+                let card = cx.new(|cx| {
+                    let mut card = Card {
+                        extension: tour.clone(),
+                        notes: Vec::new(),
+                        status: String::from("loading"),
+                        pending: false,
+                        peek_status: matches!(mode, Mode::Peek).then(|| "No requests yet".into()),
+                    };
+                    card.request(Action::Load, cx);
+                    card
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Data store".into()))
+                    .into()
+            });
+
+            tracing::debug!("placed the data tour card");
+
+            view
+        },
+    );
 }
 
 struct Note {

@@ -24,34 +24,52 @@ enum Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _group = tracing::info_span!("system-events-tour-init").entered();
-    let case = match value.to_str() {
-        Some("observe") => Case::Observe,
-        Some("keep-awake") => Case::KeepAwake,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
     let owner = extension.clone();
-    extension.register(cx, "system_events_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|cx| Tour::new(case, owner.clone(), cx));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "System events".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "system_events_tour.card");
-    extension.place_root(cx, "system-events-tour", "system_events_tour.card");
-    tracing::debug!("placed the system events tour card");
+    crate::tour_page::register_with(
+        cx,
+        extension,
+        "system_events_tour",
+        "System events",
+        "SYSTEM_EVENTS_TOUR",
+        &["observe", "keep-awake"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _group = tracing::info_span!("system-events-tour-init").entered();
+            let case = match value.to_str() {
+                Some("observe") => Case::Observe,
+                Some("keep-awake") => Case::KeepAwake,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+            let owner = extension.clone();
+            let (view, card): (gpui::AnyView, _) = {
+                let card = cx.new(|cx| Tour::new(case, owner.clone(), cx));
+                let view = cx
+                    .new(|_| CardScroll::new(card.clone()).with_title(|_| "System events".into()))
+                    .into();
+                (view, card)
+            };
+
+            tracing::debug!("placed the system events tour card");
+            Some(crate::tour_page::Content::holding(
+                view,
+                card,
+                |tour, _| tour.stop(),
+                |tour, cx| tour.resume(cx),
+            ))
+        },
+    );
 }
 
 enum Contents {
     Observe {
         recent: VecDeque<SystemEvent>,
-        _subscription: Subscription,
+        _subscription: Option<Subscription>,
     },
     KeepAwake(AwakeState),
     Closed,
@@ -82,6 +100,7 @@ impl AwakeState {
 struct Tour {
     extension: Extension,
     contents: Contents,
+    resume_awake: bool,
 }
 
 impl Tour {
@@ -102,7 +121,7 @@ impl Tour {
                 });
                 Contents::Observe {
                     recent: VecDeque::with_capacity(RECENT_LIMIT),
-                    _subscription: subscription,
+                    _subscription: Some(subscription),
                 }
             }
             Case::KeepAwake => {
@@ -117,6 +136,39 @@ impl Tour {
         Self {
             extension,
             contents,
+            resume_awake: false,
+        }
+    }
+
+    fn stop(&mut self) {
+        match &mut self.contents {
+            Contents::Observe { _subscription, .. } => {
+                *_subscription = None;
+            }
+            Contents::KeepAwake(state) => {
+                self.resume_awake = state.is_on();
+                *state = AwakeState::Off;
+            }
+            Contents::Closed => {}
+        }
+    }
+
+    fn resume(&mut self, cx: &mut Context<Self>) {
+        if let Contents::Observe { _subscription, .. } = &mut self.contents {
+            let view = cx.weak_entity();
+            *_subscription = Some(self.extension.observe_system_events(cx, move |event, cx| {
+                let _ = view.update(cx, |tour, cx| {
+                    if let Contents::Observe { recent, .. } = &mut tour.contents {
+                        if recent.len() == RECENT_LIMIT {
+                            recent.pop_back();
+                        }
+                        recent.push_front(event);
+                        cx.notify();
+                    }
+                });
+            }));
+        } else if self.resume_awake {
+            self.toggle(true, cx);
         }
     }
 
@@ -327,3 +379,6 @@ fn event_text(event: SystemEvent) -> String {
         }
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

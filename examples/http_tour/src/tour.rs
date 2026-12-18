@@ -17,27 +17,56 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    let Ok(url) = std::env::var("HTTP_TOUR") else {
-        return;
-    };
-    if url.is_empty() {
-        return;
-    }
-    let _group = tracing::info_span!("http-tour-init").entered();
-    let extension = ext.clone();
-    ext.register(cx, "http_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Card {
-            extension: extension.clone(),
-            url: url.clone(),
-            status: String::new(),
-            pending: false,
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "HTTP".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "http_tour.card");
-    ext.place_root(cx, "http-tour-card", "http_tour.card");
-    tracing::debug!("placed the HTTP tour card");
+    let owner = ext.clone();
+    crate::tour_page::register_with(
+        cx,
+        ext,
+        "http_tour",
+        "HTTP",
+        "HTTP_TOUR",
+        &[
+            "https://example.com/",
+            "https://httpbin.org/redirect-to?url=http%3A%2F%2Fexample.com%2F",
+            "http://127.0.0.1:8000/",
+        ],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let url = _selected_case.to_owned();
+            if url.is_empty() {
+                return None;
+            }
+            let _group = tracing::info_span!("http-tour-init").entered();
+            let extension = ext.clone();
+            let (view, card): (gpui::AnyView, _) = {
+                let card = cx.new(|_| Card {
+                    extension: extension.clone(),
+                    url: url.clone(),
+                    status: String::new(),
+                    pending: false,
+                    request: None,
+                });
+                let view = cx
+                    .new(|_| CardScroll::new(card.clone()).with_title(|_| "HTTP".into()))
+                    .into();
+                (view, card)
+            };
+
+            tracing::debug!("placed the HTTP tour card");
+            Some(crate::tour_page::Content::holding(
+                view,
+                card,
+                |card, _| {
+                    card.request = None;
+                    if card.pending {
+                        card.status = "Cancelled".into();
+                    }
+                    card.pending = false;
+                },
+                |_, _| {},
+            ))
+        },
+    );
 }
 
 struct Card {
@@ -45,6 +74,7 @@ struct Card {
     url: String,
     status: String,
     pending: bool,
+    request: Option<gpui::Task<()>>,
 }
 
 impl Card {
@@ -80,15 +110,14 @@ impl Card {
             }
             .instrument(span.clone()),
         );
-        cx.spawn(async move |view, cx| {
+        self.request = Some(cx.spawn(async move |view, cx| {
             let status = task.await;
             let _ = view.update(cx, |card, cx| {
                 card.pending = false;
                 card.status = status;
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 }
 

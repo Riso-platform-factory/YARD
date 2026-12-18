@@ -3,6 +3,11 @@
 #[path = "../window_bars_support/mod.rs"]
 pub mod window_bars_support;
 
+#[path = "../tour_tabs_support/driver.rs"]
+pub mod driver;
+#[allow(unused_imports)]
+pub use driver::{instrument_extensions, instrument_initializer};
+
 use gpui::{
     AnyWindowHandle, App, Background, Bounds, Element, FocusHandle, Hsla, IntoElement, Menu,
     Pixels, Quad, RenderOnce, TestAppContext, VisualTestContext,
@@ -71,6 +76,12 @@ pub const ALL_TOUR_ENV_VARS: &[&str] = &[
     "WINDOW_BARS_TOUR",
     "WINDOW_OPTIONS_TOUR",
     "WINDOW_TOUR",
+    "BACKGROUND_JOBS_TOUR",
+    "FILE_OPEN_TOUR",
+    "LIFECYCLE_TOUR",
+    "LOG_TOUR",
+    "MIGRATE_TOUR",
+    "SETTINGS_EDITOR_TOUR",
 ];
 
 // Serializes env-var mutation and tracing capture across every test in each binary
@@ -441,10 +452,37 @@ impl BootedTour {
                     "scale_text": false
                 }
             }));
-        for &(ext_name, init) in extensions {
+        for (ext_name, init) in instrument_extensions(extensions) {
             builder = builder.extension(ext_name, init);
         }
         let app = builder.boot(&mut cx);
+        if let Some((variable, _)) = env {
+            let name = if variable == "CLIPBOARD_TOUR" {
+                "clipboard_dnd_tour".to_owned()
+            } else {
+                variable.to_ascii_lowercase()
+            };
+            // Own-window fixtures keep their variable-driven roots. A page fixture
+            // registers at init; selecting its page is now what constructs its card.
+            if extensions.iter().any(|(n, _)| *n == name)
+                && !matches!(
+                    name.as_str(),
+                    "layout_tour"
+                        | "keys_tour"
+                        | "toggle_tour"
+                        | "app_menu_bar_tour"
+                        | "window_bars_tour"
+                        | "lifecycle_tour"
+                        | "log_tour"
+                        | "migrate_tour"
+                        | "managed_config_tour"
+                        | "file_open_tour"
+                        | "settings_editor_tour"
+                )
+            {
+                open_tour_page(&app, &mut cx, &name);
+            }
+        }
         assert_eq!(
             cx.read(yard_ui::ui_font_size),
             px(font_size),
@@ -586,6 +624,82 @@ impl BootedTour {
         }
         panic!("could not find button focus stop #{button_index} inside {within:?}");
     }
+}
+
+/// Select a registered tour through the public page API in isolated card fixtures.
+pub fn open_tour_page(app: &TestApp, cx: &mut TestAppContext, name: &str) {
+    driver::open_page(app.window().into(), cx, name);
+    app.draw(cx);
+    if name == "windows_forced_colors_tour" {
+        apply_forced_colors_case(app.window().into(), cx);
+    }
+}
+
+/// Isolated fixtures do not load the dev tour list, so reproduce its variable
+/// selection through the public page API after initialization has completed.
+pub fn open_requested_tour_pages(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    for variable in ALL_TOUR_ENV_VARS {
+        if std::env::var_os(variable).is_none() {
+            continue;
+        }
+        let name = if *variable == "CLIPBOARD_TOUR" {
+            "clipboard_dnd_tour".into()
+        } else {
+            variable.to_ascii_lowercase()
+        };
+        if matches!(
+            name.as_str(),
+            "layout_tour"
+                | "keys_tour"
+                | "toggle_tour"
+                | "app_menu_bar_tour"
+                | "window_bars_tour"
+                | "lifecycle_tour"
+                | "log_tour"
+                | "migrate_tour"
+                | "managed_config_tour"
+                | "file_open_tour"
+                | "settings_editor_tour"
+        ) {
+            continue;
+        }
+        driver::open_page(window, cx, &name);
+        if name == "windows_forced_colors_tour" {
+            apply_forced_colors_case(window, cx);
+        }
+    }
+    draw(window, cx);
+}
+
+fn apply_forced_colors_case(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    let case = std::env::var("WINDOWS_FORCED_COLORS_TOUR").unwrap_or_default();
+    if !matches!(
+        case.as_str(),
+        "aquatic" | "desert" | "dusk" | "night-sky" | "custom" | "transition" | "unavailable"
+    ) {
+        return;
+    }
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.update(yard_ui::debug_enable_production_a11y);
+    draw(window, cx);
+    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let rect = frames
+        .last()
+        .expect("case AccessKit frame")
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == gpui::Role::Tab && n.label() == Some(case.as_str()))
+        .and_then(|(_, n)| n.bounds())
+        .expect("fixed palette must be applied by its case button");
+    let scale = visual.update(|window, _| window.scale_factor()) as f64;
+    visual.simulate_click(
+        gpui::point(
+            px(((rect.x0 + rect.x1) / 2. / scale) as f32),
+            px(((rect.y0 + rect.y1) / 2. / scale) as f32),
+        ),
+        Default::default(),
+    );
+    draw(window, cx);
 }
 
 pub fn subtract_baseline(
@@ -916,6 +1030,16 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
             {
                 return rect;
             }
+        }
+        // Cases (32px) and its 8px gap reserve space above the card scroller.
+        let cases = format!("tour-cases:{name}");
+        let mut visual = VisualTestContext::from_window(window, cx);
+        if let Some(tabs) = visual.debug_bounds(Box::leak(cases.into_boxed_str())) {
+            let top = tabs.bottom() + px(8.);
+            return Bounds::new(
+                gpui::point(body.left(), top),
+                gpui::size(body.size.width, body.bottom() - top),
+            );
         }
         body
     };
@@ -1985,4 +2109,74 @@ pub fn verify_tour_card_template_with_env(spec: TourSpec, env_value: &str) {
         spec.name,
         narrow_card.right(),
     );
+}
+
+pub fn assert_refused_text(lines: Vec<String>, baseline: &[String], name: &str, refused: bool) {
+    let mut expected = baseline.to_vec();
+    if refused {
+        let entry = yard::dev::tours::catalog()
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap();
+        expected.push(entry.title.to_string());
+        if entry.cases.len() > 1 {
+            expected.extend(entry.cases.iter().map(|case| case.to_string()));
+        }
+        expected.push("Unknown or refused tour case".to_string());
+    }
+    assert_eq!(lines, expected);
+}
+pub fn assert_refused_page(tour: &mut BootedTour, baseline: &[String], name: &str, refused: bool) {
+    assert_refused_text(tour.shaped_lines(), baseline, name, refused);
+    if refused {
+        let entry = yard::dev::tours::catalog()
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap();
+        assert!(
+            tour.cx
+                .read(yard_shell::open_pages)
+                .contains(&format!("tour:{name}"))
+        );
+        tour.visual().update(yard_ui::debug_enable_production_a11y);
+        tour.redraw();
+        let frames = tour
+            .visual()
+            .update(yard_ui::debug_take_production_a11y_updates);
+        let nodes = &frames.last().unwrap().nodes;
+        let refusal = nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Unknown or refused tour case"))
+            .expect("visible refusal")
+            .1
+            .bounds()
+            .expect("refusal bounds");
+        let main = nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Main)
+            .expect("tour main landmark")
+            .1
+            .bounds()
+            .expect("main bounds");
+        let scale = tour.visual().update(|window, _| window.scale_factor()) as f64;
+        assert_eq!(
+            (refusal.x0 - main.x0) / scale,
+            16.,
+            "template card has a 16px inset"
+        );
+        assert!(
+            (refusal.x1 - refusal.x0) / scale <= 36. * 16. - 32.,
+            "refusal remains bounded by the card template"
+        );
+        assert!(
+            frames
+                .last()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Tab
+                    && n.label() == Some(entry.title)
+                    && n.is_selected() == Some(true))
+        );
+    }
 }

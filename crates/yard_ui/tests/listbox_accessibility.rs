@@ -38,6 +38,7 @@ impl gpui::Render for Listbox {
                                         ListItem::new(("option", *key))
                                             .listbox_option(&state, index)
                                             .aria_label(label.clone())
+                                            .aria_description("Option details")
                                             .aria_selected(*key == selected)
                                             .child(Label::new(label.clone())),
                                     )
@@ -199,4 +200,14 @@ fn scrolled_listbox_preserves_positions_count_selection_and_child_order(cx: &mut
         &(0..30).collect::<Vec<_>>(),
         Some(0),
     );
+}
+
+#[gpui::test]
+fn listbox_item_description_is_on_its_own_accessibility_node(cx: &mut TestAppContext) {
+    let (_, mut visual) = open(cx);
+    let tree = snapshot(&mut visual);
+    let first = node(&tree, listbox(&tree).children()[0]);
+    assert_eq!(first.role(), Role::ListBoxOption);
+    assert_eq!(first.label(), Some("Option 00"));
+    assert_eq!(first.description(), Some("Option details"));
 }

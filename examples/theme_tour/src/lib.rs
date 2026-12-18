@@ -10,23 +10,37 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
-    let case = std::env::var("THEME_TOUR").unwrap_or_default();
-    if case.is_empty() {
-        return;
-    }
-    let _group = tracing::info_span!("theme-tour", case).entered();
-    match case.as_str() {
-        "card" => {
-            ext.register(cx, "theme_tour.card", &[], |_, _, _, cx| {
-                let card = cx.new(|_| Card);
-                cx.new(|_| CardScroll::new(card).with_title(|_| "Theme".into()))
-                    .into()
-            });
-            ext.register_title::<CardScroll>(cx, "theme_tour.card");
-            ext.place_root(cx, "root", "theme_tour.card");
-        }
-        _ => log::warn!("unknown THEME_TOUR case {case:?}; known cases: card"),
-    }
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "theme_tour",
+        "Theme",
+        "THEME_TOUR",
+        &["card"],
+        move |selected_case, _window, cx| {
+            let _ext = &owner;
+            let mut view = None;
+
+            let case = selected_case.to_owned();
+            if case.is_empty() {
+                return view;
+            }
+            let _group = tracing::info_span!("theme-tour", case).entered();
+            match case.as_str() {
+                "card" => {
+                    view = Some({
+                        let card = cx.new(|_| Card);
+                        cx.new(|_| CardScroll::new(card).with_title(|_| "Theme".into()))
+                            .into()
+                    });
+                }
+                _ => log::warn!("unknown THEME_TOUR case {case:?}; known cases: card"),
+            }
+
+            view
+        },
+    );
 }
 
 struct Card;
@@ -89,3 +103,6 @@ impl Render for Card {
             ))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

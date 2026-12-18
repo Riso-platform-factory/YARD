@@ -14,42 +14,56 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, extension: &Extension, product: Product) {
-    if std::env::var("A11Y_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-    let _group = tracing::info_span!("a11y-tour-init").entered();
-    let dump_path = yard_paths::Paths::from_env(&product)
-        .logs_dir()
-        .join("a11y-tree.json");
-    let extension_for_card = extension.clone();
-    extension.register(cx, "a11y_tour.card", &[], move |_, _, window, cx| {
-        let card = cx.new(|cx| Card {
-            extension: extension_for_card.clone(),
-            dump_path: dump_path.clone(),
-            input: cx.new(|cx| {
-                let field = TextField::new(window, cx).placeholder("Your name");
-                field
-                    .input()
-                    .update(cx, |input, cx| input.set_label("Name", cx));
-                field
-            }),
-            tab: 0,
-            details_open: true,
-            row: 0,
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Accessibility".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "a11y_tour.card");
-    extension.place_root(cx, "a11y-tour-card", "a11y_tour.card");
-    tracing::debug!("placed the accessibility tour card");
-    extension.register_item(
+    let owner = extension.clone();
+    crate::tour_page::register(
         cx,
-        Item::new("a11y-tour-status")
-            .at(Bar::Status(Side::Left))
-            .text("Accessibility tour"),
+        extension,
+        "a11y_tour",
+        "Accessibility",
+        "A11Y_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let _group = tracing::info_span!("a11y-tour-init").entered();
+            let dump_path = yard_paths::Paths::from_env(&product)
+                .logs_dir()
+                .join("a11y-tree.json");
+            let extension_for_card = extension.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|cx| Card {
+                    extension: extension_for_card.clone(),
+                    dump_path: dump_path.clone(),
+                    input: cx.new(|cx| {
+                        let field = TextField::new(_window, cx).placeholder("Your name");
+                        field
+                            .input()
+                            .update(cx, |input, cx| input.set_label("Name", cx));
+                        field
+                    }),
+                    tab: 0,
+                    details_open: true,
+                    row: 0,
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Accessibility".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the accessibility tour card");
+            extension.set_page_bars(
+                _window,
+                cx,
+                "tour:a11y_tour",
+                yard_shell::PageBars::new().status_bar(vec![
+                    Item::new("a11y-tour-status")
+                        .at(Bar::Status(Side::Left))
+                        .text("Accessibility tour"),
+                ]),
+            );
+            tracing::debug!("registered the accessibility tour status");
+            Some(view)
+        },
     );
-    tracing::debug!("registered the accessibility tour status");
 }
 
 struct Card {
@@ -268,3 +282,6 @@ fn dump_tree(window: &Window, path: &Path) {
         Err(error) => tracing::error!(path = %path.display(), %error, "could not write tree"),
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

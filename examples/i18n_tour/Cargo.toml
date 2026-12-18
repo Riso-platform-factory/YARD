@@ -13,7 +13,7 @@ dev = []
 gpui.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-yard_i18n.workspace = true
+yard_i18n = { workspace = true, default-features = false }
 yard_settings.workspace = true
 yard_shell.workspace = true
 yard_ui.workspace = true

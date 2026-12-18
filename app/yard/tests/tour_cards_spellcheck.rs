@@ -928,10 +928,11 @@ impl LiveTour {
             .application(yard::startup::application())
             .menus(no_menus)
             .settings(default_test_settings());
-        for &(name, init) in registered_extensions() {
+        for (name, init) in tour_cards_support::instrument_extensions(registered_extensions()) {
             builder = builder.extension(name, init);
         }
         let app = builder.boot(&mut cx);
+        tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
         assert!(
             format!("{:?}", app.spellcheck_backend()).contains("memory"),
             "TestApp::spellcheck_backend() must expose the memory fake"
@@ -1100,7 +1101,7 @@ impl Sandbox {
     }
 
     fn boot(&self, backend: SpellcheckBackend) -> SandboxSession {
-        let extensions = registered_extensions();
+        let extensions = tour_cards_support::instrument_extensions(registered_extensions());
         let text = Arc::new(TextRecorder::default());
         let mut cx = TestAppContext::build_with_text_system(
             gpui::TestDispatcher::new(0),
@@ -1129,7 +1130,7 @@ impl Sandbox {
                 cx,
                 app,
                 paths,
-                extensions,
+                &extensions,
                 no_menus,
                 &RefCell::new(yard_app::OpenUrls::default()),
                 yard_app::Backends {
@@ -1144,6 +1145,7 @@ impl Sandbox {
             yard_shell::files_ready(cx);
             AnyWindowHandle::from(window)
         });
+        tour_cards_support::open_requested_tour_pages(window, &mut cx);
         resize(window, &mut cx, 1400., 1000.);
         let mut session = SandboxSession {
             cx,
@@ -1440,10 +1442,31 @@ fn unknown_spellcheck_tour_case_warns_draws_nothing_and_makes_no_backend_calls()
             );
         }
     }
-    assert_eq!(
+    tour_cards_support::assert_refused_text(
         tour.shaped_lines(),
-        baseline_text,
-        "unknown {ENV} case must draw nothing beyond the empty shell"
+        &baseline_text,
+        "spellcheck_tour",
+        true,
+    );
+    assert!(
+        tour.cx
+            .read(yard_shell::open_pages)
+            .contains(&"tour:spellcheck_tour".into())
+    );
+    tour.visual().update(yard_ui::debug_enable_production_a11y);
+    tour.redraw();
+    let frames = tour
+        .visual()
+        .update(yard_ui::debug_take_production_a11y_updates);
+    assert!(
+        frames
+            .last()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == gpui::Role::Tab
+                && n.label() == Some("Spellcheck")
+                && n.is_selected() == Some(true))
     );
     assert!(
         tour.backend().calls().is_empty(),

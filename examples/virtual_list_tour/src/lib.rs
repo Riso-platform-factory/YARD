@@ -18,29 +18,58 @@ const VARIABLE: &str = "VIRTUAL_LIST_TOUR";
 const LARGE_COUNT: usize = 100_000;
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(case) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let create = match case.to_str() {
-        Some("large") => Tour::large,
-        Some("chat") => Tour::chat,
-        Some("scroll-area") => Tour::scroll_areas,
-        Some("empty") => Tour::empty,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case {case:?}");
-            tracing::warn!(variable = VARIABLE, "unknown virtual list tour case");
-            return;
-        }
-    };
-    let _span = tracing::info_span!("virtual-list-tour-init").entered();
-    extension.register(cx, "virtual_list_tour.card", &[], move |_, _, _, cx| {
-        let tour = cx.new(create);
-        cx.new(|_| CardScroll::new(tour).with_title(|_| "Virtual list".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "virtual_list_tour.card");
-    extension.place_root(cx, "virtual-list-tour", "virtual_list_tour.card");
-    tracing::debug!("placed the virtual list tour card");
+    let owner = extension.clone();
+    crate::tour_page::register_with(
+        cx,
+        extension,
+        "virtual_list_tour",
+        "Virtual list",
+        "VIRTUAL_LIST_TOUR",
+        &["large", "chat", "scroll-area", "empty"],
+        move |_selected_case, _window, cx| {
+            let _extension = &owner;
+
+            let case = std::ffi::OsString::from(_selected_case);
+            let create = match case.to_str() {
+                Some("large") => Tour::large,
+                Some("chat") => Tour::chat,
+                Some("scroll-area") => Tour::scroll_areas,
+                Some("empty") => Tour::empty,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case {case:?}");
+                    tracing::warn!(variable = VARIABLE, "unknown virtual list tour case");
+                    return None;
+                }
+            };
+            let _span = tracing::info_span!("virtual-list-tour-init").entered();
+            let tour = cx.new(create);
+            let stop = tour.downgrade();
+            let resume = tour.downgrade();
+            let streaming = Rc::new(std::cell::Cell::new(false));
+            let restart_stream = streaming.clone();
+            let view: gpui::AnyView = {
+                cx.new(|_| CardScroll::new(tour).with_title(|_| "Virtual list".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the virtual list tour card");
+            Some(crate::tour_page::Content::kept(
+                view,
+                move |cx| {
+                    let _ = stop.update(cx, |tour, _| {
+                        if let Tour::Chat { stream, .. } = tour {
+                            streaming.set(stream.take().is_some());
+                        }
+                    });
+                },
+                move |cx| {
+                    if restart_stream.get() {
+                        let _ = resume.update(cx, |tour, cx| tour.toggle_stream(cx));
+                    }
+                },
+            ))
+        },
+    );
 }
 
 struct Sample {
@@ -593,3 +622,6 @@ impl Render for Tour {
             .children(groups)
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

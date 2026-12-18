@@ -15,6 +15,12 @@ dev = [
     "command_palette/dev",
     "yard_build_config/dev",
     "settings_editor/dev",
+    "dep:file_open_tour",
+    "dep:lifecycle_tour",
+    "dep:log_tour",
+    "dep:migrate_tour",
+    "dep:settings_editor_tour",
+    "dep:yard_ui",
     "dep:app_menu_bar_tour",
     "dep:context_menu_tour",
     "dep:form_controls_tour",
@@ -72,6 +78,13 @@ dev = [
 ]
 
 [dependencies]
+yard_ui = { workspace = true, default-features = false, optional = true }
+file_open_tour = { path = "../../examples/file_open_tour", optional = true }
+lifecycle_tour = { path = "../../examples/lifecycle_tour", optional = true }
+log_tour = { path = "../../examples/log_tour", optional = true }
+migrate_tour = { path = "../../examples/migrate_tour", optional = true }
+settings_editor_tour = { path = "../../examples/settings_editor_tour", optional = true }
+
 yard_i18n = { workspace = true, default-features = false }
 gpui.workspace = true
 

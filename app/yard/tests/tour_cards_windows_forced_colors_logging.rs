@@ -157,10 +157,11 @@ fn open_tour(case: Option<&str>, before_boot: impl FnOnce(&mut App)) -> BootedTo
                 "scale_text": false,
             }
         }));
-    for &(name, init) in extensions() {
+    for (name, init) in tour_cards_support::instrument_extensions(extensions()) {
         builder = builder.extension(name, init);
     }
     let app = builder.boot(&mut cx);
+    tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
     let window: AnyWindowHandle = app.window().into();
     resize(window, &mut cx, 1400., 2400.);
     let mut tour = BootedTour { cx, app, text };
@@ -554,19 +555,23 @@ fn init_and_step_groups_record_fixed_fields_and_production_groups_appear() {
 
             // Tour init group with fixed `case` field only.
             let inits = groups_named(trace, INIT_GROUP);
-            assert_eq!(inits.len(), 1, "{}: expected one {INIT_GROUP}", entry.case);
-            assert_eq!(
-                inits[0]
-                    .fields
-                    .keys()
-                    .map(String::as_str)
-                    .collect::<BTreeSet<_>>(),
-                BTreeSet::from(["case"]),
-                "{}: {INIT_GROUP} must carry only the fixed `case` field: {:?}",
-                entry.case,
-                inits[0]
-            );
-            assert_eq!(field(&inits[0].fields, "case"), entry.case);
+            // Fixed cases are applied by an explicit case-button click after
+            // opening. That click rebuilds the case card under tour-case.
+            let expected_inits = if entry.case == "live" { 1 } else { 2 };
+            assert_eq!(inits.len(), expected_inits, "{}: {INIT_GROUP}", entry.case);
+            for init in &inits {
+                assert_eq!(
+                    init.fields
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<BTreeSet<_>>(),
+                    BTreeSet::from(["case"]),
+                    "{}: {INIT_GROUP} must carry only the fixed `case` field: {:?}",
+                    entry.case,
+                    init
+                );
+                assert_eq!(field(&init.fields, "case"), entry.case);
+            }
 
             // Production part A–C groups ran normally.
             let expected_flag = if entry.expect_forced_colors {

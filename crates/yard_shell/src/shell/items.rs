@@ -812,7 +812,11 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             .size_full(),
         )
         .children(item.icon.filter(|_| content.is_none()).map(Icon::new))
-        .children(text.map(|text| yard_ui::Label::new(text).size(yard_ui::LabelSize::Small)))
+        .children(text.map(|text| {
+            yard_ui::Label::new(text)
+                .id(format!("bar-item-text:{id:?}"))
+                .size(yard_ui::LabelSize::Small)
+        }))
         .cursor_pointer()
         .when(cfg!(target_os = "windows"), |element| element.occlude())
         .on_mouse_down(gpui::MouseButton::Left, {

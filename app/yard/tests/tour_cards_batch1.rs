@@ -377,6 +377,12 @@ fn batch1_cache_tour() {
     let mut tour = BootedTour::open(CACHE_TOUR, true, 16., 1400., 1600.);
     let expected_dir = tour.app.paths().cache_dir().join("cache_tour");
     let hello_file = expected_dir.join("hello.txt");
+    assert!(!hello_file.exists(), "cache sample waits for Write sample");
+    {
+        let mut visual = tour.visual();
+        tour_cards_support::window_bars_support::click(&mut visual, "cache-tour-write-sample");
+    }
+    tour.redraw();
     assert_eq!(
         fs::read_to_string(&hello_file).expect("cache_tour must write hello.txt"),
         "Hello from the cache tour.\n",

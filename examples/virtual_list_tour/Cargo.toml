@@ -10,6 +10,7 @@ default = ["dev"]
 dev = ["yard_ui/dev"]
 
 [dependencies]
+yard_i18n = { workspace = true, default-features = false }
 gpui.workspace = true
 log.workspace = true
 tracing.workspace = true

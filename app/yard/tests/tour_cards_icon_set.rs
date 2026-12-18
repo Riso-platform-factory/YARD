@@ -414,7 +414,7 @@ fn select_dropdown_option(
 fn grid_icon_draws(draws: &[IconDraw]) -> Vec<&IconDraw> {
     draws
         .iter()
-        .filter(|draw| draw.id.as_str() != "yard.chevron_down")
+        .filter(|draw| !matches!(draw.id.as_str(), "yard.chevron_down" | "yard.close"))
         .collect()
 }
 
@@ -870,10 +870,11 @@ fn unknown_icon_set_tour_case_warns_and_draws_nothing() {
                 "unknown {ENV} case must draw no tour groups"
             );
         }
-        assert_eq!(
-            unknown.shaped_lines(),
-            baseline_text,
-            "unknown {ENV} case must draw nothing beyond the empty shell"
+        tour_cards_support::assert_refused_page(
+            &mut unknown,
+            &baseline_text,
+            "icon_set_tour",
+            true,
         );
         assert_eq!(
             settings_file_contents(&unknown),

@@ -446,10 +446,11 @@ impl LiveTour {
                 "theme": { "ui_font_size": 16., "ui_density": "default", "mode": "dark" },
                 "accessibility": { "scale_text": false }
             }));
-        for &(name, init) in registered_extensions() {
+        for (name, init) in tour_cards_support::instrument_extensions(registered_extensions()) {
             builder = builder.extension(name, init);
         }
         let app = builder.boot(&mut cx);
+        tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
 
         let seams = Seams {
             chooser_calls: Arc::new(AtomicUsize::new(0)),
@@ -929,7 +930,12 @@ fn unknown_printing_tour_case_warns_and_draws_nothing() {
                 );
             }
         }
-        assert_eq!(tour.shaped_lines(), baseline, "unknown case draws nothing");
+        tour_cards_support::assert_refused_text(
+            tour.shaped_lines(),
+            &baseline,
+            "printing_tour",
+            true,
+        );
         assert!(pdf_files(&tour.root.0).is_empty());
         assert!(tour.seams.commits.lock().unwrap().is_empty());
         assert_eq!(tour.seams.print.calls(), 0);
@@ -1018,6 +1024,11 @@ fn export_case_draws_the_sample_and_exports_nothing_before_a_press() {
         assert!(
             pdf_files(&tour.root.0).is_empty(),
             "nothing is exported by itself"
+        );
+        assert_eq!(
+            fs::read_dir(&tour.root.0).unwrap().count(),
+            0,
+            "the export folder itself waits for the first export"
         );
         assert!(tour.seams.commits.lock().unwrap().is_empty());
         assert_eq!(tour.seams.print.calls(), 0);

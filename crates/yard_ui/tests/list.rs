@@ -241,6 +241,9 @@ impl gpui::Render for Clicks {
                 .child(
                     div().debug_selector(|| "ENABLED_ITEM".into()).child(
                         ListItem::new("enabled-item")
+                            .aria_role(gpui::Role::ListItem)
+                            .aria_label("Enabled row")
+                            .aria_description("Enabled row details")
                             .child(Label::new("Choose"))
                             .on_click(move |_, _| enabled.set(enabled.get() + 1)),
                     ),
@@ -248,6 +251,9 @@ impl gpui::Render for Clicks {
                 .child(
                     div().debug_selector(|| "DISABLED_ITEM".into()).child(
                         ListItem::new("disabled-item")
+                            .aria_role(gpui::Role::ListItem)
+                            .aria_label("Disabled row")
+                            .aria_description("Disabled row details")
                             .disabled(true)
                             .child(Label::new("Nope"))
                             .on_click(move |_, _| disabled.set(disabled.get() + 1)),
@@ -265,6 +271,23 @@ fn a_click_on_an_enabled_item_runs_its_handler_once_per_click_and_a_disabled_ite
     let clicks = Rc::new(Cell::new(0));
     let counted = clicks.clone();
     let mut cx = open_test_window(Clicks { clicks: counted }, cx);
+    cx.update(yard_ui::debug_enable_production_a11y);
+    draw_a_frame(&mut cx);
+    let frames = cx.update(yard_ui::debug_take_production_a11y_updates);
+    for (label, description) in [
+        ("Enabled row", "Enabled row details"),
+        ("Disabled row", "Disabled row details"),
+    ] {
+        let rows: Vec<_> = frames
+            .last()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == gpui::Role::ListItem && node.label() == Some(label))
+            .collect();
+        assert_eq!(rows.len(), 1, "one semantic row for {label}");
+        assert_eq!(rows[0].1.description(), Some(description));
+    }
     click_center(&mut cx, "ENABLED_ITEM");
     assert_eq!(clicks.get(), 1);
     click_center(&mut cx, "ENABLED_ITEM");
@@ -478,4 +501,46 @@ fn a_separator_draws_zeds_thin_line_between_two_items(cx: &mut TestAppContext) {
         line.is_some(),
         "a 1px line in the border_variant color spans the row between the items: {quads:?}"
     );
+}
+
+struct DescribedRow;
+impl gpui::Render for DescribedRow {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        List::new().child(
+            ListItem::new("described")
+                .aria_role(gpui::Role::ListItem)
+                .aria_label("Plain row")
+                .aria_description("Plain row details")
+                .child(Label::new("Plain row")),
+        )
+    }
+}
+
+#[gpui::test]
+fn plain_item_description_is_on_its_own_accessibility_node(cx: &mut TestAppContext) {
+    cx.update(yard_ui::init);
+    let mut visual = open_test_window(DescribedRow, cx);
+    visual.update(yard_ui::debug_enable_production_a11y);
+    draw_a_frame(&mut visual);
+    let updates = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let rows: Vec<_> = updates
+        .last()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.role() == gpui::Role::ListItem && node.label() == Some("Plain row")
+        })
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "accessibility nodes: {:?}",
+        updates.last().unwrap().nodes
+    );
+    assert_eq!(rows[0].1.description(), Some("Plain row details"));
 }

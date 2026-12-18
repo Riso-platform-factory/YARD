@@ -616,8 +616,9 @@ fn remove_last_window(
 
 fn remove_window(handle: AnyWindowHandle, ready: Option<WindowCloseReady>, cx: &mut App) -> bool {
     let removed = handle
-        .update(cx, |_, window, _| {
+        .update(cx, |_, window, cx| {
             tracing::debug!("removing the window");
+            crate::shell::pages::close_window(window, cx);
             window.remove_window();
         })
         .is_ok();
@@ -647,7 +648,11 @@ fn quit(cx: &mut App) {
     {
         group.in_scope(|| {
             tracing::debug!("quitting");
-            cx.quit();
+            // Release the dispatching window before visiting every window.
+            cx.defer(|cx| {
+                crate::shell::pages::close_all_windows(cx);
+                cx.quit();
+            });
         });
         return;
     }
@@ -714,6 +719,7 @@ fn quit(cx: &mut App) {
                         return QuitStep::Cancelled;
                     }
                     tracing::debug!("quitting");
+                    crate::shell::pages::close_all_windows(cx);
                     cx.quit();
                     if let Some(commit) = check_finished.take() {
                         (commit.finish)(true);

@@ -14,24 +14,34 @@ use yard_ui::{
 gpui::actions!(context_menu_tour, [Rename]);
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    if std::env::var("CONTEXT_MENU_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-    let _group = tracing::info_span!("context-menu-tour-init").entered();
-    extension.register(cx, "context_menu_tour.card", &[], |_, _, window, cx| {
-        let card = cx.new(|cx| Tour {
-            focus: cx.focus_handle().tab_stop(true),
-            last: "No menu event",
-            by_date: false,
-            field: cx.new(|cx| TextField::new(window, cx).placeholder("Single-line text")),
-            area: cx.new(|cx| TextArea::new(window, cx).placeholder("Multi-line text")),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Context menu".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "context_menu_tour.card");
-    extension.place_root(cx, "context-menu-tour", "context_menu_tour.card");
-    tracing::debug!("placed the context menu tour card");
+    let owner = extension.clone();
+    crate::tour_page::register(
+        cx,
+        extension,
+        "context_menu_tour",
+        "Context menu",
+        "CONTEXT_MENU_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let _extension = &owner;
+
+            let _group = tracing::info_span!("context-menu-tour-init").entered();
+            let view: gpui::AnyView = {
+                let card = cx.new(|cx| Tour {
+                    focus: cx.focus_handle().tab_stop(true),
+                    last: "No menu event",
+                    by_date: false,
+                    field: cx.new(|cx| TextField::new(_window, cx).placeholder("Single-line text")),
+                    area: cx.new(|cx| TextArea::new(_window, cx).placeholder("Multi-line text")),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Context menu".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the context menu tour card");
+            Some(view)
+        },
+    );
 }
 
 struct Tour {
@@ -198,3 +208,6 @@ impl Render for Preview {
             )
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

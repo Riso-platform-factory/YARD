@@ -107,7 +107,7 @@ impl Drop for Environment {
 }
 
 #[test]
-fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
+fn unset_draws_nothing_unknown_draws_one_refusal_card_and_warns() {
     let _lock = lock_tests();
     let mut environment = Environment::new();
     environment.set(ENV, None);
@@ -119,9 +119,14 @@ fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
             let mut tour = BootedTour::open_with_env(spec, case, 16., 1400., 1200.);
             let render = RenderTrace::default();
             tour.redraw_capturing(&render);
-            assert_eq!(render.snapshot().cards, 0);
+            assert_eq!(render.snapshot().cards, usize::from(case.is_some()));
             assert!(tour.visual().debug_bounds(spec.card_selector()).is_none());
-            assert_eq!(tour.shaped_lines(), baseline);
+            tour_cards_support::assert_refused_page(
+                &mut tour,
+                &baseline,
+                "window_options_tour",
+                case.is_some(),
+            );
             assert_eq!(tour.cx.windows().len(), 1);
             let warned = trace.records().iter().any(|record| {
                 record.level == log::Level::Warn
@@ -159,7 +164,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
         let lines = tour.shaped_lines();
         assert_eq!(
             lines.iter().filter(|line| line.as_str() == TITLE).count(),
-            1
+            2
         );
         let mut visual = tour.visual();
         let card = bounds(&mut visual, spec.card_selector());
@@ -209,10 +214,12 @@ impl Tour {
         self.press(self.first, selector);
         let after = self.cx.windows();
         assert_eq!(after.len(), before.len() + 1, "{selector}");
-        after
+        let opened = after
             .into_iter()
             .find(|window| !before.contains(window))
-            .unwrap()
+            .unwrap();
+        tour_cards_support::open_requested_tour_pages(opened, &mut self.cx);
+        opened
     }
 
     fn assert_topmost_status(&mut self, window: AnyWindowHandle, expected: &str) {
@@ -235,7 +242,7 @@ impl Tour {
 // TestApp owns a temporary Paths value. Boot the registered review extension in
 // a fresh context using that home, with the same opener and menus as review.
 fn exercise(case: &str, check: impl FnOnce(&mut Tour, &Trace)) {
-    let extensions = spec().extensions;
+    let extensions = tour_cards_support::instrument_extensions(spec().extensions);
     let text = Arc::new(TextRecorder::default());
     let mut cx =
         TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text.clone());
@@ -278,7 +285,7 @@ fn exercise(case: &str, check: impl FnOnce(&mut Tour, &Trace)) {
                 cx,
                 app,
                 paths,
-                extensions,
+                &extensions,
                 yard::menus::menus,
                 &RefCell::new(yard_app::OpenUrls::default()),
                 yard_app::Backends {
@@ -291,6 +298,7 @@ fn exercise(case: &str, check: impl FnOnce(&mut Tour, &Trace)) {
             let [first] = cx.windows().try_into().expect("one initial window");
             first
         });
+        tour_cards_support::open_requested_tour_pages(first, &mut cx);
         cx.simulate_window_resize(first, size(px(1000.), px(700.)));
         draw(first, &mut cx);
         let mut tour = Tour { cx, first, text };

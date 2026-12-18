@@ -64,8 +64,9 @@ mod virtual_list;
 mod window_controls;
 #[cfg(feature = "test-support")]
 pub use a11y_preferences::{
-    A11yPreferences, set_system_a11y_preferences_for_test,
-    set_system_a11y_preferences_pending_for_test, set_system_a11y_read_error_for_test,
+    A11yPreferences, restore_system_a11y_preferences_after_test,
+    set_system_a11y_preferences_for_test, set_system_a11y_preferences_pending_for_test,
+    set_system_a11y_read_error_for_test,
 };
 pub use a11y_preferences::{reduced_motion, register_accessibility_setting, text_scale};
 pub use axis::*;

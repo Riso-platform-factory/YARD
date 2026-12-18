@@ -8,7 +8,7 @@ Press `cmd-shift-p` on macOS or `ctrl-shift-p` on Linux and Windows (`command_pa
 
 ## Searching and Running Actions
 
-When opened, the palette collects all actions available for the previously focused element (excluding `command_palette::Toggle`, `NoAction`, and `Unbind`) and formats each action name for display (for example, `yard::ToggleZoom` appears as `yard: toggle zoom`).
+When opened, the palette collects all actions available for the previously focused element (excluding `command_palette::Toggle`, `NoAction`, and `Unbind`) and formats each action name for display (for example, `yard::ToggleZoom` appears as `yard: toggle zoom`). An extension names its own actions in its catalog: for an action `<namespace>::<Name>`, the palette shows the catalog's `<namespace>.action.<name_in_snake_case>` in the current language when that key exists, and the formatted name otherwise.
 
 The palette opens in a `38rem`-wide surface with a list height capped at `24rem` (clamped to the window viewport). Its input placeholder is `Execute a command...`; when nothing matches the query, it displays `No matches`.
 

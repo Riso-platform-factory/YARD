@@ -285,10 +285,11 @@ fn open_tour(case: Option<&str>, settings: Value, width: f32, height: f32) -> Bo
         .application(yard::startup::application())
         .menus(no_menus)
         .settings(settings);
-    for &(ext_name, init) in registered_extensions() {
+    for (ext_name, init) in tour_cards_support::instrument_extensions(registered_extensions()) {
         builder = builder.extension(ext_name, init);
     }
     let app = builder.boot(&mut cx);
+    tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
     let window: AnyWindowHandle = app.window().into();
     resize(window, &mut cx, width, height);
     clear_tour_env();
@@ -954,10 +955,11 @@ fn unknown_date_pickers_tour_case_warns_and_draws_nothing() {
                 );
             }
         }
-        assert_eq!(
-            unknown.shaped_lines(),
-            baseline_text,
-            "unknown {ENV} case must draw nothing beyond the empty shell"
+        tour_cards_support::assert_refused_page(
+            &mut unknown,
+            &baseline_text,
+            "date_pickers_tour",
+            true,
         );
         assert_eq!(
             settings_file_contents(&unknown),

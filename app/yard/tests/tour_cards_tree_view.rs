@@ -87,7 +87,7 @@ fn unknown_tree_view_tour_case_warns_and_draws_nothing() {
         capture_logs(|trace| {
             let mut tour = open(Some("unknown-tree-view-case"));
             assert!(tour.visual().debug_bounds(TOUR.card_selector()).is_none());
-            assert_eq!(tour.shaped_lines(), baseline);
+            tour_cards_support::assert_refused_page(&mut tour, &baseline, "tree_view_tour", true);
             assert!(
                 trace.warnings().iter().any(|line| {
                     line.contains("TREE_VIEW_TOUR") || line.contains("unknown-tree-view-case")

@@ -3,7 +3,7 @@
 
 use gpui::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Task, Window, div,
+    Render, SharedString, Styled as _, Task, Window, div,
 };
 use yard_shell::{
     Extension, GlobalShortcutError, GlobalShortcutRegistration, GlobalShortcutUnavailable,
@@ -25,45 +25,64 @@ const CHOICES: [(&str, &str); 3] = [
 ];
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(case) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    if !matches!(case.to_str(), Some("active" | "conflict" | "unavailable")) {
-        log::warn!("Unknown {VARIABLE} case");
-        tracing::warn!("Unknown {VARIABLE} case");
-        return;
-    }
-
-    let _group = tracing::info_span!("global-shortcuts-tour-init").entered();
-    let handle = extension.clone();
-    extension.register(
+    let owner = extension.clone();
+    crate::tour_page::register_with(
         cx,
-        "global_shortcuts_tour.card",
-        &[],
-        move |_, _, window, cx| {
-            let window_id = window.window_handle().window_id();
-            let card = cx.new(|cx: &mut Context<Tour>| {
-                let card = cx.weak_entity();
-                let on_close = cx.on_window_closed(move |cx, closed| {
-                    if closed == window_id {
-                        let _ = card.update(cx, |tour, _| tour.state = State::Idle);
-                    }
-                });
-                Tour {
+        extension,
+        "global_shortcuts_tour",
+        "Global shortcuts",
+        "GLOBAL_SHORTCUTS_TOUR",
+        &["active", "conflict", "unavailable", "portal"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let case = std::ffi::OsString::from(_selected_case);
+            if !matches!(
+                case.to_str(),
+                Some("active" | "conflict" | "unavailable" | "portal")
+            ) {
+                log::warn!("Unknown {VARIABLE} case");
+                tracing::warn!("Unknown {VARIABLE} case");
+                return None;
+            }
+
+            let _group = tracing::info_span!("global-shortcuts-tour-init").entered();
+            let handle = extension.clone();
+            let (view, card): (gpui::AnyView, _) = {
+                let card = cx.new(|_| Tour {
                     extension: handle.clone(),
                     selected: 0,
                     presses: 0,
                     state: State::Idle,
-                    _on_close: on_close,
-                }
-            });
-            cx.new(|_| CardScroll::new(card).with_title(|_| "Global shortcuts".into()))
-                .into()
+                    resume_registration: false,
+                    active: true,
+                });
+                let view = cx
+                    .new(|_| {
+                        CardScroll::new(card.clone()).with_title(|_| "Global shortcuts".into())
+                    })
+                    .into();
+                (view, card)
+            };
+
+            tracing::debug!("placed the tour card");
+            Some(crate::tour_page::Content::holding(
+                view,
+                card,
+                |tour, _| {
+                    tour.active = false;
+                    tour.resume_registration = tour.can_release();
+                    tour.state = State::Idle;
+                },
+                |tour, cx| {
+                    tour.active = true;
+                    if tour.resume_registration {
+                        tour.register(cx);
+                    }
+                },
+            ))
         },
     );
-    extension.register_title::<CardScroll>(cx, "global_shortcuts_tour.card");
-    extension.place_root(cx, PREFIX, "global_shortcuts_tour.card");
-    tracing::debug!("placed the tour card");
 }
 
 enum State {
@@ -108,7 +127,8 @@ struct Tour {
     selected: usize,
     presses: usize,
     state: State,
-    _on_close: Subscription,
+    resume_registration: bool,
+    active: bool,
 }
 
 impl Tour {
@@ -147,6 +167,9 @@ impl Tour {
             CHOICES[self.selected].1,
             move |cx| {
                 let _ = card.update(cx, |tour, cx| {
+                    if !tour.active {
+                        return;
+                    }
                     tour.presses += 1;
                     cx.notify();
                 });
@@ -259,3 +282,6 @@ impl Render for Tour {
             ))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

@@ -38,43 +38,54 @@ enum Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _span = tracing::info_span!("clipboard-tour-init").entered();
-    let case = match value.to_str() {
-        Some("clipboard") => Case::Clipboard,
-        Some("drop") => Case::Drop,
-        Some("drag") => Case::Drag,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!(variable = VARIABLE, "unknown clipboard tour case");
-            return;
-        }
-    };
     let owner = extension.clone();
-    extension.register(cx, "clipboard_dnd_tour.card", &[], move |_, _, _, cx| {
-        let content: AnyView = match case {
-            Case::Clipboard => cx
-                .new(|_| Clipboard {
-                    owner: owner.clone(),
-                    status: [
-                        "Ready to copy or paste".into(),
-                        "Ready to copy or paste".into(),
-                        "Ready to copy or paste".into(),
-                    ],
-                })
-                .into(),
-            Case::Drop => cx.new(|cx| FileTargets::new(&owner, cx)).into(),
-            Case::Drag => cx.new(Board::new).into(),
-        };
-        let card = cx.new(|_| Tour(content));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Clipboard and drag".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "clipboard_dnd_tour.card");
-    extension.place_root(cx, "clipboard-tour", "clipboard_dnd_tour.card");
-    tracing::debug!("placed the clipboard and drag tour card");
+    crate::tour_page::register(
+        cx,
+        extension,
+        "clipboard_dnd_tour",
+        "Clipboard and drag",
+        "CLIPBOARD_TOUR",
+        &["clipboard", "drop", "drag"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _span = tracing::info_span!("clipboard-tour-init").entered();
+            let case = match value.to_str() {
+                Some("clipboard") => Case::Clipboard,
+                Some("drop") => Case::Drop,
+                Some("drag") => Case::Drag,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!(variable = VARIABLE, "unknown clipboard tour case");
+                    return None;
+                }
+            };
+            let owner = extension.clone();
+            let view: gpui::AnyView = {
+                let content: AnyView = match case {
+                    Case::Clipboard => cx
+                        .new(|_| Clipboard {
+                            owner: owner.clone(),
+                            status: [
+                                "Ready to copy or paste".into(),
+                                "Ready to copy or paste".into(),
+                                "Ready to copy or paste".into(),
+                            ],
+                        })
+                        .into(),
+                    Case::Drop => cx.new(|cx| FileTargets::new(&owner, cx)).into(),
+                    Case::Drag => cx.new(Board::new).into(),
+                };
+                let card = cx.new(|_| Tour(content));
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Clipboard and drag".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the clipboard and drag tour card");
+            Some(view)
+        },
+    );
 }
 
 struct Tour(AnyView);
@@ -503,3 +514,6 @@ impl Render for ItemPreview {
             .py(Space::S4.rems(cx))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

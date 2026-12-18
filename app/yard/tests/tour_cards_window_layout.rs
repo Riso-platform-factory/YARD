@@ -8,10 +8,10 @@ use tour_cards_support::{
 };
 
 #[test]
-fn window_tour_status_items_combines_with_layout_tour_zoom() {
+fn closing_window_tour_page_returns_to_layout_root_and_releases_its_bars() {
     let _lock = lock_tests();
     let extensions = yard::dev::extensions();
-    let tour = BootedTour::open_custom(
+    let mut tour = BootedTour::open_custom(
         &extensions,
         Some(("WINDOW_TOUR", "status-items")),
         &[("LAYOUT_TOUR", "zoom")],
@@ -19,17 +19,19 @@ fn window_tour_status_items_combines_with_layout_tour_zoom() {
         1400.,
         900.,
     );
+    assert_eq!(tour.cx.read(yard_shell::open_pages), ["tour:window_tour"]);
+    tour_cards_support::driver::close_page(tour.app.window().into(), &mut tour.cx, "window_tour");
+    tour.redraw();
     let mut visual = tour.visual();
     let body = bounds(&mut visual, BODY);
     assert!(
-        visual.debug_bounds("yard-item-title").is_some()
-            && visual.debug_bounds("yard-item-ping").is_some(),
-        "window_tour: WINDOW_TOUR=status-items must register status bar items (`title` and `ping`) beside layout_tour",
+        visual.debug_bounds("yard-item-title").is_none()
+            && visual.debug_bounds("yard-item-ping").is_none(),
+        "closing a tour releases its bar items"
     );
     assert!(
-        visual.debug_bounds("window-tour-card").is_none()
-            && visual.debug_bounds("CARD-root").is_none(),
-        "window_tour: WINDOW_TOUR=status-items must not place a window_tour root card",
+        visual.debug_bounds("window-tour-card").is_none(),
+        "the page cannot replace the layout root"
     );
     let card_a = visual.debug_bounds("CARD-a").unwrap_or_else(|| {
         panic!(

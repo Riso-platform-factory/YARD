@@ -23,6 +23,7 @@ Stability row S43. The user, on 17 December 2026: YARD's design is tabs everywhe
 3. **Closing.** `close_page`, the tab's close button, a middle click, and `yard::ClosePage` close a page:
    - The tab is removed. If it was selected, the tab that was selected before it is selected again; if that one is gone, its left neighbour is.
    - The page's view is kept while the window lives, so its state survives closing and opening again (as today).
+   - A page may be registered with `Page::on_close(|reason, window, cx| ..)`. It runs in that window when the page's tab closes (`PageClose::Tab`), when the window closes with the tab open (`PageClose::Window`), and when the application quits with the tab open (`PageClose::Quit`), so the page can stop what it holds (timers, servers, system items) while its view is kept. It runs once per close, after the tab is removed. While a window is closing, opening a page in it is refused with an `INFO`. (Added for row S45, [tour-tabs](./tour-tabs.md).)
    - The root cannot be closed: `close_page` on it, or `yard::ClosePage` while it is selected, is refused with an `INFO`.
 4. **Switching.**
    - A click on a tab selects it.
@@ -40,7 +41,7 @@ Stability row S43. The user, on 17 December 2026: YARD's design is tabs everywhe
    - A click on a tab, or a key, that selects a tab does not leave the focus on the tab itself, so typing goes to the page. Tab and arrow-key navigation inside the tab list (F6 to the title bar, then arrows) still reaches each tab.
 8. **The root under another tab.** The root's layout tree stays alive while another tab is selected, and counts as hidden. Zoom and layout actions refuse with an `INFO`, as they do under a page today.
 9. **Accessibility.** The page tabs are a tab list named "Pages"; each tab is a tab with its title as its name and its selected state; each close button is named "Close <title>". The body (`main`) is named by the selected page's title, as today. The names are translated (`yard_shell` catalogs, en and vi).
-10. **Session.** Each window remembers its open pages in tab order, and which tab is selected. A remembered page that is no longer registered is skipped. A window restored with a remembered selected page shows it.
+10. **Session.** Each window remembers its open pages in tab order, and which tab is selected. A remembered page that is no longer registered is skipped. A window restored with a remembered selected page shows it. A page may be registered with `Page::restore_span(|| ..)`: each time its tab is restored into a window, the restore runs inside the span it returns, in that window, so the page's own restore group is logged once per window. (Added for row S45, [tour-tabs](./tour-tabs.md).)
 11. **Logging.** Selecting a tab runs in a `page-select` group (INFO, fields `page`, `via`: `click`, `key`, `open`, `close`, `restore`; arrows, Home, End, Enter and Space in the tab list are `key`); closing in the existing close group, with `via`. A refused close is an `INFO`. Page ids are logged; titles are not.
 
 ## Not in this row

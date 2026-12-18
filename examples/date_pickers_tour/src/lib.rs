@@ -33,35 +33,46 @@ struct Tour {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let case = match value.to_str() {
-        Some("date") => Case::Date,
-        Some("time") => Case::Time,
-        Some("range") => Case::Range,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
+    let owner = extension.clone();
+    crate::tour_page::register(
+        cx,
+        extension,
+        "date_pickers_tour",
+        "Date pickers",
+        "DATE_PICKERS_TOUR",
+        &["date", "time", "range"],
+        move |_selected_case, _window, cx| {
+            let _extension = &owner;
 
-    let _group = tracing::info_span!("date-pickers-tour-init").entered();
-    extension.register(cx, "date_pickers_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Tour {
-            case,
-            bounded: Some(february(14)),
-            weekdays: Some(february(16)),
-            time: Some(civil_time(9, 30)),
-            range: Some(DateRange::new(february(14), february(16))),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Date pickers".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "date_pickers_tour.card");
-    extension.place_root(cx, PREFIX, "date_pickers_tour.card");
-    tracing::debug!("placed the tour card");
+            let value = std::ffi::OsString::from(_selected_case);
+            let case = match value.to_str() {
+                Some("date") => Case::Date,
+                Some("time") => Case::Time,
+                Some("range") => Case::Range,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+
+            let _group = tracing::info_span!("date-pickers-tour-init").entered();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Tour {
+                    case,
+                    bounded: Some(february(14)),
+                    weekdays: Some(february(16)),
+                    time: Some(civil_time(9, 30)),
+                    range: Some(DateRange::new(february(14), february(16))),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Date pickers".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the tour card");
+            Some(view)
+        },
+    );
 }
 
 impl Render for Tour {
@@ -232,3 +243,6 @@ fn language_button(
         }),
     ))
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

@@ -214,8 +214,12 @@ impl RecordedTour {
                     "scale_text": false
                 }
             }))
-            .extension("rich_text_tour", rich_text_tour::init)
+            .extension(
+                "rich_text_tour",
+                tour_cards_support::instrument_initializer("rich_text_tour", rich_text_tour::init),
+            )
             .boot(&mut cx);
+        tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
         let window: AnyWindowHandle = app.window().into();
         resize(window, &mut cx, width, height);
         Self { cx, app, recorder }
@@ -979,7 +983,19 @@ fn truncate_tour_clamps_one_line_and_multiline_inside_link_and_code_with_plain_e
         }
         visited.push(focused);
         let title = bounds(&mut visual, "yard-title-bar");
-        if !focused_border_quads_in(&mut visual, title).is_empty() {
+        let cases = bounds(&mut visual, "tour-cases:rich_text_tour");
+        // The page tab and Cases row precede the card in the keyboard sequence.
+        if !focused_border_quads_in(&mut visual, title).is_empty()
+            || !focused_border_quads_in(&mut visual, cases).is_empty()
+            || !focused_border_quads_in(
+                &mut visual,
+                gpui::Bounds::new(
+                    gpui::point(px(0.), title.bottom()),
+                    gpui::size(card.right(), cases.top() - title.bottom()),
+                ),
+            )
+            .is_empty()
+        {
             chrome_stops += 1;
             continue;
         }
@@ -1360,7 +1376,12 @@ fn unknown_rich_text_tour_case_warns_and_draws_nothing() {
                 .is_none(),
             "unknown case must not draw the tour card"
         );
-        assert_eq!(unknown.shaped_lines(), baseline_text);
+        tour_cards_support::assert_refused_page(
+            &mut unknown,
+            &baseline_text,
+            "rich_text_tour",
+            true,
+        );
         let warnings = trace.warnings();
         assert!(
             warnings.iter().any(|message| {

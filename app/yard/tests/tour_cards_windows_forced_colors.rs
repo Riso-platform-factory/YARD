@@ -392,10 +392,11 @@ fn open_tour(options: BootOptions<'_>, before_boot: impl FnOnce(&mut App)) -> Op
                 "scale_text": false,
             }
         }));
-    for &(name, init) in extensions() {
+    for (name, init) in tour_cards_support::instrument_extensions(extensions()) {
         builder = builder.extension(name, init);
     }
     let app = builder.boot(&mut cx);
+    tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
     let window: AnyWindowHandle = app.window().into();
     resize(window, &mut cx, 1400., 2400.);
     let mut tour = BootedTour { cx, app, text };
@@ -872,7 +873,7 @@ fn unset_is_inert_and_preserves_active_palette_source() {
 }
 
 #[test]
-fn unknown_case_draws_nothing_and_leaves_palette_source_untouched() {
+fn unknown_case_draws_one_refusal_card_and_leaves_palette_source_untouched() {
     let _lock = lock_tests();
     let baseline = BootedTour::open_custom(&[], None, &[], 16., 1400., 2400.).shaped_lines();
     let colors = FakeColors::new(SENTINELS);
@@ -881,9 +882,14 @@ fn unknown_case_draws_nothing_and_leaves_palette_source_untouched() {
     });
     let render = RenderTrace::default();
     opened.tour.redraw_capturing(&render);
-    assert_eq!(render.snapshot().cards, 0);
+    assert_eq!(render.snapshot().cards, 1);
     assert!(opened.tour.visual().debug_bounds(CARD).is_none());
-    assert_eq!(opened.tour.shaped_lines(), baseline);
+    tour_cards_support::assert_refused_page(
+        &mut opened.tour,
+        &baseline,
+        "windows_forced_colors_tour",
+        true,
+    );
     assert_eq!(
         opened.tour.cx.read(active_palette),
         Some(palette(SENTINELS)),

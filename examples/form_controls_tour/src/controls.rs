@@ -10,18 +10,28 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    if std::env::var("FORM_CONTROLS_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-    let _span = tracing::info_span!("form-controls-tour-init").entered();
-    extension.register(cx, "form_controls_tour.card", &[], |_, _, window, cx| {
-        let card = cx.new(|cx| Tour::new(window, cx));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Form controls".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "form_controls_tour.card");
-    extension.place_root(cx, "form-controls-tour-card", "form_controls_tour.card");
-    tracing::debug!("placed the form controls tour card");
+    let owner = extension.clone();
+    crate::tour_page::register(
+        cx,
+        extension,
+        "form_controls_tour",
+        "Form controls",
+        "FORM_CONTROLS_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let _extension = &owner;
+
+            let _span = tracing::info_span!("form-controls-tour-init").entered();
+            let view: gpui::AnyView = {
+                let card = cx.new(|cx| Tour::new(_window, cx));
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Form controls".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the form controls tour card");
+            Some(view)
+        },
+    );
 }
 
 struct Tour {

@@ -161,7 +161,10 @@ pub(crate) fn start(cx: &mut App) {
     cx.default_global::<Provider>().started = true;
     yard_settings::observe::<Accessibility>(cx, crate::theme_setting::accessibility_changed)
         .detach();
+    read_provider(cx);
+}
 
+fn read_provider(cx: &mut App) {
     #[cfg(feature = "test-support")]
     if let Some(fake) = cx.global::<Provider>().fake {
         match fake {
@@ -317,7 +320,14 @@ fn replace_provider(cx: &mut App, fake: Result<A11yPreferences, &'static str>) {
 /// Starts the test provider with its first read pending.
 #[cfg(feature = "test-support")]
 pub fn set_system_a11y_preferences_pending_for_test(cx: &mut App) {
-    cx.default_global::<Provider>().fake = Some(FakeProvider::Pending);
+    let provider = cx.default_global::<Provider>();
+    provider.fake = Some(FakeProvider::Pending);
+    provider._watch = None;
+    provider.first_read_timeout = None;
+    provider.detected = None;
+    if provider.started {
+        read_provider(cx);
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -328,4 +338,81 @@ pub fn set_system_a11y_preferences_for_test(cx: &mut App, preferences: A11yPrefe
 #[cfg(feature = "test-support")]
 pub fn set_system_a11y_read_error_for_test(cx: &mut App, cause: &'static str) {
     replace_provider(cx, Err(cause));
+}
+
+/// Leaves the fake provider and resumes following system preferences.
+#[cfg(feature = "test-support")]
+pub fn restore_system_a11y_preferences_after_test(cx: &mut App) {
+    let _group = tracing::info_span!("a11y-preferences-restore").entered();
+    let provider = cx.default_global::<Provider>();
+    provider.fake = None;
+    provider._watch = None;
+    provider.first_read_timeout = None;
+    provider.detected = None;
+    provider.palette = None;
+    provider.palette_reader = None;
+    let started = provider.started;
+    crate::forced_colors::install_system_reader(cx);
+    if started {
+        read_provider(cx);
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod restore_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn restore_before_start_clears_fake_without_starting_provider(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            set_system_a11y_preferences_for_test(cx, A11yPreferences::default());
+            restore_system_a11y_preferences_after_test(cx);
+            let provider = cx.global::<Provider>();
+            assert!(provider.fake.is_none());
+            assert!(!provider.started);
+            assert!(provider.detected.is_none());
+            assert!(provider._watch.is_none());
+            assert!(provider.first_read_timeout.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn restore_started_provider_discards_fake_and_pending_read(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        std::fs::write(&settings, "{}").unwrap();
+        cx.update(|cx| {
+            yard_settings::init(cx);
+            yard_settings::load(cx, settings);
+            crate::init(cx);
+            crate::apply_theme_setting(cx);
+            register_accessibility_setting(cx);
+            crate::theme_setting::finish_theme_startup(cx);
+            set_system_a11y_preferences_pending_for_test(cx);
+            assert!(cx.global::<Provider>().first_read_timeout.is_some());
+            restore_system_a11y_preferences_after_test(cx);
+            let provider = cx.global::<Provider>();
+            assert!(provider.started);
+            assert!(provider.fake.is_none());
+            assert!(provider.detected.is_none());
+            assert!(provider.first_read_timeout.is_none());
+            // GPUI tests deliberately skip the native watcher; restoring must
+            // return to that same system-provider path, rather than a fake.
+            assert!(provider._watch.is_none());
+            set_system_a11y_preferences_for_test(
+                cx,
+                A11yPreferences {
+                    reduce_motion: Some(true),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                cx.global::<Provider>().detected.unwrap().reduce_motion,
+                Some(true)
+            );
+            restore_system_a11y_preferences_after_test(cx);
+            assert!(cx.global::<Provider>().fake.is_none());
+            assert!(cx.global::<Provider>().detected.is_none());
+        });
+    }
 }

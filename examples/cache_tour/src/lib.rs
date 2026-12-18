@@ -17,42 +17,36 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("CACHE_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-    let _group = tracing::info_span!("cache-tour-init").entered();
-    let (dir, written) = match ext.cache_dir(cx) {
-        Ok(dir) => {
-            let file = dir.join("hello.txt");
-            let written = match std::fs::write(&file, "Hello from the cache tour.\n") {
-                Ok(()) => {
-                    tracing::debug!(path = %file.display(), "wrote hello.txt");
-                    "hello.txt written".to_owned()
-                }
-                Err(error) => {
-                    log::warn!("could not write {}: {error}", file.display());
-                    format!("hello.txt not written: {error}")
-                }
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "cache_tour",
+        "Cache folder",
+        "CACHE_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let _group = tracing::info_span!("cache-tour-init").entered();
+            let dir = None;
+            let written = "No sample written".to_owned();
+            let extension = ext.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Card {
+                    extension: extension.clone(),
+                    dir: dir.clone(),
+                    written: written.clone(),
+                    result: String::new(),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Cache folder".into()))
+                    .into()
             };
-            (Some(dir), written)
-        }
-        // The shell already logged why; the card shows it.
-        Err(error) => (None, format!("No cache folder: {error}")),
-    };
-    let extension = ext.clone();
-    ext.register(cx, "cache_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Card {
-            extension: extension.clone(),
-            dir: dir.clone(),
-            written: written.clone(),
-            result: String::new(),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Cache folder".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "cache_tour.card");
-    ext.place_root(cx, "cache-tour-card", "cache_tour.card");
-    tracing::debug!("placed the cache tour card");
+
+            tracing::debug!("placed the cache tour card");
+            Some(view)
+        },
+    );
 }
 
 struct Card {
@@ -60,6 +54,33 @@ struct Card {
     dir: Option<PathBuf>,
     written: String,
     result: String,
+}
+
+impl Card {
+    fn write_sample(&mut self, cx: &mut Context<Self>) {
+        let ext = &self.extension;
+        let (dir, written) = match ext.cache_dir(cx) {
+            Ok(dir) => {
+                let file = dir.join("hello.txt");
+                let written = match std::fs::write(&file, "Hello from the cache tour.\n") {
+                    Ok(()) => {
+                        tracing::debug!(path = %file.display(), "wrote hello.txt");
+                        "hello.txt written".to_owned()
+                    }
+                    Err(error) => {
+                        log::warn!("could not write {}: {error}", file.display());
+                        format!("hello.txt not written: {error}")
+                    }
+                };
+                (Some(dir), written)
+            }
+            // The shell already logged why; the card shows it.
+            Err(error) => (None, format!("No cache folder: {error}")),
+        };
+        self.dir = dir;
+        self.written = written;
+        cx.notify();
+    }
 }
 
 impl Render for Card {
@@ -80,6 +101,18 @@ impl Render for Card {
                     .child(
                         SectionHeader::new("Sample file")
                             .debug_selector("cache-tour-group-0-heading"),
+                    )
+                    .child(
+                        ActionRow::new().child(CardScroll::focus_target(
+                            div()
+                                .debug_selector(|| "cache-tour-write-sample".into())
+                                .child(Button::new("write-sample", "Write sample").on_click({
+                                    let view = view.clone();
+                                    move |_, cx| {
+                                        let _ = view.update(cx, |card, cx| card.write_sample(cx));
+                                    }
+                                })),
+                        )),
                     )
                     .children(
                         self.dir
@@ -113,3 +146,6 @@ impl Render for Card {
             ))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

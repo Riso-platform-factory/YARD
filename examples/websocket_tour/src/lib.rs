@@ -32,30 +32,48 @@ use yard_ui::{
 const VARIABLE: &str = "WEBSOCKET_TOUR";
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _span = tracing::info_span!("websocket-tour-init").entered();
-    let case = match value.to_str() {
-        Some("echo") => Case::Echo,
-        Some("events") => Case::Events,
-        Some("limits") => Case::Limits,
-        Some("disconnect") => Case::Disconnect,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
-
     let owner = extension.clone();
-    extension.register(cx, "websocket_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Tour::new(owner.clone(), case));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "WebSocket".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "websocket_tour.card");
-    extension.place_root(cx, "websocket-tour", "websocket_tour.card");
-    tracing::debug!("placed the WebSocket tour card");
+    crate::tour_page::register_with(
+        cx,
+        extension,
+        "websocket_tour",
+        "WebSocket",
+        "WEBSOCKET_TOUR",
+        &["echo", "events", "limits", "disconnect"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _span = tracing::info_span!("websocket-tour-init").entered();
+            let case = match value.to_str() {
+                Some("echo") => Case::Echo,
+                Some("events") => Case::Events,
+                Some("limits") => Case::Limits,
+                Some("disconnect") => Case::Disconnect,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+
+            let owner = extension.clone();
+            let (view, card): (gpui::AnyView, _) = {
+                let card = cx.new(|_| Tour::new(owner.clone(), case));
+                let view = cx
+                    .new(|_| CardScroll::new(card.clone()).with_title(|_| "WebSocket".into()))
+                    .into();
+                (view, card)
+            };
+
+            tracing::debug!("placed the WebSocket tour card");
+            Some(crate::tour_page::Content::holding_window(
+                view,
+                card,
+                |tour, _| tour.stop(),
+                |tour, window, cx| tour.resume(window, cx),
+            ))
+        },
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +127,9 @@ struct Tour {
     events_open: bool,
     status: String,
     details: Vec<String>,
+    resume_server: bool,
+    websocket_path: Option<String>,
+    events_path: Option<String>,
 }
 
 impl Tour {
@@ -132,6 +153,44 @@ impl Tour {
             action_task: None,
             events_open: false,
             details: Vec::new(),
+            resume_server: false,
+            websocket_path: None,
+            events_path: None,
+        }
+    }
+
+    fn stop(&mut self) {
+        self.resume_server = self.server.is_some();
+        if self.websocket_task.is_none() {
+            self.websocket_path = None;
+        }
+        if self.events_task.is_none() {
+            self.events_path = None;
+        }
+        self.events_task = None;
+        self.websocket_task = None;
+        self.websocket = None;
+        self.action_task = None;
+        self.events_open = false;
+        self.server = None;
+    }
+
+    fn resume(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.closed || !self.resume_server {
+            return;
+        }
+        match Server::start() {
+            Ok(server) => self.server = Some(server),
+            Err(error) => {
+                log::warn!("Could not restart the WebSocket tour server: {error}");
+                return;
+            }
+        }
+        if let Some(path) = self.websocket_path.clone() {
+            self.connect_websocket(&path, window, cx);
+        }
+        if let Some(path) = self.events_path.clone() {
+            self.subscribe(&path, window, cx);
         }
     }
 
@@ -194,6 +253,7 @@ impl Tour {
     }
 
     fn connect_websocket(&mut self, path: &str, window: &Window, cx: &mut Context<Self>) {
+        self.websocket_path = Some(path.to_owned());
         let Some(server) = &self.server else { return };
         let options = WebSocketOptions::new(format!("ws://{}{path}", server.addr))
             .loopback(server.capability());
@@ -258,6 +318,7 @@ impl Tour {
     }
 
     fn subscribe(&mut self, path: &str, window: &Window, cx: &mut Context<Self>) {
+        self.events_path = Some(path.to_owned());
         let Some(server) = &self.server else { return };
         let mut options = EventStreamOptions::new(format!("http://{}{path}", server.addr))
             .loopback(server.capability());
@@ -570,3 +631,6 @@ async fn sse_headers(peer: &mut TcpStream) -> io::Result<()> {
     )
     .await
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

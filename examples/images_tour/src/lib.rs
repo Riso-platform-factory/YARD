@@ -48,57 +48,93 @@ enum Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _span = tracing::info_span!("images-tour-init").entered();
-    let case = match value.to_str() {
-        Some("sources") => match extension.cache_dir(cx) {
-            Ok(dir) => {
-                if let Err(error) = std::fs::write(dir.join("landscape.png"), LANDSCAPE) {
-                    log::warn!("Could not write the images tour fixture: {error}");
-                }
-                Case::Sources(dir)
-            }
-            Err(error) => {
-                log::warn!("Could not prepare the images tour fixtures: {error}");
-                return;
-            }
-        },
-        Some("avatars") => Case::Avatars,
-        Some("remote") => Case::Remote,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case {value:?}");
-            tracing::warn!(variable = VARIABLE, "unknown images tour case");
-            return;
-        }
-    };
-
     let owner = extension.clone();
-    extension.register(cx, "images_tour.card", &[], move |_, _, _, cx| {
-        let server = if matches!(case, Case::Remote) {
-            match loopback::Server::start(cx, &owner) {
-                Ok(server) => Some(server),
-                Err(error) => {
-                    log::warn!("Could not start the images tour server: {error}");
-                    None
+    crate::tour_page::register_with(
+        cx,
+        extension,
+        "images_tour",
+        "Images",
+        "IMAGES_TOUR",
+        &["sources", "avatars", "remote"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _span = tracing::info_span!("images-tour-init").entered();
+            let case = match value.to_str() {
+                Some("sources") => match extension.cache_dir(cx) {
+                    Ok(dir) => {
+                        if let Err(error) = std::fs::write(dir.join("landscape.png"), LANDSCAPE) {
+                            log::warn!("Could not write the images tour fixture: {error}");
+                        }
+                        Case::Sources(dir)
+                    }
+                    Err(error) => {
+                        log::warn!("Could not prepare the images tour fixtures: {error}");
+                        return None;
+                    }
+                },
+                Some("avatars") => Case::Avatars,
+                Some("remote") => Case::Remote,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case {value:?}");
+                    tracing::warn!(variable = VARIABLE, "unknown images tour case");
+                    return None;
                 }
-            }
-        } else {
-            None
-        };
-        let tour = cx.new(|_| Tour {
-            case: case.clone(),
-            server,
-            reload: 0,
-            show_uncached: false,
-        });
-        cx.new(|_| CardScroll::new(tour).with_title(|_| "Images".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "images_tour.card");
-    extension.place_root(cx, "images-tour", "images_tour.card");
-    tracing::debug!("placed the images tour card");
+            };
+
+            let owner = extension.clone();
+            let (view, tour): (gpui::AnyView, _) = {
+                let server = if matches!(case, Case::Remote) {
+                    match loopback::Server::start(cx, &owner) {
+                        Ok(server) => Some(server),
+                        Err(error) => {
+                            log::warn!("Could not start the images tour server: {error}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let tour = cx.new(|_| Tour {
+                    case: case.clone(),
+                    server,
+                    reload: 0,
+                    show_uncached: false,
+                    resume_server: None,
+                });
+                let view = cx
+                    .new(|_| CardScroll::new(tour.clone()).with_title(|_| "Images".into()))
+                    .into();
+                (view, tour)
+            };
+
+            tracing::debug!("placed the images tour card");
+            Some(crate::tour_page::Content::holding(
+                view,
+                tour,
+                |tour, _| {
+                    tour.resume_server = tour.server.as_ref().map(|server| server.is_stopped());
+                    tour.server = None;
+                },
+                move |tour, cx| {
+                    if let Some(offline) = tour.resume_server.take() {
+                        match loopback::Server::start(cx, &owner) {
+                            Ok(server) => {
+                                if offline {
+                                    server.stop();
+                                }
+                                tour.server = Some(server);
+                            }
+                            Err(error) => {
+                                log::warn!("Could not restart the images tour server: {error}")
+                            }
+                        }
+                    }
+                },
+            ))
+        },
+    );
 }
 
 struct Tour {
@@ -106,6 +142,7 @@ struct Tour {
     server: Option<loopback::Server>,
     reload: u64,
     show_uncached: bool,
+    resume_server: Option<bool>,
 }
 
 fn image(id: &str, source: ImageSource) -> Image<()> {
@@ -345,3 +382,6 @@ impl Render for Tour {
             .children(groups)
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

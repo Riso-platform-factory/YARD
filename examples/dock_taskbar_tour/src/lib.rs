@@ -89,35 +89,57 @@ impl Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _group = tracing::info_span!("dock-taskbar-tour-init").entered();
-    let case = match value.to_str() {
-        Some("badge") => Case::Badge,
-        Some("progress") => Case::Progress,
-        Some("attention") => Case::Attention,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
     let owner = extension.clone();
-    extension.register(cx, "dock_taskbar_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|cx| Tour::new(case, owner.clone(), cx));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Dock and taskbar".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "dock_taskbar_tour.card");
-    extension.place_root(cx, "dock-taskbar-tour", "dock_taskbar_tour.card");
-    tracing::debug!("placed the Dock and taskbar tour card");
+    crate::tour_page::register_with(
+        cx,
+        extension,
+        "dock_taskbar_tour",
+        "Dock and taskbar",
+        "DOCK_TASKBAR_TOUR",
+        &["badge", "progress", "attention"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _group = tracing::info_span!("dock-taskbar-tour-init").entered();
+            let case = match value.to_str() {
+                Some("badge") => Case::Badge,
+                Some("progress") => Case::Progress,
+                Some("attention") => Case::Attention,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+            let owner = extension.clone();
+            let (view, card): (gpui::AnyView, _) = {
+                let card = cx.new(|cx| Tour::new(case, owner.clone(), cx));
+                let view = cx
+                    .new(|_| {
+                        CardScroll::new(card.clone()).with_title(|_| "Dock and taskbar".into())
+                    })
+                    .into();
+                (view, card)
+            };
+
+            tracing::debug!("placed the Dock and taskbar tour card");
+            Some(crate::tour_page::Content::holding(
+                view,
+                card,
+                |tour, cx| tour.close(cx),
+                |tour, cx| tour.resume(cx),
+            ))
+        },
+    );
 }
 
 struct Tour {
     case: Case,
     owner: Extension,
     closed: bool,
+    generation: u64,
+    indicator: Option<Action>,
     status: SharedString,
     may_have_indicator: bool,
     write_status: Option<Task<()>>,
@@ -140,6 +162,8 @@ impl Tour {
             case,
             owner,
             closed: false,
+            generation: 0,
+            indicator: None,
             status: "No changes yet".into(),
             may_have_indicator: false,
             write_status: None,
@@ -154,6 +178,7 @@ impl Tour {
         }
         let _group = tracing::info_span!("dock-taskbar-tour-close").entered();
         self.closed = true;
+        self.generation += 1;
         self.attention_timer = None;
         self.write_status = None;
         if self.may_have_indicator {
@@ -171,6 +196,21 @@ impl Tour {
             self.owner.cancel_dock_attention(request, cx).detach();
         }
         tracing::debug!("closed the Dock and taskbar tour card");
+    }
+
+    fn resume(&mut self, cx: &mut Context<Self>) {
+        self.closed = false;
+        match self.indicator {
+            Some(Action::Badge(count)) => {
+                let write = self.owner.set_dock_badge(count, cx);
+                self.show_write_result("Badge", count == 0, write, cx);
+            }
+            Some(Action::Progress(progress)) => {
+                let write = self.owner.set_taskbar_progress(progress, cx);
+                self.show_write_result("Progress", progress == TaskbarProgress::None, write, cx);
+            }
+            _ => {}
+        }
     }
 
     fn show_write_result(
@@ -218,6 +258,7 @@ impl Tour {
     }
 
     fn request_attention(&self, window: &Window, cx: &mut Context<Self>) {
+        let generation = self.generation;
         let result = self.owner.request_dock_attention(window, cx);
         let owner = self.owner.clone();
         // A submitted request may finish after the card closes. Keep its reply alive so
@@ -231,7 +272,7 @@ impl Tour {
                 DockAttentionResult::Failed(_) => ("Attention failed", None),
             };
             let _ = view.update(cx, |tour, cx| {
-                if !tour.closed {
+                if !tour.closed && tour.generation == generation {
                     tour.attention_timer = None;
                     if let Some(request) = request.take() {
                         tour.attention_request = Some(request);
@@ -262,10 +303,12 @@ impl Tour {
                     }
                     match action {
                         Action::Badge(count) => {
+                            tour.indicator = Some(action);
                             let write = tour.owner.set_dock_badge(count, cx);
                             tour.show_write_result(label, count == 0, write, cx);
                         }
                         Action::Progress(progress) => {
+                            tour.indicator = Some(action);
                             let write = tour.owner.set_taskbar_progress(progress, cx);
                             tour.show_write_result(
                                 label,
@@ -325,3 +368,6 @@ impl Render for Tour {
             .into_any_element()
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

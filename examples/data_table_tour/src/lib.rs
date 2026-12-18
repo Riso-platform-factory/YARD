@@ -24,29 +24,40 @@ enum Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let case = match value.to_str() {
-        Some("wide") => Case::Wide,
-        Some("selection") => Case::Selection,
-        Some("copy") => Case::Copy,
-        Some("empty") => Case::Empty,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case {value:?}");
-            tracing::warn!("unknown data table tour case");
-            return;
-        }
-    };
-    let _group = tracing::info_span!("data-table-tour-init").entered();
-    extension.register(cx, "data_table_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|cx| Tour::new(case, cx));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Data table".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "data_table_tour.card");
-    extension.place_root(cx, "data-table-tour", "data_table_tour.card");
-    tracing::debug!("placed the data table tour card");
+    let owner = extension.clone();
+    crate::tour_page::register(
+        cx,
+        extension,
+        "data_table_tour",
+        "Data table",
+        "DATA_TABLE_TOUR",
+        &["wide", "selection", "copy", "empty"],
+        move |_selected_case, _window, cx| {
+            let _extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let case = match value.to_str() {
+                Some("wide") => Case::Wide,
+                Some("selection") => Case::Selection,
+                Some("copy") => Case::Copy,
+                Some("empty") => Case::Empty,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case {value:?}");
+                    tracing::warn!("unknown data table tour case");
+                    return None;
+                }
+            };
+            let _group = tracing::info_span!("data-table-tour-init").entered();
+            let view: gpui::AnyView = {
+                let card = cx.new(|cx| Tour::new(case, cx));
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Data table".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the data table tour card");
+            Some(view)
+        },
+    );
 }
 
 struct Row {
@@ -317,3 +328,6 @@ impl Render for Tour {
             .children(groups)
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

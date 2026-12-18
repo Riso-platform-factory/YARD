@@ -44,79 +44,114 @@ fn deliver(cx: &mut App, on: bool) {
 }
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    let Some(value) = std::env::var_os("WINDOWS_FORCED_COLORS_TOUR") else {
-        return;
-    };
-    let case = match value.to_str() {
-        Some("live") => "live",
-        Some("aquatic") => "aquatic",
-        Some("desert") => "desert",
-        Some("dusk") => "dusk",
-        Some("night-sky") => "night-sky",
-        Some("custom") => "custom",
-        Some("transition") => "transition",
-        Some("unavailable") => "unavailable",
-        _ => {
-            tracing::warn!("unknown forced colors tour case");
-            log::warn!("unknown forced colors tour case");
-            return;
-        }
-    };
-    let _group = tracing::info_span!("windows-forced-colors-tour-init", case).entered();
-    let fixture = if case == "live" {
-        None
-    } else {
-        let colors = match case {
-            "desert" => Some(palettes::DESERT),
-            "dusk" => Some(palettes::DUSK),
-            "night-sky" => Some(palettes::NIGHT_SKY),
-            "custom" => Some(palettes::CUSTOM),
-            "unavailable" => None,
-            _ => Some(palettes::AQUATIC),
-        };
-        let fixture = Fixture(Rc::new(Cell::new(colors)));
-        set_system_forced_colors_for_test(cx, fixture.clone());
-        deliver(cx, true);
-        Some(fixture)
-    };
-    ext.register(
+    let owner = ext.clone();
+    crate::tour_page::register_with(
         cx,
-        "windows_forced_colors_tour.card",
-        &[],
-        move |_, _, window, cx| {
-            let input = cx.new(|cx| {
-                let mut field = TextField::new(window, cx).label("Selected text");
-                field.set_text("Selected text", cx);
-                field.input().update(cx, |input, cx| {
-                    input.replace_and_mark_text_in_range(
-                        Some(0..13),
-                        "Selected text",
-                        Some(0..8),
-                        window,
-                        cx,
-                    );
-                    input.unmark_text(window, cx);
+        ext,
+        "windows_forced_colors_tour",
+        "Windows forced colors",
+        "WINDOWS_FORCED_COLORS_TOUR",
+        &[
+            "live",
+            "aquatic",
+            "desert",
+            "dusk",
+            "night-sky",
+            "custom",
+            "transition",
+            "unavailable",
+        ],
+        move |_selected_case, _window, cx| {
+            let _ext = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let case = match value.to_str() {
+                Some("live") => "live",
+                Some("aquatic") => "aquatic",
+                Some("desert") => "desert",
+                Some("dusk") => "dusk",
+                Some("night-sky") => "night-sky",
+                Some("custom") => "custom",
+                Some("transition") => "transition",
+                Some("unavailable") => "unavailable",
+                _ => {
+                    tracing::warn!("unknown forced colors tour case");
+                    log::warn!("unknown forced colors tour case");
+                    return None;
+                }
+            };
+            let _group = tracing::info_span!("windows-forced-colors-tour-init", case).entered();
+            let fixture = if case == "live" {
+                None
+            } else {
+                let colors = match case {
+                    "desert" => Some(palettes::DESERT),
+                    "dusk" => Some(palettes::DUSK),
+                    "night-sky" => Some(palettes::NIGHT_SKY),
+                    "custom" => Some(palettes::CUSTOM),
+                    "unavailable" => None,
+                    _ => Some(palettes::AQUATIC),
+                };
+                let fixture = Fixture(Rc::new(Cell::new(colors)));
+                Some(fixture)
+            };
+            let applied = Rc::new(Cell::new(false));
+            let contrast = Rc::new(Cell::new(true));
+            let view: gpui::AnyView = {
+                let input = cx.new(|cx| {
+                    let mut field = TextField::new(_window, cx).label("Selected text");
+                    field.set_text("Selected text", cx);
+                    field.input().update(cx, |input, cx| {
+                        input.replace_and_mark_text_in_range(
+                            Some(0..13),
+                            "Selected text",
+                            Some(0..8),
+                            _window,
+                            cx,
+                        );
+                        input.unmark_text(_window, cx);
+                    });
+                    field
                 });
-                field
-            });
-            let tour = cx.new(|_| Tour {
-                case,
-                fixture: fixture.clone(),
-                input,
-                on: true,
-                checked: CheckState::Checked,
-            });
-            cx.new(|_| CardScroll::new(tour).with_title(|_| "Windows forced colors".into()))
-                .into()
+                let tour = cx.new(|_| Tour {
+                    case,
+                    fixture: fixture.clone(),
+                    input,
+                    on: true,
+                    checked: CheckState::Checked,
+                    applied: applied.clone(),
+                    contrast: contrast.clone(),
+                });
+                cx.new(|_| CardScroll::new(tour).with_title(|_| "Windows forced colors".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed tour card");
+            let action_applied = applied.clone();
+            let resume_fixture = fixture.clone();
+            Some(
+                crate::tour_page::Content::case_action(view, restore_reader, move |cx| {
+                    action_applied.set(true);
+                    if let Some(fixture) = &fixture {
+                        set_system_forced_colors_for_test(cx, fixture.clone());
+                        deliver(cx, true);
+                    } else {
+                        restore_reader(cx);
+                    }
+                })
+                .on_resume(move |cx| {
+                    if applied.get() {
+                        if let Some(fixture) = &resume_fixture {
+                            set_system_forced_colors_for_test(cx, fixture.clone());
+                            deliver(cx, contrast.get());
+                        } else {
+                            restore_reader(cx);
+                        }
+                    }
+                }),
+            )
         },
     );
-    ext.register_title::<CardScroll>(cx, "windows_forced_colors_tour.card");
-    ext.place_root(
-        cx,
-        "windows-forced-colors-tour",
-        "windows_forced_colors_tour.card",
-    );
-    tracing::debug!("placed tour card");
 }
 
 struct Tour {
@@ -125,6 +160,8 @@ struct Tour {
     input: Entity<TextField>,
     on: bool,
     checked: CheckState,
+    applied: Rc<Cell<bool>>,
+    contrast: Rc<Cell<bool>>,
 }
 
 fn control(id: &'static str, child: impl IntoElement) -> impl IntoElement {
@@ -314,6 +351,8 @@ impl Render for Tour {
                 ("off", "Off", "windows-forced-colors-tour-step-off"),
             ] {
                 let fixture = self.fixture.clone().unwrap();
+                let applied = self.applied.clone();
+                let contrast = self.contrast.clone();
                 steps = steps.child(control(
                     id,
                     Button::new(id, label)
@@ -330,6 +369,9 @@ impl Render for Tour {
                                 "second" => fixture.0.set(Some(palettes::DUSK)),
                                 _ => {}
                             }
+                            applied.set(true);
+                            contrast.set(step != "off");
+                            set_system_forced_colors_for_test(cx, fixture.clone());
                             deliver(cx, step != "off");
                         }),
                 ));
@@ -344,4 +386,11 @@ impl Render for Tour {
         }
         card
     }
+}
+
+#[path = "../../tour_page.rs"]
+mod tour_page;
+
+fn restore_reader(cx: &mut App) {
+    yard_ui::restore_system_a11y_preferences_after_test(cx);
 }

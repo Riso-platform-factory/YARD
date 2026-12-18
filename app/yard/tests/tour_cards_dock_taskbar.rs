@@ -228,10 +228,11 @@ impl LiveTour {
                     "scale_text": false
                 }
             }));
-        for &(name, init) in registered_extensions() {
+        for (name, init) in tour_cards_support::instrument_extensions(registered_extensions()) {
             builder = builder.extension(name, init);
         }
         let app = builder.boot(&mut cx);
+        tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
         let backend = app.dock_taskbar_backend().clone();
         backend.set_native_details(planted_details());
         let window: AnyWindowHandle = app.window().into();
@@ -645,7 +646,7 @@ fn assert_no_network_probes(trace: &Trace, context: &str) {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
+fn unset_draws_nothing_unknown_draws_one_refusal_card_and_warns() {
     let _lock = lock_tests();
     let mut env = Environment::new();
     env.set(ENV, None);
@@ -660,12 +661,21 @@ fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
             let render = RenderTrace::default();
             tour.redraw_capturing(&render);
 
-            assert_eq!(render.snapshot().cards, 0, "case={case:?}");
+            assert_eq!(
+                render.snapshot().cards,
+                usize::from(case.is_some()),
+                "case={case:?}"
+            );
             assert!(
                 tour.visual().debug_bounds(spec.card_selector()).is_none(),
                 "case={case:?} must not draw a card"
             );
-            assert_eq!(tour.shaped_lines(), baseline, "case={case:?}");
+            tour_cards_support::assert_refused_page(
+                &mut tour,
+                &baseline,
+                "dock_taskbar_tour",
+                case.is_some(),
+            );
             assert_eq!(tour.cx.windows().len(), 1);
 
             let backend = tour.app.dock_taskbar_backend();
@@ -811,7 +821,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
         let lines = tour.shaped_lines();
         assert_eq!(
             lines.iter().filter(|line| line.as_str() == TITLE).count(),
-            1,
+            2,
             "{case}: expected exactly one {TITLE:?} card title; shaped={lines:?}"
         );
 
@@ -935,11 +945,13 @@ fn badge_case_sets_0_1_120_updates_status_and_redacts_logs() {
         tour.quit();
 
         let badge_groups = groups_named(trace, "dock-badge-set");
-        assert_eq!(badge_groups.len(), 4, "{badge_groups:#?}");
+        assert_eq!(badge_groups.len(), 5, "{badge_groups:#?}");
         assert_badge_group(trace, &badge_groups[0], "false", "submitted");
         assert_badge_group(trace, &badge_groups[1], "false", "submitted");
         assert_badge_group(trace, &badge_groups[2], "true", "submitted");
         assert_badge_group(trace, &badge_groups[3], "false", "unavailable");
+        // The shell has already cleared and shut down the shared backend on quit.
+        assert_badge_group(trace, &badge_groups[4], "true", "unavailable");
         assert!(groups_named(trace, "taskbar-progress-set").is_empty());
         assert!(groups_named(trace, "dock-attention").is_empty());
         assert_quit_clear_group(trace);
@@ -1097,6 +1109,7 @@ fn progress_case_sets_all_modes_shows_unavailable_and_redacts_logs() {
             ("error", "unavailable"),
             ("paused", "unavailable"),
             ("normal", "unavailable"),
+            ("none", "unavailable"),
         ];
         assert_eq!(
             progress_groups.len(),

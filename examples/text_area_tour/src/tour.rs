@@ -27,18 +27,28 @@ but typing, pasting, and cutting change nothing.\n\
 A long line wraps at the area's width instead of scrolling sideways, so all of it stays readable however narrow the window is.";
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("TEXT_AREA_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-    let _group = tracing::info_span!("text-area-tour-init").entered();
-    ext.register(cx, "text_area_tour.card", &[], |_, _, window, cx| {
-        let card = cx.new(|cx| Card::new(window, cx));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Text area".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "text_area_tour.card");
-    ext.place_root(cx, "text-area-tour-card", "text_area_tour.card");
-    tracing::debug!("placed the text area tour card");
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "text_area_tour",
+        "Text area",
+        "TEXT_AREA_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let _ext = &owner;
+
+            let _group = tracing::info_span!("text-area-tour-init").entered();
+            let view: gpui::AnyView = {
+                let card = cx.new(|cx| Card::new(_window, cx));
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Text area".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the text area tour card");
+            Some(view)
+        },
+    );
 }
 
 /// Many short lines, about 100 KB.

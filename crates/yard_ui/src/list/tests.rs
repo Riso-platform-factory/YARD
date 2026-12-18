@@ -8,6 +8,83 @@ fn default_spacing_is_dense() {
     assert_eq!(ListItemSpacing::default(), ListItemSpacing::Dense);
 }
 
+#[gpui::test]
+fn plain_clickable_row_cursor_follows_enabled_state(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let window = cx.open_window(size(px(400.), px(600.)), |_, _| DescribedItems);
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        type PlainRow = crate::a11y_producer::Produced<gpui::Stateful<gpui::Div>>;
+        for disabled in [false, true] {
+            let mut rendered = ListItem::new("cursor-probe")
+                .on_click(|_, _| {})
+                .disabled(disabled)
+                .render(window, cx)
+                .into_any_element();
+            let row = rendered.downcast_mut::<PlainRow>().expect("plain row root");
+            assert_eq!(
+                row.test_mouse_cursor(),
+                if disabled {
+                    None
+                } else {
+                    Some(gpui::CursorStyle::PointingHand)
+                }
+            );
+        }
+    });
+}
+
+struct DescribedItems;
+impl gpui::Render for DescribedItems {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        v_flex()
+            .child(
+                ListItem::new("described")
+                    .track_focus(&cx.focus_handle())
+                    .aria_label("Described")
+                    .aria_description("Item details")
+                    .child(Label::new("Described")),
+            )
+            .child(
+                ListItem::new("plain")
+                    .track_focus(&cx.focus_handle())
+                    .aria_label("Plain")
+                    .child(Label::new("Plain")),
+            )
+    }
+}
+
+#[gpui::test]
+fn optional_description_belongs_to_the_items_own_accessible_node(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let window = cx.open_window(size(px(400.), px(600.)), |_, _| DescribedItems);
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.update(crate::debug_enable_production_a11y);
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let frames = visual.update(crate::debug_take_production_a11y_updates);
+    let nodes = &frames.last().unwrap().nodes;
+    let items: Vec<_> = nodes
+        .iter()
+        .filter(|(_, node)| node.role() == gpui::Role::ListItem)
+        .collect();
+    assert_eq!(items.len(), 2);
+    for (label, description) in [("Described", Some("Item details")), ("Plain", None)] {
+        let (_, node) = items
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap();
+        assert_eq!(node.description(), description);
+        assert!(node.supports_action(gpui::accesskit::Action::Focus));
+    }
+}
+
 struct BuilderVariants {
     clicks: Rc<Cell<usize>>,
 }

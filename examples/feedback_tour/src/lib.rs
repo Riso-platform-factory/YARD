@@ -27,37 +27,48 @@ enum Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _span = tracing::info_span!("feedback-tour-init").entered();
-    let case = match value.to_str() {
-        Some("progress") => Case::Progress,
-        Some("messages") => Case::Messages,
-        Some("queue") => Case::Queue,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case {value:?}");
-            tracing::warn!(variable = VARIABLE, "unknown feedback tour case");
-            return;
-        }
-    };
-    let extension = extension.clone();
     let owner = extension.clone();
-    extension.register(cx, "feedback_tour.card", &[], move |_, _, _, cx| {
-        let tour = cx.new(|_| Tour {
-            case,
-            owner: owner.clone(),
-            completed: 0,
-            callout_action_ran: false,
-            warning_dismissed: false,
-            first_use_started: false,
-        });
-        cx.new(|_| CardScroll::new(tour).with_title(|_| "Feedback".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "feedback_tour.card");
-    extension.place_root(cx, "feedback-tour", "feedback_tour.card");
-    tracing::debug!("placed the feedback tour card");
+    crate::tour_page::register(
+        cx,
+        extension,
+        "feedback_tour",
+        "Feedback",
+        "FEEDBACK_TOUR",
+        &["progress", "messages", "queue"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _span = tracing::info_span!("feedback-tour-init").entered();
+            let case = match value.to_str() {
+                Some("progress") => Case::Progress,
+                Some("messages") => Case::Messages,
+                Some("queue") => Case::Queue,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case {value:?}");
+                    tracing::warn!(variable = VARIABLE, "unknown feedback tour case");
+                    return None;
+                }
+            };
+            let extension = extension.clone();
+            let owner = extension.clone();
+            let view: gpui::AnyView = {
+                let tour = cx.new(|_| Tour {
+                    case,
+                    owner: owner.clone(),
+                    completed: 0,
+                    callout_action_ran: false,
+                    warning_dismissed: false,
+                    first_use_started: false,
+                });
+                cx.new(|_| CardScroll::new(tour).with_title(|_| "Feedback".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the feedback tour card");
+            Some(view)
+        },
+    );
 }
 
 struct Tour {
@@ -323,3 +334,6 @@ impl Render for Tour {
             .child(content)
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

@@ -32,27 +32,38 @@ enum Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let case = match value.to_str() {
-        Some("formats") => Case::Formats,
-        Some("settings") => Case::Settings,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
-    let _group = tracing::info_span!("locale-formats-tour-init").entered();
-    extension.register(cx, "locale_formats_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| case);
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Locale formats".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "locale_formats_tour.card");
-    extension.place_root(cx, "locale-formats-tour", "locale_formats_tour.card");
-    tracing::debug!("placed the locale formats tour card");
+    let owner = extension.clone();
+    crate::tour_page::register(
+        cx,
+        extension,
+        "locale_formats_tour",
+        "Locale formats",
+        "LOCALE_FORMATS_TOUR",
+        &["formats", "settings"],
+        move |_selected_case, _window, cx| {
+            let _extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let case = match value.to_str() {
+                Some("formats") => Case::Formats,
+                Some("settings") => Case::Settings,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+            let _group = tracing::info_span!("locale-formats-tour-init").entered();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| case);
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Locale formats".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the locale formats tour card");
+            Some(view)
+        },
+    );
 }
 
 impl Render for Case {
@@ -170,3 +181,6 @@ fn language_button(
 fn focus_target(id: &'static str, button: Button) -> impl IntoElement {
     CardScroll::focus_target(div().debug_selector(move || id.into()).child(button))
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

@@ -82,7 +82,14 @@ fn clear_case() {
 fn open(case: Option<&'static str>) -> BootedTour {
     clear_case();
     let extra_env: Vec<_> = case.into_iter().map(|value| (ENV, value)).collect();
-    let mut tour = BootedTour::open_custom(spec().extensions, None, &extra_env, 16., 1400., 1200.);
+    let mut tour = BootedTour::open_custom(
+        spec().extensions,
+        case.map(|value| (ENV, value)),
+        &extra_env,
+        16.,
+        1400.,
+        1200.,
+    );
     tour.visual().update(|window, _| window.activate_window());
     tour.redraw();
     tour
@@ -170,9 +177,14 @@ fn unset_and_unknown_cases_are_inert() {
             let mut tour = open(case);
             let render = RenderTrace::default();
             tour.redraw_capturing(&render);
-            assert_eq!(render.snapshot().cards, 0);
+            assert_eq!(render.snapshot().cards, usize::from(case.is_some()));
             assert!(tour.visual().debug_bounds(spec().card_selector()).is_none());
-            assert_eq!(tour.shaped_lines(), baseline);
+            tour_cards_support::assert_refused_page(
+                &mut tour,
+                &baseline,
+                "background_jobs_tour",
+                case.is_some(),
+            );
             assert!(jobs(&tour).is_empty());
             assert_eq!(
                 trace.warnings().iter().any(|warning| warning.contains(ENV))
@@ -209,7 +221,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
         let card = bounds(&mut visual, spec.card_selector());
         assert_eq!(
             lines.iter().filter(|line| line.as_str() == TITLE).count(),
-            1
+            2
         );
         for (selector, label) in controls {
             assert!(

@@ -2,7 +2,12 @@ use gpui::{
     App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
     Styled, Task, WeakEntity, Window, div,
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+    time::Duration,
+};
 use tracing::Instrument as _;
 use yard_shell::{CloseDecision, CloseIntent, CloseOutcome, Extension, NewWindow, Prompt};
 use yard_ui::{
@@ -11,75 +16,112 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    let case = std::env::var("CLOSE_TOUR").unwrap_or_default();
-    if !matches!(case.as_str(), "on" | "cancel") {
-        return;
-    }
-    let _group = tracing::info_span!("close-tour-init", case).entered();
-    if case == "cancel" {
-        ext.on_close_request(cx, |intent, window, _| {
-            let _group = guard_group(intent, window).entered();
-            tracing::info!("always cancelling");
-            CloseDecision::Cancel
-        });
-        return;
-    }
+    let cards = Rc::new(RefCell::new(
+        BTreeMap::<gpui::WindowId, WeakEntity<Card>>::new(),
+    ));
+    let guard_registered = Cell::new(false);
 
-    let cards = Rc::new(RefCell::new(BTreeMap::new()));
-    let cards_on_close = cards.clone();
-    cx.on_window_closed(move |_, id| {
-        cards_on_close.borrow_mut().remove(&id);
-    })
-    .detach();
+    let owner = ext.clone();
+    crate::tour_page::register_with(
+        cx,
+        ext,
+        "close_tour",
+        "Close protection",
+        "CLOSE_TOUR",
+        &["on", "cancel"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+            let case = _selected_case.to_owned();
+            if !matches!(case.as_str(), "on" | "cancel") {
+                return None;
+            }
+            let _group = tracing::info_span!("close-tour-init", case).entered();
+            if !guard_registered.replace(true) {
+                let guard_cards = cards.clone();
+                ext.on_close_request(cx, move |intent, _window, cx| {
+                    let card = guard_cards
+                        .borrow()
+                        .get(&_window.window_handle().window_id())
+                        .and_then(WeakEntity::upgrade);
+                    let Some(card) = card.filter(|card| card.read(cx).active) else {
+                        return CloseDecision::Allow;
+                    };
+                    let _group = guard_group(intent, _window).entered();
+                    if card.read(cx).cancel {
+                        tracing::info!("always cancelling");
+                        return CloseDecision::Cancel;
+                    }
+                    if card.read(cx).status != Status::Edited {
+                        tracing::debug!("no edits");
+                        return CloseDecision::Allow;
+                    }
+                    let card = card.downgrade();
+                    tracing::debug!("asking to save changes");
+                    CloseDecision::prompt(
+                        Prompt::new(
+                            PromptLevel::Warning,
+                            "Save changes?",
+                            &["Save", "Don't Save", "Cancel"],
+                        ),
+                        move |answer, _window, cx| match answer {
+                            Some(0) => CloseOutcome::Wait(save_before_close(card, _window, cx)),
+                            Some(1) => {
+                                let _group = tracing::info_span!("close-tour-discard").entered();
+                                tracing::debug!("allowed without saving");
+                                CloseOutcome::Allow
+                            }
+                            _ => {
+                                let _group = tracing::info_span!("close-tour-cancel").entered();
+                                tracing::info!("cancelled");
+                                CloseOutcome::Cancel
+                            }
+                        },
+                    )
+                });
+            }
+            let extension = ext.clone();
+            let cards_on_open = cards.clone();
+            let card = cx.new(|_| Card {
+                extension: extension.clone(),
+                status: Status::Ready,
+                active: true,
+                cancel: case == "cancel",
+            });
+            cards_on_open
+                .borrow_mut()
+                .insert(_window.window_handle().window_id(), card.downgrade());
+            let view: gpui::AnyView = {
+                cx.new(|_| CardScroll::new(card.clone()).with_title(|_| "Close protection".into()))
+                    .into()
+            };
 
-    let extension = ext.clone();
-    let cards_on_open = cards.clone();
-    ext.register(cx, "close_tour.card", &[], move |_, _, window, cx| {
-        let card = cx.new(|_| Card {
-            extension: extension.clone(),
-            status: Status::Ready,
-        });
-        cards_on_open
-            .borrow_mut()
-            .insert(window.window_handle().window_id(), card.downgrade());
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Close protection".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "close_tour.card");
-    ext.place_root(cx, "close-tour-card", "close_tour.card");
-    ext.on_close_request(cx, move |intent, window, cx| {
-        let _group = guard_group(intent, window).entered();
-        let card = cards
-            .borrow()
-            .get(&window.window_handle().window_id())
-            .and_then(WeakEntity::upgrade);
-        let Some(card) = card.filter(|card| card.read(cx).status == Status::Edited) else {
-            tracing::debug!("no edits");
-            return CloseDecision::Allow;
-        };
-        let card = card.downgrade();
-        tracing::debug!("asking to save changes");
-        CloseDecision::prompt(
-            Prompt::new(
-                PromptLevel::Warning,
-                "Save changes?",
-                &["Save", "Don't Save", "Cancel"],
-            ),
-            move |answer, window, cx| match answer {
-                Some(0) => CloseOutcome::Wait(save_before_close(card, window, cx)),
-                Some(1) => {
-                    let _group = tracing::info_span!("close-tour-discard").entered();
-                    tracing::debug!("allowed without saving");
-                    CloseOutcome::Allow
-                }
-                _ => {
-                    let _group = tracing::info_span!("close-tour-cancel").entered();
-                    tracing::info!("cancelled");
-                    CloseOutcome::Cancel
-                }
-            },
-        )
-    });
+            let closing = card.downgrade();
+            let handle = _window.window_handle();
+            Some(crate::tour_page::Content::holding_window(
+                view,
+                card,
+                move |card, cx| {
+                    card.active = false;
+                    let closing = closing.clone();
+                    let extension = card.extension.clone();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let edited = closing.upgrade().is_some_and(|card| {
+                                let card = card.read(cx);
+                                card.active && card.status == Status::Edited
+                            });
+                            extension.set_window_edited(window, edited, cx);
+                        });
+                    });
+                },
+                |card, window, cx| {
+                    card.active = true;
+                    card.extension
+                        .set_window_edited(window, card.status == Status::Edited, cx);
+                },
+            ))
+        },
+    );
 }
 
 fn guard_group(intent: CloseIntent, window: &Window) -> tracing::Span {
@@ -117,6 +159,8 @@ enum Status {
 struct Card {
     extension: Extension,
     status: Status,
+    active: bool,
+    cancel: bool,
 }
 
 impl Card {

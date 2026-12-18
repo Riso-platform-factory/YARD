@@ -17,6 +17,7 @@ dev = [
 ]
 
 [dependencies]
+yard_i18n = { workspace = true, default-features = false }
 gpui = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }

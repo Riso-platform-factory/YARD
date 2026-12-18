@@ -28,31 +28,42 @@ const COLORS: [(TextColor, &str); 4] = [
 ];
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let gallery = match value.to_str() {
-        Some("compare") => false,
-        Some("gallery") => true,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
-    let _group = tracing::info_span!("icon-set-tour-init").entered();
-    extension.register(cx, "icon_set_tour.card", &[], move |_, _, window, cx| {
-        let scroll = if gallery {
-            CardScroll::new(cx.new(|cx| Gallery::new(window, cx)))
-                .with_title(|_| "Built-in icons".into())
-        } else {
-            CardScroll::new(cx.new(|_| Compare)).with_title(|_| "Built-in icons".into())
-        };
-        cx.new(|_| scroll).into()
-    });
-    extension.register_title::<CardScroll>(cx, "icon_set_tour.card");
-    extension.place_root(cx, "icon-set-tour", "icon_set_tour.card");
-    tracing::debug!("placed the icon set tour card");
+    let owner = extension.clone();
+    crate::tour_page::register(
+        cx,
+        extension,
+        "icon_set_tour",
+        "Built-in icons",
+        "ICON_SET_TOUR",
+        &["compare", "gallery"],
+        move |_selected_case, _window, cx| {
+            let _extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let gallery = match value.to_str() {
+                Some("compare") => false,
+                Some("gallery") => true,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+            let _group = tracing::info_span!("icon-set-tour-init").entered();
+            let view: gpui::AnyView = {
+                let scroll = if gallery {
+                    CardScroll::new(cx.new(|cx| Gallery::new(_window, cx)))
+                        .with_title(|_| "Built-in icons".into())
+                } else {
+                    CardScroll::new(cx.new(|_| Compare)).with_title(|_| "Built-in icons".into())
+                };
+                cx.new(|_| scroll).into()
+            };
+
+            tracing::debug!("placed the icon set tour card");
+            Some(view)
+        },
+    );
 }
 
 fn card() -> Card {
@@ -108,3 +119,6 @@ impl Render for Compare {
         }))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

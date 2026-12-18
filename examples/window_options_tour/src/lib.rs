@@ -15,36 +15,47 @@ use yard_ui::{
 const VARIABLE: &str = "WINDOW_OPTIONS_TOUR";
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _group = tracing::info_span!("window-options-tour-init").entered();
-    let case = match value.to_str() {
-        Some("sizes") => Case::Sizes,
-        Some("fullscreen") => Case::Fullscreen,
-        Some("topmost") => Case::Topmost,
-        Some("titles") => Case::Titles,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!(variable = VARIABLE, "unknown window options tour case");
-            return;
-        }
-    };
     let owner = extension.clone();
-    let titled_window = Rc::new(Cell::new(None));
-    extension.register(cx, "window_options_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Tour {
-            owner: owner.clone(),
-            case,
-            titled_window: titled_window.clone(),
-            open_status: "No tour window opened",
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Window options".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "window_options_tour.card");
-    extension.place_root(cx, "window-options-tour", "window_options_tour.card");
-    tracing::debug!("placed the window options tour card");
+    crate::tour_page::register(
+        cx,
+        extension,
+        "window_options_tour",
+        "Window options",
+        "WINDOW_OPTIONS_TOUR",
+        &["sizes", "fullscreen", "topmost", "titles"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _group = tracing::info_span!("window-options-tour-init").entered();
+            let case = match value.to_str() {
+                Some("sizes") => Case::Sizes,
+                Some("fullscreen") => Case::Fullscreen,
+                Some("topmost") => Case::Topmost,
+                Some("titles") => Case::Titles,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!(variable = VARIABLE, "unknown window options tour case");
+                    return None;
+                }
+            };
+            let owner = extension.clone();
+            let titled_window = Rc::new(Cell::new(None));
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Tour {
+                    owner: owner.clone(),
+                    case,
+                    titled_window: titled_window.clone(),
+                    open_status: "No tour window opened",
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Window options".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the window options tour card");
+            Some(view)
+        },
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -273,3 +284,6 @@ impl Render for Tour {
             ))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

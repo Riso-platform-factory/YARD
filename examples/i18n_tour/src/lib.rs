@@ -13,26 +13,35 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("I18N_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-
-    let _group = tracing::info_span!("i18n-tour-init").entered();
     for (locale, catalog) in [
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
     ] {
         let _ = ext.register_strings(cx, locale, catalog);
     }
-    let extension = ext.clone();
-    ext.register(cx, "i18n_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Card(extension.clone()));
-        cx.new(|_| CardScroll::new(card).with_title(|cx| t(cx, "i18n_tour.title")))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "i18n_tour.card");
-    ext.place_root(cx, "i18n-tour", "i18n_tour.card");
-    tracing::debug!("registered the tour");
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "i18n_tour",
+        "Localization",
+        "I18N_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let _group = tracing::info_span!("i18n-tour-init").entered();
+            let extension = ext.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Card(extension.clone()));
+                cx.new(|_| CardScroll::new(card).with_title(|cx| t(cx, "i18n_tour.title")))
+                    .into()
+            };
+
+            tracing::debug!("registered the tour");
+            Some(view)
+        },
+    );
 }
 
 struct Card(Extension);
@@ -127,3 +136,6 @@ impl Render for Card {
             ))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

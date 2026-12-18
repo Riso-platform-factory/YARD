@@ -90,7 +90,7 @@ fn each_case_uses_one_template_card_and_the_tour_is_inert_when_unset() {
 }
 
 #[test]
-fn unknown_case_warns_and_draws_nothing() {
+fn unknown_case_warns_and_draws_one_refusal_card() {
     let _lock = lock_tests();
     let extensions = [("images_tour", init())];
     let baseline = BootedTour::open_custom(&[], None, &[], 16., 1400., 900.).shaped_lines();
@@ -106,8 +106,8 @@ fn unknown_case_warns_and_draws_nothing() {
             );
             let draw = RenderTrace::default();
             tour.redraw_capturing(&draw);
-            assert_eq!(draw.snapshot().cards, 0);
-            assert_eq!(tour.shaped_lines(), baseline);
+            assert_eq!(draw.snapshot().cards, 1);
+            tour_cards_support::assert_refused_page(&mut tour, &baseline, "images_tour", true);
             assert!(
                 trace.warnings().iter().any(|warning|
                     warning.contains(ENV) || warning.contains("unknown-images-case")),
@@ -142,6 +142,13 @@ fn install_paused_probe(cx: &mut App, _: &Extension) {
     ImageProbe::install(cx).pause_loads();
 }
 
+struct LocalImages(Extension);
+impl gpui::Global for LocalImages {}
+fn initialize_local_images(cx: &mut App, ext: &Extension) {
+    cx.set_global(LocalImages(ext.clone()));
+    init()(cx, ext);
+}
+
 fn open_local(case: &str, mode: &str, font_size: f32) -> (TestApp, HeadlessAppContext, ImageProbe) {
     let _env = EnvGuard::set(Some((ENV, case)));
     let (app, mut cx) = TestApp::builder()
@@ -153,8 +160,15 @@ fn open_local(case: &str, mode: &str, font_size: f32) -> (TestApp, HeadlessAppCo
         }))
         .asset_source("images-tour/", Arc::new(TourAssets))
         .extension("image_probe", install_paused_probe)
-        .extension("images_tour", init())
+        .extension("images_tour", initialize_local_images)
         .boot_headless();
+    cx.update_window(app.window().into(), |_, window, cx| {
+        let ext = cx.global::<LocalImages>().0.clone();
+        ext.open_page(window, cx, "tour:images_tour");
+        window.refresh();
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
     let probe = cx.update(|cx| cx.global::<ImageProbe>().clone());
     (app, cx, probe)
 }
@@ -597,15 +611,28 @@ fn occupy_root(cx: &mut App, extension: &Extension) {
 }
 
 #[test]
-fn remote_does_not_start_a_listener_without_a_mounted_card() {
+fn remote_waits_for_page_selection_even_with_an_occupied_root() {
     let _lock = lock_tests();
     capture_logs(|trace| {
-        let mut tour = open_remote(&[("occupied", occupy_root)]);
+        let mut tour = BootedTour::open_custom(
+            &[("occupied", occupy_root), ("images_tour", init())],
+            None,
+            &[(ENV, "remote")],
+            16.,
+            1400.,
+            900.,
+        );
         assert!(!tour.shaped_lines().iter().any(|line| line == "Images"));
         assert_eq!(
             server_address(trace),
             None,
             "unmounted tour started a listener"
+        );
+        tour_cards_support::open_tour_page(&tour.app, &mut tour.cx, "images_tour");
+        assert!(tour.shaped_lines().iter().any(|line| line == "Images"));
+        assert!(
+            server_address(trace).is_some(),
+            "selecting the remote page starts its listener beside the occupied root"
         );
     });
 }

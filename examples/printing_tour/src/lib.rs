@@ -32,7 +32,7 @@ enum Case {
 struct Tour {
     case: Case,
     extension: Extension,
-    exports: Rc<Exports>,
+    exports: Option<Rc<Exports>>,
     busy: bool,
     status: SharedString,
 }
@@ -52,56 +52,48 @@ pub fn set_temp_root_for_test(cx: &mut App, root: PathBuf) {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let case = match value.to_str() {
-        Some("export") => Case::Export,
-        Some("print") => Case::Print,
-        Some("refused") => Case::Refused,
-        Some("quit") => Case::Quit,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
-
-    let _group = tracing::info_span!("printing-tour-init").entered();
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("yard-pdf-");
-    let folder = match cx.try_global::<TempRoot>() {
-        Some(root) => builder.tempdir_in(&root.0),
-        None => builder.tempdir(),
-    };
-    let Ok(mut folder) = folder else {
-        log::error!("Could not create the printing tour's temporary directory");
-        tracing::error!("Could not create the printing tour's temporary directory");
-        return;
-    };
-    // The quit case leaves its output available after the application exits.
-    if matches!(case, Case::Quit) {
-        folder.disable_cleanup(true);
-    }
-    let exports = Rc::new(Exports {
-        folder,
-        number: Cell::new(0),
-    });
     let owner = extension.clone();
-    extension.register(cx, "printing_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Tour {
-            case,
-            extension: owner.clone(),
-            exports: exports.clone(),
-            busy: false,
-            status: "Ready".into(),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Printing".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "printing_tour.card");
-    extension.place_root(cx, PREFIX, "printing_tour.card");
-    tracing::debug!("placed the tour card");
+    crate::tour_page::register(
+        cx,
+        extension,
+        "printing_tour",
+        "Printing",
+        "PRINTING_TOUR",
+        &["export", "print", "refused", "quit"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let case = match value.to_str() {
+                Some("export") => Case::Export,
+                Some("print") => Case::Print,
+                Some("refused") => Case::Refused,
+                Some("quit") => Case::Quit,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+
+            let _group = tracing::info_span!("printing-tour-init").entered();
+            let owner = extension.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Tour {
+                    case,
+                    extension: owner.clone(),
+                    exports: None,
+                    busy: false,
+                    status: "Ready".into(),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Printing".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the tour card");
+            Some(view)
+        },
+    );
 }
 
 impl Render for Tour {
@@ -157,7 +149,10 @@ impl Render for Tour {
         if matches!(self.case, Case::Export) {
             controls = controls.child(Label::caption(format!(
                 "Folder: {}",
-                self.exports.folder.path().display()
+                self.exports
+                    .as_ref()
+                    .map(|exports| exports.folder.path().display().to_string())
+                    .unwrap_or_else(|| "Created on first export".to_owned())
             )));
         }
 
@@ -220,8 +215,36 @@ impl Tour {
         if self.busy {
             return;
         }
+        if self.exports.is_none() {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("yard-pdf-");
+            let folder = match cx.try_global::<TempRoot>() {
+                Some(root) => builder.tempdir_in(&root.0),
+                None => builder.tempdir(),
+            };
+            let Ok(mut folder) = folder else {
+                log::error!("Could not create the printing tour's temporary directory");
+                tracing::error!("Could not create the printing tour's temporary directory");
+                self.status = "Could not create export folder".into();
+                cx.notify();
+                return;
+            };
+            // The quit case leaves its output available after the application exits.
+            if matches!(self.case, Case::Quit) {
+                folder.disable_cleanup(true);
+            }
+            let exports = Rc::new(Exports {
+                folder,
+                number: Cell::new(0),
+            });
+            self.exports = Some(exports);
+        }
         self.set_pending("Exporting", cx);
-        let exports = self.exports.clone();
+        let exports = self
+            .exports
+            .as_ref()
+            .expect("export folder created")
+            .clone();
         let number = exports.number.get() + 1;
         exports.number.set(number);
         let size = match paper {
@@ -392,3 +415,6 @@ fn long_document() -> PrintDocument {
     }
     PrintDocument::from_rich_text(&text)
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

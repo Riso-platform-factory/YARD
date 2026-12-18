@@ -28,33 +28,50 @@ const AREA_SAMPLE: &str = "The libary opens early on Satuday.\n\
 const MENU_SAMPLE: &str = "Chek the adress before you recieve the parcel.";
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let fields = match value.to_str() {
-        Some("fields") => true,
-        Some("menu") => false,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!("Unknown {VARIABLE} case");
-            return;
-        }
-    };
-    let _group = tracing::info_span!("spellcheck-tour-init").entered();
-    extension.register(cx, "spellcheck_tour.card", &[], move |_, _, window, cx| {
-        let tour = cx.new(|cx| {
-            if fields {
-                Tour::Fields(Fields::new(window, cx))
-            } else {
-                Tour::Menu(new_field("Spelling menu", MENU_SAMPLE, ENGLISH, window, cx))
-            }
-        });
-        cx.new(|_| CardScroll::new(tour).with_title(|_| "Spellcheck".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "spellcheck_tour.card");
-    extension.place_root(cx, PREFIX, "spellcheck_tour.card");
-    tracing::debug!("placed the tour card");
+    let owner = extension.clone();
+    crate::tour_page::register(
+        cx,
+        extension,
+        "spellcheck_tour",
+        "Spellcheck",
+        "SPELLCHECK_TOUR",
+        &["fields", "menu"],
+        move |_selected_case, _window, cx| {
+            let _extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let fields = match value.to_str() {
+                Some("fields") => true,
+                Some("menu") => false,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!("Unknown {VARIABLE} case");
+                    return None;
+                }
+            };
+            let _group = tracing::info_span!("spellcheck-tour-init").entered();
+            let view: gpui::AnyView = {
+                let tour = cx.new(|cx| {
+                    if fields {
+                        Tour::Fields(Fields::new(_window, cx))
+                    } else {
+                        Tour::Menu(new_field(
+                            "Spelling menu",
+                            MENU_SAMPLE,
+                            ENGLISH,
+                            _window,
+                            cx,
+                        ))
+                    }
+                });
+                cx.new(|_| CardScroll::new(tour).with_title(|_| "Spellcheck".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the tour card");
+            Some(view)
+        },
+    );
 }
 
 enum Tour {
@@ -285,3 +302,6 @@ fn status(
         .debug_selector(move || format!("{PREFIX}-group-{index}-status"))
         .child(line)
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

@@ -14,6 +14,7 @@ const OWNERS: &[(&str, &str)] = &[
     ("command_palette", "extensions/command_palette"),
     ("settings_editor", "extensions/settings_editor"),
     ("app", "app/yard"),
+    ("tour_list", "app/yard/src/dev/tour_list"),
 ];
 
 /// Scaffolded app template (ships `locales/en.json` and `locales/vi.json`, under the `app` namespace).
@@ -41,7 +42,11 @@ fn workspace_root() -> PathBuf {
 fn read_catalog(rel_dir: &str, locale: &str) -> (PathBuf, String, Map<String, Value>) {
     let path = workspace_root()
         .join(rel_dir)
-        .join("locales")
+        .join(if rel_dir == "app/yard/src/dev/tour_list" {
+            ""
+        } else {
+            "locales"
+        })
         .join(format!("{locale}.json"));
     let source = fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
@@ -486,7 +491,11 @@ fn every_key_used_in_src_exists_in_its_owners_en_catalog() {
 
     let root = workspace_root();
     for &(namespace, rel_dir) in OWNERS {
-        let src_dir = root.join(rel_dir).join("src");
+        let src_dir = if namespace == "tour_list" {
+            root.join("app/yard/src/dev")
+        } else {
+            root.join(rel_dir).join("src")
+        };
         let mut files = Vec::new();
         collect_src_files(&src_dir, &mut files);
         files.sort();

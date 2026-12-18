@@ -12,16 +12,12 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("ICONS_TOUR").as_deref() != Ok("on") {
-        return;
-    }
-    let _group = tracing::info_span!("icons-tour-init").entered();
-    let Ok(beacon) = ext.register_icon(cx, "beacon", include_bytes!("../icons/beacon.svg")) else {
-        return;
-    };
-    let Ok(orbit) = ext.register_icon(cx, "orbit", include_bytes!("../icons/orbit.svg")) else {
-        return;
-    };
+    let beacon = ext
+        .register_icon(cx, "beacon", include_bytes!("../icons/beacon.svg"))
+        .ok();
+    let orbit = ext
+        .register_icon(cx, "orbit", include_bytes!("../icons/orbit.svg"))
+        .ok();
     ext.register_product_icon_theme(
         cx,
         ProductIconTheme::new("Tour Outline")
@@ -32,21 +28,38 @@ pub fn init(cx: &mut App, ext: &Extension) {
             .icon("yard.close", include_bytes!("../icons/close_outline.svg"))
             .icon("yard.plus", include_bytes!("../icons/plus_outline.svg")),
     );
-    let extension = ext.clone();
-    ext.register(cx, "icons_tour.panel", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Panel {
-            beacon: beacon.clone(),
-            orbit: orbit.clone(),
-            extension: extension.clone(),
-            show_tab: true,
-            selected: 0,
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Product icons".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "icons_tour.panel");
-    ext.place_root(cx, "icons-tour", "icons_tour.panel");
-    tracing::debug!("registered the tour");
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "icons_tour",
+        "Product icons",
+        "ICONS_TOUR",
+        &["on"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let _group = tracing::info_span!("icons-tour-init").entered();
+            let (Some(beacon), Some(orbit)) = (beacon.clone(), orbit.clone()) else {
+                return None;
+            };
+            let extension = ext.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Panel {
+                    beacon: beacon.clone(),
+                    orbit: orbit.clone(),
+                    extension: extension.clone(),
+                    show_tab: true,
+                    selected: 0,
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Product icons".into()))
+                    .into()
+            };
+
+            tracing::debug!("registered the tour");
+            Some(view)
+        },
+    );
 }
 
 struct Panel {
@@ -187,3 +200,6 @@ impl Render for Panel {
             ))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

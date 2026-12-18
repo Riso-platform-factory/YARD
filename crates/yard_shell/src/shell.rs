@@ -11,7 +11,9 @@ pub use debug::debug_main_landmark_label;
 pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
 pub(super) mod pages;
-pub use pages::{Page, PageBars, Tab, Tabs, Zone, open_pages, page_is_visible};
+pub use pages::{
+    Page, PageBars, PageClose, Tab, Tabs, Zone, open_pages, page_is_visible, set_startup_pages,
+};
 pub(super) mod side_bars;
 pub use side_bars::*;
 pub use yard_ui::text_input::history_actions::{Redo, Undo};
@@ -8363,8 +8365,9 @@ fn request_window_close(window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             async move {
-                let removed = cx.update(|window, _| {
+                let removed = cx.update(|window, cx| {
                     tracing::debug!("removing the window");
+                    pages::close_window(window, cx);
                     window.remove_window();
                 });
                 if removed.is_err() {
@@ -8453,8 +8456,11 @@ fn create_shell(
     let _window = window_scope(window, cx);
     if let Some(saved) = saved {
         side_bars::restore_state(cx, id, saved.side_bars.clone());
-        pages::restore(cx, id, saved.pages.clone(), saved.selected_page.clone());
+        if pages::restores_session(cx) {
+            pages::restore(cx, id, saved.pages.clone(), saved.selected_page.clone());
+        }
     }
+    pages::restore_startup(cx, id);
     let item_subscriptions = Rc::new(RefCell::new(BTreeMap::new()));
     owned_state.borrow_mut().item_window =
         Some((window.window_handle(), Rc::downgrade(&item_subscriptions)));
@@ -10072,7 +10078,11 @@ pub fn handle_quit(cx: &mut App) {
         }
         let _group = tracing::info_span!("app-quit", windows = cx.windows().len()).entered();
         tracing::debug!("quitting");
-        cx.quit();
+        // Action dispatch still holds the active window until it returns.
+        cx.defer(|cx| {
+            pages::close_all_windows(cx);
+            cx.quit();
+        });
     });
 }
 

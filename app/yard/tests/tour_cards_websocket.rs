@@ -571,10 +571,11 @@ impl LiveTour {
                     "proxy": proxy_url
                 }
             }));
-        for &(ext_name, init) in extensions {
+        for (ext_name, init) in tour_cards_support::instrument_extensions(extensions) {
             builder = builder.extension(ext_name, init);
         }
         let app = builder.boot(&mut cx);
+        tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
         clear_case();
         let window: AnyWindowHandle = app.window().into();
         resize(window, &mut cx, 1400., 1200.);
@@ -751,7 +752,7 @@ fn assert_no_card_payload_in_logs(payload_lines: &[String]) {
 }
 
 #[test]
-fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
+fn unset_draws_nothing_unknown_draws_one_refusal_card_and_warns() {
     let _lock = lock_tests();
     reset_capture();
     clear_case();
@@ -765,9 +766,14 @@ fn unset_and_unknown_cases_draw_nothing_and_only_unknown_warns() {
         let mut tour = BootedTour::open_with_env(spec, case, 16., 1400., 1200.);
         let render = RenderTrace::default();
         tour.redraw_capturing(&render);
-        assert_eq!(render.snapshot().cards, 0);
+        assert_eq!(render.snapshot().cards, usize::from(case.is_some()));
         assert!(tour.visual().debug_bounds(spec.card_selector()).is_none());
-        assert_eq!(tour.shaped_lines(), baseline);
+        tour_cards_support::assert_refused_page(
+            &mut tour,
+            &baseline,
+            "websocket_tour",
+            case.is_some(),
+        );
 
         let snap = snapshot_capture();
         let (spans, events, diags) = (snap.spans, snap.events, snap.diags);
@@ -835,7 +841,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
         let lines = tour.shaped_lines();
         assert_eq!(
             lines.iter().filter(|line| line.as_str() == TITLE).count(),
-            1,
+            2,
             "{case}: expected one {TITLE:?} headline"
         );
         let mut visual = tour.visual();

@@ -176,6 +176,13 @@ pub struct Produced<E> {
     children: Nodes,
     explicit_child_order: bool,
 }
+
+#[cfg(test)]
+impl<E: gpui::Styled> Produced<E> {
+    pub(crate) fn test_mouse_cursor(&mut self) -> Option<gpui::CursorStyle> {
+        self.element.style().mouse_cursor
+    }
+}
 #[doc(hidden)]
 pub fn produce<E: Element>(
     element: E,

@@ -142,6 +142,13 @@ pub fn init(cx: &mut App) {
             apply: overlay,
         },
     );
+    install_system_reader(cx);
+    crate::date_pickers::init(cx);
+}
+
+pub(crate) fn install_system_reader(cx: &mut App) {
+    #[cfg(not(windows))]
+    let _ = cx;
     #[cfg(windows)]
     if !cx.is_test() {
         let mut source = WindowsColors;
@@ -149,7 +156,6 @@ pub fn init(cx: &mut App) {
             read_palette(flag, &mut source).map(|p| p.map(Into::into))
         });
     }
-    crate::date_pickers::init(cx);
 }
 
 #[cfg(windows)]

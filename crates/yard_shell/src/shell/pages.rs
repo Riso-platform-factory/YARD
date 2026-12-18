@@ -1,12 +1,23 @@
 use super::*;
 use gpui::{AnyElement, ScrollHandle, WeakFocusHandle, WindowId};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageClose {
+    Tab,
+    Window,
+    Quit,
+}
+
+type CloseCallback = Rc<dyn Fn(PageClose, &mut Window, &mut App)>;
+
 /// A page an extension shows in the body, in place of the application's root.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Page {
     id: String,
     title: SharedString,
     title_key: Option<SharedString>,
+    on_close: Option<CloseCallback>,
+    restore_span: Option<Rc<dyn Fn() -> tracing::Span>>,
 }
 
 impl Page {
@@ -17,12 +28,29 @@ impl Page {
             title: id.clone().into(),
             title_key: None,
             id,
+            on_close: None,
+            restore_span: None,
         }
     }
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = title.into();
         self.title_key = None;
+        self
+    }
+
+    /// Runs after this tab is removed, including when its window closes.
+    pub fn on_close(
+        mut self,
+        callback: impl Fn(PageClose, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_close = Some(Rc::new(callback));
+        self
+    }
+
+    /// Supplies a lifecycle group surrounding restoration of this tab in each window.
+    pub fn restore_span(mut self, span: impl Fn() -> tracing::Span + 'static) -> Self {
+        self.restore_span = Some(Rc::new(span));
         self
     }
 
@@ -36,6 +64,15 @@ impl Page {
         self.title_key
             .as_ref()
             .map_or_else(|| self.title.clone(), |key| yard_i18n::t(cx, key))
+    }
+}
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Page")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .finish_non_exhaustive()
     }
 }
 
@@ -168,6 +205,7 @@ struct RegisteredPage {
 struct WindowPages {
     /// The open page tabs, in order after the root.
     stack: Vec<String>,
+    closing_session: Option<ClosedPages>,
     selected: Option<String>,
     reveal_selection: bool,
     previous: BTreeMap<Option<String>, Option<String>>,
@@ -192,6 +230,11 @@ struct WindowPages {
     strip_min_width: Pixels,
 }
 
+struct ClosedPages {
+    stack: Vec<String>,
+    selected: Option<String>,
+}
+
 struct Transition {
     /// What had the focus when the first operation ran.
     recorded: Option<FocusHandle>,
@@ -206,9 +249,30 @@ struct Transition {
 struct PageRegistry {
     pages: BTreeMap<String, RegisteredPage>,
     windows: BTreeMap<WindowId, WindowPages>,
+    startup: Option<Vec<String>>,
+    suppress_session: bool,
 }
 
 impl gpui::Global for PageRegistry {}
+
+/// Suppresses session pages in every window and opens these in the first startup window.
+pub fn set_startup_pages(cx: &mut App, pages: Vec<String>) {
+    let registry = cx.default_global::<PageRegistry>();
+    registry.startup = Some(pages);
+    registry.suppress_session = true;
+}
+
+pub(super) fn restores_session(cx: &App) -> bool {
+    !cx.try_global::<PageRegistry>()
+        .is_some_and(|registry| registry.suppress_session)
+}
+
+pub(super) fn restore_startup(cx: &mut App, window: WindowId) {
+    if let Some(ids) = cx.default_global::<PageRegistry>().startup.take() {
+        let selected = ids.last().cloned();
+        restore_pages(cx, window, ids, selected, false);
+    }
+}
 
 /// The page registered under `id`, if its extension is on.
 fn registered<'a>(cx: &'a App, id: &str) -> Option<&'a RegisteredPage> {
@@ -257,11 +321,28 @@ pub(super) fn top(cx: &App, window: WindowId) -> Option<String> {
 
 /// The pages open in the window, for the session.
 pub(crate) fn stored(cx: &App, window: WindowId) -> Vec<String> {
+    if let Some(closed) = cx
+        .try_global::<PageRegistry>()
+        .and_then(|registry| registry.windows.get(&window))
+        .and_then(|pages| pages.closing_session.as_ref())
+    {
+        return closed.stack.clone();
+    }
     stack(cx, window)
 }
 
 /// Restores the window's pages from the session, skipping those not registered.
 pub(super) fn restore(cx: &mut App, window: WindowId, ids: Vec<String>, selected: Option<String>) {
+    restore_pages(cx, window, ids, selected, true);
+}
+
+fn restore_pages(
+    cx: &mut App,
+    window: WindowId,
+    ids: Vec<String>,
+    selected: Option<String>,
+    session: bool,
+) {
     // A skipped selection falls back to its nearest surviving left neighbour.
     let selected = selected.and_then(|selected| {
         ids.iter()
@@ -290,8 +371,17 @@ pub(super) fn restore(cx: &mut App, window: WindowId, ids: Vec<String>, selected
         via = "restore"
     )
     .entered();
+    window_pages(cx, window).stack.clear();
+    for id in ids {
+        let span = session
+            .then(|| registered(cx, &id).and_then(|page| page.page.restore_span.clone()))
+            .flatten()
+            .map(|span| span());
+        let _group = span.as_ref().map(tracing::Span::enter);
+        window_pages(cx, window).stack.push(id);
+        tracing::debug!("restored page tab");
+    }
     let pages = window_pages(cx, window);
-    pages.stack = ids;
     pages.selected = selected;
     pages.reveal_selection = true;
     pages.transition = Some(Transition {
@@ -843,6 +933,10 @@ impl Extension {
             return;
         }
         let window_id = window.window_handle().window_id();
+        if window_pages(cx, window_id).closing_session.is_some() {
+            tracing::info!(reason = "window is closing", "refused");
+            return;
+        }
         begin_transition(window, cx, window_id);
         // The page's view is built when it opens, once per window.
         if !window_pages(cx, window_id).views.contains_key(id)
@@ -967,6 +1061,13 @@ fn root_id(cx: &App) -> String {
 }
 
 pub(crate) fn selected(cx: &App, window: WindowId) -> Option<String> {
+    if let Some(closed) = cx
+        .try_global::<PageRegistry>()
+        .and_then(|registry| registry.windows.get(&window))
+        .and_then(|pages| pages.closing_session.as_ref())
+    {
+        return closed.selected.clone();
+    }
     top(cx, window)
 }
 
@@ -1024,9 +1125,45 @@ fn close(
         select(window, cx, next, "close");
     }
     window_pages(cx, window_id).stack.retain(|open| open != id);
+    if let Some(callback) = registered(cx, id).and_then(|page| page.page.on_close.clone()) {
+        callback(PageClose::Tab, window, cx);
+    }
     window_pages(cx, window_id).reveal_selection = true;
     tracing::debug!("closed");
     changed(window, cx);
+}
+
+pub(crate) fn close_all_windows(cx: &mut App) {
+    for handle in cx.windows() {
+        if let Err(error) = handle.update(cx, |_, window, cx| {
+            close_window_with_reason(window, cx, PageClose::Quit)
+        }) {
+            log::warn!("could not close window pages on quit: {error}");
+        }
+    }
+}
+
+pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
+    close_window_with_reason(window, cx, PageClose::Window);
+}
+
+fn close_window_with_reason(window: &mut Window, cx: &mut App, reason: PageClose) {
+    let _scope = window_scope(window, cx);
+    let id = window.window_handle().window_id();
+    let open = stack(cx, id);
+    let pages = window_pages(cx, id);
+    if pages.closing_session.is_some() {
+        return;
+    }
+    pages.closing_session = Some(ClosedPages {
+        stack: std::mem::take(&mut pages.stack),
+        selected: pages.selected.take(),
+    });
+    for page in open {
+        if let Some(callback) = registered(cx, &page).and_then(|page| page.page.on_close.clone()) {
+            callback(reason, window, cx);
+        }
+    }
 }
 
 pub(super) fn close_selected(window: &mut Window, cx: &mut App) {

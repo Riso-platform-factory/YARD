@@ -17,42 +17,88 @@ struct State {
     count: u32,
     response: Option<String>,
     status: Option<String>,
+    delayed: Option<gpui::Task<()>>,
+    active: bool,
 }
 
 type Shared = Rc<RefCell<State>>;
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    let case = std::env::var("NOTIFICATION_TOUR").unwrap_or_default();
-    if case.is_empty() {
-        return;
-    }
-    let _group = tracing::info_span!("notification-tour", case).entered();
-    let Some(&case) = CASES.iter().find(|known| **known == case) else {
-        log::warn!(
-            "unknown NOTIFICATION_TOUR case {case:?}; known cases: {}",
-            CASES.join(", ")
-        );
-        return;
-    };
-    let state = Shared::default();
-    let responses = state.clone();
-    ext.on_notification_response(cx, move |response, cx| {
-        let answer = response.action_id.as_deref().unwrap_or("body");
-        responses.borrow_mut().response = Some(format!("{answer}, tag {}", response.tag));
-        cx.refresh_windows();
-    });
-    let card_ext = ext.clone();
-    ext.register(cx, "notification_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Card {
-            ext: card_ext.clone(),
-            case,
-            state: state.clone(),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Notifications".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "notification_tour.card");
-    ext.place_root(cx, "root", "notification_tour.card");
+    let owner = ext.clone();
+    let target = Rc::new(RefCell::new(Vec::<std::rc::Weak<RefCell<State>>>::new()));
+    let installed = Rc::new(std::cell::Cell::new(false));
+    crate::tour_page::register_with(
+        cx,
+        ext,
+        "notification_tour",
+        "Notifications",
+        "NOTIFICATION_TOUR",
+        &["simple", "actions", "replace", "dismiss", "away"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let case = _selected_case.to_owned();
+            if case.is_empty() {
+                return None;
+            }
+            let _group = tracing::info_span!("notification-tour", case).entered();
+            let Some(&case) = CASES.iter().find(|known| **known == case) else {
+                log::warn!(
+                    "unknown NOTIFICATION_TOUR case {case:?}; known cases: {}",
+                    CASES.join(", ")
+                );
+                return None;
+            };
+            let state = Shared::default();
+            state.borrow_mut().active = true;
+            target.borrow_mut().retain(|state| state.strong_count() > 0);
+            target.borrow_mut().push(Rc::downgrade(&state));
+            if !installed.replace(true) {
+                let responses = target.clone();
+                ext.on_notification_response(cx, move |response, cx| {
+                    for state in responses
+                        .borrow()
+                        .iter()
+                        .filter_map(|state| state.upgrade())
+                    {
+                        if !state.borrow().active {
+                            continue;
+                        }
+                        let answer = response.action_id.as_deref().unwrap_or("body");
+                        state.borrow_mut().response =
+                            Some(format!("{answer}, tag {}", response.tag));
+                    }
+                    cx.refresh_windows();
+                });
+            }
+            let card_ext = ext.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Card {
+                    ext: card_ext.clone(),
+                    case,
+                    state: state.clone(),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Notifications".into()))
+                    .into()
+            };
+
+            let closing = state.clone();
+            let opening = state.clone();
+            Some(crate::tour_page::Content::kept(
+                view,
+                move |_| {
+                    let mut state = closing.borrow_mut();
+                    state.active = false;
+                    if state.delayed.take().is_some() {
+                        state.status = Some("Cancelled".into());
+                    }
+                },
+                move |_| {
+                    opening.borrow_mut().active = true;
+                },
+            ))
+        },
+    );
 }
 
 struct Card {
@@ -131,10 +177,18 @@ fn post_away(ext: &Extension, state: &Shared, cx: &mut App) {
     let state = state.clone();
     state.borrow_mut().status = Some("waiting five seconds".into());
     cx.refresh_windows();
-    cx.spawn(async move |cx| {
+    let delayed_state = state.clone();
+    let state = Rc::downgrade(&state);
+    let task = cx.spawn(async move |cx| {
         async {
             cx.background_executor().timer(Duration::from_secs(5)).await;
             cx.update(|cx| {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                if !state.borrow().active {
+                    return;
+                }
                 // On macOS `active_window` may stay set while the application is inactive.
                 let in_front = cx.windows().into_iter().any(|handle| {
                     handle
@@ -158,8 +212,8 @@ fn post_away(ext: &Extension, state: &Shared, cx: &mut App) {
         }
         .instrument(span)
         .await
-    })
-    .detach();
+    });
+    delayed_state.borrow_mut().delayed = Some(task);
 }
 
 fn notification(

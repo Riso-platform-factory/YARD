@@ -169,6 +169,7 @@ pub struct ListItem {
     focus: Option<FocusHandle>,
     aria_role: Option<Role>,
     aria_label: Option<SharedString>,
+    aria_description: Option<SharedString>,
     selected: bool,
     listbox: Option<(ListBoxState, usize)>,
 }
@@ -184,6 +185,7 @@ impl ListItem {
             focus: None,
             aria_role: None,
             aria_label: None,
+            aria_description: None,
             selected: false,
             listbox: None,
         }
@@ -203,6 +205,11 @@ impl ListItem {
 
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.aria_label = Some(label.into());
+        self
+    }
+
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.aria_description = Some(description.into());
         self
     }
 
@@ -276,7 +283,7 @@ impl RenderOnce for ListItem {
         let forced = crate::forced_colors_active(cx);
         let selected = self.selected;
         let disabled = self.disabled;
-        let mut inner = if forced {
+        let inner = if forced {
             // YARD supplies the forced-color hover, press, and selection styles.
             self.inner.selectable(false)
         } else {
@@ -318,6 +325,9 @@ impl RenderOnce for ListItem {
             if let Some(label) = self.aria_label {
                 row = row.aria_label(label);
             }
+            if let Some(description) = self.aria_description {
+                row = row.aria_description(description);
+            }
             if let Some(handler) = on_click {
                 row = row
                     .cursor_pointer()
@@ -343,6 +353,9 @@ impl RenderOnce for ListItem {
             if let Some(label) = self.aria_label {
                 row = row.aria_label(label);
             }
+            if let Some(description) = self.aria_description {
+                row = row.aria_description(description);
+            }
             if let Some(handler) = on_click {
                 row = row.on_click(handler);
             }
@@ -359,15 +372,6 @@ impl RenderOnce for ListItem {
             })
             .into_any_element()
         } else {
-            if let Some(role) = self.aria_role {
-                inner = inner.aria_role(role);
-            }
-            if let Some(label) = self.aria_label {
-                inner = inner.aria_label(label);
-            }
-            if let Some(handler) = on_click {
-                inner = inner.on_click(handler);
-            }
             let mut row = forced_list_row(
                 inner.render(window, cx).into_any_element(),
                 forced,
@@ -378,7 +382,21 @@ impl RenderOnce for ListItem {
             let root = row
                 .downcast_mut::<Stateful<Div>>()
                 .expect("Zed list row root");
-            let row = std::mem::replace(root, div().id("list-row-root"));
+            let mut row = std::mem::replace(root, div().id("list-row-root"));
+            // Keep the semantics and activation together on the recorded row,
+            // rather than splitting them across Zed's inner item and its root.
+            if let Some(role) = self.aria_role {
+                row = row.role(role).aria_selected(selected);
+            }
+            if let Some(label) = self.aria_label {
+                row = row.aria_label(label);
+            }
+            if let Some(description) = self.aria_description {
+                row = row.aria_description(description);
+            }
+            if let Some(handler) = on_click {
+                row = row.cursor_pointer().on_click(handler);
+            }
             crate::a11y_producer::produce(row, |_, _, _, _| Vec::new()).into_any_element()
         }
     }

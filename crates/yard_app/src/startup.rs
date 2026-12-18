@@ -220,7 +220,14 @@ pub fn run_with_catalogs(
     menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     catalogs: &[(&'static str, &'static str)],
 ) {
-    run_with_preparation(app, extensions, menus, catalogs, |_| {});
+    run_with_preparation(
+        app,
+        extensions,
+        menus,
+        catalogs,
+        |_| {},
+        ApplicationAssets::default(),
+    );
 }
 
 /// Runs the application with embedded catalogs and its namespaced assets.
@@ -240,15 +247,9 @@ pub(crate) fn run_with_preparation(
     menus: fn(&Product, &App) -> Vec<gpui::Menu>,
     catalogs: &[(&'static str, &'static str)],
     prepare: fn(Product),
+    assets: ApplicationAssets,
 ) {
-    run_application(
-        app,
-        extensions,
-        menus,
-        catalogs,
-        prepare,
-        ApplicationAssets::default(),
-    );
+    run_application(app, extensions, menus, catalogs, prepare, assets);
 }
 
 fn run_application(

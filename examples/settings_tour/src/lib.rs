@@ -11,5 +11,8 @@
 
 mod themes;
 mod tour;
-pub use themes::init;
 pub use tour::guest_init;
+pub use tour::init;
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

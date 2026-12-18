@@ -100,6 +100,23 @@ fn sort_commands(commands: &mut [CommandEntry]) {
 }
 
 fn command_label(name: &str, cx: &App) -> SharedString {
+    if let Some((namespace, action)) = name.rsplit_once("::") {
+        let mut snake = String::new();
+        let chars: Vec<_> = action.chars().collect();
+        for (index, ch) in chars.iter().copied().enumerate() {
+            if ch.is_uppercase()
+                && index > 0
+                && (chars[index - 1].is_lowercase()
+                    || chars.get(index + 1).is_some_and(|next| next.is_lowercase()))
+            {
+                snake.push('_');
+            }
+            snake.extend(ch.to_lowercase());
+        }
+        if let Some(label) = yard_i18n::try_t(cx, &format!("{namespace}.action.{snake}")) {
+            return label;
+        }
+    }
     match name {
         "command_palette::SelectNext" => t(cx, "command_palette.select_next"),
         "command_palette::SelectPrevious" => t(cx, "command_palette.select_previous"),

@@ -27,39 +27,69 @@ const SHORTCUTS: [&str; 3] = ["ctrl-[", "ctrl-shift-z", "ctrl-`"];
 
 /// The last action a shortcut fired.
 #[derive(Default)]
-struct LastAction(Option<&'static str>);
+struct LastAction(Option<&'static str>, usize);
 
 impl Global for LastAction {}
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("KEYBOARD_LAYOUT_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-    let _group = tracing::info_span!("keyboard-layout-tour-init").entered();
-    cx.set_global(LastAction::default());
-    let [bracket, shift_z, backtick] = SHORTCUTS;
-    ext.bind_keys(
+    let owner = ext.clone();
+    let installed = std::rc::Rc::new(std::cell::Cell::new(false));
+    crate::tour_page::register_with(
         cx,
-        &[
-            (bracket, Box::new(Bracket), "Shell"),
-            (shift_z, Box::new(ShiftZ), "Shell"),
-            (backtick, Box::new(Backtick), "Shell"),
-        ],
+        ext,
+        "keyboard_layout_tour",
+        "Keyboard layout",
+        "KEYBOARD_LAYOUT_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let _group = tracing::info_span!("keyboard-layout-tour-init").entered();
+            if !installed.replace(true) {
+                cx.set_global(LastAction::default());
+                let [bracket, shift_z, backtick] = SHORTCUTS;
+                ext.bind_keys(
+                    cx,
+                    &[
+                        (bracket, Box::new(Bracket), "Shell"),
+                        (shift_z, Box::new(ShiftZ), "Shell"),
+                        (backtick, Box::new(Backtick), "Shell"),
+                    ],
+                );
+                ext.on_action(cx, |action: &Bracket, _, cx| fired(action, cx));
+                ext.on_action(cx, |action: &ShiftZ, _, cx| fired(action, cx));
+                ext.on_action(cx, |action: &Backtick, _, cx| fired(action, cx));
+            }
+            let (view, card): (gpui::AnyView, _) = {
+                let card = cx.new(Card::new);
+                let view = cx
+                    .new(|_| CardScroll::new(card.clone()).with_title(|_| "Keyboard layout".into()))
+                    .into();
+                (view, card)
+            };
+
+            tracing::debug!("placed the keyboard layout tour card");
+            Some(crate::tour_page::Content::holding(
+                view,
+                card,
+                |card, cx| card.stop(cx),
+                |card, cx| {
+                    *card = Card::new(cx);
+                },
+            ))
+        },
     );
-    ext.on_action(cx, |action: &Bracket, _, cx| fired(action, cx));
-    ext.on_action(cx, |action: &ShiftZ, _, cx| fired(action, cx));
-    ext.on_action(cx, |action: &Backtick, _, cx| fired(action, cx));
-    ext.register(cx, "keyboard_layout_tour.card", &[], |_, _, _, cx| {
-        let card = cx.new(Card::new);
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Keyboard layout".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "keyboard_layout_tour.card");
-    ext.place_root(cx, "keyboard-layout-tour-card", "keyboard_layout_tour.card");
-    tracing::debug!("placed the keyboard layout tour card");
 }
 
 fn fired(action: &dyn Action, cx: &mut App) {
+    if cx.global::<LastAction>().1 == 0
+        || !yard_shell::open_pages(cx)
+            .iter()
+            .any(|page| page == "tour:keyboard_layout_tour")
+    {
+        cx.propagate();
+        return;
+    }
     let name = action.name();
     let _group = tracing::info_span!("keyboard-layout-tour-action", action = name).entered();
     cx.global_mut::<LastAction>().0 = Some(name);
@@ -67,12 +97,18 @@ fn fired(action: &dyn Action, cx: &mut App) {
 }
 
 struct Card {
-    _layout: Subscription,
-    _last_action: Subscription,
+    _layout: Option<Subscription>,
+    _last_action: Option<Subscription>,
 }
 
 impl Card {
+    fn stop(&mut self, cx: &mut App) {
+        self._layout = None;
+        self._last_action = None;
+        cx.global_mut::<LastAction>().1 = cx.global::<LastAction>().1.saturating_sub(1);
+    }
     fn new(cx: &mut Context<Self>) -> Self {
+        cx.global_mut::<LastAction>().1 += 1;
         // The keymap rebuilds the bindings in its own callback, subscribed at
         // startup before this one, so the count shown is the rebuilt one.
         let card = cx.weak_entity();
@@ -90,8 +126,8 @@ impl Card {
             let _ = card.update(cx, |_, cx| cx.notify());
         });
         Self {
-            _layout: layout,
-            _last_action: cx.observe_global::<LastAction>(|_, cx| cx.notify()),
+            _layout: Some(layout),
+            _last_action: Some(cx.observe_global::<LastAction>(|_, cx| cx.notify())),
         }
     }
 }
@@ -131,3 +167,6 @@ impl Render for Card {
             ))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

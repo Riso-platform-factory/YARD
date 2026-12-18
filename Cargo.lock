@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -18,6 +19,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_paths",
  "yard_product",
  "yard_shell",
@@ -540,6 +542,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -618,6 +621,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -860,6 +864,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1082,6 +1087,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1092,6 +1098,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1138,6 +1145,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1238,6 +1246,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1527,6 +1536,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1537,6 +1547,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1675,6 +1686,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1721,6 +1733,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1945,6 +1958,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -1989,6 +2003,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -2001,6 +2016,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -2178,6 +2194,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -2436,6 +2453,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -3028,6 +3046,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -3149,6 +3168,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -3168,6 +3188,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -3601,6 +3622,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -3842,6 +3864,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -3852,6 +3875,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -4541,6 +4565,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -5567,6 +5592,7 @@ dependencies = [
  "log",
  "tempfile",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -6112,6 +6138,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -6439,6 +6466,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -6648,6 +6676,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "yard_i18n",
  "yard_settings",
  "yard_shell",
  "yard_ui",
@@ -6867,6 +6896,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -7197,6 +7227,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -7266,6 +7297,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -7298,6 +7330,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -7308,6 +7341,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -7748,6 +7782,7 @@ dependencies = [
  "gpui",
  "image",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -7759,6 +7794,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -7880,6 +7916,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -8098,6 +8135,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -8387,6 +8425,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -8653,6 +8692,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -8664,6 +8704,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -9064,6 +9105,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_i18n",
  "yard_shell",
  "yard_ui",
 ]
@@ -9362,6 +9404,7 @@ dependencies = [
  "external_open_tour",
  "feedback_tour",
  "file_dialog_tour",
+ "file_open_tour",
  "form_controls_tour",
  "futures",
  "global_shortcuts_tour",
@@ -9375,16 +9418,20 @@ dependencies = [
  "keyboard_nav_tour",
  "keys_tour",
  "layout_tour",
+ "lifecycle_tour",
  "locale_formats_tour",
  "log",
+ "log_tour",
  "lopdf",
  "managed_config_tour",
+ "migrate_tour",
  "notification_tour",
  "printing_tour",
  "rich_text_tour",
  "secrets_tour",
  "serde_json",
  "settings_editor",
+ "settings_editor_tour",
  "settings_tour",
  "spellcheck_tour",
  "system_events_tour",

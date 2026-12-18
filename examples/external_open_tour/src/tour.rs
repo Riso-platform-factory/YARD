@@ -10,76 +10,87 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension, scheme: &str) {
-    if std::env::var("EXTERNAL_OPEN_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-    let _group = tracing::info_span!("external-open-tour-init").entered();
-    let probe = if cfg!(windows) {
-        "probe.bat"
-    } else {
-        "probe.sh"
-    };
-    let (samples, link_created) = match create_samples(probe) {
-        Ok(samples) => samples,
-        Err(error) => {
-            log::error!("could not create external open tour samples: {error}");
-            return;
-        }
-    };
-    tracing::debug!(link_created, "created tour samples");
+    let scheme = scheme.to_owned();
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "external_open_tour",
+        "Open externally",
+        "EXTERNAL_OPEN_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
 
-    let cases = [
-        ("Open HTTPS", Action::Url("https://example.com/".into())),
-        (
-            "Open mailto",
-            Action::Url("mailto:yard-test@example.com?subject=YARD".into()),
-        ),
-        (
-            "Reveal sample.txt",
-            Action::Reveal(samples.join("sample.txt")),
-        ),
-        ("Reveal folder", Action::Reveal(samples.join("folder"))),
-        ("Open sample.txt", Action::Open(samples.join("sample.txt"))),
-        ("Open file URL", Action::Url("file:///etc/hosts".into())),
-        (
-            "Open JavaScript URL",
-            Action::Url("javascript:alert(1)".into()),
-        ),
-        (
-            "Open product URL",
-            Action::Url(format!("{scheme}://external_open_tour/loop")),
-        ),
-        (
-            "Open HTTPS with credentials",
-            Action::Url("https://user:pass@example.com/".into()),
-        ),
-        ("Open probe", Action::Open(samples.join(probe))),
-        ("Open link.txt", Action::Open(samples.join("link.txt"))),
-        ("Open folder", Action::Open(samples.join("folder"))),
-        (
-            "Open missing.txt",
-            Action::Open(samples.join("missing.txt")),
-        ),
-    ];
-    let extension = ext.clone();
-    ext.register(cx, "external_open_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Card {
-            extension: extension.clone(),
-            cases: cases
-                .iter()
-                .map(|(label, action)| Case {
-                    label,
-                    action: action.clone(),
-                    result: String::new(),
-                })
-                .collect(),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Open externally".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "external_open_tour.card");
-    ext.place_root(cx, "external-open-tour-card", "external_open_tour.card");
-    tracing::debug!("placed the external open tour card");
+            let _group = tracing::info_span!("external-open-tour-init").entered();
+            let probe = if cfg!(windows) {
+                "probe.bat"
+            } else {
+                "probe.sh"
+            };
+            let (samples, link_created) = match create_samples(probe) {
+                Ok(samples) => samples,
+                Err(error) => {
+                    log::error!("could not create external open tour samples: {error}");
+                    return None;
+                }
+            };
+            tracing::debug!(link_created, "created tour samples");
+
+            let cases = [
+                ("Open HTTPS", Action::Url("https://example.com/".into())),
+                (
+                    "Open mailto",
+                    Action::Url("mailto:yard-test@example.com?subject=YARD".into()),
+                ),
+                (
+                    "Reveal sample.txt",
+                    Action::Reveal(samples.join("sample.txt")),
+                ),
+                ("Reveal folder", Action::Reveal(samples.join("folder"))),
+                ("Open sample.txt", Action::Open(samples.join("sample.txt"))),
+                ("Open file URL", Action::Url("file:///etc/hosts".into())),
+                (
+                    "Open JavaScript URL",
+                    Action::Url("javascript:alert(1)".into()),
+                ),
+                (
+                    "Open product URL",
+                    Action::Url(format!("{scheme}://external_open_tour/loop")),
+                ),
+                (
+                    "Open HTTPS with credentials",
+                    Action::Url("https://user:pass@example.com/".into()),
+                ),
+                ("Open probe", Action::Open(samples.join(probe))),
+                ("Open link.txt", Action::Open(samples.join("link.txt"))),
+                ("Open folder", Action::Open(samples.join("folder"))),
+                (
+                    "Open missing.txt",
+                    Action::Open(samples.join("missing.txt")),
+                ),
+            ];
+            let extension = ext.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Card {
+                    extension: extension.clone(),
+                    cases: cases
+                        .iter()
+                        .map(|(label, action)| Case {
+                            label,
+                            action: action.clone(),
+                            result: String::new(),
+                        })
+                        .collect(),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Open externally".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the external open tour card");
+            Some(view)
+        },
+    );
 }
 
 fn create_sample_directory() -> io::Result<PathBuf> {

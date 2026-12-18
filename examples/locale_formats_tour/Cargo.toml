@@ -23,7 +23,7 @@ gpui = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 settings_editor = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
-yard_i18n = { workspace = true, optional = true, features = ["dev"] }
+yard_i18n = { workspace = true, default-features = false, optional = true, features = ["dev"] }
 yard_settings = { workspace = true, optional = true }
 yard_shell = { workspace = true, optional = true }
 yard_ui = { workspace = true, optional = true }

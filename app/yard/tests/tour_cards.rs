@@ -353,7 +353,10 @@ impl BootedTour {
         });
         let app = TestApp::builder()
             .application(yard::startup::application())
-            .extension(spec.name, spec.init)
+            .extension(
+                spec.name,
+                tour_cards_support::instrument_initializer(spec.name, spec.init),
+            )
             .menus(spec.menus)
             .settings(json!({
                 "theme": {
@@ -366,6 +369,7 @@ impl BootedTour {
                 }
             }))
             .boot(&mut cx);
+        tour_cards_support::open_requested_tour_pages(app.window().into(), &mut cx);
         assert_eq!(
             cx.read(yard_ui::ui_font_size),
             px(font_size),
@@ -672,7 +676,7 @@ fn verify_typography_and_filled_buttons(spec: TourSpec) {
     // the window computes the card's root layout, so locate the title entry in card_lines.
     let title_idx = card_lines
         .iter()
-        .position(|(text, _)| text == spec.title)
+        .rposition(|(text, _)| text == spec.title)
         .unwrap_or_else(|| {
             panic!(
                 "{}: expected title {:?} in shaped card text; got {card_lines:?}",

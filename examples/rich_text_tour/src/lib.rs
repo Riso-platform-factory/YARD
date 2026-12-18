@@ -25,31 +25,42 @@ enum Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let case = match value.to_str() {
-        Some("spans") => Case::Spans,
-        Some("links") => Case::Links,
-        Some("truncate") => Case::Truncate,
-        Some("selectable") => Case::Selectable,
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!("unknown rich text tour case");
-            return;
-        }
-    };
-
-    let _group = tracing::info_span!("rich-text-tour-init").entered();
     let owner = extension.clone();
-    extension.register(cx, "rich_text_tour.card", &[], move |_, _, window, cx| {
-        let card = cx.new(|cx| Tour::new(case, owner.clone(), window, cx));
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Rich text".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "rich_text_tour.card");
-    extension.place_root(cx, "rich-text-tour", "rich_text_tour.card");
-    tracing::debug!("placed the rich text tour card");
+    crate::tour_page::register(
+        cx,
+        extension,
+        "rich_text_tour",
+        "Rich text",
+        "RICH_TEXT_TOUR",
+        &["spans", "links", "truncate", "selectable"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let case = match value.to_str() {
+                Some("spans") => Case::Spans,
+                Some("links") => Case::Links,
+                Some("truncate") => Case::Truncate,
+                Some("selectable") => Case::Selectable,
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!("unknown rich text tour case");
+                    return None;
+                }
+            };
+
+            let _group = tracing::info_span!("rich-text-tour-init").entered();
+            let owner = extension.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|cx| Tour::new(case, owner.clone(), _window, cx));
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Rich text".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the rich text tour card");
+            Some(view)
+        },
+    );
 }
 
 struct Tour {
@@ -288,3 +299,6 @@ fn selectable_content() -> RichText {
         .link("send feedback", MAILTO)
         .text(". Open the context menu on the selection to copy it, or on a link to copy its address.")
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

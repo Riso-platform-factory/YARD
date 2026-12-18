@@ -12,33 +12,41 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    let mode = match std::env::var("KEYBOARD_NAV_TOUR").as_deref() {
-        Ok("controls") => "controls",
-        Ok("modal") => "modal",
-        Ok("composites") => "composites",
-        _ => return,
-    };
-    let _group = tracing::info_span!("keyboard-nav-tour-init", mode).entered();
-    let tour = ext.clone();
-    ext.register(
+    let owner = ext.clone();
+    crate::tour_page::register(
         cx,
-        "keyboard_nav_tour.page",
-        &[],
-        move |_, _, window, cx| {
-            let card: gpui::AnyView = match mode {
-                "controls" => cx.new(|cx| Controls::new(tour.clone(), window, cx)).into(),
-                "composites" => cx
-                    .new(|cx| Composites::new(tour.clone(), window, cx))
-                    .into(),
-                _ => cx.new(|_| ModalLaunchers(tour.clone())).into(),
+        ext,
+        "keyboard_nav_tour",
+        "Keyboard navigation",
+        "KEYBOARD_NAV_TOUR",
+        &["controls", "modal", "composites"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let mode = match _selected_case {
+                "controls" => "controls",
+                "modal" => "modal",
+                "composites" => "composites",
+                _ => return None,
             };
-            cx.new(|_| CardScroll::new(card).with_title(|_| "Keyboard navigation".into()))
-                .into()
+            let _group = tracing::info_span!("keyboard-nav-tour-init", mode).entered();
+            let tour = ext.clone();
+            let view: gpui::AnyView = {
+                let card: gpui::AnyView = match mode {
+                    "controls" => cx.new(|cx| Controls::new(tour.clone(), _window, cx)).into(),
+                    "composites" => cx
+                        .new(|cx| Composites::new(tour.clone(), _window, cx))
+                        .into(),
+                    _ => cx.new(|_| ModalLaunchers(tour.clone())).into(),
+                };
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Keyboard navigation".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the keyboard navigation tour page");
+            Some(view)
         },
     );
-    ext.register_title::<CardScroll>(cx, "keyboard_nav_tour.page");
-    ext.place_root(cx, "keyboard-nav-tour-page", "keyboard_nav_tour.page");
-    tracing::debug!("placed the keyboard navigation tour page");
 }
 
 fn activated(
@@ -377,3 +385,6 @@ impl Render for TourModal {
             .section(Section::new().child(content))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

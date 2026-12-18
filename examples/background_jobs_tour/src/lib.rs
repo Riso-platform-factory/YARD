@@ -23,50 +23,71 @@ const CANCELLATION_DELAY: Duration = Duration::from_millis(750);
 struct Peer(Extension);
 impl Global for Peer {}
 
+#[derive(Default)]
+struct Jobs(Vec<yard_shell::JobHandle>);
+impl Global for Jobs {}
+
 pub fn peer(cx: &mut App, extension: &Extension) {
-    if std::env::var(VARIABLE).as_deref() == Ok("many") {
-        cx.set_global(Peer(extension.clone()));
-    }
+    cx.set_global(Peer(extension.clone()));
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
-    let Some(value) = std::env::var_os(VARIABLE) else {
-        return;
-    };
-    let _span = tracing::info_span!("background-jobs-tour-init").entered();
-    let groups: &[(&'static str, &[Action])] = match value.to_str() {
-        Some("progress") => &[("Progress", &[Action::Known, Action::Unknown])],
-        Some("many") => &[("Queue and cancellation", &[Action::Many])],
-        Some("failure") => &[("Failure", &[Action::Failing])],
-        Some("quit") => &[
-            ("Quitting with jobs", &[Action::Short, Action::Slow]),
-            ("Timeout", &[Action::Never]),
-        ],
-        _ => {
-            log::warn!("Unknown {VARIABLE} case");
-            tracing::warn!(variable = VARIABLE, "unknown background jobs tour case");
-            return;
-        }
-    };
     let owner = extension.clone();
-    extension.register(cx, "background_jobs_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Tour {
-            owner: owner.clone(),
-            groups: groups
-                .iter()
-                .map(|&(heading, actions)| Group {
-                    heading,
-                    actions,
-                    status: "No jobs submitted".into(),
-                })
-                .collect(),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Background jobs".into()))
-            .into()
-    });
-    extension.register_title::<CardScroll>(cx, "background_jobs_tour.card");
-    extension.place_root(cx, "background-jobs-tour", "background_jobs_tour.card");
-    tracing::debug!("placed the background jobs tour card");
+    crate::tour_page::register_with(
+        cx,
+        extension,
+        "background_jobs_tour",
+        "Background jobs",
+        "BACKGROUND_JOBS_TOUR",
+        &["progress", "many", "failure", "quit"],
+        move |_selected_case, _window, cx| {
+            let extension = &owner;
+
+            let value = std::ffi::OsString::from(_selected_case);
+            let _span = tracing::info_span!("background-jobs-tour-init").entered();
+            let groups: &[(&'static str, &[Action])] = match value.to_str() {
+                Some("progress") => &[("Progress", &[Action::Known, Action::Unknown])],
+                Some("many") => &[("Queue and cancellation", &[Action::Many])],
+                Some("failure") => &[("Failure", &[Action::Failing])],
+                Some("quit") => &[
+                    ("Quitting with jobs", &[Action::Short, Action::Slow]),
+                    ("Timeout", &[Action::Never]),
+                ],
+                _ => {
+                    log::warn!("Unknown {VARIABLE} case");
+                    tracing::warn!(variable = VARIABLE, "unknown background jobs tour case");
+                    return None;
+                }
+            };
+            let owner = extension.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Tour {
+                    owner: owner.clone(),
+                    groups: groups
+                        .iter()
+                        .map(|&(heading, actions)| Group {
+                            heading,
+                            actions,
+                            status: "No jobs submitted".into(),
+                        })
+                        .collect(),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Background jobs".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the background jobs tour card");
+            Some(crate::tour_page::Content::case_action(
+                view,
+                |cx| {
+                    for job in cx.default_global::<Jobs>().0.drain(..) {
+                        job.cancel();
+                    }
+                },
+                |_| {},
+            ))
+        },
+    );
 }
 
 struct Tour {
@@ -195,7 +216,8 @@ impl Action {
 
     fn start(self, owner: &Extension, cx: &mut App, spec: JobSpec) -> Result<(), JobError> {
         let executor = cx.background_executor().clone();
-        owner.start_job(cx, spec, move |job| self.run(job, executor))?;
+        let job = owner.start_job(cx, spec, move |job| self.run(job, executor))?;
+        cx.default_global::<Jobs>().0.push(job.handle());
         Ok(())
     }
 
@@ -232,3 +254,6 @@ impl Action {
         JobResult::Ok(())
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

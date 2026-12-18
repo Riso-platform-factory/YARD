@@ -10,6 +10,7 @@ default = ["dev"]
 dev = []
 
 [dependencies]
+yard_i18n = { workspace = true, default-features = false }
 gpui.workspace = true
 serde.workspace = true
 serde_json.workspace = true

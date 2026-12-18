@@ -20,29 +20,10 @@ struct State {
     activations: usize,
     result: String,
     invalid_result: String,
+    held: Option<Command>,
 }
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("TRAY_TOUR").as_deref() != Ok("1") {
-        return;
-    }
-
-    let _group = tracing::info_span!("tray-tour-init").entered();
-    let [red, green, blue] = if cfg!(target_os = "macos") {
-        [0, 0, 0]
-    } else {
-        [69, 140, 225]
-    };
-    let icon = RgbaImage::from_fn(36, 36, |x, y| {
-        let distance = x.abs_diff(18) + y.abs_diff(18);
-        let alpha = if (6..=14).contains(&distance) { 255 } else { 0 };
-        Rgba([red, green, blue, alpha])
-    });
-    let mut png = Cursor::new(Vec::new());
-    icon.write_to(&mut png, ImageFormat::Png)
-        .expect("encode the generated tray tour icon");
-    let png: Rc<[u8]> = png.into_inner().into();
-
     let state = Rc::new(RefCell::new(State::default()));
     let hello = state.clone();
     ext.on_action::<SayHello>(cx, move |_, _, cx| {
@@ -71,19 +52,61 @@ pub fn init(cx: &mut App, ext: &Extension) {
         cx.refresh_windows();
     });
 
-    let extension = ext.clone();
-    ext.register(cx, "tray_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Card {
-            extension: extension.clone(),
-            png: png.clone(),
-            state: state.clone(),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "System tray".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "tray_tour.card");
-    ext.place_root(cx, "tray-tour-card", "tray_tour.card");
-    tracing::debug!("placed the tray tour card");
+    let owner = ext.clone();
+    crate::tour_page::register_with(
+        cx,
+        ext,
+        "tray_tour",
+        "System tray",
+        "TRAY_TOUR",
+        &["1"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let _group = tracing::info_span!("tray-tour-init").entered();
+            let [red, green, blue] = if cfg!(target_os = "macos") {
+                [0, 0, 0]
+            } else {
+                [69, 140, 225]
+            };
+            let icon = RgbaImage::from_fn(36, 36, |x, y| {
+                let distance = x.abs_diff(18) + y.abs_diff(18);
+                let alpha = if (6..=14).contains(&distance) { 255 } else { 0 };
+                Rgba([red, green, blue, alpha])
+            });
+            let mut png = Cursor::new(Vec::new());
+            icon.write_to(&mut png, ImageFormat::Png)
+                .expect("encode the generated tray tour icon");
+            let png: Rc<[u8]> = png.into_inner().into();
+
+            let extension = ext.clone();
+            let card = cx.new(|_| Card {
+                extension: extension.clone(),
+                png: png.clone(),
+                state: state.clone(),
+            });
+            let reopening = card.downgrade();
+            let view: gpui::AnyView = {
+                cx.new(|_| CardScroll::new(card).with_title(|_| "System tray".into()))
+                    .into()
+            };
+
+            tracing::debug!("placed the tray tour card");
+            let closing = ext.clone();
+            Some(crate::tour_page::Content::kept(
+                view,
+                move |cx| closing.remove_tray(cx),
+                move |cx| {
+                    let _ = reopening.update(cx, |card, cx| {
+                        let held = card.state.borrow().held;
+                        if let Some(command) = held {
+                            command.run(card, cx);
+                        }
+                    });
+                },
+            ))
+        },
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -136,11 +159,19 @@ impl Command {
                 .set_tray(Tray::new(TrayIcon::png(b"invalid PNG")), cx)
                 .map(|()| "Tray shown"),
         };
+        let succeeded = result.is_ok();
         let status = match result {
             Ok(message) => message.into(),
             Err(error) => format!("{error:?} · {error}"),
         };
         let mut state = card.state.borrow_mut();
+        if succeeded {
+            match self {
+                Self::Show | Self::ChangeMenu => state.held = Some(self),
+                Self::Remove => state.held = None,
+                Self::Invalid => {}
+            }
+        }
         if matches!(self, Self::Invalid) {
             state.invalid_result = status;
         } else {

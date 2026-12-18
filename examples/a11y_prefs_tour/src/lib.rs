@@ -12,22 +12,32 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    if std::env::var("A11Y_PREFS_TOUR").as_deref() != Ok("on") {
-        return;
-    }
-    let _group = tracing::info_span!("a11y-prefs-tour-init").entered();
-    let ext_for_view = ext.clone();
-    ext.register(cx, "a11y_prefs_tour.page", &[], move |_, _, window, cx| {
-        let card = cx.new(|cx| Page {
-            ext: ext_for_view.clone(),
-            input: cx.new(|cx| TextField::new(window, cx).placeholder("Placeholder text")),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "Accessibility preferences".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "a11y_prefs_tour.page");
-    ext.place_root(cx, "a11y-prefs-tour", "a11y_prefs_tour.page");
-    tracing::debug!("registered the accessibility preferences panel");
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "a11y_prefs_tour",
+        "Accessibility preferences",
+        "A11Y_PREFS_TOUR",
+        &["on"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let _group = tracing::info_span!("a11y-prefs-tour-init").entered();
+            let ext_for_view = ext.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|cx| Page {
+                    ext: ext_for_view.clone(),
+                    input: cx.new(|cx| TextField::new(_window, cx).placeholder("Placeholder text")),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "Accessibility preferences".into()))
+                    .into()
+            };
+
+            tracing::debug!("registered the accessibility preferences panel");
+            Some(view)
+        },
+    );
 }
 
 struct Page {
@@ -90,3 +100,6 @@ impl Render for Page {
             ))
     }
 }
+
+#[path = "../../tour_page.rs"]
+mod tour_page;

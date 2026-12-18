@@ -10,37 +10,50 @@ use yard_ui::{
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
-    let case = std::env::var("FILE_DIALOG_TOUR").unwrap_or_default();
-    if case.is_empty() {
-        return;
-    }
-    let _group = tracing::info_span!("file-dialog-tour", case).entered();
-    let (label, options) = match case.as_str() {
-        "open" => ("Open file", Some((true, false, false))),
-        "open-many" => ("Open files", Some((true, false, true))),
-        "folders" => ("Open folders", Some((false, true, true))),
-        "mixed" => ("Open files and folders", Some((true, true, true))),
-        "save" => ("Choose save path", None),
-        _ => {
-            log::warn!(
-                "unknown FILE_DIALOG_TOUR case {case:?}; known cases: open, open-many, folders, mixed, save"
-            );
-            return;
-        }
-    };
-    let ext_for_card = ext.clone();
-    ext.register(cx, "file_dialog_tour.card", &[], move |_, _, _, cx| {
-        let card = cx.new(|_| Card {
-            ext: ext_for_card.clone(),
-            label,
-            options,
-            result: Vec::new(),
-        });
-        cx.new(|_| CardScroll::new(card).with_title(|_| "File dialogs".into()))
-            .into()
-    });
-    ext.register_title::<CardScroll>(cx, "file_dialog_tour.card");
-    ext.place_root(cx, "root", "file_dialog_tour.card");
+    let owner = ext.clone();
+    crate::tour_page::register(
+        cx,
+        ext,
+        "file_dialog_tour",
+        "File dialogs",
+        "FILE_DIALOG_TOUR",
+        &["open", "open-many", "folders", "mixed", "save"],
+        move |_selected_case, _window, cx| {
+            let ext = &owner;
+
+            let case = _selected_case.to_owned();
+            if case.is_empty() {
+                return None;
+            }
+            let _group = tracing::info_span!("file-dialog-tour", case).entered();
+            let (label, options) = match case.as_str() {
+                "open" => ("Open file", Some((true, false, false))),
+                "open-many" => ("Open files", Some((true, false, true))),
+                "folders" => ("Open folders", Some((false, true, true))),
+                "mixed" => ("Open files and folders", Some((true, true, true))),
+                "save" => ("Choose save path", None),
+                _ => {
+                    log::warn!(
+                        "unknown FILE_DIALOG_TOUR case {case:?}; known cases: open, open-many, folders, mixed, save"
+                    );
+                    return None;
+                }
+            };
+            let ext_for_card = ext.clone();
+            let view: gpui::AnyView = {
+                let card = cx.new(|_| Card {
+                    ext: ext_for_card.clone(),
+                    label,
+                    options,
+                    result: Vec::new(),
+                });
+                cx.new(|_| CardScroll::new(card).with_title(|_| "File dialogs".into()))
+                    .into()
+            };
+
+            Some(view)
+        },
+    );
 }
 
 struct Card {

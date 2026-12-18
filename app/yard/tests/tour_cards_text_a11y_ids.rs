@@ -435,10 +435,49 @@ cases!(window_tour, "WINDOW_TOUR",
     toasts => "toasts",
     prompts => "prompts",
 );
+#[gpui::test]
+fn own_window_explanations_have_unique_text_ids(cx: &mut gpui::TestAppContext) {
+    yard_test::capture_trace(|_| {
+        let _env = tour_cards_support::EnvGuard::set(None);
+        let mut builder = yard_test::TestApp::builder().application(yard::startup::application());
+        for (name, init) in tour_cards_support::instrument_extensions(&yard::dev::extensions()) {
+            builder = builder.extension(name, init);
+        }
+        let app = builder.boot(cx);
+        for entry in yard::dev::tours::catalog()
+            .iter()
+            .filter(|e| e.kind == yard::dev::tours::TourKind::OwnWindow)
+        {
+            tour_cards_support::open_tour_page(&app, cx, entry.name);
+            let nodes = app
+                .visual(cx)
+                .update(|window, _| yard_ui::debug_text_a11y_nodes(window));
+            assert!(
+                !nodes.is_empty(),
+                "{} explanatory page has semantic text",
+                entry.name
+            );
+            let mut ids = HashSet::new();
+            for node in nodes {
+                assert!(
+                    ids.insert(node.id.clone()),
+                    "{} duplicate text ID {:?}",
+                    entry.name,
+                    node
+                );
+            }
+        }
+    });
+}
 // Keep newly registered card targets from silently escaping this sweep.
 #[test]
 fn every_registered_tour_has_a_text_id_test() {
     let covered: HashSet<_> = [
+        "migrate_tour",
+        "file_open_tour",
+        "lifecycle_tour",
+        "log_tour",
+        "settings_editor_tour",
         "toggle_tour",
         "app_menu_bar_tour",
         "context_menu_tour",

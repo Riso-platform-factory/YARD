@@ -274,6 +274,7 @@ impl Render for TourPage {
             .children(tabs)
             .child(
                 div()
+                    .tab_group()
                     .flex_1()
                     .min_h_0()
                     .w_full()

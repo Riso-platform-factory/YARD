@@ -385,6 +385,8 @@ impl<E: Element> Element for TextAccessibility<E> {
             node.set_value(self.text.as_str());
             node.set_live(gpui::accesskit::Live::Polite);
             node.set_live_atomic();
+        } else if self.role == gpui::accesskit::Role::Label {
+            node.set_value(self.text.as_str());
         }
     }
 

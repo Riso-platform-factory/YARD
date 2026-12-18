@@ -165,14 +165,16 @@ fn copy_tour_has_special_values_and_copies_the_same_tsv_through_both_routes() {
     let mut tour = open(Some("copy"));
     let mut visual = tour.visual();
     seed_clipboard(&mut visual);
-    // Skip the root page tab in the title bar before entering the table.
+    // Skip the page tab in the title bar and the tour's Cases tab row,
+    // which comes first in the tour body's Tab order before the card.
+    press_key(&mut visual, "tab");
     press_key(&mut visual, "tab");
     press_key(&mut visual, "tab");
     press_key(&mut visual, "shift-f10");
     tour.redraw();
     let (_, _, items) = visual
         .update(|window, cx| yard_ui::Menu::a11y_nodes(window, cx))
-        .expect("the copy table is the first body tab stop");
+        .expect("the copy table is the first card tab stop after the Cases row");
     assert!(
         items[0].1.is_disabled(),
         "the tour should start without a selection"

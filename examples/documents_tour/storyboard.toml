@@ -1,0 +1,14 @@
+alt = "Documents: Open two notes with the same filename and inspect the recent-document entries."
+caption = "Open two notes with the same filename and inspect the recent-document entries."
+case = "recent"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "documents-tour-open-first"
+hold = 1750
+
+[[step]]
+click = "documents-tour-open-second"
+hold = 1750

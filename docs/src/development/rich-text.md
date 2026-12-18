@@ -1,5 +1,8 @@
 # rich-text: styled text, links, and selectable text
 
+<p><img src="../images/tours/rich_text_tour.gif" alt="Rich text tour: Focus the selectable rich text and select its contents" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Rich text</b>: Focus the selectable rich text and select its contents.</sub></p>
+
 An application shows more than plain labels: a sentence with a **bold** word, a `command`, a link to its help page, a release note the user wants to copy. YARD's `Label` draws one style. `rich-text` adds styled inline text to `yard_ui`, links that open through YARD's checked `open_url`, truncation and line clamping, and read-only text that can be selected and copied.
 
 The research behind this contract is kept by the lead. Its sources:

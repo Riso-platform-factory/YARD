@@ -1,5 +1,8 @@
 # printing: export a document to PDF, and print it
 
+<p><img src="../images/tours/printing_tour.gif" alt="Printing: Export the sample as A4 PDF and read its completion status. A native Print operation next opens a system dialog outside the window." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Printing</b>: Export the sample as A4 PDF and read its completion status. A native Print operation next opens a system dialog outside the window.</sub></p>
+
 A notes or report application saves a document as a PDF and prints it. GPUI draws with Metal, Direct3D, or Vulkan and has no printing or PDF; Zed has neither. `printing` lays out an extension's rich text on pages, writes a PDF with selectable text, and hands that PDF to the system's print dialog where YARD can.
 
 The research behind this contract is kept by the lead. Its sources:

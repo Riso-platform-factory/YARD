@@ -1,0 +1,9 @@
+alt = "Requesting a small window and reading the completion status"
+caption = "Open a small window and read Window opened. In a native run a 480 by 320 window opens beside this card."
+case = "sizes"
+[[step]]
+hold = 1500
+[[step]]
+click = "window-options-tour-open-small"
+wait = 300
+hold = 3000

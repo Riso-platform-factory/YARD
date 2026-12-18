@@ -1,0 +1,22 @@
+alt = "Window bars: Reveal the left and right sidebars, then open Recent Files from the status bar."
+caption = "Reveal the left and right sidebars, then open Recent Files from the status bar."
+case = "plain"
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "cmd-b"
+hold = 870
+
+[[step]]
+key = "cmd-alt-b"
+hold = 870
+
+[[step]]
+click = "yard-item-tour-status-left"
+hold = 870
+
+[[step]]
+key = "escape"
+hold = 870

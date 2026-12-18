@@ -1,5 +1,8 @@
 # data-store: a queryable store for an application's own data
 
+<p><img src="../images/tours/data_tour.gif" alt="Data: Add two notes and watch the temporary database update the list." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Data store</b>: Add two notes and watch the temporary database update the list.</sub></p>
+
 An application built on YARD keeps records, lists, and history: notes, tasks, a log of what the user did. Today an extension has the node state (`state.json`), its key-value store (`store/<extension>.json`), and the settings, all JSON files read whole into memory, with no query, no transaction, and no way to change their shape over time. This slice gives each extension an SQLite database through the extension handle: its own tables in one file per application, migrations it declares, every request off the UI thread, and the user's data never thrown away when something goes wrong.
 
 The design follows Zed's `db` and `sqlez` (one SQLite file shared by every part of the application, migrations declared per domain and recorded in the database, a writer thread, a key-value table beside the relational ones), read in the research for this slice. Those crates are GPL, so YARD writes its own on [`rusqlite`](https://crates.io/crates/rusqlite) (MIT) with SQLite bundled, so no system library is needed on macOS, Linux, or Windows.

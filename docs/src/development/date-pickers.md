@@ -1,5 +1,8 @@
 # date-pickers: date, time, and range pickers
 
+<p><img src="../images/tours/date_pickers_tour.gif" alt="Date pickers: Open the bounded date picker, move to the next date and select it." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Date pickers</b>: Open the bounded date picker, move to the next date and select it.</sub></p>
+
 A booking form asks for a date, a reminder for a time, a report for a range of days. YARD has text, number, and choice fields, but no picker, and a date typed as free text is ambiguous across languages. `date-pickers` adds `DatePicker`, `TimePicker`, and `DateRangePicker` to `yard_ui`, drawn by YARD the same way on every system and localized with `locale-formats`.
 
 The research behind this contract is kept by the lead. Its sources:

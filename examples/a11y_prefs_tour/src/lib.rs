@@ -79,16 +79,29 @@ impl Render for Page {
                     )))
                     .child(Label::new("Muted text").color(TextColor::Muted))
                     .child(CardScroll::focus_target(self.input.clone()))
-                    .child(ActionRow::new().child(CardScroll::focus_target(
-                        Button::new("a11y-tour-toast", "Show toast").on_click(move |window, cx| {
-                            let _group = tracing::info_span!("a11y-prefs-tour-toast").entered();
-                            ext.show_toast(
-                                Toast::new(ToastKind::Info, "Accessibility preferences tour"),
-                                window,
-                                cx,
-                            );
-                        }),
-                    )))
+                    .child(
+                        ActionRow::new().child(CardScroll::focus_target(
+                            gpui::div()
+                                .flex()
+                                .self_start()
+                                .debug_selector(|| "a11y-tour-toast".to_string())
+                                .child(Button::new("a11y-tour-toast", "Show toast").on_click(
+                                    move |window, cx| {
+                                        let _group =
+                                            tracing::info_span!("a11y-prefs-tour-toast").entered();
+                                        ext.show_toast(
+                                            Toast::new(
+                                                ToastKind::Info,
+                                                "Accessibility preferences tour",
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ))
+                                .into_any_element(),
+                        )),
+                    )
                     .child(
                         div()
                             .debug_selector(|| "a11y-prefs-tour-group-0-status".into())

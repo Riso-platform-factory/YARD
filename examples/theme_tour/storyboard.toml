@@ -1,0 +1,26 @@
+alt = "Switch from the light theme to the dark theme and compare the text and palette samples."
+caption = "Switch from the light theme to the dark theme and compare the text and palette samples."
+case = "card"
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "cmd-,"
+hold = 800
+
+[[step]]
+click = "settings-nav:appearance"
+hold = 800
+
+[[step]]
+click = "field:theme.mode"
+hold = 800
+
+[[step]]
+click = "menu-row-1"
+hold = 800
+
+[[step]]
+key = "cmd-w"
+hold = 800

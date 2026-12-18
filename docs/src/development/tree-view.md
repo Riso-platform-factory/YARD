@@ -1,5 +1,8 @@
 # tree-view: a tree of nodes with lazy children
 
+<p><img src="../images/tours/tree_view_tour.gif" alt="Expanding a folder in the large tree" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Tree view</b>: Open the first folder and move selection down to a child row.</sub></p>
+
 A file browser, an outline, a settings index, or a set of folders is a tree: branches that open and close, children that load when first opened, a selection, and keys to move through it. YARD has lists and a table, but no tree. `tree-view` adds `yard_ui::TreeView`.
 
 The research behind this contract is kept by the lead. Its sources:

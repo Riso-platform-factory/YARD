@@ -1,5 +1,8 @@
 # Logging
 
+<p><img src="../images/tours/log_tour.gif" alt="Log tour: Inspect the application after the logging demonstration" width="960" /></p>
+<p><sub><code>LOG_TOUR=levels cargo run -p yard dev</code>: Inspect the application after the logging demonstration. The lifecycle trace records nested work, warnings, and the deliberate failed document load.</sub></p>
+
 Every crate in YARD logs from startup through `yard_log`. There are two separate logs, each serving a different purpose:
 
 - **Diagnostic log (`log` macros):** persisted to disk in `<Name>.log` for diagnosing failures and warnings after the fact.

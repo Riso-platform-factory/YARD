@@ -1,5 +1,8 @@
 # system-events: sleep and wake, power, displays, network, and keep-awake
 
+<p><img src="../images/tours/system_events_tour.gif" alt="System events: Acquire and release an in-memory keep-awake request." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>System events</b>: Acquire and release an in-memory keep-awake request.</sub></p>
+
 An application pauses a sync before the computer sleeps and checks again when it wakes, uses less power on battery or in power saver, notices a display added or removed, shows that it is offline, and keeps the computer awake during a long export. GPUI reports sleep, wake, displays, and keep-awake, but an extension cannot reach them, and power source and network have no API at all. `system-events` adds them to the extension handle.
 
 The research behind this contract is kept by the lead. Its sources:

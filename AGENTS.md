@@ -74,6 +74,7 @@ Every change to the YARD platform itself follows these steps in order. No step i
 3. **In the application.** Wire the part into `app/yard`, in the place where it belongs in production, not in a harness beside the application.
 4. **Test extension.** A crate in `examples/` exercises the part through the running application, with a `README.md` that gives each case, its command, and what to look for.
    - It registers a tab in the dev tour list (`app/yard/src/dev/tours.rs`) and acts only when its tab is first selected or its buttons are pressed. Cases are chosen by the extension's own parameters: its variable opens its tab on that case at start. A tour about the window or the startup runs in its own window instead, from its tab's **Run in its own window** button or with its variable set.
+   - It has a `storyboard.toml` and a `doc_page` in the catalog. The lead records its GIF on macOS with `cargo run -p screenshot --features record -- record --all` and embeds it under its feature page's title and in `docs/src/tours.md` ([`tour-gifs.md`](docs/src/development/tour-gifs.md)); `cargo test -p yard --test tour_gifs` checks all of it.
    - Nothing is staged to look like something else. Every group surrounds work that runs, and every error is one that really happens.
 5. **Review.** Passing tests alone do not show that the code does the right thing:
    - Read the whole diff.

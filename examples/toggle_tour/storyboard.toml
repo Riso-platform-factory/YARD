@@ -1,0 +1,14 @@
+alt = "Extension toggle tour: Press the extension shortcut twice and watch its count increase"
+caption = "Press the extension shortcut twice and watch its count increase."
+case = "on"
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "ctrl-alt-c"
+hold = 1750
+
+[[step]]
+key = "ctrl-alt-c"
+hold = 1750

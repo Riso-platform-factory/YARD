@@ -1,0 +1,6 @@
+alt = "Log tour: Inspect the application after the logging demonstration"
+caption = "Inspect the application after the logging demonstration. The lifecycle trace records nested work, warnings, and the deliberate failed document load."
+case = "levels"
+
+[[step]]
+hold = 4000

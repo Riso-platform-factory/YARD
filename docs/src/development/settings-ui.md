@@ -1,5 +1,8 @@
 # settings-ui: a settings editor and a schema for settings.json
 
+<p><img src="../images/tours/settings_editor_tour.gif" alt="Settings editor: Open the tour settings section and change its Preview toggle among the generated field types." width="960" /></p>
+<p><sub><code>SETTINGS_EDITOR_TOUR=1 cargo run -p yard dev</code>: Open the tour settings section and change its Preview toggle among the generated field types.</sub></p>
+
 In production. The sample application starts the editor with the command palette; `settings_editor` is a platform extension in `extensions/`.
 
 Later rows changed parts of this design. [settings-page](./settings-page.md) (S33) makes Settings a page in the main window instead of a modal, gives lists, maps, and objects their own controls instead of "Edit in settings.json", and adds search, value sources, and repair. [settings-screen-reader](./settings-screen-reader.md) (S34) gives every field its help and errors for screen readers. Where this page differs, those pages are current.

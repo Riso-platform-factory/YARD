@@ -85,7 +85,7 @@ impl Render for Card {
                             .debug_selector("file-dialog-tour-group-0-heading"),
                     )
                     .child(ActionRow::new().child(CardScroll::focus_target(
-                        Button::new("choose-path", self.label).on_click(move |_, cx| {
+                        div().flex().self_start().debug_selector(||"choose-path".into()).child(Button::new("choose-path", self.label).on_click(move |_, cx| {
                             let card = card.clone();
                             let show_result = move |paths: Option<Vec<PathBuf>>, cx: &mut App| {
                                 let _ = card.update(cx, |card, cx| {
@@ -126,7 +126,7 @@ impl Render for Card {
                                 log::error!("could not find the home directory for the save tour");
                                 show_result(None, cx);
                             }
-                        }),
+                        })),
                     )))
                     .child(
                         v_flex()

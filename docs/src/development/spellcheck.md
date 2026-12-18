@@ -1,5 +1,8 @@
 # spellcheck: the system's spell checker in text inputs
 
+<p><img src="../images/tours/spellcheck_tour.gif" alt="Spellcheck: Turn spelling marks off and back on in the seeded fields." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Spellcheck</b>: Turn spelling marks off and back on in the seeded fields.</sub></p>
+
 A note or a message is easier to write when misspelled words are underlined and the context menu offers corrections. YARD's text inputs draw their own text, so they get no spelling from the system, and GPUI has none. `spellcheck` adds opt-in spelling to `TextInput`, `TextArea`, and `TextField`, using the system's checker on macOS and Windows and the installed Hunspell dictionaries on Linux.
 
 The research behind this contract is kept by the lead. Its sources:

@@ -1,0 +1,14 @@
+alt = "Autostart: Enable and disable the memory login item. A native run adds and removes the application in the system login items."
+caption = "Enable and disable the memory login item. A native run adds and removes the application in the system login items."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "autostart-tour-enable"
+hold = 1750
+
+[[step]]
+click = "autostart-tour-disable"
+hold = 1750

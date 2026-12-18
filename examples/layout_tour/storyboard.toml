@@ -1,0 +1,14 @@
+alt = "Selecting the b, c and a cards in the layout's tabs"
+caption = "Select b, then c, then a, and read the selected card's node name."
+case = "tabs"
+[[step]]
+hold = 1500
+[[step]]
+click = "TAB-b"
+hold = 1500
+[[step]]
+click = "TAB-c"
+hold = 1500
+[[step]]
+click = "TAB-a"
+hold = 1500

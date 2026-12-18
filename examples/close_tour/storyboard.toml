@@ -1,0 +1,14 @@
+alt = "Close: Edit the document, then save it and watch the dirty status clear."
+caption = "Edit the document, then save it and watch the dirty status clear."
+case = "on"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "edit"
+hold = 1750
+
+[[step]]
+click = "save"
+hold = 1750

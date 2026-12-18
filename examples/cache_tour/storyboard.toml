@@ -1,0 +1,10 @@
+alt = "Cache folder tour: Write the sample cache file and read its path and completion status"
+caption = "Write the sample cache file and read its path and completion status."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "cache-tour-write-sample"
+hold = 3500

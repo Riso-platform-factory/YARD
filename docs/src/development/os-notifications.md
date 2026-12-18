@@ -1,5 +1,8 @@
 # os-notifications: notifications in the system's notification centre through the extension handle
 
+<p><img src="../images/tours/notification_tour.gif" alt="Notification: Post a notification and read its status. A native run next shows the system notification banner outside the window." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Notifications</b>: Post a notification and read its status. A native run next shows the system notification banner outside the window.</sub></p>
+
 An extension that finishes long work, receives a message, or needs the user's attention while the user is in another application posts a notification to the system's notification centre: `UNUserNotificationCenter` on macOS, the freedesktop notification service on Linux, toast notifications on Windows. GPUI posts them already (`App::show_system_notification`, `dismiss_system_notification`, `on_system_notification_response`), and YARD's startup gives GPUI the product's identity (`cx.set_app_identity(identifier, name)` in `yard_app`), which Windows and Linux use. This slice gives notifications to extensions through the extension handle, keeps each extension's notifications apart from the others', brings the user's click back to the extension that posted, and has the lifecycle group and diagnostic lines every engine has.
 
 ## What an extension calls

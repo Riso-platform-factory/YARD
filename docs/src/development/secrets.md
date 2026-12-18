@@ -1,5 +1,8 @@
 # secrets: keeping a password or token in the system's credential store
 
+<p><img src="../images/tours/secrets_tour.gif" alt="Secrets: Store, read and delete a secret in memory. Native runs use the system credential store." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Secrets</b>: Store, read and delete a secret in memory. Native runs use the system credential store.</sub></p>
+
 An extension that signs in somewhere has a token or password to keep. It must not go in `settings.json`, the extension store, or the data file. Each of those is plain text or plain SQLite under the user's home. The operating system has a store for exactly this: the Keychain on macOS, the Secret Service on Linux, and Credential Manager on Windows.
 
 This slice lets an extension keep, read, and delete a small secret there, through its handle. Each entry is named after the application and the extension, so two applications made from YARD, or two extensions, never see each other's.

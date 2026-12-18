@@ -1,0 +1,18 @@
+alt = "Data table: Select a table cell and move the selection down and right."
+caption = "Select a table cell and move the selection down and right."
+case = "selection"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "data-table-single/cell/0/name"
+hold = 1160
+
+[[step]]
+key = "down"
+hold = 1160
+
+[[step]]
+key = "right"
+hold = 1160

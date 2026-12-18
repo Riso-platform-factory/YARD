@@ -1,5 +1,8 @@
 # locale-formats: numbers, dates, times, relative times, and lists in the user's language
 
+<p><img src="../images/tours/locale_formats_tour.gif" alt="Locale formats: Switch the number, date and currency examples to Vietnamese and back to English." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Locale formats</b>: Switch the number, date and currency examples to Vietnamese and back to English.</sub></p>
+
 An application shows `1.234.567` to a Vietnamese user and `1,234,567` to an English one, writes dates in the order its language expects, says "3 phút trước", and joins "A, B và C". YARD translates strings, but a number, a date, or a list is still formatted by hand. `locale-formats` adds formatters to `yard_i18n` with ICU4X, and a language list with endonyms to the settings editor.
 
 The research behind this contract is kept by the lead. Its sources:

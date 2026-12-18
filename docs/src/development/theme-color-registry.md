@@ -1,5 +1,8 @@
 # theme-color-registry: colors extensions own, and colors users change
 
+<p><img src="../images/tours/colors_tour.gif" alt="Switch to the dark theme and watch the registered accent and badge swatches change." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Colors</b>: Switch to the dark theme and watch the registered accent and badge swatches change.</sub></p>
+
 YARD's colors come from the active Zed theme. An extension cannot define a color of its own, with defaults for light and dark, that themes and users can change. A user cannot change one color without writing a whole theme. This slice adds both, as VS Code's color registry and `workbench.colorCustomizations` do. It is the first row of the window's regions (#41–#44, #53, #54), whose bars and views will register their colors here.
 
 ## Design

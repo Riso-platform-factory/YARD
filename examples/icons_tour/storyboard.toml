@@ -1,0 +1,22 @@
+alt = "Toggle the beacon tab with its registered icon button, then show a toast using registered product icons."
+caption = "Toggle the beacon tab with its registered icon button, then show a toast using registered product icons."
+case = "on"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "toggle-tab"
+hold = 800
+
+[[step]]
+click = "toggle-tab"
+hold = 800
+
+[[step]]
+click = "show-toast"
+wait = 300
+hold = 800
+
+[[step]]
+hold = 1500

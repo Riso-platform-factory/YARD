@@ -1,0 +1,23 @@
+alt = "Data: Add two notes and watch the temporary database update the list."
+caption = "Add two notes and watch the temporary database update the list."
+case = "on"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "data-tour-add"
+hold = 1160
+
+[[step]]
+wait = 500
+
+[[step]]
+click = "data-tour-add"
+hold = 1160
+
+[[step]]
+wait = 500
+
+[[step]]
+hold = 1160

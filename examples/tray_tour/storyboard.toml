@@ -1,0 +1,18 @@
+alt = "Tray: Show, update and remove the memory tray icon. In a native run the system tray shows the icon and its updated menu outside the window."
+caption = "Show, update and remove the memory tray icon. In a native run the system tray shows the icon and its updated menu outside the window."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "tray-tour-show"
+hold = 1160
+
+[[step]]
+click = "tray-tour-change"
+hold = 1160
+
+[[step]]
+click = "tray-tour-remove"
+hold = 1160

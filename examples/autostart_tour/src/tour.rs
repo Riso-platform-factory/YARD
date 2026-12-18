@@ -111,9 +111,14 @@ impl Render for Card {
         ]
         .map(|(id, label, command)| {
             let view = view.clone();
-            Button::new(id, label).on_click(move |_, cx| {
-                let _ = view.update(cx, |card, cx| card.run(command, cx));
-            })
+            gpui::div()
+                .flex()
+                .self_start()
+                .debug_selector(|| id.to_string())
+                .child(Button::new(id, label).on_click(move |_, cx| {
+                    let _ = view.update(cx, |card, cx| card.run(command, cx));
+                }))
+                .into_any_element()
         });
         let status = match self.state.borrow().status {
             Ok(status) => format!("Launch at login: {status:?}"),

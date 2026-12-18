@@ -1,5 +1,8 @@
 # accessibility: roles and labels for screen readers
 
+<p><img src="../images/tours/a11y_tour.gif" alt="A11y: Change the selected choice and open the accessible About dialog." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Accessibility</b>: Change the selected choice and open the accessible About dialog.</sub></p>
+
 A screen reader (VoiceOver on macOS, Narrator or NVDA on Windows, Orca on Linux) reads an application through the system's accessibility tree: each control's role, name, state, and the actions it accepts. An application built on YARD should be usable with one from the start, and its extensions should be able to label their own controls.
 
 GPUI already does the hard part at Zed rev `ddb90e5`:

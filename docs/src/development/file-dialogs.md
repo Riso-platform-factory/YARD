@@ -1,5 +1,8 @@
 # file-dialogs: open and save dialogs through the extension handle
 
+<p><img src="../images/tours/file_dialog_tour.gif" alt="Requesting a file through the headless dialog service" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>File dialogs</b>: Press Open file and leave the result area visible. In a native run the system file chooser appears outside this window.</sub></p>
+
 An extension that reads or writes the user's files needs the system's own dialogs to choose them: the open panel and the save panel on macOS, the file chooser portal on Linux, the common item dialogs on Windows. GPUI draws them already (`App::prompt_for_paths`, `App::prompt_for_new_path`). This slice gives them to extensions through the extension handle, the way `Extension::prompt` gives the system's questions, with the lifecycle group and the diagnostic lines every engine has.
 
 ## What an extension calls

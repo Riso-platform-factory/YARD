@@ -1,5 +1,8 @@
 # undo-stack: undo and redo for an extension's model, in the Edit menu
 
+<p><img src="../images/tours/undo_stack_tour.gif" alt="Undo stack: Add two items, rename the first, then undo and redo the rename." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Undo stack</b>: Add two items, rename the first, then undo and redo the rename.</sub></p>
+
 An editor of lists, cards, or drawings lets the user undo what they did, names it ("Undo Move Item"), and knows when the document is back to what was saved. YARD's text inputs have their own undo, but an extension's model has none, and the Edit menu's Undo and Redo reach only text. `undo-stack` adds a history for an extension's model, and one Undo and Redo in the Edit menu and keys that go to whatever has focus.
 
 The research behind this contract is kept by the lead. Its sources:

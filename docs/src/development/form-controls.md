@@ -1,5 +1,8 @@
 # form-controls: checkbox, radio, text field, number field, and slider in `yard_ui`
 
+<p><img src="../images/tours/form_controls_tour.gif" alt="Toggling the Wrap lines checkbox" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Form controls</b>: Toggle Wrap lines and inspect the checked state.</sub></p>
+
 Today `yard_ui` has a `Switch` with no visible label, a borderless `TextInput`, and nothing else for a form. Settings screens and dialogs on YARD need the usual controls. Each must have a role, a focus ring, and keys that a screen reader and a keyboard user expect.
 
 The research behind this contract is kept by the lead. Its sources:

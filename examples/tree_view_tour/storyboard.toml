@@ -1,0 +1,11 @@
+alt = "Expanding a folder in the large tree"
+caption = "Open the first folder and move selection down to a child row."
+case = "large"
+[[step]]
+hold = 1500
+[[step]]
+click = "tree-view-tour-large/disclosure/0"
+hold = 1500
+[[step]]
+key = "down"
+hold = 1500

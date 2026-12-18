@@ -1,5 +1,8 @@
 # text-area: a multi-line text input in `yard_ui`
 
+<p><img src="../images/tours/text_area_tour.gif" alt="Text area tour: Focus the notes area and type a short multi-line note" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Text area</b>: Focus the notes area and type a short multi-line note.</sub></p>
+
 Today `yard_ui::TextInput` is single-line, and an application cannot take a note, a chat message, or a query. `TextArea` is the multi-line input. It wraps, scrolls vertically, and has selection, clipboard, undo, and IME, with the same events as `TextInput`.
 
 The research behind this contract is kept by the lead. Its sources:

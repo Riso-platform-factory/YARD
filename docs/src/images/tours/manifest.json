@@ -1,0 +1,394 @@
+[
+  {
+    "tour": "a11y_prefs_tour",
+    "storyboard_sha256": "c37d5f71975ef4b94dc18e19ac44df14b232276eb16af1a15a62ac7ab7d189ee",
+    "bytes": 17402,
+    "frames": 2,
+    "ms": 5000
+  },
+  {
+    "tour": "a11y_tour",
+    "storyboard_sha256": "77de5d3475aa8a242790e181f7213fa3049864a6f7fd29ffac16819d48dee206",
+    "bytes": 24761,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "app_menu_bar_tour",
+    "storyboard_sha256": "96f82c31edc5e11e368e1091ef677da8841d50e332c23ec51839ea6ce7436090",
+    "bytes": 35286,
+    "frames": 3,
+    "ms": 4500
+  },
+  {
+    "tour": "autostart_tour",
+    "storyboard_sha256": "9c1aeae1325363c62b54323a0486219add89604041c117c09325f24dc4a19469",
+    "bytes": 8649,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "background_jobs_tour",
+    "storyboard_sha256": "7e0ce3ba020beb28eda7c6c5dde160ef7177d9d736ca75c214650acf365ecfb5",
+    "bytes": 14938,
+    "frames": 3,
+    "ms": 5750
+  },
+  {
+    "tour": "cache_tour",
+    "storyboard_sha256": "54197df4fbbbf136a26e76b0fa7607b086117643411049d4d4ea01853f000b62",
+    "bytes": 9927,
+    "frames": 2,
+    "ms": 5000
+  },
+  {
+    "tour": "clipboard_dnd_tour",
+    "storyboard_sha256": "35759100367ccf55fb1912978649ea346cbecdebc63700bcb8d74fcd33523fbc",
+    "bytes": 16969,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "close_tour",
+    "storyboard_sha256": "2cb301ec06148d3c9eda60c6f6252a4dbb6c6dde826a7f4bd9f3b8d370cd5fc0",
+    "bytes": 9080,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "colors_tour",
+    "storyboard_sha256": "f326a376880995f21a1fd3eade505f52dde1e09ef6080aded896e1f938e10197",
+    "bytes": 88714,
+    "frames": 6,
+    "ms": 5500
+  },
+  {
+    "tour": "context_menu_tour",
+    "storyboard_sha256": "06acadb9576b870d00fbe17547db9bdcc25d3da281eb740adbbf3978ed989647",
+    "bytes": 19361,
+    "frames": 4,
+    "ms": 4980
+  },
+  {
+    "tour": "data_table_tour",
+    "storyboard_sha256": "c5e017c91836e17dc6cbef46a3a523f9fb5c060724e83f6f2105ad78bd772cd8",
+    "bytes": 21092,
+    "frames": 4,
+    "ms": 4980
+  },
+  {
+    "tour": "data_tour",
+    "storyboard_sha256": "355789a55b60c1888d5493a207c8551d07f0e316659277c80cd1c5585cbf49db",
+    "bytes": 9465,
+    "frames": 3,
+    "ms": 4980
+  },
+  {
+    "tour": "date_pickers_tour",
+    "storyboard_sha256": "b54f6c7041bd1b8730419e428620e0c813f41c830c0a5eac9aa525923f31f367",
+    "bytes": 28404,
+    "frames": 4,
+    "ms": 4980
+  },
+  {
+    "tour": "dock_taskbar_tour",
+    "storyboard_sha256": "de7c85d8f4164768c98d3b10959cfcb2dc7d6740ba5539a4099f6354343fa3d0",
+    "bytes": 11488,
+    "frames": 4,
+    "ms": 4980
+  },
+  {
+    "tour": "documents_tour",
+    "storyboard_sha256": "501fde28a54d31cd4f7916cc58979e194d23ba447879e86225692ce3dd74c0b3",
+    "bytes": 13684,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "external_open_tour",
+    "storyboard_sha256": "5aa65e60fb18acae2c161387c20a90fcdd45150ef3b390a1e6ce445beda57e97",
+    "bytes": 24011,
+    "frames": 2,
+    "ms": 4500
+  },
+  {
+    "tour": "feedback_tour",
+    "storyboard_sha256": "10fca9f4bc456a01a757b2abac1c15f816d59de695bb393a2302aeef18267f8a",
+    "bytes": 12786,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "file_dialog_tour",
+    "storyboard_sha256": "39a76d795185b86820f7c190676a13fc680aa6ca7e19b23bf10ad19d5c1dc497",
+    "bytes": 8874,
+    "frames": 2,
+    "ms": 4500
+  },
+  {
+    "tour": "file_open_tour",
+    "storyboard_sha256": "50031812148e6d866bc7a382c77e62922e2df7e50131ccfeba37f24f879af9f0",
+    "bytes": 4321,
+    "frames": 1,
+    "ms": 4000
+  },
+  {
+    "tour": "form_controls_tour",
+    "storyboard_sha256": "e33289d03f835e52b3cd7adda8804ca171fc0f339dd3e6152ad06654df5e3acb",
+    "bytes": 17782,
+    "frames": 2,
+    "ms": 5160
+  },
+  {
+    "tour": "http_tour",
+    "storyboard_sha256": "3c30b1741c400bc79c589bf89697ddee4cd2c0c38b3539a074fa0424da64af6a",
+    "bytes": 11971,
+    "frames": 2,
+    "ms": 5000
+  },
+  {
+    "tour": "global_shortcuts_tour",
+    "storyboard_sha256": "a21c2954e024c6ab6b71ff17b0d11bd70d12b098b153ab38697f3e107d2977fc",
+    "bytes": 14488,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "i18n_tour",
+    "storyboard_sha256": "2c69a20e6b805bcbeb088d09106b8d6f1905a4f0aebb8855dbaf4d7b16e8f3f6",
+    "bytes": 42358,
+    "frames": 4,
+    "ms": 7000
+  },
+  {
+    "tour": "icon_set_tour",
+    "storyboard_sha256": "7225f76eda43d40ea5923b2a55a1328953828acd1ca45260a33b22747de7dd6e",
+    "bytes": 20249,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "icons_tour",
+    "storyboard_sha256": "3fe2c81776311b4c4aeaa259a3718122df5430c47a156e1a110895f903df7d64",
+    "bytes": 18997,
+    "frames": 4,
+    "ms": 5400
+  },
+  {
+    "tour": "images_tour",
+    "storyboard_sha256": "9f4b46613c0a38254fe434ec9e69da1b843d37515a5fc809f7ce0c0905d5acda",
+    "bytes": 12479,
+    "frames": 1,
+    "ms": 4000
+  },
+  {
+    "tour": "keyboard_layout_tour",
+    "storyboard_sha256": "4d9ae694cb4148fd06660791e5a5fba965a141fd5a502954bd1b94b106ec558c",
+    "bytes": 12948,
+    "frames": 3,
+    "ms": 4600
+  },
+  {
+    "tour": "keyboard_nav_tour",
+    "storyboard_sha256": "f8558c8005fc6fa2883ab5b73fb2a4e11ab3fa7bb9c7aef62d88604ae8f399b7",
+    "bytes": 14029,
+    "frames": 4,
+    "ms": 4980
+  },
+  {
+    "tour": "keys_tour",
+    "storyboard_sha256": "66fcd3e606f7d6a1cc3f506c7c50030c88ca5def2d0884199216b1d60e39bc01",
+    "bytes": 7814,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "layout_tour",
+    "storyboard_sha256": "b9dd06b3a58ccd89adbbcc01a9071824029bad44832ccd36639ac85c1ea19746",
+    "bytes": 8124,
+    "frames": 4,
+    "ms": 6000
+  },
+  {
+    "tour": "lifecycle_tour",
+    "storyboard_sha256": "39d9266e182f0de29b11189eabeaa89a09003b64cac0d6957ef327078c441ade",
+    "bytes": 2258,
+    "frames": 1,
+    "ms": 4000
+  },
+  {
+    "tour": "locale_formats_tour",
+    "storyboard_sha256": "1a0b26c42b09f34a6dec186b34809062b8d56cf829839b4eec753fbad8b12fe0",
+    "bytes": 31635,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "log_tour",
+    "storyboard_sha256": "07c31ed84234d9cbd2e35789f5ac39217c32387c7b8467982e9e3148be08b583",
+    "bytes": 2258,
+    "frames": 1,
+    "ms": 4000
+  },
+  {
+    "tour": "managed_config_tour",
+    "storyboard_sha256": "e7f0bede24a4b205c5911a72216d0449f50c78c5d00c2eb84d3afbf913663f31",
+    "bytes": 53519,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "migrate_tour",
+    "storyboard_sha256": "74f4af7fe6052bc7202c99454810213061dc17127452f270e5a5254fd58a745d",
+    "bytes": 8849,
+    "frames": 1,
+    "ms": 4500
+  },
+  {
+    "tour": "notification_tour",
+    "storyboard_sha256": "716033e487b7b8852c153970fd01f3fb947d704c65561f0841bb462d3e7069c4",
+    "bytes": 8707,
+    "frames": 2,
+    "ms": 5000
+  },
+  {
+    "tour": "printing_tour",
+    "storyboard_sha256": "87e66de690321311672bd59319eb1dd24880444bbfc624e22dbae1d91ed85d9c",
+    "bytes": 46891,
+    "frames": 2,
+    "ms": 5000
+  },
+  {
+    "tour": "rich_text_tour",
+    "storyboard_sha256": "2e92a919c0869f068d3e81a8e7805cbf708f759f5d6e7816f8c4961f4fa2e486",
+    "bytes": 27521,
+    "frames": 2,
+    "ms": 5000
+  },
+  {
+    "tour": "secrets_tour",
+    "storyboard_sha256": "2e3684992020eefad10d36dac7b904a7bafe578cc6fc36e7fba0c63184da0bf3",
+    "bytes": 11419,
+    "frames": 4,
+    "ms": 4980
+  },
+  {
+    "tour": "settings_editor_tour",
+    "storyboard_sha256": "cac77baa63bd774b35210c89512ebdd4e8ebc56f889bfd7c58d4a6b26db3d235",
+    "bytes": 48284,
+    "frames": 4,
+    "ms": 4980
+  },
+  {
+    "tour": "settings_tour",
+    "storyboard_sha256": "2eac70d25e80b20f8bcbafce77ef067ed7a113c9d379834bf801248aa1211d32",
+    "bytes": 9910,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "spellcheck_tour",
+    "storyboard_sha256": "9ecaa3388d5104886f3914a8f2c7861676528d812e17f520469d159a0a7673a6",
+    "bytes": 20241,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "system_events_tour",
+    "storyboard_sha256": "16fa93b5224f8084dae988abeaf2796ca9d2482d021c7caf625a69e8e2c4b7e4",
+    "bytes": 9139,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "text_area_tour",
+    "storyboard_sha256": "179449d2a1e290b2b343b4b7d4bfc79edccd260f4f6bbb0a5b152ed6f3d906aa",
+    "bytes": 18692,
+    "frames": 2,
+    "ms": 5000
+  },
+  {
+    "tour": "theme_tour",
+    "storyboard_sha256": "1266fc0965f012d8ef1e689249e27ab21f83aba2170a6e9f9e77172fa9532b9c",
+    "bytes": 91045,
+    "frames": 6,
+    "ms": 5500
+  },
+  {
+    "tour": "themes_tour",
+    "storyboard_sha256": "b36b7db3fa6001dd719e133f90ca6bfbf83d43f6c91040be2b458a1f7a842c78",
+    "bytes": 110022,
+    "frames": 8,
+    "ms": 7100
+  },
+  {
+    "tour": "toggle_tour",
+    "storyboard_sha256": "8bb41478275a38445cfac15418c89a90d84f3bae43f6e8b9f9a61772e882b093",
+    "bytes": 9727,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "tray_tour",
+    "storyboard_sha256": "8046f8e7271743ef98c040d2d96f88c8893555d0ac222f7734004085f5c74aa6",
+    "bytes": 15891,
+    "frames": 4,
+    "ms": 4980
+  },
+  {
+    "tour": "tree_view_tour",
+    "storyboard_sha256": "a7913dc4d4d273917c796df0681b6ea3cffe61b486f137fef188e2adf0523139",
+    "bytes": 24356,
+    "frames": 3,
+    "ms": 4500
+  },
+  {
+    "tour": "undo_stack_tour",
+    "storyboard_sha256": "2b775ee327ae9449d00b62acfba1683dfc3cde0c6546b77f862a5ba4561827ce",
+    "bytes": 18030,
+    "frames": 6,
+    "ms": 5000
+  },
+  {
+    "tour": "virtual_list_tour",
+    "storyboard_sha256": "b0c2f6686366068d3c257dc0c7ee5d2c3421574922c12614bdcc5239cac278ce",
+    "bytes": 36729,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "websocket_tour",
+    "storyboard_sha256": "6f55b83f04935626a4caf9ce559d6efb497946dc0ccba2ff601fb0f4a2082b40",
+    "bytes": 14941,
+    "frames": 4,
+    "ms": 4980
+  },
+  {
+    "tour": "window_bars_tour",
+    "storyboard_sha256": "be4aa2efedc65d32611e5e89237fbb95562f62fe3858888d2d39e3886ce560dd",
+    "bytes": 17834,
+    "frames": 5,
+    "ms": 4980
+  },
+  {
+    "tour": "window_options_tour",
+    "storyboard_sha256": "efa6d997a5a57feeb9c9d7a15a548b6878ef5354ae7fadeae34510661e0a57d6",
+    "bytes": 10987,
+    "frames": 2,
+    "ms": 4500
+  },
+  {
+    "tour": "window_tour",
+    "storyboard_sha256": "609b9f09fd7ab725b74fa1a61fc47eeea98faf4537c1e5e46337fa449ef58347",
+    "bytes": 17271,
+    "frames": 3,
+    "ms": 5000
+  },
+  {
+    "tour": "windows_forced_colors_tour",
+    "storyboard_sha256": "8ea1c55d47127e4328f934f79aeacfa9f6435353ffafda9c6b63f1616c7eb7ea",
+    "bytes": 19546,
+    "frames": 3,
+    "ms": 5000
+  }
+]

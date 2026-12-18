@@ -1,5 +1,8 @@
 # documents: recent documents, unsaved documents, file watching, and a data folder per extension
 
+<p><img src="../images/tours/documents_tour.gif" alt="Documents: Open two notes with the same filename and inspect the recent-document entries." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Documents</b>: Open two notes with the same filename and inspect the recent-document entries.</sub></p>
+
 A document application remembers what the user opened, asks before closing unsaved work and names what is unsaved, notices when a file changes on disk, and keeps its own files somewhere safe. YARD opens files through associations and has an edited marker per window, but no recent list, no per-document unsaved state, no watcher, and no folder for an extension's own files. `documents` adds these to the extension handle.
 
 The research behind this contract is kept by the lead. Its sources:

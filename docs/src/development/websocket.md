@@ -1,5 +1,8 @@
 # websocket: WebSocket and server-sent events over YARD's HTTP client
 
+<p><img src="../images/tours/websocket_tour.gif" alt="Websocket: Connect to the local echo server, send text and close the connection." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>WebSocket</b>: Connect to the local echo server, send text and close the connection.</sub></p>
+
 Chat, live dashboards, and sync need a connection that stays open: a WebSocket for both directions, or server-sent events (SSE) for a stream from the server. YARD's HTTP client reads finite bodies; an extension that needs a live connection today must build its own, outside YARD's TLS and proxy settings and without its logging. `websocket` adds a WebSocket client and an SSE client to `yard_http`, through the same client and routes, logged as HTTP is, with a fake for tests.
 
 The research behind this contract is kept by the lead. Its sources:

@@ -1,5 +1,8 @@
 # Layout
 
+<p><img src="images/tours/layout_tour.gif" alt="Selecting the b, c and a cards in the layout's tabs" width="960" /></p>
+<p><sub><code>LAYOUT_TOUR=tabs cargo run -p yard dev</code>: Select b, then c, then a, and read the selected card's node name.</sub></p>
+
 The body of every window holds a tree of layout containers and views. Extensions define the default layout, and users can split, rearrange, resize, hide, show, and zoom nodes. Changes are recorded in a user layer and saved between runs.
 
 ## Splits and Tabs

@@ -1,7 +1,7 @@
 use super::{COLORS, SIZES, card, group};
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, Render, Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Rems, Render, Styled as _, Subscription, Window, div,
 };
 use std::{cell::RefCell, rc::Rc};
 use yard_ui::{
@@ -191,6 +191,13 @@ impl Render for Gallery {
                 .child(CardScroll::focus_target(
                     div()
                         .debug_selector(|| "icon-set-tour-search".into())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.search.focus_handle(cx).focus(window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
                         .child(self.search.clone()),
                 ))
                 .child(

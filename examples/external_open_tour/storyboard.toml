@@ -1,0 +1,8 @@
+alt = "Unsafe external URLs are refused inside the application"
+caption = "Attempt to open a JavaScript URL and read the refusal. Valid URLs in a native run next open the browser outside the window."
+case = "1"
+[[step]]
+hold = 1500
+[[step]]
+click = "external-open-case-6"
+hold = 3000

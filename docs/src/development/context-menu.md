@@ -1,5 +1,8 @@
 # context-menu: menus and popovers for any element
 
+<p><img src="../images/tours/context_menu_tour.gif" alt="Context menu tour: Right click the file target, select Date with the keyboard, and close the menu" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Context menu</b>: Right click the file target, select Date with the keyboard, and close the menu.</sub></p>
+
 YARD has a dropdown and bar-item popups, but no right-click menu, no menu that a button opens, and no general popover. A text field has no cut/copy/paste menu. Every desktop platform has these, and screen readers and keyboard users expect them.
 
 The research behind this contract is kept by the lead. Its sources:

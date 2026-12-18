@@ -1,0 +1,16 @@
+alt = "Printing: Export the sample as A4 PDF and read its completion status. A native Print operation next opens a system dialog outside the window."
+caption = "Export the sample as A4 PDF and read its completion status. A native Print operation next opens a system dialog outside the window."
+case = "export"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "printing-tour-export-a4"
+hold = 1750
+
+[[step]]
+wait = 500
+
+[[step]]
+hold = 1750

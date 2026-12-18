@@ -252,13 +252,20 @@ fn error_status(error: DataError) -> String {
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering the data tour card");
-        let button = |id, label, action| {
+        let button = |id: &'static str, label, action| {
             let view = cx.weak_entity();
-            Button::new(id, label)
-                .disabled(self.pending)
-                .on_click(move |_, cx| {
-                    let _ = view.update(cx, |card, cx| card.request(action, cx));
-                })
+            gpui::div()
+                .flex()
+                .self_start()
+                .debug_selector(|| id.to_string())
+                .child(
+                    Button::new(id, label)
+                        .disabled(self.pending)
+                        .on_click(move |_, cx| {
+                            let _ = view.update(cx, |card, cx| card.request(action, cx));
+                        }),
+                )
+                .into_any_element()
         };
         TourCard::new()
             .debug_selector(|| "data-tour-card".into())

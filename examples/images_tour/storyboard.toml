@@ -1,0 +1,6 @@
+alt = "Images tour: Compare images loaded from bytes, files, and application assets"
+caption = "Compare images loaded from bytes, files, and application assets."
+case = "sources"
+
+[[step]]
+hold = 4000

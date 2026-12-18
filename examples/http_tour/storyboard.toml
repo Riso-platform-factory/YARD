@@ -1,0 +1,11 @@
+alt = "HTTP: fetch a local sample response served inside the recording"
+caption = "Fetch a local sample served in memory inside the recording, then read its successful status, byte count and elapsed time."
+case = "http://127.0.0.1:8000/"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "http-tour-fetch"
+wait = 300
+hold = 3500

@@ -1,0 +1,14 @@
+alt = "Windows forced colors: Toggle the switch and checkbox in the system-color control preview."
+caption = "Toggle the switch and checkbox in the system-color control preview."
+case = "live"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "windows-forced-colors-tour-switch"
+hold = 1750
+
+[[step]]
+click = "windows-forced-colors-tour-checkbox"
+hold = 1750

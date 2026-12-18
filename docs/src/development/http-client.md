@@ -1,5 +1,8 @@
 # http-client: one shared, logged HTTP client
 
+<p><img src="../images/tours/http_tour.gif" alt="HTTP: fetch a local sample response served inside the recording" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>HTTP</b>: Fetch a local sample served in memory inside the recording, then read its successful status, byte count and elapsed time.</sub></p>
+
 Today YARD's startup builds an HTTP client for `yard_update` with `ReqwestClient::user_agent`. That client trusts only the roots bundled with it, not the operating system's store, so it fails behind a corporate TLS-inspecting proxy. It ignores a proxy setting. It logs nothing on its own. And extensions have no client at all, so each would bring its own.
 
 This slice gives the application one client:

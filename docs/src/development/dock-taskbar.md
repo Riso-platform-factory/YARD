@@ -1,5 +1,8 @@
 # dock-taskbar: a badge, progress, and an attention request on the Dock and taskbar
 
+<p><img src="../images/tours/dock_taskbar_tour.gif" alt="Dock taskbar: Set and clear the memory badge. A native run shows the badge in the system Dock or taskbar outside the window." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Dock and taskbar</b>: Set and clear the memory badge. A native run shows the badge in the system Dock or taskbar outside the window.</sub></p>
+
 A mail or chat application shows its unread count on its icon, an export shows its progress there, and a finished task asks for attention while the window is in the background. GPUI can request attention, but it drops the request's id and has no badge or progress, and YARD exposes none of it. `dock-taskbar` adds them to the extension handle.
 
 The research behind this contract is kept by the lead. Its sources:

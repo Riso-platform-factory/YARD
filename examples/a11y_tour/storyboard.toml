@@ -1,0 +1,14 @@
+alt = "A11y: Change the selected choice and open the accessible About dialog."
+caption = "Change the selected choice and open the accessible About dialog."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "next-choice"
+hold = 1750
+
+[[step]]
+click = "open-about"
+hold = 1750

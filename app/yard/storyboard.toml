@@ -1,0 +1,45 @@
+alt = "The YARD sample app: the command palette, the settings editor, a live switch to the dark theme, and a live switch to Vietnamese"
+caption = "Open the command palette and Settings, switch the theme to dark, then switch the language to Vietnamese."
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "cmd-shift-p"
+hold = 1500
+
+[[step]]
+key = "escape"
+hold = 500
+
+[[step]]
+key = "cmd-,"
+hold = 1500
+
+[[step]]
+click = "settings-nav:appearance"
+hold = 700
+
+[[step]]
+click = "field:theme.mode"
+hold = 1000
+
+[[step]]
+click = "menu-row-1"
+hold = 1500
+
+[[step]]
+click = "settings-search"
+hold = 500
+
+[[step]]
+type = "Language"
+hold = 1000
+
+[[step]]
+click = "field:language.locale"
+hold = 1000
+
+[[step]]
+click = "menu-row-2"
+hold = 2000

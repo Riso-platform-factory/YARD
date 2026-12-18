@@ -1,0 +1,7 @@
+alt = "A warning about saved files from a newer application version"
+caption = "Start with saved files from a newer version and read the real warning toast. The newer files are left untouched."
+case = "newer"
+[[step]]
+wait = 300
+[[step]]
+hold = 4500

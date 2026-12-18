@@ -56,6 +56,10 @@ struct Args {
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "record")]
+    if std::env::args().nth(1).as_deref() == Some("record") {
+        return screenshot::record::cli();
+    }
     let args = Args::parse();
     let app = yard::startup::application();
     let home = tempfile::tempdir().expect("a temporary folder can be created");

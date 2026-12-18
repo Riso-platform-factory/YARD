@@ -1,5 +1,8 @@
 # vscode-themes: VS Code themes, themes from extensions, and live reload
 
+<p><img src="../images/tours/themes_tour.gif" alt="Switch to dark mode, select the registered dark theme and compare its swatch." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Registered themes</b>: Switch to dark mode, select the registered dark theme and compare its swatch.</sub></p>
+
 YARD loads Zed theme families from `<config>/themes/` at startup only. It cannot read a VS Code color theme, an extension cannot ship a theme, and a theme cannot give values for the colors extensions register (#41). This slice adds all three, reloads the themes folder live, and bundles VS Code's default themes, keeping One Dark and One Light as the defaults.
 
 ## Design

@@ -1,6 +1,7 @@
 # Welcome
 
 - [Getting Started](./getting-started.md)
+- [Every Tour, Recorded](./tours.md)
 
 # Using an Application
 

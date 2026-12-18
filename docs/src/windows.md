@@ -1,5 +1,8 @@
 # Windows
 
+<p><img src="images/tours/window_tour.gif" alt="Window tour: Open the modal layer, then dismiss it with Escape" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Window</b>: Open the modal layer, then dismiss it with Escape.</sub></p>
+
 An application built on YARD draws each window around a fixed shell frame: a title bar at the top, a body in the middle, and an optional status bar at the bottom. Users can open multiple windows, rearrange each independently, and have all open windows restored on the next launch.
 
 ## Title Bar

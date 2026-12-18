@@ -1,5 +1,8 @@
 # images: images and avatars, local and remote
 
+<p><img src="../images/tours/images_tour.gif" alt="Images tour: Compare images loaded from bytes, files, and application assets" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Images</b>: Compare images loaded from bytes, files, and application assets.</sub></p>
+
 Applications show pictures: a product logo, a user's avatar, a thumbnail from a server, an illustration on an empty screen. GPUI can draw images, but YARD has no component for them, no safe way to load one from a URL, and no place for an application's own image files. `images` adds `yard_ui::Image` and `Avatar`, loading from bytes, files, the application's assets, and HTTPS URLs through `yard_http` with a cache in the cache folder.
 
 The research behind this contract is kept by the lead. Its sources:

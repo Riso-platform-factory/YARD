@@ -1,5 +1,8 @@
 # windows-forced-colors: drawing with the user's Windows contrast theme
 
+<p><img src="../images/tours/windows_forced_colors_tour.gif" alt="Windows forced colors: Toggle the switch and checkbox in the system-color control preview." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Windows forced colors</b>: Toggle the switch and checkbox in the system-color control preview.</sub></p>
+
 A person who uses a Windows contrast theme (Aquatic, Desert, Dusk, Night sky, or their own) expects every application to use those exact colors. WinUI and Chromium do; YARD switches to its own bundled high-contrast palette instead, so its colors differ from everything else on the screen. `windows-forced-colors` makes YARD draw with the eight system colors of the active contrast theme, and follow it live.
 
 The research behind this contract is kept by the lead. Its sources:

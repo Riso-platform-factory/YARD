@@ -1,5 +1,8 @@
 # icon-set: Lucide as YARD's built-in icon set
 
+<p><img src="../images/tours/icon_set_tour.gif" alt="Built-in icons tour: Search the built-in icon gallery for a named icon" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Built-in icons</b>: Search the built-in icon gallery for a named icon.</sub></p>
+
 YARD has 23 built-in icons, Zed's, enough for its own chrome and no more. An application that needs a calendar, a database, or a bell has to find an SVG, redraw it to the grid, and register it. `icon-set` bundles Lucide (ISC, approved by the user on 2026-12-10) as built-in `yard.*` icons, so `IconName::Calendar` works everywhere `IconName::Plus` does, and Zed's icons stay where they are.
 
 The research behind this contract is kept by the lead. Its sources:

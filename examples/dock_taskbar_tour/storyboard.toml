@@ -1,0 +1,18 @@
+alt = "Dock taskbar: Set and clear the memory badge. A native run shows the badge in the system Dock or taskbar outside the window."
+caption = "Set and clear the memory badge. A native run shows the badge in the system Dock or taskbar outside the window."
+case = "badge"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "dock-taskbar-tour-badge-one"
+hold = 1160
+
+[[step]]
+click = "dock-taskbar-tour-badge-many"
+hold = 1160
+
+[[step]]
+click = "dock-taskbar-tour-badge-clear"
+hold = 1160

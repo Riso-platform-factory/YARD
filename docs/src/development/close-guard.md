@@ -1,5 +1,8 @@
 # close-guard: asking before a window closes or the application quits
 
+<p><img src="../images/tours/close_tour.gif" alt="Close: Edit the document, then save it and watch the dirty status clear." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Close protection</b>: Edit the document, then save it and watch the dirty status clear.</sub></p>
+
 An application made from YARD edits things: a note, a form, a document. Before this slice a window closed as soon as the user asked, and the application quit on Cmd+Q / Ctrl+Q without asking any extension, so unsaved work was lost. Window closes and YARD's Quit now run the registered guards; after an allowed close of the last window, the last-window policy and keep-alive decide whether the application quits ([app-lifecycle](./app-lifecycle.md)).
 
 This slice lets an extension do two things:

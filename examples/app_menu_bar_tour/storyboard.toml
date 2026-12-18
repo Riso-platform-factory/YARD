@@ -1,0 +1,11 @@
+alt = "Application menus change language live"
+caption = "Switch the menu labels to Vietnamese, then back to English. Native macOS menus appear in the system menu bar outside the window."
+case = "1"
+[[step]]
+hold = 1500
+[[step]]
+click = "app-menu-bar-tour-row-item-1"
+hold = 1500
+[[step]]
+click = "app-menu-bar-tour-row-item-1"
+hold = 1500

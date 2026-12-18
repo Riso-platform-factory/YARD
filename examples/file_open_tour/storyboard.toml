@@ -1,0 +1,7 @@
+alt = "The startup file handler reports the delivered note"
+caption = "Deliver a sample note through the startup file event and read the Opened 1 file toast. Native runs receive these paths when the system opens an associated file."
+case = "on"
+[[step]]
+wait = 300
+[[step]]
+hold = 4000

@@ -1,5 +1,8 @@
 # global-shortcuts: system-wide shortcuts through the handle
 
+<p><img src="../images/tours/global_shortcuts_tour.gif" alt="Global shortcuts tour: Register and release the shortcut with the memory service" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Global shortcuts</b>: Register and release the shortcut with the memory service. In a native run the system delivers this shortcut even while another application is focused.</sub></p>
+
 A quick-capture or clipboard application opens with a key the user presses anywhere, even when another application has focus. YARD's key bindings work only in its own windows, and GPUI has no system-wide shortcut. `global-shortcuts` lets an extension register one through the handle, on macOS, Windows, and X11.
 
 The research behind this contract is kept by the lead. Its sources:

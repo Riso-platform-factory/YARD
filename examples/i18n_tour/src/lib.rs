@@ -94,34 +94,50 @@ impl Render for Card {
                     .child(
                         ActionRow::new()
                             .child(CardScroll::focus_target(
-                                Button::new("cycle-locale", t(cx, "i18n_tour.switch")).on_click(
-                                    |_, cx| {
-                                        let next = match yard_settings::get::<LanguageSettings>(cx)
-                                            .locale
-                                            .as_deref()
-                                        {
-                                            Some("en") => json!("vi"),
-                                            Some("vi") => Value::Null,
-                                            _ => json!("en"),
-                                        };
-                                        let _ = yard_settings::write_value(
-                                            cx, "language", "locale", next,
-                                        );
-                                    },
-                                ),
+                                gpui::div()
+                                    .flex()
+                                    .self_start()
+                                    .debug_selector(|| "cycle-locale".to_string())
+                                    .child(
+                                        Button::new("cycle-locale", t(cx, "i18n_tour.switch"))
+                                            .on_click(|_, cx| {
+                                                let next = match yard_settings::get::<
+                                                    LanguageSettings,
+                                                >(
+                                                    cx
+                                                )
+                                                .locale
+                                                .as_deref()
+                                                {
+                                                    Some("en") => json!("vi"),
+                                                    Some("vi") => Value::Null,
+                                                    _ => json!("en"),
+                                                };
+                                                let _ = yard_settings::write_value(
+                                                    cx, "language", "locale", next,
+                                                );
+                                            }),
+                                    )
+                                    .into_any_element(),
                             ))
                             .child(CardScroll::focus_target(
-                                Button::new("show-toast", t(cx, "i18n_tour.show_toast")).on_click(
-                                    move |window, cx| {
-                                        extension.show_toast(
-                                            Toast::localized(ToastKind::Info, |cx| {
-                                                t(cx, "i18n_tour.toast")
+                                gpui::div()
+                                    .flex()
+                                    .self_start()
+                                    .debug_selector(|| "show-toast".to_string())
+                                    .child(
+                                        Button::new("show-toast", t(cx, "i18n_tour.show_toast"))
+                                            .on_click(move |window, cx| {
+                                                extension.show_toast(
+                                                    Toast::localized(ToastKind::Info, |cx| {
+                                                        t(cx, "i18n_tour.toast")
+                                                    }),
+                                                    window,
+                                                    cx,
+                                                );
                                             }),
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                ),
+                                    )
+                                    .into_any_element(),
                             )),
                     )
                     .child(

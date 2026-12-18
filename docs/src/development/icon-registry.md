@@ -1,5 +1,8 @@
 # icon-registry: icons extensions own, and product icon themes
 
+<p><img src="../images/tours/icons_tour.gif" alt="Toggle the beacon tab with its registered icon button, then show a toast using registered product icons." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Product icons</b>: Toggle the beacon tab with its registered icon button, then show a toast using registered product icons.</sub></p>
+
 YARD has twelve built-in icons (`yard_ui::IconName`), and an extension cannot add its own: it can draw raw SVG bytes with GPUI's `svg()`, but nothing names them, nothing tints them the way `yard_ui::Icon` does, and nothing lets a user swap them. The side bar (#54) needs one icon per view container, registered by the extension that owns it. This slice adds an icon registry beside `yard_ui`'s built-in icons, and product icon themes that replace icons by id, as VS Code's `productIconThemes` do.
 
 ## Design

@@ -113,13 +113,18 @@ impl Card {
         id: &'static str,
         label: &'static str,
         press: fn(&Extension, &Shared, &mut App),
-    ) -> Button {
+    ) -> gpui::AnyElement {
         let ext = self.ext.clone();
         let state = self.state.clone();
-        Button::new(id, label).on_click(move |_, cx| press(&ext, &state, cx))
+        gpui::div()
+            .flex()
+            .self_start()
+            .debug_selector(|| id.to_string())
+            .child(Button::new(id, label).on_click(move |_, cx| press(&ext, &state, cx)))
+            .into_any_element()
     }
 
-    fn buttons(&self) -> Vec<Button> {
+    fn buttons(&self) -> Vec<gpui::AnyElement> {
         match self.case {
             "simple" => vec![self.button("post", "Post", |ext, _, cx| {
                 ext.show_notification(

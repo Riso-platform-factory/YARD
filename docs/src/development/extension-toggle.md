@@ -1,5 +1,8 @@
 # extension-toggle: turning a compiled-in extension off from the settings
 
+<p><img src="../images/tours/toggle_tour.gif" alt="Extension toggle tour: Press the extension shortcut twice and watch its count increase" width="960" /></p>
+<p><sub><code>TOGGLE_TOUR=on cargo run -p yard dev</code>: Press the extension shortcut twice and watch its count increase.</sub></p>
+
 An application lists its extensions in its composition root (`EXTENSIONS` in `app/<name>/src/startup.rs`), and they are compiled in. A user who does not want one, for example the command palette, turns it off in `settings.json`, without a rebuild. At the next start the extension's `init` does not run, so nothing of it is registered: no component, action, key binding, URL handler, settings section, or node. The user's own layout around it is kept, so turning it on again brings the layout back as the user left it.
 
 ## What the user writes

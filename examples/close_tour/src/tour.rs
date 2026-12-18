@@ -204,30 +204,55 @@ impl Render for Card {
                     .child(
                         ActionRow::new()
                             .child(CardScroll::focus_target(
-                                Button::new("edit", "Edit").on_click(move |window, cx| {
-                                    let _group = tracing::info_span!("close-tour-edit").entered();
-                                    let _ = edit.update(cx, |card, cx| {
-                                        card.set_status(Status::Edited, window, cx);
-                                    });
-                                }),
+                                gpui::div()
+                                    .flex()
+                                    .self_start()
+                                    .debug_selector(|| "edit".to_string())
+                                    .child(Button::new("edit", "Edit").on_click(
+                                        move |window, cx| {
+                                            let _group =
+                                                tracing::info_span!("close-tour-edit").entered();
+                                            let _ = edit.update(cx, |card, cx| {
+                                                card.set_status(Status::Edited, window, cx);
+                                            });
+                                        },
+                                    ))
+                                    .into_any_element(),
                             ))
                             .child(CardScroll::focus_target(
-                                Button::new("save", "Save").on_click(move |window, cx| {
-                                    let _group =
-                                        tracing::info_span!("close-tour-save", delayed = false)
+                                gpui::div()
+                                    .flex()
+                                    .self_start()
+                                    .debug_selector(|| "save".to_string())
+                                    .child(Button::new("save", "Save").on_click(
+                                        move |window, cx| {
+                                            let _group = tracing::info_span!(
+                                                "close-tour-save",
+                                                delayed = false
+                                            )
                                             .entered();
-                                    let _ = save.update(cx, |card, cx| {
-                                        card.set_status(Status::Saved, window, cx);
-                                    });
-                                }),
+                                            let _ = save.update(cx, |card, cx| {
+                                                card.set_status(Status::Saved, window, cx);
+                                            });
+                                        },
+                                    ))
+                                    .into_any_element(),
                             ))
                             .child(CardScroll::focus_target(
-                                Button::new("new-window", "New window").on_click(|window, cx| {
-                                    let _group =
-                                        tracing::info_span!("close-tour-new-window").entered();
-                                    tracing::debug!("requesting a window");
-                                    window.dispatch_action(Box::new(NewWindow), cx);
-                                }),
+                                gpui::div()
+                                    .flex()
+                                    .self_start()
+                                    .debug_selector(|| "new-window".to_string())
+                                    .child(Button::new("new-window", "New window").on_click(
+                                        |window, cx| {
+                                            let _group =
+                                                tracing::info_span!("close-tour-new-window")
+                                                    .entered();
+                                            tracing::debug!("requesting a window");
+                                            window.dispatch_action(Box::new(NewWindow), cx);
+                                        },
+                                    ))
+                                    .into_any_element(),
                             )),
                     )
                     .child(

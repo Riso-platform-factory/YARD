@@ -1,0 +1,30 @@
+alt = "Secrets: Store, read and delete a secret in memory. Native runs use the system credential store."
+caption = "Store, read and delete a secret in memory. Native runs use the system credential store."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "secrets-tour-set"
+hold = 870
+
+[[step]]
+wait = 200
+
+[[step]]
+click = "secrets-tour-get"
+hold = 870
+
+[[step]]
+wait = 200
+
+[[step]]
+click = "secrets-tour-delete"
+hold = 870
+
+[[step]]
+wait = 200
+
+[[step]]
+hold = 870

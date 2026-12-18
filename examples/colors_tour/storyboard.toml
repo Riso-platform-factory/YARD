@@ -1,0 +1,26 @@
+alt = "Switch to the dark theme and watch the registered accent and badge swatches change."
+caption = "Switch to the dark theme and watch the registered accent and badge swatches change."
+case = "on"
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "cmd-,"
+hold = 800
+
+[[step]]
+click = "settings-nav:appearance"
+hold = 800
+
+[[step]]
+click = "field:theme.mode"
+hold = 800
+
+[[step]]
+click = "menu-row-1"
+hold = 800
+
+[[step]]
+key = "cmd-w"
+hold = 800

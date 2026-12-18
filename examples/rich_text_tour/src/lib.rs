@@ -3,8 +3,8 @@
 #![cfg(feature = "dev")]
 
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, Styled, Window, div,
 };
 use yard_shell::Extension;
 use yard_ui::{
@@ -259,6 +259,15 @@ impl Render for Tour {
                 div()
                     .w_full()
                     .debug_selector(|| "rich-text-tour-selectable".into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if let Some(text) = &this.selectable {
+                                text.focus_handle(cx).focus(window, cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
                     .children(self.selectable.clone()),
                 self.status[0]
                     .clone()

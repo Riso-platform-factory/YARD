@@ -1,5 +1,8 @@
 # file-associations: open the application's files from the system
 
+<p><img src="../images/tours/file_open_tour.gif" alt="The startup file handler reports the delivered note" width="960" /></p>
+<p><sub><code>FILE_OPEN_TOUR=on cargo run -p yard dev</code>: Deliver a sample note through the startup file event and read the Opened 1 file toast. Native runs receive these paths when the system opens an associated file.</sub></p>
+
 An application built on YARD can open URLs with its own scheme, but not files: double-clicking a document in Finder, Files, or Explorer does nothing, and `my-app notes.labnote` on the command line drops the path. This slice lets an application declare the file types it opens in `product.toml`, registers them with each system when bundling, and delivers opened files to the extension that claims them, through the same single-instance path as URLs.
 
 ## Design

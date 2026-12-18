@@ -1,0 +1,14 @@
+alt = "Feedback tour: Advance the progress indicator and watch the result"
+caption = "Advance the progress indicator and watch the result."
+case = "progress"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "feedback-tour-advance"
+hold = 1750
+
+[[step]]
+click = "feedback-tour-advance"
+hold = 1750

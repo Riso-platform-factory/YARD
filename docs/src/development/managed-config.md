@@ -1,5 +1,8 @@
 # managed-config: settings locked by the organization
 
+<p><img src="../images/tours/managed_config_tour.gif" alt="Managed configuration tour: Inspect the locked policy values and open Settings to see the managed fields" width="960" /></p>
+<p><sub><code>MANAGED_CONFIG_TOUR=locked cargo run -p yard dev</code>: Inspect the locked policy values and open Settings to see the managed fields.</sub></p>
+
 An organization that deploys an application sets some of its settings for everyone (the proxy, automatic updates, the theme) and keeps users from changing them. Chrome, Edge, Firefox, and VS Code read such policies from MDM on macOS, the registry on Windows, and a root-owned JSON file on Linux. YARD has only the user's `settings.json`. `managed-config` adds a read-only policy layer that overrides and locks a declared list of settings, and shows the lock in the settings editor.
 
 The research behind this contract is kept by the lead. Its sources:

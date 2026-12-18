@@ -204,29 +204,39 @@ impl Render for Clipboard {
                 let kind = section.kind;
                 let (id, label) = section.copy;
                 let tour = cx.weak_entity();
-                let copy = Button::new(id, label).on_click(move |_, cx| {
-                    let _ = tour.update(cx, |tour, cx| {
-                        tour.status[index] =
-                            match tour.owner.write_clipboard(cx, clipboard_fixture(kind)) {
-                                Ok(()) => "Sent to the clipboard".into(),
-                                Err(reason) => format!("{label}: {}", refusal(reason)).into(),
-                            };
-                        cx.notify();
-                    });
-                });
+                let copy = gpui::div()
+                    .flex()
+                    .self_start()
+                    .debug_selector(|| id.to_string())
+                    .child(Button::new(id, label).on_click(move |_, cx| {
+                        let _ = tour.update(cx, |tour, cx| {
+                            tour.status[index] =
+                                match tour.owner.write_clipboard(cx, clipboard_fixture(kind)) {
+                                    Ok(()) => "Sent to the clipboard".into(),
+                                    Err(reason) => format!("{label}: {}", refusal(reason)).into(),
+                                };
+                            cx.notify();
+                        });
+                    }))
+                    .into_any_element();
                 let copy = CardScroll::focus_target(selected(id, copy));
                 let (id, label) = section.paste;
                 let tour = cx.weak_entity();
-                let paste = Button::new(id, label).on_click(move |_, cx| {
-                    let _ = tour.update(cx, |tour, cx| {
-                        tour.status[index] = match tour.owner.read_clipboard(cx, kind) {
-                            Ok(Some(value)) => paste_status(value),
-                            Ok(None) => "The clipboard has nothing of this kind".into(),
-                            Err(reason) => format!("{label}: {}", refusal(reason)).into(),
-                        };
-                        cx.notify();
-                    });
-                });
+                let paste = gpui::div()
+                    .flex()
+                    .self_start()
+                    .debug_selector(|| id.to_string())
+                    .child(Button::new(id, label).on_click(move |_, cx| {
+                        let _ = tour.update(cx, |tour, cx| {
+                            tour.status[index] = match tour.owner.read_clipboard(cx, kind) {
+                                Ok(Some(value)) => paste_status(value),
+                                Ok(None) => "The clipboard has nothing of this kind".into(),
+                                Err(reason) => format!("{label}: {}", refusal(reason)).into(),
+                            };
+                            cx.notify();
+                        });
+                    }))
+                    .into_any_element();
                 let paste = CardScroll::focus_target(selected(id, paste));
                 group(
                     index,

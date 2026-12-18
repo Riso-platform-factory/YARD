@@ -124,34 +124,54 @@ impl Render for Card {
         });
 
         let view = cx.weak_entity();
-        let select_next =
-            Button::new("next-choice", "Select next choice").on_click(move |_, cx| {
-                let _ = view.update(cx, |card, cx| {
-                    card.row = (card.row + 1) % ROWS.len();
-                    cx.notify();
-                });
-            });
+        let select_next = gpui::div()
+            .flex()
+            .self_start()
+            .debug_selector(|| "next-choice".to_string())
+            .child(
+                Button::new("next-choice", "Select next choice").on_click(move |_, cx| {
+                    let _ = view.update(cx, |card, cx| {
+                        card.row = (card.row + 1) % ROWS.len();
+                        cx.notify();
+                    });
+                }),
+            )
+            .into_any_element();
         let view = cx.weak_entity();
-        let refresh = IconButton::new("refresh", IconName::GenericRestore)
-            .aria_label("Refresh")
-            .tooltip(Tooltip::text("Refresh"))
-            .on_click(move |_, cx| {
-                let _ = view.update(cx, |card, cx| {
-                    card.tab = 0;
-                    card.details_open = true;
-                    card.row = 0;
-                    cx.notify();
-                });
-            });
+        let refresh = gpui::div()
+            .flex()
+            .self_start()
+            .debug_selector(|| "refresh".to_string())
+            .child(
+                IconButton::new("refresh", IconName::GenericRestore)
+                    .aria_label("Refresh")
+                    .tooltip(Tooltip::text("Refresh"))
+                    .on_click(move |_, cx| {
+                        let _ = view.update(cx, |card, cx| {
+                            card.tab = 0;
+                            card.details_open = true;
+                            card.row = 0;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .into_any_element();
 
         let extension = self.extension.clone();
         let dump_path = self.dump_path.clone();
-        let about = Button::new("open-about", "Open About").on_click(move |window, cx| {
-            extension.toggle_modal(window, cx, |_, cx| About {
-                focus: cx.focus_handle(),
-                dump_path: dump_path.clone(),
-            });
-        });
+        let about = gpui::div()
+            .flex()
+            .self_start()
+            .debug_selector(|| "open-about".to_string())
+            .child(
+                Button::new("open-about", "Open About").on_click(move |window, cx| {
+                    extension.toggle_modal(window, cx, |_, cx| About {
+                        focus: cx.focus_handle(),
+                        dump_path: dump_path.clone(),
+                    });
+                }),
+            )
+            .into_any_element();
         let toast_buttons = [
             (
                 "info-toast",
@@ -168,9 +188,14 @@ impl Render for Card {
         ]
         .map(|(id, label, kind, text)| {
             let extension = self.extension.clone();
-            Button::new(id, label).on_click(move |window, cx| {
-                extension.show_toast(Toast::new(kind, text), window, cx);
-            })
+            gpui::div()
+                .flex()
+                .self_start()
+                .debug_selector(|| id.to_string())
+                .child(Button::new(id, label).on_click(move |window, cx| {
+                    extension.show_toast(Toast::new(kind, text), window, cx);
+                }))
+                .into_any_element()
         });
 
         TourCard::new()
@@ -263,8 +288,16 @@ impl Render for About {
     }
 }
 
-fn dump_button(path: PathBuf) -> Button {
-    Button::new("dump-tree", "Dump tree").on_click(move |window, _| dump_tree(window, &path))
+fn dump_button(path: PathBuf) -> gpui::AnyElement {
+    gpui::div()
+        .flex()
+        .self_start()
+        .debug_selector(|| "dump-tree".to_string())
+        .child(
+            Button::new("dump-tree", "Dump tree")
+                .on_click(move |window, _| dump_tree(window, &path)),
+        )
+        .into_any_element()
 }
 
 fn dump_tree(window: &Window, path: &Path) {

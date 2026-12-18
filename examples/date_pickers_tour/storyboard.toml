@@ -1,0 +1,18 @@
+alt = "Date pickers: Open the bounded date picker, move to the next date and select it."
+caption = "Open the bounded date picker, move to the next date and select it."
+case = "date"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "date-pickers-tour-date-bounded/trigger"
+hold = 1160
+
+[[step]]
+key = "right"
+hold = 1160
+
+[[step]]
+key = "enter"
+hold = 1160

@@ -1,0 +1,14 @@
+alt = "System events: Acquire and release an in-memory keep-awake request."
+caption = "Acquire and release an in-memory keep-awake request."
+case = "keep-awake"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "system-events-tour-keep-awake"
+hold = 1750
+
+[[step]]
+click = "system-events-tour-keep-awake"
+hold = 1750

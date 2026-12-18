@@ -1,0 +1,14 @@
+alt = "Window tour: Open the modal layer, then dismiss it with Escape"
+caption = "Open the modal layer, then dismiss it with Escape."
+case = "modal-layer"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "OPEN-MODAL"
+hold = 1750
+
+[[step]]
+key = "escape"
+hold = 1750

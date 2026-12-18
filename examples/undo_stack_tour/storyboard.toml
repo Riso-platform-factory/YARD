@@ -1,0 +1,26 @@
+alt = "Undo stack: Add two items, rename the first, then undo and redo the rename."
+caption = "Add two items, rename the first, then undo and redo the rename."
+case = "list"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "undo-stack-tour-add-item"
+hold = 700
+
+[[step]]
+click = "undo-stack-tour-add-item"
+hold = 700
+
+[[step]]
+click = "undo-stack-tour-rename-first"
+hold = 700
+
+[[step]]
+key = "cmd-z"
+hold = 700
+
+[[step]]
+key = "cmd-shift-z"
+hold = 700

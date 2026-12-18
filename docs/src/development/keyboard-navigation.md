@@ -1,5 +1,8 @@
 # keyboard-navigation: every control reachable from the keyboard
 
+<p><img src="../images/tours/keyboard_nav_tour.gif" alt="Keyboard navigation tour: Move keyboard focus through the button, icon button, and switch" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Keyboard navigation</b>: Move keyboard focus through the button, icon button, and switch.</sub></p>
+
 Today, almost nothing in YARD is reachable with `Tab`:
 
 - only a `Switch` with `on_toggle` and a `Dropdown`'s trigger set a tab index;

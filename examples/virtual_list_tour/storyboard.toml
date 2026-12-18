@@ -1,0 +1,14 @@
+alt = "Virtual list: Jump to the middle and end of the virtual list."
+caption = "Jump to the middle and end of the virtual list."
+case = "large"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "virtual-list-tour-jump-middle"
+hold = 1750
+
+[[step]]
+click = "virtual-list-tour-jump-last"
+hold = 1750

@@ -8,8 +8,8 @@
 //! promoted.
 
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Window, div,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, Styled, Subscription, Window, div,
 };
 use yard_shell::Extension;
 use yard_ui::{
@@ -144,6 +144,13 @@ impl Render for Card {
                     .child(CardScroll::focus_target(
                         TextField::frame(self.notes.focus_handle(cx).is_focused(window), cx)
                             .debug_selector(|| "text-area-tour-notes-frame".into())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.notes.focus_handle(cx).focus(window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .child(self.notes.clone()),
                     ))
                     .child(

@@ -1,0 +1,17 @@
+alt = "Press layout-aware bracket and shifted shortcuts and watch the recorded action names."
+caption = "Press layout-aware bracket and shifted shortcuts and watch the recorded action names."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "cmd-["
+hold = 800
+
+[[step]]
+key = "cmd-shift-z"
+hold = 800
+
+[[step]]
+hold = 1500

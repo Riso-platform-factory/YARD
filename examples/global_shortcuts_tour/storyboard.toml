@@ -1,0 +1,14 @@
+alt = "Global shortcuts tour: Register and release the shortcut with the memory service"
+caption = "Register and release the shortcut with the memory service. In a native run the system delivers this shortcut even while another application is focused."
+case = "active"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "global-shortcuts-tour-register"
+hold = 1750
+
+[[step]]
+click = "global-shortcuts-tour-release"
+hold = 1750

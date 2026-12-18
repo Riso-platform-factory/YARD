@@ -1,5 +1,8 @@
 # external-open: opening a link, revealing a file, opening a file
 
+<p><img src="../images/tours/external_open_tour.gif" alt="Unsafe external URLs are refused inside the application" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Open externally</b>: Attempt to open a JavaScript URL and read the refusal. Valid URLs in a native run next open the browser outside the window.</sub></p>
+
 An application made from YARD often needs to hand something to the operating system: a help link opened in the browser, a `mailto:` link in the mail client, a saved file shown in Finder or Explorer, a document opened in the application that owns its type. GPUI can do all three, but it checks nothing, returns nothing, and on some failures logs the full URL or path.
 
 This slice gives every extension three methods on its handle. Each checks what it is given before GPUI sees it, refuses what could run a program or reach the network unexpectedly, and logs without the user's data.

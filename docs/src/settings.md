@@ -1,5 +1,8 @@
 # Settings
 
+<p><img src="images/tours/settings_tour.gif" alt="Settings: Increase the registered size setting twice and watch the displayed value update." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Settings</b>: Increase the registered size setting twice and watch the displayed value update.</sub></p>
+
 Application and extension settings live in a single JSON file, `settings.json`, inside the application's config directory (see [Product Config](./building/product-config.md#application-directories)). Settings are organized into named top-level sections and reload automatically when the file changes.
 
 The user changes settings inside the application, in Settings (Cmd+, on macOS, Ctrl+, on Windows and Linux, or the first item of the application menu), which the `settings_editor` extension provides. Settings opens as a tab. Its side bar holds the search field and the pages in groups (Preferences: General, Appearance, Accessibility; System: Network, Extensions; then the application's own sections under its name); each page shows its sub-groups as framed cards of rows, with rarely used settings under "Advanced" ([settings-groups](./development/settings-groups.md)). A saved value that breaks the published schema, at any depth, is shown as invalid with a repair control. The file is the storage, not the interface: YARD never adds a `$schema` key to it, and the schema file it writes next to it is for developers and administrators.

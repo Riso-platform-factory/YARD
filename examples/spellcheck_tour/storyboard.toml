@@ -1,0 +1,19 @@
+alt = "Spellcheck: Turn spelling marks off and back on in the seeded fields."
+caption = "Turn spelling marks off and back on in the seeded fields."
+case = "fields"
+
+[[step]]
+wait = 500
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "spellcheck-tour-spelling-switch"
+wait = 500
+hold = 1750
+
+[[step]]
+click = "spellcheck-tour-spelling-switch"
+wait = 500
+hold = 1750

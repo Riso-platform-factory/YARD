@@ -210,20 +210,31 @@ impl Render for Card {
                                     .gap(Space::S4.rems(cx))
                                     .child(
                                         ActionRow::new().child(CardScroll::focus_target(
-                                            Button::new(("external-open-case", index), case.label)
-                                                .on_click(move |_, cx| {
-                                                    let _ = view.update(cx, |card, cx| {
-                                                        let case = &mut card.cases[index];
-                                                        case.result = match case
-                                                            .action
-                                                            .run(&card.extension, cx)
-                                                        {
-                                                            Ok(()) => "opened".into(),
-                                                            Err(error) => error.to_string(),
-                                                        };
-                                                        cx.notify();
-                                                    });
-                                                }),
+                                            div()
+                                                .flex()
+                                                .self_start()
+                                                .debug_selector(|| {
+                                                    format!("external-open-case-{index}")
+                                                })
+                                                .child(
+                                                    Button::new(
+                                                        ("external-open-case", index),
+                                                        case.label,
+                                                    )
+                                                    .on_click(move |_, cx| {
+                                                        let _ = view.update(cx, |card, cx| {
+                                                            let case = &mut card.cases[index];
+                                                            case.result = match case
+                                                                .action
+                                                                .run(&card.extension, cx)
+                                                            {
+                                                                Ok(()) => "opened".into(),
+                                                                Err(error) => error.to_string(),
+                                                            };
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                                ),
                                         )),
                                     )
                                     .children((!case.result.is_empty()).then(|| {

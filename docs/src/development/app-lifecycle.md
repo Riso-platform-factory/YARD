@@ -1,5 +1,8 @@
 # app-lifecycle: staying alive without windows, reopening, and standard menus
 
+<p><img src="../images/tours/lifecycle_tour.gif" alt="Lifecycle tour: Inspect the window with the keep-alive policy enabled" width="960" /></p>
+<p><sub><code>LIFECYCLE_TOUR=keep-alive cargo run -p yard dev</code>: Inspect the window with the keep-alive policy enabled. Closing its final window in a native run leaves the application running.</sub></p>
+
 Before this slice YARD quit on every system when the last window closed, never handled a click on the Dock icon, and the sample and new apps had no standard Edit and Window menus. GPUI itself never quits on its own, so this is YARD's choice to make.
 
 On macOS an application normally stays alive after its last window closes, and a click on the Dock icon opens a window again. A tray application (#17) must stay alive on every system. YARD now does both by default and gives the sample and new apps the standard menus.

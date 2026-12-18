@@ -1,0 +1,14 @@
+alt = "Rich text tour: Focus the selectable rich text and select its contents"
+caption = "Focus the selectable rich text and select its contents."
+case = "selectable"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "rich-text-tour-selectable"
+hold = 1750
+
+[[step]]
+key = "cmd-a"
+hold = 1750

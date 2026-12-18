@@ -60,7 +60,7 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
     extensions
 }
 
-fn menus(product: &yard_product::Product, cx: &gpui::App) -> Vec<gpui::Menu> {
+pub(super) fn menus(product: &yard_product::Product, cx: &gpui::App) -> Vec<gpui::Menu> {
     let mut menus = crate::menus::menus(product, cx);
     app_menu_bar_tour::append_menus(cx, &mut menus);
     menus

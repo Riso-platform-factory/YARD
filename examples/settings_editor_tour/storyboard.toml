@@ -1,0 +1,18 @@
+alt = "Settings editor: Open the tour settings section and change its Preview toggle among the generated field types."
+caption = "Open the tour settings section and change its Preview toggle among the generated field types."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "cmd-,"
+hold = 1160
+
+[[step]]
+click = "settings-nav:app:settings_editor_tour"
+hold = 1160
+
+[[step]]
+click = "field:settings_editor_tour.preview"
+hold = 1160

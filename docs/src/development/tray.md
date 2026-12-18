@@ -1,5 +1,8 @@
 # tray: an icon in the menu bar or notification area, with a menu of actions
 
+<p><img src="../images/tours/tray_tour.gif" alt="Tray: Show, update and remove the memory tray icon. In a native run the system tray shows the icon and its updated menu outside the window." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>System tray</b>: Show, update and remove the memory tray icon. In a native run the system tray shows the icon and its updated menu outside the window.</sub></p>
+
 Many desktop applications keep an icon where the system shows status:
 - the menu bar's right side on macOS;
 - the notification area of the taskbar on Windows;

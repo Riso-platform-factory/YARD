@@ -138,18 +138,25 @@ impl Render for Panel {
                     .child(
                         ActionRow::new()
                             .child(CardScroll::focus_target(
-                                IconButton::new("toggle-tab", self.orbit.clone())
-                                    .aria_label(if show_tab {
-                                        "Hide beacon tab"
-                                    } else {
-                                        "Show beacon tab"
-                                    })
-                                    .tooltip(Tooltip::text(if show_tab {
-                                        "Hide beacon tab"
-                                    } else {
-                                        "Show beacon tab"
-                                    }))
-                                    .on_click(toggle_tab),
+                                gpui::div()
+                                    .flex()
+                                    .self_start()
+                                    .debug_selector(|| "toggle-tab".to_string())
+                                    .child(
+                                        IconButton::new("toggle-tab", self.orbit.clone())
+                                            .aria_label(if show_tab {
+                                                "Hide beacon tab"
+                                            } else {
+                                                "Show beacon tab"
+                                            })
+                                            .tooltip(Tooltip::text(if show_tab {
+                                                "Hide beacon tab"
+                                            } else {
+                                                "Show beacon tab"
+                                            }))
+                                            .on_click(toggle_tab),
+                                    )
+                                    .into_any_element(),
                             ))
                             .children(tab.map(CardScroll::focus_target)),
                     ),
@@ -181,20 +188,30 @@ impl Render for Panel {
                                 ),
                             ))
                             .child(CardScroll::focus_target(
-                                Button::new("show-toast", "Show toast")
-                                    .start_icon(IconName::Plus)
-                                    .end_icon(if self.selected == 0 {
-                                        self.beacon.clone()
-                                    } else {
-                                        self.orbit.clone()
-                                    })
-                                    .on_click(move |window, cx| {
-                                        extension.show_toast(
-                                            Toast::new(ToastKind::Info, "Product icons are active"),
-                                            window,
-                                            cx,
-                                        );
-                                    }),
+                                gpui::div()
+                                    .flex()
+                                    .self_start()
+                                    .debug_selector(|| "show-toast".to_string())
+                                    .child(
+                                        Button::new("show-toast", "Show toast")
+                                            .start_icon(IconName::Plus)
+                                            .end_icon(if self.selected == 0 {
+                                                self.beacon.clone()
+                                            } else {
+                                                self.orbit.clone()
+                                            })
+                                            .on_click(move |window, cx| {
+                                                extension.show_toast(
+                                                    Toast::new(
+                                                        ToastKind::Info,
+                                                        "Product icons are active",
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                    )
+                                    .into_any_element(),
                             )),
                     ),
             ))

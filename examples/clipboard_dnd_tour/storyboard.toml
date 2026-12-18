@@ -1,0 +1,14 @@
+alt = "Clipboard dnd: Copy and paste text through the in-memory clipboard, then read the pasted text and length."
+caption = "Copy and paste text through the in-memory clipboard, then read the pasted text and length."
+case = "clipboard"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "clipboard-tour-copy-text"
+hold = 1750
+
+[[step]]
+click = "clipboard-tour-paste-text"
+hold = 1750

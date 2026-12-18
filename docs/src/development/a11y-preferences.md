@@ -1,5 +1,8 @@
 # a11y-preferences: following the system's accessibility preferences
 
+<p><img src="../images/tours/a11y_prefs_tour.gif" alt="A11y prefs: Show a toast using the effective accessibility preferences." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Accessibility preferences</b>: Show a toast using the effective accessibility preferences.</sub></p>
+
 YARD follows the system's light or dark appearance, and nothing else. A user who turned on high contrast, reduced motion, or larger text in the system's settings gets none of it in a YARD application. This slice reads those preferences on each system, applies them, and lets the user override them. It also makes the native window frame on macOS follow the theme YARD shows.
 
 ## Design

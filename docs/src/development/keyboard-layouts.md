@@ -1,5 +1,8 @@
 # keyboard-layouts: shortcuts that work on every keyboard layout
 
+<p><img src="../images/tours/keyboard_layout_tour.gif" alt="Press layout-aware bracket and shifted shortcuts and watch the recorded action names." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Keyboard layout</b>: Press layout-aware bracket and shifted shortcuts and watch the recorded action names.</sub></p>
+
 YARD's default shortcuts and the ones extensions bind are written for a US keyboard: `cmd-[`, `ctrl-\``, `cmd-shift-z`. On a German, French, or Turkish layout, some of those characters are on other keys or need extra modifiers. A shortcut can then stop working or fire from a different key than the menu shows.
 
 GPUI has the pieces Zed uses:

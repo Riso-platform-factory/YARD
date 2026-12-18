@@ -1,5 +1,8 @@
 # feedback: progress, spinners, callouts, badges, empty states, and a toast queue
 
+<p><img src="../images/tours/feedback_tour.gif" alt="Feedback tour: Advance the progress indicator and watch the result" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Feedback</b>: Advance the progress indicator and watch the result.</sub></p>
+
 An application tells the user what is happening: a download at 40 %, work of unknown length, a warning that stays until it is fixed, a count of unread items, an empty folder with a way forward, and short messages that come and go. YARD has toasts, but a second toast erases the first, and nothing else. `feedback` adds these components to `yard_ui` and turns the toast layer into a queue.
 
 The research behind this contract is kept by the lead. Its sources:

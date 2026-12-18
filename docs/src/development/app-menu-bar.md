@@ -1,5 +1,8 @@
 # app-menu-bar: the application's menus in the title bar
 
+<p><img src="../images/tours/app_menu_bar_tour.gif" alt="Application menus change language live" width="960" /></p>
+<p><sub><code>APP_MENU_BAR_TOUR=1 cargo run -p yard dev</code>: Switch the menu labels to Vietnamese, then back to English. Native macOS menus appear in the system menu bar outside the window.</sub></p>
+
 On macOS, an application's menus (`set_menus`) appear in the system menu bar. GPUI at the pin stores them on Linux and Windows and draws nothing, so a YARD application there has no menu bar. Its commands can be reached only by key bindings and the command palette.
 
 `app-menu-bar` draws the same menus in the title bar on Linux and Windows, with the keyboard conventions of those systems.

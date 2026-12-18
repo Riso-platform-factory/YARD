@@ -1,0 +1,10 @@
+alt = "Notification: Post a notification and read its status. A native run next shows the system notification banner outside the window."
+caption = "Post a notification and read its status. A native run next shows the system notification banner outside the window."
+case = "simple"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "post"
+hold = 3500

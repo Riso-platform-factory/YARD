@@ -1,0 +1,16 @@
+alt = "Background jobs tour: Advance a background job and inspect its progress"
+caption = "Advance a background job and inspect its progress."
+case = "progress"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "background-jobs-tour-start-known"
+hold = 1750
+
+[[step]]
+wait = 500
+
+[[step]]
+hold = 2500

@@ -1,5 +1,8 @@
 # data-table: a virtualized table of typed rows
 
+<p><img src="../images/tours/data_table_tour.gif" alt="Data table: Select a table cell and move the selection down and right." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Data table</b>: Select a table cell and move the selection down and right.</sub></p>
+
 An application that shows records (files, jobs, accounts, log lines) needs a table: columns, sorting, selection, keyboard movement, and copy. YARD has lists, but no table. `data-table` adds `yard_ui::DataTable`.
 
 The research behind this contract is kept by the lead. Its sources:

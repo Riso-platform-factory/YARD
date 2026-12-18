@@ -1,0 +1,34 @@
+alt = "Switch to dark mode, select the registered dark theme and compare its swatch."
+caption = "Switch to dark mode, select the registered dark theme and compare its swatch."
+case = "on"
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "cmd-,"
+hold = 800
+
+[[step]]
+click = "settings-nav:appearance"
+hold = 800
+
+[[step]]
+click = "field:theme.mode"
+hold = 800
+
+[[step]]
+click = "menu-row-1"
+hold = 800
+
+[[step]]
+click = "field:theme.dark"
+hold = 800
+
+[[step]]
+click = "menu-row-4"
+hold = 800
+
+[[step]]
+key = "cmd-w"
+hold = 800

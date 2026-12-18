@@ -1,5 +1,8 @@
 # virtual-list: a list of many rows of any height, and a two-axis scroll area
 
+<p><img src="../images/tours/virtual_list_tour.gif" alt="Virtual list: Jump to the middle and end of the virtual list." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Virtual list</b>: Jump to the middle and end of the virtual list.</sub></p>
+
 A chat, a log, a search result, or a feed has rows of different heights, often thousands of them, and some grow at the bottom while the user reads. YARD's `ScrollList` builds only the visible rows, but every row has one height, and `ScrollArea` scrolls only vertically. `virtual-list` adds `yard_ui::VirtualList`, a list of rows of any height that builds only what is visible and can keep its view at the bottom, and lets `ScrollArea` scroll along both axes.
 
 The research behind this contract is kept by the lead. Its sources:

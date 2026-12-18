@@ -1,0 +1,14 @@
+alt = "Settings: Increase the registered size setting twice and watch the displayed value update."
+caption = "Increase the registered size setting twice and watch the displayed value update."
+case = "write"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "size-plus-one"
+hold = 1750
+
+[[step]]
+click = "size-plus-one"
+hold = 1750

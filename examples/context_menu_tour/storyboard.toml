@@ -1,0 +1,19 @@
+alt = "Context menu tour: Right click the file target, select Date with the keyboard, and close the menu"
+caption = "Right click the file target, select Date with the keyboard, and close the menu."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "context-menu-tour-target"
+button = "right"
+hold = 1160
+
+[[step]]
+key = "d"
+hold = 1160
+
+[[step]]
+key = "enter"
+hold = 1160

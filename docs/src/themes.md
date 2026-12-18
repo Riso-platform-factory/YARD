@@ -1,5 +1,8 @@
 # Themes
 
+<p><img src="images/tours/theme_tour.gif" alt="Switch from the light theme to the dark theme and compare the text and palette samples." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Theme</b>: Switch from the light theme to the dark theme and compare the text and palette samples.</sub></p>
+
 YARD's theme engine controls colors, the UI font, and spacing density across every window. All appearance options live in the `"theme"` section of [`settings.json`](./settings.md) and update live as soon as the file changes.
 
 ## Theme Configuration

@@ -19,3 +19,19 @@ clap.workspace = true
 image.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
+
+gif = { version = "0.14.2", optional = true }
+toml = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+yard_test = { workspace = true, optional = true }
+yard_shell = { workspace = true, optional = true }
+
+migrate_tour = { path = "../migrate_tour", optional = true }
+
+images_tour = { path = "../images_tour", optional = true }
+
+http_client = { workspace = true, optional = true }
+
+[features]
+record = ["yard/dev", "dep:gif", "dep:toml", "dep:serde_json", "dep:sha2", "dep:yard_test", "dep:yard_shell", "dep:migrate_tour", "dep:images_tour", "dep:http_client"]

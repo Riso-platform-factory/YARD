@@ -1,5 +1,8 @@
 # clipboard-dnd: the clipboard, dropped files, and drags between components
 
+<p><img src="../images/tours/clipboard_dnd_tour.gif" alt="Clipboard dnd: Copy and paste text through the in-memory clipboard, then read the pasted text and length." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Clipboard and drag</b>: Copy and paste text through the in-memory clipboard, then read the pasted text and length.</sub></p>
+
 Applications copy and paste text and images, accept files dragged in from the system's file manager, and let the user drag items between parts of a window. YARD copies text in a few components, but an extension has no clipboard API, no drop target, and no way to drag between its components. `clipboard-dnd` adds a clipboard API on the extension handle, a file drop target in `yard_ui`, and typed drags between components.
 
 The research behind this contract is kept by the lead. Its sources:

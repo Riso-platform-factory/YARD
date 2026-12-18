@@ -1,0 +1,15 @@
+alt = "Managed configuration tour: Inspect the locked policy values and open Settings to see the managed fields"
+caption = "Inspect the locked policy values and open Settings to see the managed fields."
+case = "locked"
+appearance = "dark"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "managed-config-tour-open-settings"
+hold = 1000
+
+[[step]]
+click = "settings-nav:appearance"
+hold = 2500

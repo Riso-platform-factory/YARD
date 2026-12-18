@@ -1,5 +1,8 @@
 # window-options: window sizes, full screen, always on top, and a title per window
 
+<p><img src="../images/tours/window_options_tour.gif" alt="Requesting a small window and reading the completion status" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Window options</b>: Open a small window and read Window opened. In a native run a 480 by 320 window opens beside this card.</sub></p>
+
 An application chooses how big its windows open and how small they may get, lets the user go full screen and keep a window above others, and names each window after what it shows. YARD opens every window the same way: no minimum, GPUI's default size, one title for the whole application, and no full-screen command of its own. `window-options` adds application defaults, options per window, a full-screen command, an always-on-top command, and a title per window.
 
 The research behind this contract is kept by the lead. Its sources:

@@ -1,5 +1,8 @@
 # data-migrations: saved files survive format changes
 
+<p><img src="../images/tours/migrate_tour.gif" alt="A warning about saved files from a newer application version" width="960" /></p>
+<p><sub><code>MIGRATE_TOUR=newer cargo run -p yard dev</code>: Start with saved files from a newer version and read the real warning toast. The newer files are left untouched.</sub></p>
+
 YARD saves six kinds of JSON files for the user: `layout.json`, `layouts/<name>.json`, `session.json`, `window.json`, `state.json`, and `store/<extension>.json`. Each has `"version": 1`. Before this slice nothing read another version: a file from a newer version (after a downgrade) or a corrupt file was replaced by defaults, and the defaults were written over it:
 
 - `session.json` within 100 ms of startup;

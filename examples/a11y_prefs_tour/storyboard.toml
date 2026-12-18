@@ -1,0 +1,11 @@
+alt = "A11y prefs: Show a toast using the effective accessibility preferences."
+caption = "Show a toast using the effective accessibility preferences."
+case = "on"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "a11y-tour-toast"
+wait = 300
+hold = 3500

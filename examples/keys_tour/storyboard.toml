@@ -1,0 +1,14 @@
+alt = "Keys tour: Press the window shortcut twice and watch both cards receive the ping"
+caption = "Press the window shortcut twice and watch both cards receive the ping."
+case = "all"
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "ctrl-alt-p"
+hold = 1750
+
+[[step]]
+key = "ctrl-alt-p"
+hold = 1750

@@ -1,0 +1,8 @@
+alt = "Requesting a file through the headless dialog service"
+caption = "Press Open file and leave the result area visible. In a native run the system file chooser appears outside this window."
+case = "open"
+[[step]]
+hold = 1500
+[[step]]
+click = "choose-path"
+hold = 3000

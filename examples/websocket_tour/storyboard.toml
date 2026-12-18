@@ -1,0 +1,24 @@
+alt = "Websocket: Connect to the local echo server, send text and close the connection."
+caption = "Connect to the local echo server, send text and close the connection."
+case = "echo"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "websocket-tour-connect"
+hold = 1160
+
+[[step]]
+wait = 300
+
+[[step]]
+click = "websocket-tour-send-text"
+hold = 1160
+
+[[step]]
+wait = 300
+
+[[step]]
+click = "websocket-tour-close"
+hold = 1160

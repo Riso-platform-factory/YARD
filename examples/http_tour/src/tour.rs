@@ -140,11 +140,17 @@ impl Render for Card {
                     )
                     .child(
                         ActionRow::new().child(CardScroll::focus_target(
-                            Button::new("http-tour-fetch", "Fetch")
-                                .disabled(self.pending)
-                                .on_click(move |_, cx| {
-                                    let _ = view.update(cx, |card, cx| card.fetch(cx));
-                                }),
+                            div()
+                                .flex()
+                                .self_start()
+                                .debug_selector(|| "http-tour-fetch".into())
+                                .child(
+                                    Button::new("http-tour-fetch", "Fetch")
+                                        .disabled(self.pending)
+                                        .on_click(move |_, cx| {
+                                            let _ = view.update(cx, |card, cx| card.fetch(cx));
+                                        }),
+                                ),
                         )),
                     )
                     .child(

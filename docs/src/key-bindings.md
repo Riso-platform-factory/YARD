@@ -1,5 +1,8 @@
 # Key Bindings
 
+<p><img src="images/tours/keys_tour.gif" alt="Keys tour: Press the window shortcut twice and watch both cards receive the ping" width="960" /></p>
+<p><sub><code>KEYS_TOUR=all cargo run -p yard dev</code>: Press the window shortcut twice and watch both cards receive the ping.</sub></p>
+
 Every visible layout node can take keyboard focus, and actions run against the focused node or the active window. YARD binds Zed-style defaults at startup and lets users override, add, or remove bindings in `keymap.json` with live reload.
 
 ## Default Key Bindings

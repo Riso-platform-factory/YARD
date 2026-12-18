@@ -1,5 +1,8 @@
 # cache-dir: a folder for regenerable caches
 
+<p><img src="../images/tours/cache_tour.gif" alt="Cache folder tour: Write the sample cache file and read its path and completion status" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Cache folder</b>: Write the sample cache file and read its path and completion status.</sub></p>
+
 An application and its extensions need a place for files they can rebuild: downloaded thumbnails, compiled indexes, HTTP responses. Today YARD has `config`, `data`, and `logs`. Putting caches in `data` puts them in the user's backups and in Time Machine, and mixes them with files that cannot be rebuilt. Every platform has a cache location that backups skip and the OS may clear.
 
 ## The folder

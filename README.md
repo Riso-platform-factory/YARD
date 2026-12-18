@@ -25,6 +25,7 @@
     <img src="docs/src/images/yard-tour.gif" alt="The YARD sample app on macOS: the command palette, the settings editor, a live switch to the dark theme, and a live switch to Vietnamese" width="960" />
   </p>
   <p><sub>The sample app (<code>cargo run -p yard</code>) on macOS: the command palette, the settings editor, the dark theme and Vietnamese, each switched live.</sub></p>
+  <p><a href="docs/src/tours.md">Every tour, recorded</a></p>
 </div>
 
 ---

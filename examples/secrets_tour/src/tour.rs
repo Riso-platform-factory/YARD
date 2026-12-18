@@ -173,11 +173,18 @@ impl Render for Card {
         ]
         .map(|(id, label, action)| {
             let view = view.clone();
-            Button::new(id, label)
-                .disabled(self.pending)
-                .on_click(move |_, cx| {
-                    let _ = view.update(cx, |card, cx| action.run(card, cx));
-                })
+            gpui::div()
+                .flex()
+                .self_start()
+                .debug_selector(|| id.to_string())
+                .child(
+                    Button::new(id, label)
+                        .disabled(self.pending)
+                        .on_click(move |_, cx| {
+                            let _ = view.update(cx, |card, cx| action.run(card, cx));
+                        }),
+                )
+                .into_any_element()
         });
 
         let storage = [clean, set, get, overwrite, delete];

@@ -1,5 +1,8 @@
 # background-jobs: named jobs with progress, cancel, and quit
 
+<p><img src="../images/tours/background_jobs_tour.gif" alt="Background jobs tour: Advance a background job and inspect its progress" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Background jobs</b>: Advance a background job and inspect its progress.</sub></p>
+
 Applications do work that takes a while: indexing, a sync, an export. The user should see that it is running, how far it is, be able to cancel it, and not lose it by quitting. YARD spawns work in many places, but an extension has no named job, no shared place to show it, and quit does not know about it. `background-jobs` adds jobs on the extension handle, a status bar item with a list of jobs, and a quit check.
 
 The research behind this contract is kept by the lead. Its sources:

@@ -148,13 +148,20 @@ impl Render for Card {
                     .children(self.write.then(|| {
                         let size = settings.size;
                         h_flex().child(CardScroll::focus_target(
-                            Button::new("size-plus-one", "size +1").on_click(move |_, cx| {
-                                yard_settings::write::<TourSettings>(
-                                    cx,
-                                    "size",
-                                    serde_json::json!(size + 1),
-                                );
-                            }),
+                            gpui::div()
+                                .flex()
+                                .self_start()
+                                .debug_selector(|| "size-plus-one".to_string())
+                                .child(Button::new("size-plus-one", "size +1").on_click(
+                                    move |_, cx| {
+                                        yard_settings::write::<TourSettings>(
+                                            cx,
+                                            "size",
+                                            serde_json::json!(size + 1),
+                                        );
+                                    },
+                                ))
+                                .into_any_element(),
                         ))
                     }))
                     .child(
@@ -173,15 +180,24 @@ impl Render for Card {
                             SectionHeader::new("Invalid write")
                                 .debug_selector("settings-tour-group-1-heading"),
                         )
-                        .child(h_flex().child(CardScroll::focus_target(
-                            Button::new("wrong-type", "wrong type").on_click(|_, cx| {
-                                yard_settings::write::<TourSettings>(
-                                    cx,
-                                    "size",
-                                    serde_json::json!("big"),
-                                );
-                            }),
-                        ))),
+                        .child(
+                            h_flex().child(CardScroll::focus_target(
+                                gpui::div()
+                                    .flex()
+                                    .self_start()
+                                    .debug_selector(|| "wrong-type".to_string())
+                                    .child(Button::new("wrong-type", "wrong type").on_click(
+                                        |_, cx| {
+                                            yard_settings::write::<TourSettings>(
+                                                cx,
+                                                "size",
+                                                serde_json::json!("big"),
+                                            );
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            )),
+                        ),
                 )
             }))
     }

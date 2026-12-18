@@ -1,5 +1,8 @@
 # window-bars: the window's regions take typed contributions from extensions
 
+<p><img src="../images/tours/window_bars_tour.gif" alt="Window bars: Reveal the left and right sidebars, then open Recent Files from the status bar." width="960" /></p>
+<p><sub><code>WINDOW_BARS_TOUR=plain cargo run -p yard dev</code>: Reveal the left and right sidebars, then open Recent Files from the status bar.</sub></p>
+
 The user, on 2026-11-30, set the direction in four points:
 1. **The regions are always there.** A window has a title bar, an Activity Bar, a left side bar, a body, a right side bar, and a status bar. A region shows only when an extension contributes to it.
 2. **Contributions are typed.** An extension contributes only what YARD provides a component for, and each region takes its own kinds. A tree in the title bar is not possible.

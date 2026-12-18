@@ -11,6 +11,7 @@ pub enum TourKind {
 pub struct Tour {
     pub name: &'static str,
     pub page_id: &'static str,
+    pub doc_page: &'static str,
     pub title: &'static str,
     pub description: &'static str,
     pub group: &'static str,
@@ -32,12 +33,18 @@ impl Global for Starter {}
 pub fn set_process_starter(cx: &mut App, starter: ProcessStarter) {
     cx.set_global(Starter(starter));
 }
+/// The dev application's menus, including own-window tour contributions.
+pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<gpui::Menu> {
+    super::review::menus(product, cx)
+}
+
 pub fn catalog() -> &'static [Tour] {
     TOURS
 }
 static TOURS: &[Tour] = &[
     Tour {
         name: "a11y_prefs_tour",
+        doc_page: "development/a11y-preferences.md",
         page_id: "tour:a11y_prefs_tour",
         title: "Accessibility preferences",
         description: "Preview accessibility preferences and their effect on controls.",
@@ -49,6 +56,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "a11y_tour",
+        doc_page: "development/accessibility.md",
         page_id: "tour:a11y_tour",
         title: "Accessibility",
         description: "Inspect accessible names, focus order, live status and tree snapshots.",
@@ -60,6 +68,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "app_menu_bar_tour",
+        doc_page: "development/app-menu-bar.md",
         page_id: "tour:app_menu_bar_tour",
         title: "Application menu bar",
         description: "Try application menus, keyboard commands and language changes.",
@@ -71,6 +80,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "autostart_tour",
+        doc_page: "development/autostart.md",
         page_id: "tour:autostart_tour",
         title: "Autostart",
         description: "Enable, inspect and disable this application’s login item.",
@@ -82,6 +92,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "background_jobs_tour",
+        doc_page: "development/background-jobs.md",
         page_id: "tour:background_jobs_tour",
         title: "Background jobs",
         description: "Run jobs with progress, cancellation, failures and quit handling.",
@@ -93,6 +104,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "cache_tour",
+        doc_page: "development/cache-dir.md",
         page_id: "tour:cache_tour",
         title: "Cache folder",
         description: "Write a sample file and reveal the extension’s cache folder.",
@@ -104,6 +116,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "clipboard_dnd_tour",
+        doc_page: "development/clipboard-dnd.md",
         page_id: "tour:clipboard_dnd_tour",
         title: "Clipboard and drag",
         description: "Copy and paste text, drop files and drag components.",
@@ -115,6 +128,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "close_tour",
+        doc_page: "development/close-guard.md",
         page_id: "tour:close_tour",
         title: "Close protection",
         description: "Try save prompts, cancelled closes and delayed saves.",
@@ -126,6 +140,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "colors_tour",
+        doc_page: "development/theme-color-registry.md",
         page_id: "tour:colors_tour",
         title: "Colors",
         description: "Inspect extension colors across light, dark and high contrast themes.",
@@ -137,6 +152,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "context_menu_tour",
+        doc_page: "development/context-menu.md",
         page_id: "tour:context_menu_tour",
         title: "Context menu",
         description: "Open contextual menus for text, selections and custom content.",
@@ -148,6 +164,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "data_table_tour",
+        doc_page: "development/data-table.md",
         page_id: "tour:data_table_tour",
         title: "Data table",
         description: "Browse large tables, select cells, resize columns and copy records.",
@@ -159,6 +176,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "data_tour",
+        doc_page: "development/data-store.md",
         page_id: "tour:data_tour",
         title: "Data store",
         description: "Load and edit notes with extension-owned database migrations.",
@@ -170,6 +188,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "date_pickers_tour",
+        doc_page: "development/date-pickers.md",
         page_id: "tour:date_pickers_tour",
         title: "Date pickers",
         description: "Choose dates, times and ranges with calendar constraints.",
@@ -181,6 +200,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "dock_taskbar_tour",
+        doc_page: "development/dock-taskbar.md",
         page_id: "tour:dock_taskbar_tour",
         title: "Dock and taskbar",
         description: "Set badges, show progress and request attention through the system.",
@@ -192,6 +212,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "documents_tour",
+        doc_page: "development/documents.md",
         page_id: "tour:documents_tour",
         title: "Documents",
         description: "Open recent documents, protect edits, watch files and save data.",
@@ -203,6 +224,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "external_open_tour",
+        doc_page: "development/external-open.md",
         page_id: "tour:external_open_tour",
         title: "Open externally",
         description: "Open links and sample files with the system’s default applications.",
@@ -214,6 +236,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "feedback_tour",
+        doc_page: "development/feedback.md",
         page_id: "tour:feedback_tour",
         title: "Feedback",
         description: "Try progress indicators, messages, callouts and queued feedback.",
@@ -225,6 +248,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "file_dialog_tour",
+        doc_page: "development/file-dialogs.md",
         page_id: "tour:file_dialog_tour",
         title: "File dialogs",
         description: "Choose files, folders or a destination with native dialogs.",
@@ -236,6 +260,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "file_open_tour",
+        doc_page: "development/file-associations.md",
         page_id: "tour:file_open_tour",
         title: "File open",
         description: "Receive document batches handed to the application by the system.",
@@ -247,6 +272,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "form_controls_tour",
+        doc_page: "development/form-controls.md",
         page_id: "tour:form_controls_tour",
         title: "Form controls",
         description: "Compare text fields, choices, switches and numeric controls.",
@@ -258,6 +284,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "http_tour",
+        doc_page: "development/http-client.md",
         page_id: "tour:http_tour",
         title: "HTTP",
         description: "Fetch a URL and inspect status, response size and timing.",
@@ -273,6 +300,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "global_shortcuts_tour",
+        doc_page: "development/global-shortcuts.md",
         page_id: "tour:global_shortcuts_tour",
         title: "Global shortcuts",
         description: "Register and release system shortcuts, including refused registrations.",
@@ -284,6 +312,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "i18n_tour",
+        doc_page: "development/i18n.md",
         page_id: "tour:i18n_tour",
         title: "Localization",
         description: "Switch languages and inspect translated messages and plural forms.",
@@ -295,6 +324,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "icon_set_tour",
+        doc_page: "development/icon-set.md",
         page_id: "tour:icon_set_tour",
         title: "Built-in icons",
         description: "Browse built-in icons and compare sizes and color roles.",
@@ -306,6 +336,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "icons_tour",
+        doc_page: "development/icon-registry.md",
         page_id: "tour:icons_tour",
         title: "Product icons",
         description: "Register extension icons and choose a product icon theme.",
@@ -317,6 +348,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "images_tour",
+        doc_page: "development/images.md",
         page_id: "tour:images_tour",
         title: "Images",
         description: "Compare asset, file, cached and remote images with avatars.",
@@ -328,6 +360,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "keyboard_layout_tour",
+        doc_page: "development/keyboard-layouts.md",
         page_id: "tour:keyboard_layout_tour",
         title: "Keyboard layout",
         description: "Inspect key bindings as the system keyboard layout changes.",
@@ -339,6 +372,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "keyboard_nav_tour",
+        doc_page: "development/keyboard-navigation.md",
         page_id: "tour:keyboard_nav_tour",
         title: "Keyboard navigation",
         description: "Navigate controls, modal dialogs and composite widgets with keys.",
@@ -350,6 +384,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "keys_tour",
+        doc_page: "key-bindings.md",
         page_id: "tour:keys_tour",
         title: "Keys",
         description: "Try bindings, named contexts and actions in a dedicated root layout.",
@@ -361,6 +396,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "layout_tour",
+        doc_page: "layout.md",
         page_id: "tour:layout_tour",
         title: "Layout",
         description: "Explore root components, slots, splits, tabs and layout operations.",
@@ -416,6 +452,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "lifecycle_tour",
+        doc_page: "development/app-lifecycle.md",
         page_id: "tour:lifecycle_tour",
         title: "Lifecycle",
         description: "Exercise quitting and keeping the application alive without a window.",
@@ -427,6 +464,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "locale_formats_tour",
+        doc_page: "development/locale-formats.md",
         page_id: "tour:locale_formats_tour",
         title: "Locale formats",
         description: "Inspect localized numbers, dates, times and format settings.",
@@ -438,6 +476,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "log_tour",
+        doc_page: "building/logging.md",
         page_id: "tour:log_tour",
         title: "Log",
         description: "Exercise log levels, nested groups, panics and interrupted work.",
@@ -449,6 +488,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "managed_config_tour",
+        doc_page: "development/managed-config.md",
         page_id: "tour:managed_config_tour",
         title: "Managed configuration",
         description: "Inspect policies read at startup and attempts to change locked settings.",
@@ -460,6 +500,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "migrate_tour",
+        doc_page: "development/data-migrations.md",
         page_id: "tour:migrate_tour",
         title: "Migrate",
         description: "Start with newer, corrupt, old or clean application state files.",
@@ -471,6 +512,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "notification_tour",
+        doc_page: "development/os-notifications.md",
         page_id: "tour:notification_tour",
         title: "Notifications",
         description: "Send system notifications with actions, replacement and dismissal.",
@@ -482,6 +524,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "printing_tour",
+        doc_page: "development/printing.md",
         page_id: "tour:printing_tour",
         title: "Printing",
         description: "Export a sample document to PDF or open the native print dialog.",
@@ -493,6 +536,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "rich_text_tour",
+        doc_page: "development/rich-text.md",
         page_id: "tour:rich_text_tour",
         title: "Rich text",
         description: "Inspect styled spans, links, truncation and selectable text.",
@@ -504,6 +548,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "secrets_tour",
+        doc_page: "development/secrets.md",
         page_id: "tour:secrets_tour",
         title: "Secrets",
         description: "Store, retrieve and remove a sample secret through the system service.",
@@ -515,6 +560,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "settings_editor_tour",
+        doc_page: "development/settings-ui.md",
         page_id: "tour:settings_editor_tour",
         title: "Settings editor",
         description: "Add editable settings sections and inspect their generated controls.",
@@ -526,6 +572,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "settings_tour",
+        doc_page: "settings.md",
         page_id: "tour:settings_tour",
         title: "Settings",
         description: "Inspect extension settings, validation, ownership and theme selection.",
@@ -537,6 +584,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "spellcheck_tour",
+        doc_page: "development/spellcheck.md",
         page_id: "tour:spellcheck_tour",
         title: "Spellcheck",
         description: "Check seeded text, inspect suggestions and manage learned words.",
@@ -548,6 +596,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "system_events_tour",
+        doc_page: "development/system-events.md",
         page_id: "tour:system_events_tour",
         title: "System events",
         description: "Observe system events and request or release keep-awake holdings.",
@@ -559,6 +608,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "text_area_tour",
+        doc_page: "development/text-area.md",
         page_id: "tour:text_area_tour",
         title: "Text area",
         description: "Edit multiline text and inspect selection, wrapping and validation.",
@@ -570,6 +620,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "theme_tour",
+        doc_page: "themes.md",
         page_id: "tour:theme_tour",
         title: "Theme",
         description: "Inspect a card’s theme colors and typography.",
@@ -581,6 +632,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "themes_tour",
+        doc_page: "development/vscode-themes.md",
         page_id: "tour:themes_tour",
         title: "Registered themes",
         description: "Register and select themes in different supported formats.",
@@ -592,6 +644,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "toggle_tour",
+        doc_page: "development/extension-toggle.md",
         page_id: "tour:toggle_tour",
         title: "Extension toggle",
         description: "Turn an extension off and on while retaining the host layout.",
@@ -603,6 +656,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "tray_tour",
+        doc_page: "development/tray.md",
         page_id: "tour:tray_tour",
         title: "System tray",
         description: "Create, update and remove a system tray icon and its menu.",
@@ -614,6 +668,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "tree_view_tour",
+        doc_page: "development/tree-view.md",
         page_id: "tour:tree_view_tour",
         title: "Tree view",
         description: "Browse large and lazy trees with selection and empty states.",
@@ -625,6 +680,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "undo_stack_tour",
+        doc_page: "development/undo-stack.md",
         page_id: "tour:undo_stack_tour",
         title: "Undo stack",
         description: "Undo and redo changes, grouped operations and saved states.",
@@ -636,6 +692,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "virtual_list_tour",
+        doc_page: "development/virtual-list.md",
         page_id: "tour:virtual_list_tour",
         title: "Virtual list",
         description: "Browse large lists, stream chat messages and compare scroll areas.",
@@ -647,6 +704,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "websocket_tour",
+        doc_page: "development/websocket.md",
         page_id: "tour:websocket_tour",
         title: "WebSocket",
         description: "Run a local server and try WebSockets, event streams and limits.",
@@ -658,6 +716,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "window_bars_tour",
+        doc_page: "development/window-bars.md",
         page_id: "tour:window_bars_tour",
         title: "Window bars",
         description: "Explore title, status and side bars, view toggles and popup items.",
@@ -669,6 +728,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "window_options_tour",
+        doc_page: "development/window-options.md",
         page_id: "tour:window_options_tour",
         title: "Window options",
         description: "Open windows with different sizes, fullscreen states and titles.",
@@ -680,6 +740,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "window_tour",
+        doc_page: "windows.md",
         page_id: "tour:window_tour",
         title: "Window",
         description: "Try title and status items, modal layers, toasts and prompts.",
@@ -698,6 +759,7 @@ static TOURS: &[Tour] = &[
     },
     Tour {
         name: "windows_forced_colors_tour",
+        doc_page: "development/windows-forced-colors.md",
         page_id: "tour:windows_forced_colors_tour",
         title: "Windows forced colors",
         description: "Inspect system and fixed high contrast palettes with live transitions.",

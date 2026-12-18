@@ -1,0 +1,6 @@
+alt = "Lifecycle tour: Inspect the window with the keep-alive policy enabled"
+caption = "Inspect the window with the keep-alive policy enabled. Closing its final window in a native run leaves the application running."
+case = "keep-alive"
+
+[[step]]
+hold = 4000

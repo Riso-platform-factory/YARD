@@ -1,0 +1,14 @@
+alt = "Built-in icons tour: Search the built-in icon gallery for a named icon"
+caption = "Search the built-in icon gallery for a named icon."
+case = "gallery"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "icon-set-tour-search"
+hold = 1750
+
+[[step]]
+type = "check"
+hold = 1750

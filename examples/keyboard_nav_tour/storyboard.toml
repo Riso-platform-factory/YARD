@@ -1,0 +1,18 @@
+alt = "Keyboard navigation tour: Move keyboard focus through the button, icon button, and switch"
+caption = "Move keyboard focus through the button, icon button, and switch."
+case = "controls"
+
+[[step]]
+hold = 1500
+
+[[step]]
+key = "tab"
+hold = 1160
+
+[[step]]
+key = "tab"
+hold = 1160
+
+[[step]]
+key = "tab"
+hold = 1160

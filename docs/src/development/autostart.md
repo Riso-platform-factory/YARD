@@ -1,5 +1,8 @@
 # autostart: start the application at login
 
+<p><img src="../images/tours/autostart_tour.gif" alt="Autostart: Enable and disable the memory login item. A native run adds and removes the application in the system login items." width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Autostart</b>: Enable and disable the memory login item. A native run adds and removes the application in the system login items.</sub></p>
+
 Many desktop applications offer "Open at login": a mail client, a sync tool, a tray utility. Each system has its own place for this:
 - the Login Items of System Settings on macOS;
 - the `Run` key and Task Manager's Startup apps on Windows;

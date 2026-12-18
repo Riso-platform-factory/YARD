@@ -1,0 +1,14 @@
+alt = "Locale formats: Switch the number, date and currency examples to Vietnamese and back to English."
+caption = "Switch the number, date and currency examples to Vietnamese and back to English."
+case = "formats"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "locale-formats-tour-lang-vietnamese"
+hold = 1750
+
+[[step]]
+click = "locale-formats-tour-lang-english"
+hold = 1750

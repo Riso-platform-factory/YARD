@@ -82,6 +82,8 @@ A selector that matches nothing, or a step the window refuses, stops the recordi
 
 Each step acts through real input: a mouse down and up on the element's bounds, or a key down and up. It never sends an action directly, so a GIF shows what a person's click or key really does.
 
+A click is accepted when the window handles the mouse down or up, when focus moves into the clicked element, or when the element's own pixels change after the click. The pixel evidence counts only if two captures of the element just before the click were equal; an element that changes on its own must be handled or focused instead. An update that starts on its own right after those captures can still pass for the click's effect, so the lead looks at every GIF's frames before they are committed.
+
 ### 3. Encoding
 
 The recorder writes the GIF with the `gif` crate (MIT OR Apache-2.0, already in `Cargo.lock`).

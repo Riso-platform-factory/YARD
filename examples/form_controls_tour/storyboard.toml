@@ -1,0 +1,13 @@
+alt = "Toggling the Wrap lines checkbox"
+caption = "Toggle Wrap lines and inspect the checked state."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "form-controls-tour-row-item-0"
+hold = 1160
+
+[[step]]
+hold = 2500

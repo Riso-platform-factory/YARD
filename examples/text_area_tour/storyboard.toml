@@ -1,0 +1,14 @@
+alt = "Text area tour: Focus the notes area and type a short multi-line note"
+caption = "Focus the notes area and type a short multi-line note."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "text-area-tour-notes-frame"
+hold = 1750
+
+[[step]]
+type = "A recorded note.\nSecond line."
+hold = 1750

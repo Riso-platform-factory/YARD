@@ -2,6 +2,8 @@
 
 Run `I18N_TOUR=1 cargo run -p yard dev` to open the tour card. Use a test profile if you want to keep your usual language setting. The tour writes `language.locale` to `settings.json`.
 
+In `cargo run -p yard dev` it is the **Localization** tab: open it from the Tours list, or with **Tours: Open Localization** in the command palette. It does nothing until its tab is first selected. `I18N_TOUR=<case>` opens its tab on that case at startup.
+
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
 1. Click **Change language** until the card shows English (`en`). Check the greeting, the personalized greeting with Linh, and the counts `0 items`, `1 item`, `2 items`, and `5 items`.

@@ -119,7 +119,7 @@ Written first, by a worker who does not write the code, with `yard_test`'s `Test
 
 ### The test extension, `examples/keyboard_nav_tour`
 
-Without `KEYBOARD_NAV_TOUR` it does nothing. With a case, it shows a page of controls:
+In `cargo run -p yard dev` it is the **Keyboard navigation** tab, opened from the Tours list or with **Tours: Open Keyboard navigation**; it does nothing until the tab is first selected, and `KEYBOARD_NAV_TOUR=<case>` opens the tab on that case at startup. With a case, it shows a page of controls:
 - `controls`: one of each control, one disabled;
 - `modal`: a button opening a modal with fields, and one opening a modal with no field;
 - `composites` (part B): a tab bar, a list, and a toolbar.

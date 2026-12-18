@@ -2,7 +2,7 @@
 
 This tour exercises `locale-formats` (#74): the formatters (part A) and the language list in settings (part B).
 
-Without `LOCALE_FORMATS_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Locale formats". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Locale formats** tab: open it from the Tours list, or with **Tours: Open Locale formats** in the command palette. It does nothing until its tab is first selected. `LOCALE_FORMATS_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Locale formats". An unknown case logs a `WARN` and draws nothing.
 
 Its buttons change only the application's language setting in the fresh `YARD_HOME`; it never changes the system's language, region, or time zone.
 

@@ -1,10 +1,12 @@
 # Secrets tour
 
-From the repository root, run `SECRETS_TOUR=1 cargo run dev`. In PowerShell, use `$env:SECRETS_TOUR = '1'; cargo run dev`. With any other setting or no setting, the tour does nothing.
+From the repository root, run `SECRETS_TOUR=1 cargo run dev`. In PowerShell, use `$env:SECRETS_TOUR = '1'; cargo run dev`.
+
+In `cargo run -p yard dev` it is the **Secrets** tab: open it from the Tours list, or with **Tours: Open Secrets** in the command palette. It does nothing until its tab is first selected. `SECRETS_TOUR=<case>` opens its tab on that case at startup.
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
-The buttons become available after the tour attempts to delete `tour-key`. It requests deletion at quit if it successfully wrote the entry during that run. GPUI gives quit work 200 ms, so a slow store can leave the entry for the next startup cleanup. If the system prompts for access, allow it to exercise the success cases. The card shows any startup cleanup error and lets you try the buttons.
+Its other buttons become available after **Start clean**, which attempts to delete `tour-key`. It requests deletion at quit if it successfully wrote the entry during that run. GPUI gives quit work 200 ms, so a slow store can leave the entry for the next startup cleanup. If the system prompts for access, allow it to exercise the success cases. The card shows any startup cleanup error and lets you try the buttons.
 
 | Action | Expected result |
 | --- | --- |

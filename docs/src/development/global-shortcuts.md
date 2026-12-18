@@ -86,7 +86,7 @@ Native work for a registration (the X11 worker's grabs and rollback included) ru
 
 ### The test extension
 
-`examples/global_shortcuts_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `GLOBAL_SHORTCUTS_TOUR` it does nothing. It registers a shortcut only when the person presses **Register**, only one of `ctrl-alt-shift-f8`, `-f9`, or `-f10`, and releases it when another is chosen, the card closes, or the application quits.
+`examples/global_shortcuts_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Global shortcuts** tab, opened from the Tours list or with **Tours: Open Global shortcuts**; it does nothing until the tab is first selected, and `GLOBAL_SHORTCUTS_TOUR=<case>` opens the tab on that case at startup. It registers a shortcut only when the person presses **Register**, only one of `ctrl-alt-shift-f8`, `-f9`, or `-f10`, and releases it when another is chosen, the card closes, or the application quits.
 
 | Case | What it shows |
 |---|---|

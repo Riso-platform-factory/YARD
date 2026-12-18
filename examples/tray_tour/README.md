@@ -1,6 +1,8 @@
 # Tray tour
 
-From the repository root, run `TRAY_TOUR=1 cargo run dev`. In PowerShell, run `$env:TRAY_TOUR = '1'; cargo run dev`. The tour does nothing unless `TRAY_TOUR` is set to `1`.
+From the repository root, run `TRAY_TOUR=1 cargo run dev`. In PowerShell, run `$env:TRAY_TOUR = '1'; cargo run dev`.
+
+In `cargo run -p yard dev` it is the **System tray** tab: open it from the Tours list, or with **Tours: Open System tray** in the command palette. It does nothing until its tab is first selected. `TRAY_TOUR=<case>` opens its tab on that case at startup.
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 

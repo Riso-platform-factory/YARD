@@ -2,7 +2,7 @@
 
 This tour exercises `background-jobs` (#67): jobs on the extension handle (part A), the status bar item and the list of jobs (part B), and the quit check (part C).
 
-Without `BACKGROUND_JOBS_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Background jobs". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Background jobs** tab: open it from the Tours list, or with **Tours: Open Background jobs** in the command palette. It does nothing until its tab is first selected. `BACKGROUND_JOBS_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Background jobs". An unknown case logs a `WARN` and draws nothing.
 
 Its jobs only wait on timers and count in memory: they write no files, start no processes, and reach no network.
 

@@ -2,6 +2,8 @@
 
 `cargo run dev` loads the review extension. Set `HTTP_TOUR` to the URL you want to fetch. The card appears only when that variable is set. Click **Fetch** to see the status, bytes received (up to 1 MiB), and elapsed time, or an error.
 
+In `cargo run -p yard dev` it is the **HTTP** tab: open it from the Tours list, or with **Tours: Open HTTP** in the command palette. It does nothing until its tab is first selected. `HTTP_TOUR=<case>` opens its tab on that case at startup.
+
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
 Use a fresh settings directory for the tour.

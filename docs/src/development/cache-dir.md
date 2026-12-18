@@ -62,8 +62,8 @@ std::fs::write(dir.join("thumbs.bin"), bytes)?;
 
 ### The test extension
 
-`examples/cache_tour`. Without `CACHE_TOUR` it does nothing. With `CACHE_TOUR=1`, it:
-- writes `hello.txt` into its cache folder;
+`examples/cache_tour`. In `cargo run -p yard dev` it is the **Cache folder** tab, opened from the Tours list or with **Tours: Open Cache folder**; it does nothing until the tab is first selected, and `CACHE_TOUR=<case>` opens the tab on that case at startup. With `CACHE_TOUR=1`, it:
+- writes `hello.txt` into its cache folder when **Write sample** is pressed;
 - shows the path on a card, or the error when there is no cache folder;
 - has a button that reveals the folder.
 

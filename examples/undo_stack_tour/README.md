@@ -2,7 +2,7 @@
 
 This tour exercises `undo-stack` (#73): the history (part A), the saved state (part B), and the Edit menu and keys (part C).
 
-Without `UNDO_STACK_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Undo stack". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Undo stack** tab: open it from the Tours list, or with **Tours: Open Undo stack** in the command palette. It does nothing until its tab is first selected. `UNDO_STACK_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Undo stack". An unknown case logs a `WARN` and draws nothing.
 
 It saves only in memory and touches no file.
 

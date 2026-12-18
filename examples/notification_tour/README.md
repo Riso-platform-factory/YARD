@@ -2,6 +2,8 @@
 
 Without `NOTIFICATION_TOUR`, the extension contributes nothing.
 
+In `cargo run -p yard dev` it is the **Notifications** tab: open it from the Tours list, or with **Tours: Open Notifications** in the command palette. It does nothing until its tab is first selected. `NOTIFICATION_TOUR=<case>` opens its tab on that case at startup.
+
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
 With a case, a root card shows that case's buttons and, below them, `last response: none` until a notification is clicked. A click on the body shows `last response: body, tag <tag>`; a click on a button shows its id, for example `last response: reply, tag message`.

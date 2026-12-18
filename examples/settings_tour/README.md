@@ -1,10 +1,10 @@
 # settings_tour
 
-A test extension for the settings engine, `yard_settings`. When `app/yard/src/dev/review.rs` lists it as `("settings_tour", settings_tour::init)` among the extensions it passes to the startup, and `app/yard/Cargo.toml` depends on it as an optional dependency turned on by `dev`, `cargo run dev` loads it into the running app. Every feature it covers is in production. It is loaded by `app/yard/src/dev/review.rs` with the other tours, and does nothing without its variable. Its second extension, `settings_guest`, is listed as `("settings_guest", settings_tour::guest_init)`.
+A test extension for the settings engine, `yard_settings`. When `app/yard/src/dev/review.rs` lists it as `("settings_tour", settings_tour::init)` among the extensions it passes to the startup, and `app/yard/Cargo.toml` depends on it as an optional dependency turned on by `dev`, `cargo run dev` loads it into the running app. Every feature it covers is in production. It is loaded by `app/yard/src/dev/review.rs` with the other tours. Its second extension, `settings_guest`, is listed as `("settings_guest", settings_tour::guest_init)`.
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
-Without a case it does nothing, so a plain `cargo run dev` shows only what the app really does. With a case, it declares a section of its own through its handle and places one card that shows the section's values, read from the engine while the card draws.
+In `cargo run -p yard dev` it is the **Settings** tab: open it from the Tours list, or with **Tours: Open Settings** in the command palette. It does nothing until its tab is first selected. `SETTINGS_TOUR=<case>` opens its tab on that case at startup. With a case, it declares a section of its own through its handle and places one card that shows the section's values, read from the engine while the card draws.
 
 Its section:
 

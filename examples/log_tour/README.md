@@ -1,6 +1,6 @@
 # log_tour
 
-A test extension for the log engine, `yard_log`. When `app/yard/src/dev/review.rs` lists it among the extensions it passes to the startup, and `app/yard/Cargo.toml` depends on it, `cargo run dev` loads it into the running app. The log engine is in production, so it is not loaded now; add both lines back to check the log engine again. Without a case it does nothing, so a plain `cargo run dev` shows only what the app really does. With a case, it exercises the engine through work that really runs.
+A test extension for the log engine, `yard_log`. When `app/yard/src/dev/review.rs` lists it among the extensions it passes to the startup, and `app/yard/Cargo.toml` depends on it, `cargo run dev` loads it into the running app. The log engine is in production, so it is not loaded now; add both lines back to check the log engine again. In `cargo run -p yard dev` it is the **Log** tab, which explains each case and has a **Run in its own window** button per case; the tab itself does nothing. With `LOG_TOUR` set, it runs as below, and the tour list does not claim the root. With a case, it exercises the engine through work that really runs.
 
 It has no stage and is never in production.
 

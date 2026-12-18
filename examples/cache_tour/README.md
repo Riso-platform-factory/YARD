@@ -4,7 +4,7 @@ This tour exercises `cache-dir` (#32), the folder where an application and its e
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
-Without `CACHE_TOUR` it does nothing. A plain `cargo run -p yard dev` therefore shows only what the application itself does.
+In `cargo run -p yard dev` it is the **Cache folder** tab: open it from the Tours list, or with **Tours: Open Cache folder** in the command palette. It does nothing until its tab is first selected. `CACHE_TOUR=<case>` opens its tab on that case at startup. A plain `cargo run -p yard dev` therefore shows only what the application itself does.
 
 ## Cases
 
@@ -20,7 +20,7 @@ Without `CACHE_TOUR` it does nothing. A plain `cargo run -p yard dev` therefore 
 
 - **The card:**
   - it shows `<home>/cache/cache_tour`;
-  - it says `hello.txt written`;
+  - after **Write sample**, it says `hello.txt written`;
   - the file holds "Hello from the cache tour."
 - **The trace:**
   - `paths-resolve` has a `cache` line with `<home>/cache`;
@@ -29,5 +29,5 @@ Without `CACHE_TOUR` it does nothing. A plain `cargo run -p yard dev` therefore 
 
 ### Platform folder (macOS)
 
-- **The card:** it shows `~/Library/Caches/yard/cache_tour`, and `hello.txt` is there.
+- **The card:** it shows `~/Library/Caches/yard/cache_tour`; after **Write sample**, `hello.txt` is there.
 - **After the run:** the folder is disposable. Delete `~/Library/Caches/yard` afterwards if you like.

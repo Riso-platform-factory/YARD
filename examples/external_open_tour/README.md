@@ -2,6 +2,8 @@
 
 Run from the repository root. Use a fresh settings directory so saved layouts and extension settings do not affect the tour.
 
+In `cargo run -p yard dev` it is the **Open externally** tab: open it from the Tours list, or with **Tours: Open Open externally** in the command palette. It does nothing until its tab is first selected. `EXTERNAL_OPEN_TOUR=<case>` opens its tab on that case at startup.
+
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
 ```sh

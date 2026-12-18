@@ -60,7 +60,7 @@ Nothing with nothing to undo, and an edit with no change, is an `info`-free no-o
 
 ### The test extension
 
-`examples/undo_stack_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `UNDO_STACK_TOUR` it does nothing; it saves only in memory.
+`examples/undo_stack_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Undo stack** tab, opened from the Tours list or with **Tours: Open Undo stack**; it does nothing until the tab is first selected, and `UNDO_STACK_TOUR=<case>` opens the tab on that case at startup.
 
 | Case | What it shows |
 |---|---|

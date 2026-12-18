@@ -2,7 +2,7 @@
 
 This tour exercises `managed-config` (#36): settings that an organization locks for everyone, read once at start.
 
-Without `MANAGED_CONFIG_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Managed configuration". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Managed configuration** tab, which explains each case and has a **Run in its own window** button per case; the tab itself does nothing. With `MANAGED_CONFIG_TOUR` set, it runs as below, and the tour list does not claim the root. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Managed configuration". An unknown case logs a `WARN` and draws nothing.
 
 Policies are read before any extension runs, so the tour cannot set them itself. In a `dev` build, `YARD_POLICY_FILE` points the startup at one of the files in `policies/` instead of the system's policy source. The tour never writes to the system's policy locations, and a production build ignores the variable.
 

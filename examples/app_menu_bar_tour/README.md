@@ -2,7 +2,7 @@
 
 This tour exercises `app-menu-bar` (#58): the application's menus drawn in the title bar on Linux and Windows (part A, the drawn bar; part B, the keyboard, comes later).
 
-Without `APP_MENU_BAR_TOUR=1`, it does nothing. With it, it adds two menus to the sample application's own menus. On macOS, it also forces the drawn bar, which production never shows there, so the bar can be reviewed.
+In `cargo run -p yard dev` it is the **Application menu bar** tab, which explains each case and has a **Run in its own window** button per case; the tab itself does nothing. With `APP_MENU_BAR_TOUR` set, it runs as below, and the tour list does not claim the root. With it, it adds two menus to the sample application's own menus. On macOS, it also forces the drawn bar, which production never shows there, so the bar can be reviewed.
 
 ## Running it
 

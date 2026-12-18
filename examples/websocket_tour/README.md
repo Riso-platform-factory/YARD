@@ -2,7 +2,7 @@
 
 This tour exercises `websocket` (#69): the upgrade (part A), the WebSocket client (part B), server-sent events (part C), and their lifetime and logging (part D).
 
-Without `WEBSOCKET_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "WebSocket". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **WebSocket** tab: open it from the Tours list, or with **Tours: Open WebSocket** in the command palette. It does nothing until its tab is first selected. `WEBSOCKET_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "WebSocket". An unknown case logs a `WARN` and draws nothing.
 
 Its server listens on a loopback address the system chooses, only while the card is shown, and the tour's loopback capability reaches only that address. Nothing leaves the machine; no proxy setting is used for it.
 

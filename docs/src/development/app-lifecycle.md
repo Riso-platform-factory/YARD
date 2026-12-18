@@ -69,7 +69,7 @@ ext.set_keep_alive(true, cx);
 
 ### The test extension, `examples/lifecycle_tour`
 
-Without `LIFECYCLE_TOUR` it does nothing. With a case:
+In `cargo run -p yard dev` it is the **Lifecycle** tab, with a **Run in its own window** button per case; with `LIFECYCLE_TOUR` set it runs as below. With a case:
 - `keep-alive`: it calls `set_keep_alive(true)`;
 - `quit`: it sets `LastWindowPolicy::Quit`.
 

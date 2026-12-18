@@ -2,7 +2,7 @@
 
 This tour exercises `icon-set` (#64): Lucide's icons as built-in `yard.*` icons beside Zed's.
 
-Without `ICON_SET_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Built-in icons". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Built-in icons** tab: open it from the Tours list, or with **Tours: Open Built-in icons** in the command palette. It does nothing until its tab is first selected. `ICON_SET_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Built-in icons". An unknown case logs a `WARN` and draws nothing.
 
 It touches no file and changes no setting.
 

@@ -59,7 +59,7 @@ An application adds its own asset source at startup, beside `yard_ui::Assets`. N
 
 ### The test extension
 
-`examples/images_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `IMAGES_TOUR` it does nothing. All images are original fixtures in the example; the remote case uses a local server started by the tour on the loopback address.
+`examples/images_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Images** tab, opened from the Tours list or with **Tours: Open Images**; it does nothing until the tab is first selected, and `IMAGES_TOUR=<case>` opens the tab on that case at startup. All images are original fixtures in the example; the remote case uses a local server started by the tour on the loopback address.
 
 | Case | What it shows |
 |---|---|

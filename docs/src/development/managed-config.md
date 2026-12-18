@@ -56,7 +56,7 @@ A refused write is an `info`. Known policy names may appear; values, unknown nam
 
 ### The test extension
 
-`examples/managed_config_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `MANAGED_CONFIG_TOUR` it does nothing. It never writes to the system's policy locations.
+`examples/managed_config_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Managed configuration** tab, with a **Run in its own window** button per case; with `MANAGED_CONFIG_TOUR` set it runs as below. It never writes to the system's policy locations.
 
 Policies are read at start, before any extension runs, so the tour's policies come in through the startup: in a `dev` build only, `<NAME>_POLICY_FILE` (named from the product, as `<NAME>_HOME` is) points at a JSON file of the Linux shape (`{ "policies": { … } }`), read as a source of its own (`managed-config-load{source=file}`) instead of the system's, without the ownership checks, which are the system reader's. A production build has no such source. The tour ships one file per case in `examples/managed_config_tour/policies/`, and its README runs each case with `YARD_POLICY_FILE=examples/managed_config_tour/policies/<case>.json MANAGED_CONFIG_TOUR=<case>` and a fresh `YARD_HOME`.
 

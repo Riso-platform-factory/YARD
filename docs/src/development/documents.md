@@ -77,7 +77,7 @@ No path, file name, title, folder name, or system error text appears in any line
 
 ### The test extension
 
-`examples/documents_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `DOCUMENTS_TOUR` it does nothing. Each run uses a fresh temporary `YARD_HOME`, and the tour touches only files it creates inside it. It never calls the system's recent lists, never opens Finder, Explorer, or a system file dialog, and passes its own temporary paths to the application through buttons.
+`examples/documents_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Documents** tab, opened from the Tours list or with **Tours: Open Documents**; it does nothing until the tab is first selected, and `DOCUMENTS_TOUR=<case>` opens the tab on that case at startup. Each run uses a fresh temporary `YARD_HOME`, and the tour touches only files it creates inside it. It never calls the system's recent lists, never opens Finder, Explorer, or a system file dialog, and passes its own temporary paths to the application through buttons.
 
 | Case | What it shows |
 |---|---|

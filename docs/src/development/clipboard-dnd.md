@@ -69,7 +69,7 @@ Hover changes log at `trace`; expected refusals are an `info` with a fixed reaso
 
 ### The test extension
 
-`examples/clipboard_dnd_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `CLIPBOARD_TOUR` it does nothing. It never touches the real clipboard on its own: it writes only when the person presses a Copy button and reads only when they press a Paste button.
+`examples/clipboard_dnd_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Clipboard and drag** tab, opened from the Tours list or with **Tours: Open Clipboard and drag**; it does nothing until the tab is first selected, and `CLIPBOARD_TOUR=<case>` opens the tab on that case at startup. It never touches the real clipboard on its own: it writes only when the person presses a Copy button and reads only when they press a Paste button.
 
 | Case | What it shows |
 |---|---|

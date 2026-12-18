@@ -2,7 +2,7 @@
 
 This tour exercises `spellcheck` (#78): spelling in YARD's text inputs, using the system's checker on macOS and Windows.
 
-Without `SPELLCHECK_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Spellcheck". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Spellcheck** tab: open it from the Tours list, or with **Tours: Open Spellcheck** in the command palette. It does nothing until its tab is first selected. `SPELLCHECK_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Spellcheck". An unknown case logs a `WARN` and draws nothing.
 
 Run it with a fresh `YARD_HOME`: **Learn in this app** writes only to that folder's word list. The tour never changes the system's dictionary.
 

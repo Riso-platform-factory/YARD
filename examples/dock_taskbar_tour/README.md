@@ -2,7 +2,7 @@
 
 This tour exercises `dock-taskbar` (#72): the badge and progress (part A) and attention (part B).
 
-Without `DOCK_TASKBAR_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Dock and taskbar". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Dock and taskbar** tab: open it from the Tours list, or with **Tours: Open Dock and taskbar** in the command palette. It does nothing until its tab is first selected. `DOCK_TASKBAR_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Dock and taskbar". An unknown case logs a `WARN` and draws nothing.
 
 It changes no system setting. Everything it sets is cleared when the card closes and on quit.
 

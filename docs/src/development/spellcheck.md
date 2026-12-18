@@ -64,7 +64,7 @@ A group opens only for work that runs: a request dropped before the worker reach
 
 ### The test extension
 
-`examples/spellcheck_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `SPELLCHECK_TOUR` it does nothing. Each run uses a fresh `YARD_HOME`, so **Learn in this app** writes only there; the tour never touches the system's dictionary.
+`examples/spellcheck_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Spellcheck** tab, opened from the Tours list or with **Tours: Open Spellcheck**; it does nothing until the tab is first selected, and `SPELLCHECK_TOUR=<case>` opens the tab on that case at startup. Each run uses a fresh `YARD_HOME`, so **Learn in this app** writes only there; the tour never touches the system's dictionary.
 
 | Case | What it shows |
 |---|---|

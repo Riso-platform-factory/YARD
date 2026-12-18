@@ -109,7 +109,7 @@ The change goes through production parts, as `extension-toggle` did: the close r
   - `set_window_edited` from two extensions: the combined state and the calls to GPUI;
   - a second guard of the same extension refused;
   - the groups, fields, and levels above, in their own files.
-- **Test extension** `examples/close_tour`, named in `review.rs`. Without `CLOSE_TOUR` it does nothing. With `CLOSE_TOUR=on` it places a card with an **Edit** button (marks the window edited) and a **Save** button (clears it). Its guard asks "Save changes?" with Save, Don't Save, and Cancel; Save waits one second, then allows. The README walks through:
+- **Test extension** `examples/close_tour`, named in `review.rs`. In `cargo run -p yard dev` it is the **Close protection** tab, opened from the Tours list or with **Tours: Open Close protection**; it does nothing until the tab is first selected, and `CLOSE_TOUR=<case>` opens the tab on that case at startup. With `CLOSE_TOUR=on` it places a card with an **Edit** button (marks the window edited) and a **Save** button (clears it). Its guard asks "Save changes?" with Save, Don't Save, and Cancel; Save waits one second, then allows. The README walks through:
   - the edited dot;
   - each button, with the red button, Cmd+Q, and the menu's Quit;
   - two windows on Cmd+Q;

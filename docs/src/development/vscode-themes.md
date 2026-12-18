@@ -165,7 +165,7 @@ ext.register_theme(cx, ThemeAsset::zed(include_bytes!("../themes/lab.json")));
 
 ### The test extension, `examples/themes_tour`
 
-Without `THEMES_TOUR` it does nothing. With `THEMES_TOUR=on`, it registers one VS Code theme and one Zed theme from embedded files, both setting a `yard.colors` value for a color it registers, and shows that color's swatch. The lead switches themes in the settings editor, and edits a theme file in `config/themes/` while the app runs.
+In `cargo run -p yard dev` it is the **Registered themes** tab, opened from the Tours list or with **Tours: Open Registered themes**; it does nothing until the tab is first selected, and `THEMES_TOUR=<case>` opens the tab on that case at startup. With `THEMES_TOUR=on`, it registers one VS Code theme and one Zed theme from embedded files, both setting a `yard.colors` value for a color it registers, and shows that color's swatch. The lead switches themes in the settings editor, and edits a theme file in `config/themes/` while the app runs.
 
 ## Logging
 

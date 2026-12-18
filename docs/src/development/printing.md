@@ -86,7 +86,7 @@ Layout and pages log at `trace` with counts. No text, file name, path, printer n
 
 ### The test extension
 
-`examples/printing_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `PRINTING_TOUR` it does nothing. It exports only into a fresh temporary folder, opens nothing by itself, and opens the print dialog only when the person presses **Print**; it never prints on its own.
+`examples/printing_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Printing** tab, opened from the Tours list or with **Tours: Open Printing**; it does nothing until the tab is first selected, and `PRINTING_TOUR=<case>` opens the tab on that case at startup. It exports only into a fresh temporary folder, opens nothing by itself, and opens the print dialog only when the person presses **Print**; it never prints on its own.
 
 | Case | What it shows |
 |---|---|

@@ -113,7 +113,7 @@ Written first, by a worker who does not write the code.
 
 ### The test extension, `examples/a11y_prefs_tour`
 
-Without `A11Y_PREFS_TOUR` it does nothing. With `on`, it shows a text input, a toast button, a bordered panel with muted and placeholder text, and the current effective preferences. The lead turns on Increase Contrast and Reduce Motion in macOS's settings while the app runs.
+In `cargo run -p yard dev` it is the **Accessibility preferences** tab, opened from the Tours list or with **Tours: Open Accessibility preferences**; it does nothing until the tab is first selected, and `A11Y_PREFS_TOUR=<case>` opens the tab on that case at startup. With `on`, it shows a text input, a toast button, a bordered panel with muted and placeholder text, and the current effective preferences. The lead turns on Increase Contrast and Reduce Motion in macOS's settings while the app runs.
 
 ## Stages
 

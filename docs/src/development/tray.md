@@ -108,7 +108,7 @@ ext.on_tray_activate(cx, |cx| show_main_window(cx));
   - the missing-backend `ERROR`;
   - in their own file, run 20 times: the groups, fields, and levels.
 - **Test extension `examples/tray_tour`**, named in `review.rs`.
-  - Without `TRAY_TOUR` it does nothing.
+  - In `cargo run -p yard dev` it is the **System tray** tab, opened from the Tours list or with **Tours: Open System tray**; it does nothing until the tab is first selected, and `TRAY_TOUR=<case>` opens the tab on that case at startup.
   - With `TRAY_TOUR=1`, it places a card with buttons:
     - **Show tray:** an icon drawn in code and saved as a PNG, a template on macOS; tooltip "YARD tray tour"; menu "Say hello", a separator, a submenu "More" with "Inner", "New Window", and "Quit";
     - **Change menu:** adds "Again", and changes the tooltip;

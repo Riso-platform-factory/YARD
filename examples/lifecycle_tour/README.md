@@ -2,7 +2,7 @@
 
 A test extension for `app-lifecycle`. When `app/yard/src/dev/review.rs` lists it as `("lifecycle_tour", lifecycle_tour::init)`, `cargo run -p yard dev` loads it into the running app.
 
-Without `LIFECYCLE_TOUR` it does nothing, so a plain `cargo run -p yard dev` shows only what the app really does, under `LastWindowPolicy::PlatformDefault`. Use a fresh home: `YARD_HOME=/tmp/yard-lifecycle`. `YARD_LIFECYCLE=info,yard_shell=debug,yard_app=debug` shows the decisions.
+In `cargo run -p yard dev` it is the **Lifecycle** tab, which explains each case and has a **Run in its own window** button per case; the tab itself does nothing. With `LIFECYCLE_TOUR` set, it runs as below, and the tour list does not claim the root. Use a fresh home: `YARD_HOME=/tmp/yard-lifecycle`. `YARD_LIFECYCLE=info,yard_shell=debug,yard_app=debug` shows the decisions.
 
 | Command and action | What to look for |
 |---|---|

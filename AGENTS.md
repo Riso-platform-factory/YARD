@@ -73,7 +73,7 @@ Every change to the YARD platform itself follows these steps in order. No step i
 2. **Foundation.** Build the part in `src/dev/`, with its tests and its logging. Nothing is committed.
 3. **In the application.** Wire the part into `app/yard`, in the place where it belongs in production, not in a harness beside the application.
 4. **Test extension.** A crate in `examples/` exercises the part through the running application, with a `README.md` that gives each case, its command, and what to look for.
-   - Cases are chosen by the extension's own parameters. Without a parameter it does nothing, so a plain `cargo run -p yard dev` shows what the application really does.
+   - It registers a tab in the dev tour list (`app/yard/src/dev/tours.rs`) and acts only when its tab is first selected or its buttons are pressed. Cases are chosen by the extension's own parameters: its variable opens its tab on that case at start. A tour about the window or the startup runs in its own window instead, from its tab's **Run in its own window** button or with its variable set.
    - Nothing is staged to look like something else. Every group surrounds work that runs, and every error is one that really happens.
 5. **Review.** Passing tests alone do not show that the code does the right thing:
    - Read the whole diff.
@@ -99,7 +99,7 @@ Every change to the YARD platform itself follows these steps in order. No step i
      - Any failure recorded there becomes a YARD issue and a review finding. Promotion does not wait for hand tests.
 8. **Promotion**, only when the user says to promote that part, in this order:
    - move the part out of `dev/`, and drop `#![cfg(feature = "dev")]` from its integration tests;
-   - leave nothing under review (`UNDER_REVIEW` empty); the test extension stays listed in `app/yard/src/dev/review.rs`, so its cases still run with `cargo run -p yard dev` and do nothing without their parameter;
+   - leave nothing under review (`UNDER_REVIEW` empty); the test extension stays listed in `app/yard/src/dev/review.rs`, so its tab is still in the tour list of `cargo run -p yard dev`;
    - run the tests once before stamping, to see them refuse the part, then stamp it;
    - check that the moved files are byte for byte what the user approved;
    - run `cargo run -p yard` and `cargo run -p yard dev`;
@@ -134,8 +134,8 @@ Every change to the YARD platform itself follows these steps in order. No step i
 
 - After `cargo xtask new-app`, `cargo run` runs the developer's application (`default-members = ["app/<name>"]`).
 - `cargo run -p yard` runs the sample application with production code only.
-- `cargo run -p yard dev` runs production code plus the single part named by `UNDER_REVIEW` in `app/yard/src/dev/review.rs`. With nothing under review, it opens one empty window.
-- A test extension in `examples/` exercises the part under review through `app/yard`, driven by its own CLI/env parameters (doing nothing without them). Only `app/yard/src/dev/review.rs` lists it; `examples/` crates have no stage and are never in production.
+- `cargo run -p yard dev` runs production code plus the single part named by `UNDER_REVIEW` in `app/yard/src/dev/review.rs`, and opens the **Tours** list: every tour in `examples/` is a tab opened from it or from the command palette (**Tours: Open <title>**). A tour's variable opens its tab at start.
+- A test extension in `examples/` exercises the part under review through `app/yard`, driven by its own CLI/env parameters, and acting only once its tab is opened. Only the dev tour catalog (`app/yard/src/dev/tours.rs`, which `review.rs` reads) lists it; `examples/` crates have no stage and are never in production.
 - Platform extensions in `extensions/` (such as `command_palette`) have stages, parts, tests, and logging like engines in `crates/`. They reach the platform only through `yard_shell::Extension` and `yard_ui`, and never depend on Zed's GPL crates.
 
 ## The Product

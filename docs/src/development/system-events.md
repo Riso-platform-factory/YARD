@@ -51,7 +51,7 @@ No reason text, display name, serial, UUID, network name, address, interface, UR
 
 ### The test extension
 
-`examples/system_events_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `SYSTEM_EVENTS_TOUR` it does nothing. It changes no system setting, never puts the computer to sleep, and probes no server; its only native action is a keep-awake held while the card is open, off at start, released when switched off, when the card closes, and on quit.
+`examples/system_events_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **System events** tab, opened from the Tours list or with **Tours: Open System events**; it does nothing until the tab is first selected, and `SYSTEM_EVENTS_TOUR=<case>` opens the tab on that case at startup. It changes no system setting, never puts the computer to sleep, and probes no server; its only native action is a keep-awake held while the card is open, off at start, released when switched off, when the card closes, and on quit.
 
 | Case | What it shows |
 |---|---|

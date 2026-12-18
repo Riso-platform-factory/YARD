@@ -96,7 +96,7 @@ let task = cx.background_spawn(async move {
   - an unknown scheme is refused;
   - dropping the future cancels the request;
   - in their own files, the groups, fields, and levels above, and that no path, query, header, or body appears in either log.
-- **Test extension `examples/http_tour`**, named in `review.rs`. Without `HTTP_TOUR` it does nothing. With `HTTP_TOUR=<url>` it places a card with a **Fetch** button; the card shows the status, the byte count, and the time.
+- **Test extension `examples/http_tour`**, named in `review.rs`. In `cargo run -p yard dev` it is the **HTTP** tab, opened from the Tours list or with **Tours: Open HTTP**; it does nothing until the tab is first selected, and `HTTP_TOUR=<case>` opens the tab on that case at startup. With `HTTP_TOUR=<url>` it places a card with a **Fetch** button; the card shows the status, the byte count, and the time.
 
   The README walks through:
 

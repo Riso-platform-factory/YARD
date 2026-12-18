@@ -2,7 +2,7 @@
 
 This tour exercises `date-pickers` (#75): the date picker (part A), the time picker (part B), and the range picker (part C).
 
-Without `DATE_PICKERS_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Date pickers". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Date pickers** tab: open it from the Tours list, or with **Tours: Open Date pickers** in the command palette. It does nothing until its tab is first selected. `DATE_PICKERS_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Date pickers". An unknown case logs a `WARN` and draws nothing.
 
 Its English and Tiếng Việt buttons change only the application's language setting in the fresh `YARD_HOME`. It never touches the system's clock, zone, or language.
 

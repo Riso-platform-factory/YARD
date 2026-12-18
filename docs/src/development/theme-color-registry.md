@@ -114,7 +114,7 @@ Applying the theme setting returns early when the theme's name has not changed, 
 
 ### The test extension, `examples/colors_tour`
 
-Without `COLORS_TOUR` it does nothing. With `COLORS_TOUR=on`, it registers two colors and draws a swatch for each, plus one swatch of the built-in `border_focused`. The lead edits `color_customizations` in the running app and watches them change.
+In `cargo run -p yard dev` it is the **Colors** tab, opened from the Tours list or with **Tours: Open Colors**; it does nothing until the tab is first selected, and `COLORS_TOUR=<case>` opens the tab on that case at startup. With `COLORS_TOUR=on`, it registers two colors and draws a swatch for each, plus one swatch of the built-in `border_focused`. The lead edits `color_customizations` in the running app and watches them change.
 
 ## Stages
 

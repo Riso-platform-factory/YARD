@@ -4,7 +4,7 @@ A test extension for `vscode-themes`. When `app/yard/src/dev/review.rs` lists it
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
-Without `THEMES_TOUR` it does nothing, so a plain `cargo run -p yard dev` shows only what the app really does. With `THEMES_TOUR=on`, it:
+In `cargo run -p yard dev` it is the **Registered themes** tab: open it from the Tours list, or with **Tours: Open Registered themes** in the command palette. It does nothing until its tab is first selected. `THEMES_TOUR=<case>` opens its tab on that case at startup. With `THEMES_TOUR=on`, it:
 
 - registers the color `themes_tour.swatch` (light `#888888`, dark `#444444`);
 - registers two themes from embedded files with `Extension::register_theme`: "Themes Tour VS Code" (a VS Code theme including a base file) and "Themes Tour Zed" (a Zed theme family). Each sets `themes_tour.swatch` through `yard.colors`;

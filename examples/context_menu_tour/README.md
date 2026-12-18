@@ -2,7 +2,7 @@
 
 This tour exercises `context-menu` (#57): part A (`Menu`, `.context_menu(...)` on an element, `MenuButton`, `Popover`, and one overlay per window) and part B (the text inputs' default menu).
 
-Without `CONTEXT_MENU_TOUR=1`, it does nothing.
+In `cargo run -p yard dev` it is the **Context menu** tab: open it from the Tours list, or with **Tours: Open Context menu** in the command palette. It does nothing until its tab is first selected. `CONTEXT_MENU_TOUR=<case>` opens its tab on that case at startup.
 
 ## Running it
 

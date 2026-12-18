@@ -2,6 +2,8 @@
 
 This tour exercises `window-bars` (#54): the window's regions, side bar views, toggles, view icons, how the bars meet the side bars, items with popups, and a page that opens as a tab and claims the middle of the status bar.
 
+In `cargo run -p yard dev` it is the **Window bars** tab, which explains each case and has a **Run in its own window** button per case; the tab itself does nothing. With `WINDOW_BARS_TOUR` set, it runs as below, and the tour list does not claim the root.
+
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
 Without `WINDOW_BARS_TOUR` it registers nothing, so plain `cargo run -p yard dev` shows only what the application itself contributes.

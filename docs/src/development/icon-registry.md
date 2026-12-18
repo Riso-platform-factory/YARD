@@ -107,7 +107,7 @@ Written first, by a worker who does not write the code.
 
 ### The test extension, `examples/icons_tour`
 
-Without `ICONS_TOUR` it does nothing. With `on`, it registers two icons and a product icon theme "Tour Outline" that replaces `yard.close`, `yard.plus`, and one of its own. It shows its icons beside built-in ones in several colors, an icon button, a tab, a dropdown, and a toast. The lead switches `theme.product_icon_theme` while the app runs.
+In `cargo run -p yard dev` it is the **Product icons** tab, opened from the Tours list or with **Tours: Open Product icons**; it does nothing until the tab is first selected, and `ICONS_TOUR=<case>` opens the tab on that case at startup. With `on`, it registers two icons and a product icon theme "Tour Outline" that replaces `yard.close`, `yard.plus`, and one of its own. It shows its icons beside built-in ones in several colors, an icon button, a tab, a dropdown, and a toast. The lead switches `theme.product_icon_theme` while the app runs.
 
 ## Stages
 

@@ -2,7 +2,7 @@
 
 This tour exercises `form-controls` (#56): `Checkbox`, the `Switch` additions, and `RadioGroup` (part A), `TextField` with `TextInput`'s new modes (part B), and `NumberField` and `Slider` (part C).
 
-Without `FORM_CONTROLS_TOUR`, it does nothing.
+In `cargo run -p yard dev` it is the **Form controls** tab: open it from the Tours list, or with **Tours: Open Form controls** in the command palette. It does nothing until its tab is first selected. `FORM_CONTROLS_TOUR=<case>` opens its tab on that case at startup.
 
 ## Running it
 

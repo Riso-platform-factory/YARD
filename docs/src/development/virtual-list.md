@@ -87,7 +87,7 @@ Rows built and the active row moving log at `trace`; a scroll area's wheel step 
 
 ### The test extension
 
-`examples/virtual_list_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `VIRTUAL_LIST_TOUR` it does nothing.
+`examples/virtual_list_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Virtual list** tab, opened from the Tours list or with **Tours: Open Virtual list**; it does nothing until the tab is first selected, and `VIRTUAL_LIST_TOUR=<case>` opens the tab on that case at startup.
 
 | Case | What it shows |
 |---|---|

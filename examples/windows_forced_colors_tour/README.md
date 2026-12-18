@@ -2,7 +2,7 @@
 
 This tour exercises `windows-forced-colors` (#52): in a Windows contrast theme, YARD draws with the eight system colors of that theme and follows it live.
 
-Without `WINDOWS_FORCED_COLORS_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Windows forced colors". An unknown case logs one `WARN`, without the value, and draws nothing. The tour never changes the Windows contrast theme: `live` only reads it, and the other cases feed a fixed palette through the same delivery path the Windows reader uses, so they run on any system.
+In `cargo run -p yard dev` it is the **Windows forced colors** tab: open it from the Tours list, or with **Tours: Open Windows forced colors** in the command palette. It does nothing until its tab is first selected. `WINDOWS_FORCED_COLORS_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Windows forced colors". An unknown case logs one `WARN`, without the value, and draws nothing. The tour never changes the Windows contrast theme: `live` only reads it, and the other cases feed a fixed palette through the same delivery path the Windows reader uses, so they run on any system.
 
 The card shows eight swatches, one per system role (Window, WindowText, ButtonFace, ButtonText, Highlight, HighlightText, GrayText, Hotlight), labelled with the role name and never a color value. Below them, the controls drawn with the palette: a filled and a subtle button, a selected and a resting row, a switch, a checkbox, a text input with a selection, a link, a disabled button, a status callout, and an image.
 

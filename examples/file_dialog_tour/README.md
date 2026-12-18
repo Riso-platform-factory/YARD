@@ -8,6 +8,8 @@
 | `FILE_DIALOG_TOUR=mixed cargo run dev` | Click **Open files and folders**. On macOS, select a file and a folder. On Linux and Windows, select folders. Look for the folder chooser warning on Linux and Windows. |
 | `FILE_DIALOG_TOUR=save cargo run dev` | Click **Choose save path**. The chooser starts in your home directory with `Untitled.txt` suggested. Confirm a name and look for its path below the button. The tour only returns the path. |
 
+In `cargo run -p yard dev` it is the **File dialogs** tab: open it from the Tours list, or with **Tours: Open File dialogs** in the command palette. It does nothing until its tab is first selected. `FILE_DIALOG_TOUR=<case>` opens its tab on that case at startup.
+
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
 The `file-dialog` lifecycle group includes `extension=file_dialog_tour` and

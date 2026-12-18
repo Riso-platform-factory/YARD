@@ -129,7 +129,7 @@ The checks read the file system on the UI thread: `canonicalize`, then `metadata
     - a `.txt` link to a text file opened as the resolved file;
   - `crates/yard_shell/tests/external_open_logging.rs`, alone in its file: the group, its fields, and the levels above for an accepted URL and each kind of refusal. No URL path, query, fragment, user name, password, `mailto` address, or file path appears in any line. Run 20 times.
 - **Test extension `examples/external_open_tour`**, named in `review.rs`.
-  - Without `EXTERNAL_OPEN_TOUR` it does nothing.
+  - In `cargo run -p yard dev` it is the **Open externally** tab, opened from the Tours list or with **Tours: Open Open externally**; it does nothing until the tab is first selected, and `EXTERNAL_OPEN_TOUR=<case>` opens the tab on that case at startup.
   - With `EXTERNAL_OPEN_TOUR=1`, it makes a new folder of samples in the system's temporary folder, `yard-external-open-tour-<pid>-<n>`, taking the first `<n>` whose folder it can create. It never deletes a folder:
     - `sample.txt`;
     - a script with its execute bit (`probe.sh`), or `probe.bat` on Windows;

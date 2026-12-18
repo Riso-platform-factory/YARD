@@ -2,7 +2,7 @@
 
 This tour exercises `documents` (#70): recent documents and Open Recent (part A), unsaved documents and the close check (part B), file watching (part C), and the data folder per extension (part D).
 
-Without `DOCUMENTS_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Documents". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Documents** tab: open it from the Tours list, or with **Tours: Open Documents** in the command palette. It does nothing until its tab is first selected. `DOCUMENTS_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Documents". An unknown case logs a `WARN` and draws nothing.
 
 It touches only files it creates inside `YARD_HOME`. It never calls the system's recent lists, never opens Finder, Explorer, or a system file dialog, and passes its own paths to the application through its buttons.
 

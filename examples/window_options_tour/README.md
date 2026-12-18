@@ -2,7 +2,7 @@
 
 This tour exercises `window-options` (#68): window sizes (part A), a title per window (part B), full screen (part C), and always on top (part D).
 
-Without `WINDOW_OPTIONS_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Window options". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Window options** tab: open it from the Tours list, or with **Tours: Open Window options** in the command palette. It does nothing until its tab is first selected. `WINDOW_OPTIONS_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Window options". An unknown case logs a `WARN` and draws nothing.
 
 It changes no system setting, display, or window manager rule. Its windows are YARD windows that close with the application.
 

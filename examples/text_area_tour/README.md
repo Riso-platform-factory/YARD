@@ -4,7 +4,7 @@ This tour exercises `text-area` (#55): `yard_ui::TextArea`, the multi-line text 
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
-Without `TEXT_AREA_TOUR`, it does nothing. `yard_app/startup` binds the `TextArea` keys.
+In `cargo run -p yard dev` it is the **Text area** tab: open it from the Tours list, or with **Tours: Open Text area** in the command palette. It does nothing until its tab is first selected. `TEXT_AREA_TOUR=<case>` opens its tab on that case at startup. `yard_app/startup` binds the `TextArea` keys.
 
 ## Running it
 

@@ -2,7 +2,7 @@
 
 This tour exercises `system-events` (#71): the state and events (part A) and keep-awake (part B).
 
-Without `SYSTEM_EVENTS_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "System events". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **System events** tab: open it from the Tours list, or with **Tours: Open System events** in the command palette. It does nothing until its tab is first selected. `SYSTEM_EVENTS_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "System events". An unknown case logs a `WARN` and draws nothing.
 
 It changes no system setting, never puts the computer to sleep, and probes no server. Its only native action is a keep-awake held while its switch is on: off at start, released when switched off, when the card closes, and on quit.
 

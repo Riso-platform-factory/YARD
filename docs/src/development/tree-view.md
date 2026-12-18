@@ -85,7 +85,7 @@ Movement, selection, type-to-find, and rows built log at `trace`. No label, id, 
 
 ### The test extension
 
-`examples/tree_view_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `TREE_VIEW_TOUR` it does nothing. All data is made up in memory; nothing reads the disk.
+`examples/tree_view_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Tree view** tab, opened from the Tours list or with **Tours: Open Tree view**; it does nothing until the tab is first selected, and `TREE_VIEW_TOUR=<case>` opens the tab on that case at startup. All data is made up in memory; nothing reads the disk.
 
 | Case | What it shows |
 |---|---|

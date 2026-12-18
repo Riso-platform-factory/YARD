@@ -4,7 +4,7 @@ A test extension for `keyboard-navigation`. When `app/yard/src/dev/review.rs` li
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
-Without `KEYBOARD_NAV_TOUR` it does nothing, so a plain `cargo run -p yard dev` shows only what the app really does. An unknown case does nothing either. Use a fresh home: `YARD_HOME=/tmp/yard-keys`. `YARD_LIFECYCLE=info,yard_shell=trace,yard_ui=trace,keyboard_nav_tour=debug` shows the focus moves (`focus moved`, `modal focus moved`, at `TRACE`).
+In `cargo run -p yard dev` it is the **Keyboard navigation** tab: open it from the Tours list, or with **Tours: Open Keyboard navigation** in the command palette. It does nothing until its tab is first selected. `KEYBOARD_NAV_TOUR=<case>` opens its tab on that case at startup. An unknown case does nothing either. Use a fresh home: `YARD_HOME=/tmp/yard-keys`. `YARD_LIFECYCLE=info,yard_shell=trace,yard_ui=trace,keyboard_nav_tour=debug` shows the focus moves (`focus moved`, `modal focus moved`, at `TRACE`).
 
 ## Part A
 

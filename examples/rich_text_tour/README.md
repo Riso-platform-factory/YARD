@@ -2,7 +2,7 @@
 
 This tour exercises `rich-text` (#60): the code font, `RichText` spans, truncation and line clamping, links that open through YARD's checked `open_url` (part A), and `SelectableRichText` with selection, copy, the context menu, and accessibility (part B).
 
-Without `RICH_TEXT_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Rich text". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Rich text** tab: open it from the Tours list, or with **Tours: Open Rich text** in the command palette. It does nothing until its tab is first selected. `RICH_TEXT_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Rich text". An unknown case logs a `WARN` and draws nothing.
 
 ## Running it
 

@@ -2,6 +2,8 @@
 
 From the repository root, run `YARD_HOME=/tmp/yard-close CLOSE_TOUR=on cargo run dev`. Each new window starts with a card showing **Edit**, **Save**, **New window**, and `ready`. Run `cargo run dev` without `CLOSE_TOUR` for the ordinary dev window.
 
+In `cargo run -p yard dev` it is the **Close protection** tab: open it from the Tours list, or with **Tours: Open Close protection** in the command palette. It does nothing until its tab is first selected. `CLOSE_TOUR=<case>` opens its tab on that case at startup.
+
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
 Read `/tmp/yard-close/logs/lifecycle.jsonl` before restarting. To include DEBUG steps from the tour, set `YARD_LIFECYCLE=info,close_tour=debug,yard_shell=debug,yard_ui=debug`.

@@ -98,7 +98,7 @@ Movement, hover, drag previews, and the visible range log at `trace`. No row id,
 
 ### The test extension
 
-`examples/data_table_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `DATA_TABLE_TOUR` it does nothing.
+`examples/data_table_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Data table** tab, opened from the Tours list or with **Tours: Open Data table**; it does nothing until the tab is first selected, and `DATA_TABLE_TOUR=<case>` opens the tab on that case at startup.
 
 | Case | What it shows |
 |---|---|

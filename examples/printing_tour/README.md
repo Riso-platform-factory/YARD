@@ -2,7 +2,7 @@
 
 This tour exercises `printing` (#79): laying out rich text on pages, exporting a PDF with selectable text, and handing it to the system's print dialog.
 
-Without `PRINTING_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Printing". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Printing** tab: open it from the Tours list, or with **Tours: Open Printing** in the command palette. It does nothing until its tab is first selected. `PRINTING_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Printing". An unknown case logs a `WARN` and draws nothing.
 
 It exports only into a fresh temporary folder it creates for the run, opens nothing by itself, and opens the print dialog only when you press **Print**. It never prints on its own.
 

@@ -123,7 +123,7 @@ ext.delete_secret("api-token", cx).detach(); // a missing entry is not an error;
 
   The system stores are tested by the test extension, and by small tests of the name building.
 - **Test extension `examples/secrets_tour`**, named in `review.rs`.
-  - Without `SECRETS_TOUR` it does nothing.
+  - In `cargo run -p yard dev` it is the **Secrets** tab, opened from the Tours list or with **Tours: Open Secrets**; it does nothing until the tab is first selected, and `SECRETS_TOUR=<case>` opens the tab on that case at startup.
   - With `SECRETS_TOUR=1`, it places a card with buttons, each showing its result:
     - set `tour-key` to a fixed test value;
     - get it: shows its length and the value;

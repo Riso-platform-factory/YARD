@@ -2,7 +2,7 @@
 
 This tour exercises `virtual-list` (#61): the two-axis `ScrollArea` (part A), `yard_ui::VirtualList` with rows of any height and keeping to the bottom (part B), and its keyboard, activation, and accessibility (part C).
 
-Without `VIRTUAL_LIST_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Virtual list". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Virtual list** tab: open it from the Tours list, or with **Tours: Open Virtual list** in the command palette. It does nothing until its tab is first selected. `VIRTUAL_LIST_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Virtual list". An unknown case logs a `WARN` and draws nothing.
 
 ## Running it
 

@@ -2,7 +2,7 @@
 
 This tour exercises `tree-view` (#62): `yard_ui::TreeView` with rows, disclosure, and indent guides (part A), lazy children, selection, keys, and type-to-find (part B), and accessibility (part C).
 
-Without `TREE_VIEW_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Tree view". An unknown case logs a `WARN` and draws nothing. Every tree is made up in memory; nothing reads the disk.
+In `cargo run -p yard dev` it is the **Tree view** tab: open it from the Tours list, or with **Tours: Open Tree view** in the command palette. It does nothing until its tab is first selected. `TREE_VIEW_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Tree view". An unknown case logs a `WARN` and draws nothing. Every tree is made up in memory; nothing reads the disk.
 
 ## Running it
 

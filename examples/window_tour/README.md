@@ -1,7 +1,7 @@
 # window_tour
 
-A test extension for the window engine. When `app/yard/src/dev/review.rs` lists it as `("window_tour", window_tour::init)` among the extensions it passes to the startup, and `app/yard/Cargo.toml` depends on it as an optional dependency turned on by `dev`, `cargo run dev` loads it into the running app. Every feature it covers is in production. It is loaded by `app/yard/src/dev/review.rs` with the other tours, and does nothing without its variable.
-Without a case it does nothing, so a plain `cargo run dev` shows only what the app really does: the window's frame, with the title bar drawn by yard and an empty body. With a case, it registers components and places nodes through the handle the startup gives it, as any extension would.
+A test extension for the window engine. When `app/yard/src/dev/review.rs` lists it as `("window_tour", window_tour::init)` among the extensions it passes to the startup, and `app/yard/Cargo.toml` depends on it as an optional dependency turned on by `dev`, `cargo run dev` loads it into the running app. Every feature it covers is in production. It is loaded by `app/yard/src/dev/review.rs` with the other tours.
+In `cargo run -p yard dev` it is the **Window** tab: open it from the Tours list, or with **Tours: Open Window** in the command palette. It does nothing until its tab is first selected. `WINDOW_TOUR=<case>` opens its tab on that case at startup. With a case, it registers components and places nodes through the handle the startup gives it, as any extension would.
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 

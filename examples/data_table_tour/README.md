@@ -2,7 +2,7 @@
 
 This tour exercises `data-table` (#59): `yard_ui::DataTable` with typed columns, virtual rows, resizing, two-axis scrolling, selection, keys, sorting, accessibility (parts A and B), and copy and the context menu (part C).
 
-Without `DATA_TABLE_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Data table". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Data table** tab: open it from the Tours list, or with **Tours: Open Data table** in the command palette. It does nothing until its tab is first selected. `DATA_TABLE_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Data table". An unknown case logs a `WARN` and draws nothing.
 
 ## Running it
 

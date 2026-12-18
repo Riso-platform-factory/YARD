@@ -73,7 +73,7 @@ No title set by the application or an extension appears in any line: titles can 
 
 ### The test extension
 
-`examples/window_options_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `WINDOW_OPTIONS_TOUR` it does nothing. It changes no system setting, display, or window manager rule; each run uses a fresh `YARD_HOME`.
+`examples/window_options_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Window options** tab, opened from the Tours list or with **Tours: Open Window options**; it does nothing until the tab is first selected, and `WINDOW_OPTIONS_TOUR=<case>` opens the tab on that case at startup. It changes no system setting, display, or window manager rule; each run uses a fresh `YARD_HOME`.
 
 | Case | What it shows |
 |---|---|

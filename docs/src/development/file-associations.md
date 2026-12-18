@@ -162,7 +162,7 @@ Written first, by a worker who does not write the code:
 
 ### The test extension, `examples/file_open_tour`
 
-Without `FILE_OPEN_TOUR` it does nothing. With `FILE_OPEN_TOUR=on`, it claims `yardnote` and shows a toast "Opened <n> file(s)" for each batch. The toast gives the count only, not the name.
+In `cargo run -p yard dev` it is the **File open** tab, with a **Run in its own window** button per case; with `FILE_OPEN_TOUR` set it runs as below. With `FILE_OPEN_TOUR=on`, it claims `yardnote` and shows a toast "Opened <n> file(s)" for each batch. The toast gives the count only, not the name.
 
 ### The lead's run on this Mac
 

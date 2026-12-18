@@ -324,7 +324,7 @@ Written first, by a worker who does not write the code. Each part's tests come b
 
 ### The test extension
 
-`examples/window_bars_tour` replaces `workbench_tour` and `arrangement_tour`. Without `WINDOW_BARS_TOUR` it does nothing. With a value it registers:
+`examples/window_bars_tour` replaces `workbench_tour` and `arrangement_tour`. In `cargo run -p yard dev` it is the **Window bars** tab, with a **Run in its own window** button per case; with `WINDOW_BARS_TOUR` set it runs as below. With a value it registers:
 - **an "Explorer" view** in the right side bar and a second view beside it;
 - **two views** in the left side bar, one with a badge;
 - **items** on each side of the title bar and the status bar: one opens a popup with a list in it, and one updates its text every second;

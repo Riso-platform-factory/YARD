@@ -53,7 +53,7 @@ No new groups. Built-in icons are constants and register nothing at start. Drawi
 
 ### The test extension
 
-`examples/icon_set_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `ICON_SET_TOUR` it does nothing.
+`examples/icon_set_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Built-in icons** tab, opened from the Tours list or with **Tours: Open Built-in icons**; it does nothing until the tab is first selected, and `ICON_SET_TOUR=<case>` opens the tab on that case at startup.
 
 | Case | What it shows |
 |---|---|

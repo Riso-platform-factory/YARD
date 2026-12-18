@@ -50,7 +50,7 @@ Timer pauses and resumes log at `debug` with the reason; rendering at `trace`. N
 
 ### The test extension
 
-`examples/feedback_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `FEEDBACK_TOUR` it does nothing.
+`examples/feedback_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Feedback** tab, opened from the Tours list or with **Tours: Open Feedback**; it does nothing until the tab is first selected, and `FEEDBACK_TOUR=<case>` opens the tab on that case at startup.
 
 | Case | What it shows |
 |---|---|

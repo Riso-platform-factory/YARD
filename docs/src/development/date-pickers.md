@@ -48,7 +48,7 @@ The components log as other `yard_ui` controls do: opening, committing, and refu
 
 ### The test extension
 
-`examples/date_pickers_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `DATE_PICKERS_TOUR` it does nothing. Its language buttons change only the application's language in a fresh `YARD_HOME`.
+`examples/date_pickers_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Date pickers** tab, opened from the Tours list or with **Tours: Open Date pickers**; it does nothing until the tab is first selected, and `DATE_PICKERS_TOUR=<case>` opens the tab on that case at startup. Its language buttons change only the application's language in a fresh `YARD_HOME`.
 
 | Case | What it shows |
 |---|---|

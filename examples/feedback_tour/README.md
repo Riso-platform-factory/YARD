@@ -2,7 +2,7 @@
 
 This tour exercises `feedback` (#65): `ProgressBar` and `Spinner` (part A), `Callout`, `Badge`, and `EmptyState` (part B), and the toast queue (part C).
 
-Without `FEEDBACK_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Feedback". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Feedback** tab: open it from the Tours list, or with **Tours: Open Feedback** in the command palette. It does nothing until its tab is first selected. `FEEDBACK_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Feedback". An unknown case logs a `WARN` and draws nothing.
 
 ## Running it
 

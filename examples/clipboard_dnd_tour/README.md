@@ -2,7 +2,7 @@
 
 This tour exercises `clipboard-dnd` (#66): the clipboard on the extension handle (part A), the file drop target (part B), and drags between components (part C).
 
-Without `CLIPBOARD_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Clipboard and drag". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Clipboard and drag** tab: open it from the Tours list, or with **Tours: Open Clipboard and drag** in the command palette. It does nothing until its tab is first selected. `CLIPBOARD_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Clipboard and drag". An unknown case logs a `WARN` and draws nothing.
 
 **The real clipboard:** the tour never reads or writes the system clipboard on its own. It writes only when you press a Copy button and reads only when you press a Paste button. A copy that passes its checks is handed to the system and normally replaces what you had on the clipboard; a refused copy leaves the clipboard as it was. GPUI does not say whether the system accepted the value, so the status line says that it was handed over, not that it arrived.
 

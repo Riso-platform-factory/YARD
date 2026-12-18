@@ -69,7 +69,7 @@ Messages, frames (each continuation frame too), pings, and events log at `trace`
 
 ### The test extension
 
-`examples/websocket_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `WEBSOCKET_TOUR` it does nothing. Its server listens on a loopback address chosen by the system and lives while the card is shown; the tour's capability reaches only that address. Nothing leaves the machine.
+`examples/websocket_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **WebSocket** tab, opened from the Tours list or with **Tours: Open WebSocket**; it does nothing until the tab is first selected, and `WEBSOCKET_TOUR=<case>` opens the tab on that case at startup. Its server listens on a loopback address chosen by the system and lives while the card is shown; the tour's capability reaches only that address. Nothing leaves the machine.
 
 | Case | What it shows |
 |---|---|

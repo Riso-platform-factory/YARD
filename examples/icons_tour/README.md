@@ -4,7 +4,7 @@ The test extension for [`icon-registry`](../../docs/src/development/icon-registr
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
-Without `ICONS_TOUR` it does nothing, so a plain `cargo run -p yard dev` shows the application as it is.
+In `cargo run -p yard dev` it is the **Product icons** tab: open it from the Tours list, or with **Tours: Open Product icons** in the command palette. It does nothing until its tab is first selected. `ICONS_TOUR=<case>` opens its tab on that case at startup.
 
 With `ICONS_TOUR=on` it registers:
 - two icons of its own, `icons_tour.beacon` and `icons_tour.orbit`;

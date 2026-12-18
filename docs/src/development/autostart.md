@@ -93,7 +93,7 @@ ext.set_launch_at_login(true, cx)?; // returns the status after the change
     - Windows quoting, the 260-character limit, and the `StartupApproved` byte;
     - the macOS bundle-path check and the status mapping.
 - **Test extension `examples/autostart_tour`**, named in `review.rs` while the part was under review (until the promotion).
-  - Without `AUTOSTART_TOUR` it does nothing.
+  - In `cargo run -p yard dev` it is the **Autostart** tab, opened from the Tours list or with **Tours: Open Autostart**; it does nothing until the tab is first selected, and `AUTOSTART_TOUR=<case>` opens the tab on that case at startup.
   - With `AUTOSTART_TOUR=1`, it shows a card with the status and **Enable**, **Disable**, and **Refresh**.
   - It disables at quit if it enabled during the run.
   - The README names, for each system, where to look: Login Items and `sfltool dumpbtm` on macOS (with a bundle from `cargo xtask bundle macos --dev`); `reg query` and Task Manager on Windows; the `.desktop` file and `desktop-file-validate` on Linux.

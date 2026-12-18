@@ -2,7 +2,7 @@
 
 This tour exercises `images` (#63): `yard_ui::Image` and `Avatar` from bytes, files, and the application's assets (part A), and remote images with their caches (part B).
 
-Without `IMAGES_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Images". An unknown case logs a `WARN` and draws nothing. Every picture is an original fixture in this example; the remote case talks only to a server the tour starts on the loopback address while its card is shown, through a test transport that serves only the tour's own images (no request leaves the machine; other images in the app load as usual).
+In `cargo run -p yard dev` it is the **Images** tab: open it from the Tours list, or with **Tours: Open Images** in the command palette. It does nothing until its tab is first selected. `IMAGES_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Images". An unknown case logs a `WARN` and draws nothing. Every picture is an original fixture in this example; the remote case talks only to a server the tour starts on the loopback address while its card is shown, through a test transport that serves only the tour's own images (no request leaves the machine; other images in the app load as usual).
 
 ## Running it
 

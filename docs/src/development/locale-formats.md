@@ -57,7 +57,7 @@ Formatting itself logs at `trace` with the kind and whether the cache was hit. N
 
 ### The test extension
 
-`examples/locale_formats_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `LOCALE_FORMATS_TOUR` it does nothing. Its buttons change only the application's language setting in a fresh `YARD_HOME`, never the system's language, region, or time zone.
+`examples/locale_formats_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Locale formats** tab, opened from the Tours list or with **Tours: Open Locale formats**; it does nothing until the tab is first selected, and `LOCALE_FORMATS_TOUR=<case>` opens the tab on that case at startup. Its buttons change only the application's language setting in a fresh `YARD_HOME`, never the system's language, region, or time zone.
 
 | Case | What it shows |
 |---|---|

@@ -4,7 +4,7 @@ This tour exercises `keyboard-layouts` (#35): default shortcuts written for the 
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
-Without `KEYBOARD_LAYOUT_TOUR`, it does nothing.
+In `cargo run -p yard dev` it is the **Keyboard layout** tab: open it from the Tours list, or with **Tours: Open Keyboard layout** in the command palette. It does nothing until its tab is first selected. `KEYBOARD_LAYOUT_TOUR=<case>` opens its tab on that case at startup.
 
 ## Running it
 

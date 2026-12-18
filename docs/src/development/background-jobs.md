@@ -74,7 +74,7 @@ Every group is an `info` span with exactly these fields. `job` is YARD's number 
 
 ### The test extension
 
-`examples/background_jobs_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `BACKGROUND_JOBS_TOUR` it does nothing. Its jobs only wait on timers and count in memory: they write no files, start no processes, and reach no network.
+`examples/background_jobs_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Background jobs** tab, opened from the Tours list or with **Tours: Open Background jobs**; it does nothing until the tab is first selected, and `BACKGROUND_JOBS_TOUR=<case>` opens the tab on that case at startup. Its jobs only wait on timers and count in memory: they write no files, start no processes, and reach no network.
 
 | Case | What it shows |
 |---|---|

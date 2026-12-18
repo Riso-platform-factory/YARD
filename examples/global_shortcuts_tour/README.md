@@ -2,7 +2,7 @@
 
 This tour exercises `global-shortcuts` (#77): an extension registering a system-wide shortcut through the handle, receiving its presses while another application has focus, and releasing it.
 
-Without `GLOBAL_SHORTCUTS_TOUR` it does nothing. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Global shortcuts". An unknown case logs a `WARN` and draws nothing.
+In `cargo run -p yard dev` it is the **Global shortcuts** tab: open it from the Tours list, or with **Tours: Open Global shortcuts** in the command palette. It does nothing until its tab is first selected. `GLOBAL_SHORTCUTS_TOUR=<case>` opens its tab on that case at startup. With a case, it draws one card on the tour card template (`docs/src/development/ui-design-rules.md`), titled "Global shortcuts". An unknown case logs a `WARN` and draws nothing.
 
 It registers nothing until you press **Register**, and only one of three fixed chords: `ctrl-alt-shift-f8`, `ctrl-alt-shift-f9`, or `ctrl-alt-shift-f10`. It releases the shortcut when you choose another chord, press **Release**, close the card's window, or quit. It never changes the desktop's own shortcuts.
 

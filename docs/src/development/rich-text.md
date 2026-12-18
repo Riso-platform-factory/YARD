@@ -84,7 +84,7 @@ Layout, truncation, hover, drag, and paint log at `trace`. No text, link label, 
 
 ### The test extension
 
-`examples/rich_text_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `RICH_TEXT_TOUR` it does nothing.
+`examples/rich_text_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Rich text** tab, opened from the Tours list or with **Tours: Open Rich text**; it does nothing until the tab is first selected, and `RICH_TEXT_TOUR=<case>` opens the tab on that case at startup.
 
 | Case | What it shows |
 |---|---|

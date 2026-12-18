@@ -2,7 +2,7 @@
 
 A test extension for `file-associations`. When `app/yard/src/dev/review.rs` lists it as `("file_open_tour", file_open_tour::init)`, `cargo run -p yard dev` loads it into the running app.
 
-Without `FILE_OPEN_TOUR` it does nothing, so a plain `cargo run -p yard dev` shows only what the app really does. With `FILE_OPEN_TOUR=on`, it claims the file extension `yardnote` with `on_open_files` and shows a toast "Opened <n> file(s)" for each batch it receives. The toast shows the count only, never a name, as the logs do.
+In `cargo run -p yard dev` it is the **File open** tab, which explains each case and has a **Run in its own window** button per case; the tab itself does nothing. With `FILE_OPEN_TOUR` set, it runs as below, and the tour list does not claim the root. With `FILE_OPEN_TOUR=on`, it claims the file extension `yardnote` with `on_open_files` and shows a toast "Opened <n> file(s)" for each batch it receives. The toast shows the count only, never a name, as the logs do.
 
 `product.toml` here is a review product: the sample app's values with its own name, identifier, and URL scheme (a `--dev` bundle must differ from the production app), and one file type, `YARD Note` (`yardnote`, `application/x-yardnote`, `rank = "owner"`). `yardnote` is a made-up extension that no application uses, so registering it changes no existing association.
 

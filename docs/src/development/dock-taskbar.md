@@ -54,7 +54,7 @@ Expected refusals are an `info` with a fixed reason; a recovered failure is one 
 
 ### The test extension
 
-`examples/dock_taskbar_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. Without `DOCK_TASKBAR_TOUR` it does nothing. It changes no system setting; all it sets is cleared when the card closes and on quit.
+`examples/dock_taskbar_tour`, loaded by `app/yard/src/dev/review.rs`, on the tour card template. In `cargo run -p yard dev` it is the **Dock and taskbar** tab, opened from the Tours list or with **Tours: Open Dock and taskbar**; it does nothing until the tab is first selected, and `DOCK_TASKBAR_TOUR=<case>` opens the tab on that case at startup. It changes no system setting; all it sets is cleared when the card closes and on quit.
 
 | Case | What it shows |
 |---|---|

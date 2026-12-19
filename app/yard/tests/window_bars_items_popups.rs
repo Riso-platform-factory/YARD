@@ -365,12 +365,7 @@ fn f6_leaves_the_popup_and_drops_its_view(cx: &mut TestAppContext) {
     bounds(&mut visual, "yard-popup-status-left");
     press_key(&mut visual, "f6");
     app.draw(cx);
-    let page_tab = focused(&mut visual);
-    assert!(visual.debug_bounds("page-tab:document").is_some());
-    press_key(&mut visual, "f6");
-    app.draw(cx);
     let document = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
-    assert_ne!(page_tab, document);
     assert_eq!(focused(&mut visual), document);
     absent(&mut visual, &["yard-popup-status-left"]);
     assert_eq!(counts(cx), (1, 1));

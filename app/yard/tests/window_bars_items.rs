@@ -2,7 +2,7 @@ mod window_bars_support;
 
 use gpui::{AnyWindowHandle, App, FocusHandle, TestAppContext, VisualTestContext, px};
 use window_bars_support::*;
-use yard_app::{Bar, Bars, Click, End, Item, Side};
+use yard_app::{Bar, Bars, Click, End, Item, Page, Side};
 use yard_shell::Extension;
 use yard_test::press_key;
 use yard_ui::IconName;
@@ -14,7 +14,11 @@ struct Presses(Vec<FocusHandle>);
 impl gpui::Global for Presses {}
 
 fn ordered(cx: &mut App, ext: &Extension) {
+    use gpui::AppContext;
     with_bars(cx, ext);
+    ext.register_page(cx, Page::new("sample").title("Sample"), |_, cx| {
+        cx.new(|_| gpui::Empty).into()
+    });
     for (id, order) in [("late", 20), ("beta", 10), ("alpha", 10)] {
         ext.register_item(
             cx,
@@ -45,14 +49,32 @@ fn ordered(cx: &mut App, ext: &Extension) {
 fn items_go_in_their_groups_and_sort_by_order_then_id(cx: &mut TestAppContext) {
     let app = large_app(cx, both_open(), ordered);
     let mut visual = app.visual(cx);
+    let assert_group =
+        |visual: &mut VisualTestContext, group: &'static str, items: &[&'static str]| {
+            let region = bounds(visual, group);
+            let mut edge = region.left();
+            for &selector in items {
+                let item = bounds(visual, selector);
+                assert_eq!(region.intersect(&item), item, "{selector}");
+                assert!(edge <= item.left(), "{selector}");
+                edge = item.right();
+            }
+            region
+        };
     for (group, items) in [
         (
             "yard-title-left",
             &["yard-item-probe-title-left", TOGGLE_LEFT][..],
         ),
         (
-            "yard-title-left",
-            &["yard-item-alpha", "yard-item-beta", "yard-item-late"][..],
+            "yard-title-middle",
+            &[
+                "window-title",
+                "yard-item-probe-title-center",
+                "yard-item-alpha",
+                "yard-item-beta",
+                "yard-item-late",
+            ][..],
         ),
         (
             "yard-title-right",
@@ -67,14 +89,7 @@ fn items_go_in_their_groups_and_sort_by_order_then_id(cx: &mut TestAppContext) {
         ("yard-status-middle", &["yard-item-probe-status-center"][..]),
         ("yard-status-right", &["yard-item-probe-status-right"][..]),
     ] {
-        let region = bounds(&mut visual, group);
-        let mut edge = region.left();
-        for selector in items {
-            let item = bounds(&mut visual, selector);
-            assert_eq!(region.intersect(&item), item, "{selector}");
-            assert!(edge <= item.left(), "{selector}");
-            edge = item.right();
-        }
+        assert_group(&mut visual, group, items);
     }
     let activity = bounds(&mut visual, ACTIVITY);
     let mut edge = activity.top();
@@ -97,6 +112,28 @@ fn items_go_in_their_groups_and_sort_by_order_then_id(cx: &mut TestAppContext) {
         edge = item.bottom();
     }
     assert!(activity.bottom() - edge <= px(16.));
+
+    visual.update(|window, cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .open_page(window, cx, "sample");
+    });
+    app.draw(cx);
+    absent(&mut visual, &["window-title"]);
+    let left = assert_group(
+        &mut visual,
+        "yard-title-left",
+        &[
+            "yard-item-probe-title-left",
+            "yard-item-probe-title-center",
+            "yard-item-alpha",
+            "yard-item-beta",
+            "yard-item-late",
+            TOGGLE_LEFT,
+        ],
+    );
+    assert!(left.right() <= bounds(&mut visual, "page-tabs").left());
 }
 
 fn changing(cx: &mut App, ext: &Extension) {

@@ -258,6 +258,9 @@ fn page_probe(cx: &mut App, ext: &Extension, with_tabs: bool) {
     use yard_app::Page;
 
     root(cx, ext);
+    ext.register_page(cx, Page::new("first").title("First"), |_, cx| {
+        cx.new(|_| gpui::Empty).into()
+    });
     ext.register_page(cx, Page::new("caption").title("Caption"), |_, cx| {
         cx.new(|_| gpui::Empty).into()
     });
@@ -280,6 +283,7 @@ fn page_probe(cx: &mut App, ext: &Extension, with_tabs: bool) {
             cx.windows()[0]
                 .update(cx, |_, window, cx| {
                     window.activate_window();
+                    ext.open_page(window, cx, "first");
                     ext.open_page(window, cx, "caption");
                     window.on_next_frame(check_page_control);
                 })

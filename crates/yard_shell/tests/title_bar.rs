@@ -174,9 +174,9 @@ fn assert_inside(outer: gpui::Bounds<gpui::Pixels>, inner: gpui::Bounds<gpui::Pi
     );
 }
 
-/// The drawn bounds of the root tab, which carries the window title.
+/// The drawn bounds of the window title label when no page is open.
 fn drawn_title(visual: &mut gpui::VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
-    visual.debug_bounds("page-tab:root")
+    visual.debug_bounds("window-title")
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn the_bar_sits_on_top_and_the_body_and_root_fill_below(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn the_root_title_tab_stays_drawn_when_center_items_move_left(cx: &mut TestAppContext) {
+fn the_window_title_stays_drawn_and_center_items_follow_it_with_no_page(cx: &mut TestAppContext) {
     let (ext, window) = open_app(cx, |cx, ext| {
         yard_shell::set_window_title(cx, "Tour");
         ext.place_root(cx, "root", "tour.card");
@@ -227,18 +227,25 @@ fn the_root_title_tab_stays_drawn_when_center_items_move_left(cx: &mut TestAppCo
         ext.set_item_hidden(cx, "center_item", true);
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    assert!(
+        visual.debug_bounds("page-tabs").is_none(),
+        "no tab list with no page open"
+    );
     let bar = node_bounds(&mut visual, "title_bar").expect("the bar is drawn");
     let title = drawn_title(&mut visual).expect("the text Tour is drawn in the bar");
     visual.update(yard_ui::debug_enable_production_a11y);
     draw(window, cx);
     let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let nodes = &frames.last().expect("AccessKit frame").nodes;
     assert!(
-        frames
-            .last()
-            .expect("AccessKit frame")
-            .nodes
+        nodes
             .iter()
-            .any(|(_, node)| node.role() == gpui::Role::Tab && node.label() == Some("Tour"))
+            .any(|(_, node)| node.role() == gpui::Role::Label && node.label() == Some("Tour")),
+        "the title is plain text when no page is open"
+    );
+    assert!(
+        !nodes.iter().any(|(_, node)| node.role() == gpui::Role::Tab),
+        "no root tab exists when no page is open"
     );
     assert_inside(bar, title);
     let middle = visual
@@ -255,16 +262,32 @@ fn the_root_title_tab_stays_drawn_when_center_items_move_left(cx: &mut TestAppCo
     );
     cx.update(|cx| ext.set_item_hidden(cx, "center_item", false));
     draw(window, cx);
-    assert!(drawn_title(&mut visual).is_some());
+    let title = drawn_title(&mut visual).expect("title stays visible with a center item");
+    let center = visual
+        .debug_bounds("yard-item-center_item")
+        .expect("center item is drawn");
+    let middle = visual
+        .debug_bounds("yard-title-middle")
+        .expect("middle group is drawn");
+    assert_inside(middle, title);
+    assert_inside(middle, center);
+    assert!(
+        title.right() <= center.left(),
+        "center item sits in the middle after the title: {title:?} vs {center:?}"
+    );
     cx.update(|cx| ext.set_item_hidden(cx, "center_item", true));
     draw(window, cx);
     assert!(
         drawn_title(&mut visual).is_some(),
-        "hiding the center item shows the title again"
+        "hiding the center item keeps the title drawn"
     );
     cx.update(|cx| ext.set_item_hidden(cx, "center_item", false));
     draw(window, cx);
-    assert!(drawn_title(&mut visual).is_some());
+    let title = drawn_title(&mut visual).expect("title stays drawn when center item returns");
+    let center = visual
+        .debug_bounds("yard-item-center_item")
+        .expect("center item returns");
+    assert!(title.right() <= center.left());
 }
 
 #[gpui::test]
@@ -317,8 +340,10 @@ fn bar_items_are_drawn_inside_the_bar_in_slot_order(cx: &mut TestAppContext) {
         center.right() <= right.left(),
         "{center:?} overlaps or is right of {right:?}"
     );
-    let left_group = visual.debug_bounds("yard-title-left").expect("left group");
-    assert_inside(left_group, center);
+    let middle_group = visual
+        .debug_bounds("yard-title-middle")
+        .expect("middle group");
+    assert_inside(middle_group, center);
     if cfg!(target_os = "macos") {
         // The left of the bar keeps room for the traffic lights.
         assert!(

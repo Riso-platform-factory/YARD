@@ -61,7 +61,7 @@ The extension draws none of these.
 ## The title bar's three groups
 
 - **Left group:** the window controls on macOS, then the items placed on the left, then the left side bar's toggle.
-- **Middle:** the window's page tabs ([page-tabs](./page-tabs.md)): the root's tab, labelled with the window's title, then one tab per open page. The window's title is not drawn on its own. Items placed in the center go to the end of the left group, or right after it when it has a fixed width (joined to a side bar). The strip paints no background of its own, so the title bar's color shows through.
+- **Middle:** with no page open, the window's title, then the items placed in the center. While a page is open, the window's page tabs ([page-tabs](./page-tabs.md)), one per open page, and the title is not drawn; items placed in the center go to the end of the left group, or right after it when it has a fixed width (joined to a side bar). The strip paints no background of its own, so the title bar's color shows through.
 - **Right group:** the right side bar's view icons while it is open, then the items placed on the right, then its toggle, then the window controls on Windows and Linux.
 - **Blank space** anywhere in the bar drags the window, and a double-click maximizes or restores it.
 
@@ -88,12 +88,12 @@ ext.close_page(window, cx, "workspace");
 **A page's id is unique in the application:** a second extension registering a taken id is refused with an `ERROR` (also in the diagnostic log), and the first stays. The same extension registering it again replaces it.
 
 **Every open page is a tab in the title bar; the selected one shows** ([page-tabs](./page-tabs.md)):
-- The application's root (`place_root`, with its layout tree) is the first tab. It cannot be closed.
+- The application's root (`place_root`, with its layout tree) has no tab: the body shows it while no page is open, and closing the last page shows it again ([tours-sidebar](./tours-sidebar.md)).
 - `open_page` adds the page's tab right after the selected tab and selects it. Opening a page that is already open selects its tab.
 - `close_page`, the tab's close button, a middle click and `yard::ClosePage` close it; the tab selected before it is selected again, else its left neighbour.
 - `yard::SelectNextPage` / `yard::SelectPreviousPage` (`ctrl-tab` / `ctrl-shift-tab`) switch tabs; `yard::ClosePage` is `cmd-w` on macOS and `ctrl-w` elsewhere. They do nothing while a modal is open.
 - A page's view is created the first time it opens in a window, and kept while the window lives, so its state survives closing and opening.
-- The root's layout tree stays alive while another tab is selected. Zoom and layout actions refuse with an `INFO` meanwhile.
+- The root's layout tree stays alive while a page is shown. Zoom and layout actions refuse with an `INFO` meanwhile.
 
 **The selected page may claim the middle of the status bar** (the title bar's middle belongs to the page tabs):
 - The middle takes a `Tabs` or a list of `Item`s.
@@ -110,7 +110,7 @@ ext.close_page(window, cx, "workspace");
 - The page changes its claim by calling `set_page_bars` again, for example when its tabs change. A page that shows again gets its last claim back.
 
 **Focus across pages:**
-- **When a tab is selected:** the focus moves to the control that last had it in that page, or its first focusable control, or out of the body if it has none. This happens when the focus was in the body, or nowhere. Each page, the root included, remembers its last focused control as the focus moves; a remembered control that is gone counts as none.
+- **When a tab is selected, or the last page closes:** the focus moves to the control that last had it in that page (or the root), or its first focusable control, or out of the body if it has none. This happens when the focus was in the body, or nowhere. Each page, the root included, remembers its last focused control as the focus moves; a remembered control that is gone counts as none.
 - **Focus elsewhere is left alone:** a focus in a bar or a side bar stays where it is, and nothing moves while a modal is open.
 - **A deliberate focus change wins:** focusing another control in the same update as a page operation keeps that focus. A blur in the same update is not told apart from the shell's own fallback, so the page transition still runs; to keep the focus out of the page, focus something else. `TODO(window-bars)`: tell an explicit blur apart once GPUI reports why the focus was lost.
 - **Page tabs, and tabs and items in a claimed middle,** are controls: pressing them does not drag the window, and selecting one does not leave the focus on it. The blank space still drags.
@@ -201,6 +201,9 @@ ext.register_view(cx, View::new("explorer")
 
 ext.set_view_badge(cx, "explorer", Some(3));
 ```
+
+- **`View::title_key(key)`** names the view by a catalog key instead of a fixed `title`, so its icon name, tooltip and side bar name follow a live language switch. `title` sets a fixed title again.
+- **`ext.show_view_at_first(cx, id)`** opens the side bar on one of the extension's own views in every window opened afterwards. Windows already open, and restored windows, keep their state. A view the extension does not own is refused with an `INFO`.
 
 - **A view's id is unique in the window.** When a second extension registers an id already taken, it is refused with an `ERROR` in its `view-register` group. The first registration stays, and the second extension's badge calls do nothing.
 - **A badge** shows its count up to 99, and `99+` above, in a pill at the icon's top-right corner that does not cover the glyph. The accessible description keeps the exact count.

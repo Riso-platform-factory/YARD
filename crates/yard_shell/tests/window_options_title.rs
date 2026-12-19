@@ -30,8 +30,12 @@ fn assert_title(visual: &mut VisualTestContext, expected: &str) {
     draw(visual);
     assert_eq!(visual.window_title().as_deref(), Some(expected));
     assert!(
-        visual.debug_bounds("page-tabs").is_some(),
-        "the title bar must draw page-tabs"
+        visual.debug_bounds("page-tabs").is_none(),
+        "no tab list when no page is open"
+    );
+    assert!(
+        visual.debug_bounds("window-title").is_some(),
+        "the title bar must draw window-title"
     );
     let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
     let frame = frames.last().expect("production AccessKit frame");
@@ -39,8 +43,15 @@ fn assert_title(visual: &mut VisualTestContext, expected: &str) {
         frame
             .nodes
             .iter()
-            .any(|(_, node)| node.role() == gpui::Role::Tab && node.label() == Some(expected)),
-        "the root tab carries {expected:?}"
+            .any(|(_, node)| node.role() == gpui::Role::Label && node.label() == Some(expected)),
+        "the title label carries {expected:?}"
+    );
+    assert!(
+        !frame
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == gpui::Role::Tab),
+        "no root tab when no page is open"
     );
 }
 
@@ -112,8 +123,10 @@ fn a_title_with_a_nul_never_reaches_the_native_window(cx: &mut TestAppContext) {
         inherited.window_title().as_deref(),
         Some("Inherited sentinel")
     );
-    assert!(owned.debug_bounds("page-tabs").is_some());
-    assert!(inherited.debug_bounds("page-tabs").is_some());
+    assert!(owned.debug_bounds("window-title").is_some());
+    assert!(inherited.debug_bounds("window-title").is_some());
+    assert!(owned.debug_bounds("page-tabs").is_none());
+    assert!(inherited.debug_bounds("page-tabs").is_none());
 }
 
 #[gpui::test]
@@ -125,11 +138,11 @@ fn a_narrow_bar_keeps_the_full_native_title(cx: &mut TestAppContext) {
     visual.update(|window, cx| ext.set_window_title(window, TITLE, cx));
     visual.simulate_resize(size(px(1600.), px(600.)));
     assert_title(&mut visual, TITLE);
-    let full = visual.debug_bounds("page-tabs").unwrap();
+    let full = visual.debug_bounds("window-title").unwrap();
 
     visual.simulate_resize(size(px(220.), px(600.)));
     assert_title(&mut visual, TITLE);
-    let middle = visual.debug_bounds("page-tabs").unwrap();
+    let middle = visual.debug_bounds("yard-title-middle").unwrap();
     assert!(middle.size.width > px(0.));
     assert!(
         middle.size.width < full.size.width,
@@ -138,7 +151,7 @@ fn a_narrow_bar_keeps_the_full_native_title(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_selected_page_leaves_the_window_title_on_the_root_tab(cx: &mut TestAppContext) {
+fn a_selected_page_hides_the_drawn_title_without_renaming_the_window(cx: &mut TestAppContext) {
     let ext = setup(cx);
     cx.update(|cx| {
         ext.register_page(
@@ -156,19 +169,17 @@ fn a_selected_page_leaves_the_window_title_on_the_root_tab(cx: &mut TestAppConte
     });
     draw(&mut visual);
     assert_eq!(visual.window_title().as_deref(), Some("Draft"));
+    assert!(visual.debug_bounds("page-tabs").is_some());
     assert!(visual.debug_bounds("page-tab:preview").is_some());
-    assert_title(&mut visual, "Draft");
-    assert!(visual.debug_bounds("WINDOW-TITLE-Draft").is_none());
+    assert!(visual.debug_bounds("window-title").is_none());
 
     visual.update(|window, cx| ext.set_window_title(window, "Revised", cx));
     draw(&mut visual);
     assert_eq!(visual.window_title().as_deref(), Some("Revised"));
     assert!(visual.debug_bounds("page-tab:preview").is_some());
-    assert!(visual.debug_bounds("WINDOW-TITLE-Draft").is_none());
-    assert!(visual.debug_bounds("WINDOW-TITLE-Revised").is_none());
-    assert_title(&mut visual, "Revised");
+    assert!(visual.debug_bounds("window-title").is_none());
 
     visual.update(|window, cx| ext.close_page(window, cx, "preview"));
     assert_title(&mut visual, "Revised");
-    assert!(visual.debug_bounds("page-tabs").is_some());
+    assert!(visual.debug_bounds("page-tabs").is_none());
 }

@@ -149,7 +149,7 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
             ],
         );
 
-        // The root page tab keeps the title bar in the keyboard cycle.
+        // A plain title bar with no page open and no items has no focusable controls.
         fn status_only(cx: &mut gpui::App, ext: &yard_shell::Extension) {
             root(cx, ext);
             text_item(
@@ -167,11 +167,6 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
         bounds(&mut visual, TITLE);
         let body = node_focus(&mut visual, "document");
         let status = control_focus(&mut visual, "yard-item-probe-status-left");
-        press_key(&mut visual, "f6");
-        app.draw(&mut minimal);
-        let title = focused(&mut visual);
-        assert_ne!(title, body);
-        assert_ne!(title, status);
         focus(&mut visual, &body);
         app.draw(&mut minimal);
         cycle(
@@ -179,11 +174,7 @@ fn f6_and_shift_f6_visit_only_visible_regions_with_keyboard_stops(cx: &mut TestA
             &app,
             &mut visual,
             trace,
-            &[
-                ("body", Some(body)),
-                ("statusbar", Some(status)),
-                ("titlebar", Some(title)),
-            ],
+            &[("body", Some(body)), ("statusbar", Some(status))],
         );
     });
 }

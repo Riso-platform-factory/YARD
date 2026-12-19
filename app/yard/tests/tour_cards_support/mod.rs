@@ -1606,7 +1606,17 @@ pub fn verify_tour_card_template_with_env(spec: TourSpec, env_value: &str) {
         .into_iter()
         .filter(|(text, _)| !spec.non_card_texts.contains(&text.as_str()))
         .collect();
-    let card_labels = subtract_baseline_labels(render.labels.clone(), &disabled_trace.labels);
+    let mut baseline_labels = disabled_trace.labels.clone();
+    // A page tour hides the title bar's window-title label that the empty baseline draws.
+    if disabled.visual().debug_bounds("window-title").is_some()
+        && visual.debug_bounds("window-title").is_none()
+        && let Some(pos) = baseline_labels
+            .iter()
+            .position(|(size, color)| size == "Small" && color == "Muted")
+    {
+        baseline_labels.remove(pos);
+    }
+    let card_labels = subtract_baseline_labels(render.labels.clone(), &baseline_labels);
     assert!(
         !card_lines.is_empty(),
         "{}: TextRecorder must observe shaped card text",
@@ -2114,6 +2124,11 @@ pub fn verify_tour_card_template_with_env(spec: TourSpec, env_value: &str) {
 pub fn assert_refused_text(lines: Vec<String>, baseline: &[String], name: &str, refused: bool) {
     let mut expected = baseline.to_vec();
     if refused {
+        // Opening the refused tour page hides the baseline's window-title label.
+        let window_title = yard::startup::application().product.name;
+        if let Some(pos) = expected.iter().position(|line| line == window_title) {
+            expected.remove(pos);
+        }
         let entry = yard::dev::tours::catalog()
             .iter()
             .find(|e| e.name == name)

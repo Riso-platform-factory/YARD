@@ -14,20 +14,25 @@ use yard_settings::Settings;
 use yard_shell::{AutostartStatus, Extension, SecretError, Tray, TrayIcon};
 use yard_test::TestApp;
 
-fn has_root_tab_title(visual: &mut gpui::VisualTestContext, title: &str) -> bool {
+fn has_window_title(visual: &mut gpui::VisualTestContext, title: &str) -> bool {
     visual.update(yard_ui::debug_enable_production_a11y);
     visual.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
     });
-    visual
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .last()
-        .is_some_and(|tree| {
-            tree.nodes
-                .iter()
-                .any(|(_, node)| node.role() == gpui::Role::Tab && node.label() == Some(title))
-        })
+    visual.debug_bounds("window-title").is_some()
+        && visual.debug_bounds("page-tabs").is_none()
+        && visual
+            .update(yard_ui::debug_take_production_a11y_updates)
+            .last()
+            .is_some_and(|tree| {
+                tree.nodes.iter().any(|(_, node)| {
+                    node.role() == gpui::Role::Label && node.label() == Some(title)
+                }) && !tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == gpui::Role::Tab)
+            })
 }
 
 #[derive(Default)]
@@ -161,14 +166,14 @@ fn boot_runs_extensions_in_order_and_opens_one_window(cx: &mut TestAppContext) {
         "app.visual(cx) targets the window returned by app.window()"
     );
     assert!(
-        has_root_tab_title(&mut visual, "Test App"),
+        has_window_title(&mut visual, "Test App"),
         "boot draws the window with the default title"
     );
 
     cx.update(|cx| yard_shell::set_window_title(cx, "Redrawn Title"));
     app.draw(cx);
     assert!(
-        has_root_tab_title(&mut visual, "Redrawn Title"),
+        has_window_title(&mut visual, "Redrawn Title"),
         "app.draw(cx) redraws the window"
     );
 }
@@ -401,7 +406,7 @@ fn default_application_is_test_app(cx: &mut TestAppContext) {
 
     let mut visual = app.visual(cx);
     assert!(
-        has_root_tab_title(&mut visual, "Test App"),
+        has_window_title(&mut visual, "Test App"),
         "default window title is Test App"
     );
 
@@ -458,11 +463,11 @@ fn custom_application_changes_product_title_and_scheme(cx: &mut TestAppContext) 
 
     let mut visual = app.visual(cx);
     assert!(
-        has_root_tab_title(&mut visual, "North Star"),
+        has_window_title(&mut visual, "North Star"),
         "shell title bar shows the custom product name"
     );
     assert!(
-        !has_root_tab_title(&mut visual, "Test App"),
+        !has_window_title(&mut visual, "Test App"),
         "default Test App title is replaced by the custom product name"
     );
 

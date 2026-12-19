@@ -49,7 +49,28 @@ fn selecting_and_refused_root_close_log_ids_and_routes(cx: &mut TestAppContext) 
             !format!("{groups:?}").contains("Page One"),
             "titles are private"
         );
-        select(&mut visual, "document");
+        // Closing the last page logs DEBUG "root shown" inside `page-close` and opens no `page-select`.
+        let group_mark = trace.groups().len();
+        close(window, cx, "one");
+        let groups = trace.groups();
+        let last_close = groups[group_mark..]
+            .iter()
+            .find(|g| {
+                g.name == "page-close" && g.fields.get("page").map(String::as_str) == Some("one")
+            })
+            .expect("closing last page opens page-close group");
+        assert!(
+            trace
+                .lines_in(last_close)
+                .iter()
+                .any(|line| line.level == tracing::Level::DEBUG && line.message == "root shown"),
+            "closing the last page must log DEBUG \"root shown\" in page-close"
+        );
+        assert!(
+            !groups[group_mark..].iter().any(|g| g.name == "page-select"),
+            "closing the last page must not open page-select"
+        );
+
         let mark = trace.lines().len();
         dispatch(&mut visual, "yard::ClosePage");
         draw(window, cx);

@@ -610,17 +610,11 @@ fn modal_falls_back_to_shell_root_when_earlier_focus_is_gone(cx: &mut TestAppCon
     assert!(!has_modal(&mut visual));
     assert_eq!(
         focused_handle(&mut visual),
-        Some(shell_root.clone()),
+        Some(shell_root),
         "when earlier focus is gone, closing the modal must fall back to the shell's root"
     );
 
-    // The root page tab precedes the remaining body pane.
-    visual.simulate_keystrokes("tab");
-    draw(window, cx);
-    assert!(focused_handle(&mut visual).is_some());
-    assert_ne!(focused_handle(&mut visual), Some(shell_root));
-
-    // Tabbing onward reaches the remaining pane `b`.
+    // Tabbing from the shell root still reaches the remaining pane `b`.
     visual.simulate_keystrokes("tab");
     draw(window, cx);
     assert_eq!(

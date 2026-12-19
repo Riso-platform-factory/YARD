@@ -121,6 +121,7 @@ pub struct View {
     side: SideBar,
     icon: IconId,
     title: SharedString,
+    title_key: Option<SharedString>,
     order: i32,
 }
 
@@ -129,6 +130,7 @@ impl View {
         let id = id.into();
         Self {
             title: id.clone().into(),
+            title_key: None,
             id,
             side: SideBar::Left,
             icon: IconName::Check.into(),
@@ -148,7 +150,20 @@ impl View {
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = title.into();
+        self.title_key = None;
         self
+    }
+
+    /// Resolves the view title in the current language on each draw.
+    pub fn title_key(mut self, key: impl Into<SharedString>) -> Self {
+        self.title_key = Some(key.into());
+        self
+    }
+
+    fn label(&self, cx: &App) -> SharedString {
+        self.title_key
+            .as_ref()
+            .map_or_else(|| self.title.clone(), |key| yard_i18n::t(cx, key))
     }
 
     pub fn order(mut self, order: i32) -> Self {
@@ -208,6 +223,7 @@ struct SashDrag {
 struct BarRegistry {
     config: Bars,
     views: BTreeMap<ViewKey, RegisteredView>,
+    initial_views: BTreeMap<SideBar, String>,
     windows: BTreeMap<WindowId, WindowBars>,
 }
 
@@ -287,6 +303,39 @@ impl Extension {
                 badge: None,
             },
         );
+        cx.refresh_windows();
+    }
+
+    /// Shows an owned view by default in fresh windows. Restored windows keep
+    /// their saved side bar state. Call after registering the view.
+    pub fn show_view_at_first(&self, cx: &mut App, id: &str) {
+        let _group =
+            tracing::info_span!("view-show-at-first", extension = self.name, view = id).entered();
+        let existing: Vec<_> = cx.global::<Registry>().windows.keys().copied().collect();
+        let registry = cx.default_global::<BarRegistry>();
+        let Some(view) = registry.views.get(&(self.name.clone(), id.into())) else {
+            tracing::info!(
+                view = id,
+                reason = "view is not owned or registered",
+                "refused"
+            );
+            return;
+        };
+        let side = view.view.side;
+        // Freeze defaults even for windows that have never had a view on this
+        // side. Their absent state must not inherit the new startup default.
+        let prior = SideBarState {
+            open: registry.config.initially_open[side as usize],
+            view: registry.initial_views.get(&side).cloned(),
+            width_rems: DEFAULT_WIDTH,
+        };
+        for window in existing {
+            registry.windows.entry(window).or_default().state[side as usize]
+                .get_or_insert_with(|| prior.clone());
+        }
+        registry.config.initially_open[side as usize] = true;
+        registry.initial_views.insert(side, id.into());
+        tracing::debug!("fresh window view set");
         cx.refresh_windows();
     }
 
@@ -383,7 +432,9 @@ fn effective_state(
     let first = &views.first()?.1.view.id;
     let mut state = remembered.unwrap_or(SideBarState {
         open: config(cx).initially_open[side as usize],
-        view: None,
+        view: cx
+            .try_global::<BarRegistry>()
+            .and_then(|registry| registry.initial_views.get(&side).cloned()),
         width_rems: DEFAULT_WIDTH,
     });
     if !views
@@ -755,9 +806,8 @@ pub(super) fn icons(cx: &mut App, side: SideBar, place: ViewIcons) -> Vec<gpui::
     views(cx, side)
         .into_iter()
         .map(|(_, entry)| {
-            let View {
-                id, title, icon, ..
-            } = entry.view;
+            let title = entry.view.label(cx);
+            let View { id, icon, .. } = entry.view;
             let selector = format!("yard-view-icon-{id}");
             let selected = state.open && state.view.as_ref() == Some(&id);
             let selector_id = selector.clone();
@@ -865,7 +915,9 @@ pub(super) fn activity(cx: &mut App) -> Option<gpui::Stateful<Div>> {
                     .w_full()
                     .items_center()
                     .overflow_hidden()
-                    .children(icons)
+                    .children(icons.into_iter().map(|icon| {
+                        yard_ui::production_a11y_element(icon, |_, _, _, _| Vec::new())
+                    }))
                     .children(top),
             )
             // The bottom group clips too when it alone does not fit.
@@ -919,7 +971,7 @@ pub(super) fn panel(
             .id(selector)
             .debug_selector(move || selector.into())
             .role(Role::Group)
-            .aria_label(entry.view.title)
+            .aria_label(entry.view.label(cx))
             .w(width)
             .h_full()
             .flex_none()

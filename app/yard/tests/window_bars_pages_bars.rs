@@ -51,8 +51,8 @@ fn bar_groups(visual: &mut VisualTestContext) -> [[gpui::Bounds<gpui::Pixels>; 3
 fn a_claim_takes_all_the_room_between_the_groups_of_each_bar(cx: &mut TestAppContext) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
-    let before = bar_groups(&mut visual);
     open(window, cx, "one");
+    let before = bar_groups(&mut visual);
     no_zones(&mut visual);
     both(window, cx, "one");
     let zone = status_zone(&mut visual);
@@ -218,16 +218,20 @@ fn center_items_move_to_the_end_of_the_left_group_and_come_back(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn status_claims_leave_the_root_title_tab_drawn(cx: &mut TestAppContext) {
+fn status_claims_leave_the_page_tab_drawn_and_closing_restores_title(cx: &mut TestAppContext) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
-    bounds(&mut visual, "page-tab:document");
+    bounds(&mut visual, "window-title");
+    absent(&mut visual, &["page-tabs", "page-tab:document"]);
     open(window, cx, "one");
     both(window, cx, "one");
-    bounds(&mut visual, "page-tab:document");
+    absent(&mut visual, &["window-title", "page-tab:document"]);
     bounds(&mut visual, "page-tab:one");
     set_bars(window, cx, "one", PageBars::new());
-    bounds(&mut visual, "page-tab:document");
+    bounds(&mut visual, "page-tab:one");
+    close(window, cx, "one");
+    bounds(&mut visual, "window-title");
+    absent(&mut visual, &["page-tabs"]);
 }
 
 #[gpui::test]
@@ -250,14 +254,17 @@ fn another_page_showing_over_a_claim_releases_it_and_the_last_claim_comes_back(
 ) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
-    let normal = center_items(&mut visual);
+    let normal_status = bounds(&mut visual, "yard-item-probe-status-center");
     open(window, cx, "one");
     both(window, cx, "one");
     let status = status_zone(&mut visual);
 
     open(window, cx, "two");
     no_zones(&mut visual);
-    assert_eq!(center_items(&mut visual), normal);
+    assert_eq!(
+        bounds(&mut visual, "yard-item-probe-status-center"),
+        normal_status
+    );
 
     // A page over it claims only what it wants, and it gives the claim up in turn.
     set_bars(
@@ -291,9 +298,12 @@ fn another_page_showing_over_a_claim_releases_it_and_the_last_claim_comes_back(
 fn a_page_with_no_claim_keeps_the_middle_with_what_it_held(cx: &mut TestAppContext) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
-    let normal = center_items(&mut visual);
+    let normal_status = bounds(&mut visual, "yard-item-probe-status-center");
     open(window, cx, "one");
-    assert_eq!(center_items(&mut visual), normal);
+    assert_eq!(
+        bounds(&mut visual, "yard-item-probe-status-center"),
+        normal_status
+    );
     no_zones(&mut visual);
     bounds(&mut visual, "yard-title-middle");
 }

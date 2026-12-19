@@ -1102,6 +1102,11 @@ pub(super) fn open(name: &str, _owner: &Extension, window: &mut gpui::Window, cx
         ext.open_page(window, cx, &format!("tour:{name}"));
     }
 }
+pub(super) fn focus(name: &str, window: &mut gpui::Window, cx: &mut App) {
+    if let Some(ext) = cx.global::<Handles>().0.get(name).cloned() {
+        ext.focus_page(window, cx, &format!("tour:{name}"));
+    }
+}
 pub(super) fn run(tour: &Tour, case: &str, cx: &mut App) -> std::io::Result<u32> {
     let group = tracing::info_span!(
         "tour-run",

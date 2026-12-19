@@ -50,13 +50,44 @@ fn pages_tabs_close_buttons_and_main_have_translated_accessible_names(cx: &mut T
         draw(window, &mut run);
         let initial = visual.update(yard_ui::debug_take_production_a11y_updates);
         let initial = initial.last().expect("root AccessKit frame");
-        let tabs: Vec<_> = initial
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.role() == Role::Tab)
-            .collect();
-        assert_eq!(tabs.len(), 1, "only the root tab before opening pages");
-        assert_eq!(tabs[0].1.is_selected(), Some(true));
+        assert!(
+            !initial
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::TabList && node.label() == Some(list_label)),
+            "{locale}: no Pages tab list while no page is open"
+        );
+        assert!(
+            !initial
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Tab),
+            "{locale}: no root tab before opening pages"
+        );
+        let title = visual.window_title().expect("native title");
+        let title_bar_label = run.read(|cx| yard_i18n::t(cx, "yard_shell.window_bars.title_bar"));
+        assert!(
+            initial.nodes.iter().any(|(_, node)| {
+                node.role() == Role::Group && node.label() == Some(title_bar_label.as_ref())
+            }),
+            "{locale}: Title Bar group"
+        );
+        assert!(
+            initial
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Label && node.label() == Some(&title)),
+            "{locale}: window title as plain text"
+        );
+        let title_bar = bounds(&mut visual, "yard-title-bar");
+        let title_label = bounds(&mut visual, "window-title");
+        assert!(
+            title_label.left() >= title_bar.left()
+                && title_label.top() >= title_bar.top()
+                && title_label.right() <= title_bar.right()
+                && title_label.bottom() <= title_bar.bottom(),
+            "{locale}: window title bounds {title_label:?} must lie inside yard-title-bar {title_bar:?}"
+        );
         open(window, &mut run, "one");
         open(window, &mut run, "two");
         select(&mut visual, "one");
@@ -79,16 +110,23 @@ fn pages_tabs_close_buttons_and_main_have_translated_accessible_names(cx: &mut T
         assert_eq!(
             nodes
                 .iter()
+                .filter(|(_, node)| node.role() == Role::Tab)
+                .count(),
+            2,
+            "only open pages have tabs"
+        );
+        assert_eq!(
+            nodes
+                .iter()
                 .filter(|(_, node)| node.role() == Role::Tab && node.is_selected() == Some(true))
                 .count(),
             1
         );
-        let title = visual.window_title().expect("native title");
         assert!(
-            nodes.iter().any(|(_, node)| node.role() == Role::Tab
-                && node.label() == Some(&title)
-                && node.is_selected() == Some(false)),
-            "root carries the window title"
+            !nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Tab && node.label() == Some(&title)),
+            "root has no tab while pages are open"
         );
         let close = close_pattern.replace("{title}", "Page One");
         assert!(
@@ -101,6 +139,29 @@ fn pages_tabs_close_buttons_and_main_have_translated_accessible_names(cx: &mut T
             nodes
                 .iter()
                 .any(|(_, node)| node.role() == Role::Main && node.label() == Some("Page One"))
+        );
+
+        pages::close(window, &mut run, "one");
+        pages::close(window, &mut run, "two");
+        let after = visual.update(yard_ui::debug_take_production_a11y_updates);
+        let after = after.last().expect("post-close AccessKit frame");
+        assert!(
+            !after
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::TabList && node.label() == Some(list_label)),
+            "{locale}: Pages tab list disappears after closing last page"
+        );
+        assert!(
+            !after.nodes.iter().any(|(_, node)| node.role() == Role::Tab),
+            "{locale}: no tabs after closing last page"
+        );
+        assert!(
+            after
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Label && node.label() == Some(&title)),
+            "{locale}: plain text title returns after closing last page"
         );
     }
 }

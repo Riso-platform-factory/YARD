@@ -198,11 +198,7 @@ fn shell_tabs_enter_on_selected_arrows_select_home_end_and_tab_leaves(cx: &mut T
     }
     assert!(reached_title, "Tab reaches the title bar button (TB-BTN)");
 
-    visual.simulate_keystrokes("tab");
-    draw(window, cx);
-    assert!(ring_visible_on(&mut visual, "page-tab:root"));
-
-    // Tab 3 -> enters the shell's tab bar on the selected tab (`pane_b`), as one stop.
+    // Tab 2 -> enters the shell's tab bar on the selected tab (`pane_b`), as one stop.
     visual.simulate_keystrokes("tab");
     draw(window, cx);
     assert!(
@@ -213,7 +209,7 @@ fn shell_tabs_enter_on_selected_arrows_select_home_end_and_tab_leaves(cx: &mut T
     assert!(!ring_visible_on(&mut visual, "TAB-pane_c"));
     let tab_b_handle = focused_handle(&mut visual).expect("tab pane_b focused");
 
-    // Tab 4 -> leaves the tab bar directly to the next region (pane_b's body button).
+    // Tab 3 -> leaves the tab bar directly to the next region (pane_b's body button).
     visual.simulate_keystrokes("tab");
     draw(window, cx);
     press_key(&mut visual, "space");
@@ -353,11 +349,7 @@ fn shell_status_bar_visits_each_control_with_tab_and_arrows_move_across_views(
     draw(window, cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
 
-    // Tab walks the root page tab, body, then each status control.
-    visual.simulate_keystrokes("tab");
-    draw(window, cx);
-    assert!(ring_visible_on(&mut visual, "page-tab:root"));
-    let page_handle = focused_handle(&mut visual).expect("root page tab");
+    // Tab walks BODY-BTN -> SB-1 -> SB-2 -> SB-3 -> wraps back to BODY-BTN.
     visual.simulate_keystrokes("tab");
     draw(window, cx);
     assert!(ring_visible_on(&mut visual, "BODY-BTN"));
@@ -394,20 +386,16 @@ fn shell_status_bar_visits_each_control_with_tab_and_arrows_move_across_views(
     draw(window, cx);
     assert_eq!(
         focused_handle(&mut visual),
-        Some(page_handle.clone()),
-        "Tab past status returns to the root page tab"
+        Some(body_handle.clone()),
+        "Tab past the last status bar control wraps back to BODY-BTN"
     );
 
-    // Shift+Tab walks status controls, body, and the root page tab in reverse.
-    for expected in [&sb3, &sb2, &sb1, &body_handle, &page_handle] {
+    // Shift+Tab walks in reverse: BODY-BTN -> SB-3 -> SB-2 -> SB-1 -> BODY-BTN.
+    for expected in [&sb3, &sb2, &sb1, &body_handle] {
         visual.simulate_keystrokes("shift-tab");
         draw(window, cx);
         assert_eq!(focused_handle(&mut visual), Some(expected.clone()));
     }
-
-    visual.simulate_keystrokes("tab");
-    draw(window, cx);
-    assert_eq!(focused_handle(&mut visual), Some(body_handle.clone()));
 
     // Enter status bar on SB-1 and test Left clamping and Right across left -> right views.
     visual.simulate_keystrokes("tab");
@@ -456,9 +444,6 @@ fn shell_status_bar_visits_each_control_with_tab_and_arrows_move_across_views(
         "Tab from SB-2 moves to SB-3 in drawing order"
     );
 
-    visual.simulate_keystrokes("tab");
-    draw(window, cx);
-    assert_eq!(focused_handle(&mut visual), Some(page_handle));
     visual.simulate_keystrokes("tab");
     draw(window, cx);
     assert_eq!(focused_handle(&mut visual), Some(body_handle));

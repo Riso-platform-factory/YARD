@@ -486,13 +486,13 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "dfe07a20379abf71",
+      "crates/yard_shell/src/shell.rs": "6dd9882f16d85bee",
       "crates/yard_shell/src/shell/debug.rs": "98c86de9ae28c733",
       "crates/yard_shell/src/shell/items.rs": "8920c49c082760c5",
-      "crates/yard_shell/src/shell/pages.rs": "07140944c57801bc",
-      "crates/yard_shell/src/shell/side_bars.rs": "49a684b81b9efdcb"
+      "crates/yard_shell/src/shell/pages.rs": "f8078ff359267dc9",
+      "crates/yard_shell/src/shell/side_bars.rs": "522a3437aa035eaf"
     },
-    "promoted": "2026-12-18"
+    "promoted": "2026-12-19"
   },
   "yard_shell/spellcheck": {
     "files": {
@@ -834,10 +834,10 @@
   },
   "yard_ui/text": {
     "files": {
-      "crates/yard_ui/src/text.rs": "91863c73a5f75ece",
+      "crates/yard_ui/src/text.rs": "ae0046a7d1e24279",
       "crates/yard_ui/src/text/debug.rs": "c1a590eb7df41b53"
     },
-    "promoted": "2026-12-18"
+    "promoted": "2026-12-19"
   },
   "yard_ui/text_area": {
     "files": {

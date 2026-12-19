@@ -58,7 +58,7 @@ The user, on 19 December 2026: every tour is an extension, so it should open the
 **Accessibility:**
 - The tab list named "Pages" exists only while a page is open.
 - With no page open, the title is plain text in the title bar group.
-- The body (`main`) is named by the selected page's title, else by the window's title.
+- The body (`main`) is named by the selected page's title. With no page open, it is named by the root's title when the root gives one (`register_title`), else by the window's title.
 
 ### 2. The Tours view (replaces tour-tabs point 1's "Its root lists every tour")
 
@@ -182,4 +182,4 @@ Updated by the lead when the code is done:
 
 ## Status
 
-Contract.
+Done. `yard_shell/shell` and `yard_ui/text` were changed, reviewed, and stamped again. New public API: `View::title_key`, `Extension::show_view_at_first`, `Extension::focus_page`, `Label::truncate`.

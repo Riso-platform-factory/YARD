@@ -210,16 +210,20 @@ impl Tour {
     }
 
     fn opened_by(&mut self, selector: &'static str) -> AnyWindowHandle {
+        let opened = self.opened_window_by(selector);
+        tour_cards_support::open_requested_tour_pages(opened, &mut self.cx);
+        opened
+    }
+
+    fn opened_window_by(&mut self, selector: &'static str) -> AnyWindowHandle {
         let before = self.cx.windows();
         self.press(self.first, selector);
         let after = self.cx.windows();
         assert_eq!(after.len(), before.len() + 1, "{selector}");
-        let opened = after
+        after
             .into_iter()
             .find(|window| !before.contains(window))
-            .unwrap();
-        tour_cards_support::open_requested_tour_pages(opened, &mut self.cx);
-        opened
+            .unwrap()
     }
 
     fn assert_topmost_status(&mut self, window: AnyWindowHandle, expected: &str) {
@@ -666,19 +670,40 @@ fn topmost_card_and_menu_follow_the_active_window_and_show_unavailability() {
     });
 }
 
-fn assert_title(tour: &mut Tour, window: AnyWindowHandle, title: &str) {
+fn assert_drawn_title(tour: &mut Tour, window: AnyWindowHandle, title: &str) {
     let mut visual = tour.visual(window);
     visual.update(yard_ui::debug_enable_production_a11y);
     draw(window, &mut tour.cx);
     assert_eq!(visual.window_title().as_deref(), Some(title));
+    assert!(visual.debug_bounds("page-tabs").is_none());
+    assert!(visual.debug_bounds("window-title").is_some());
     let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
     let frame = frames.last().expect("production AccessKit frame");
     assert!(
         frame
             .nodes
             .iter()
-            .any(|(_, node)| node.role() == gpui::Role::Tab && node.label() == Some(title)),
-        "missing root tab label {title:?}"
+            .any(|(_, node)| node.role() == gpui::Role::Label && node.label() == Some(title)),
+        "missing drawn title label {title:?}"
+    );
+    assert!(
+        !frame
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == gpui::Role::Tab),
+        "no root tab when no page is open"
+    );
+}
+
+fn assert_native_title_under_page(tour: &mut Tour, window: AnyWindowHandle, title: &str) {
+    let mut visual = tour.visual(window);
+    draw(window, &mut tour.cx);
+    assert_eq!(visual.window_title().as_deref(), Some(title));
+    assert!(visual.debug_bounds("window-title").is_none());
+    assert!(
+        visual
+            .debug_bounds("page-tab:tour:window_options_tour")
+            .is_some()
     );
 }
 
@@ -688,7 +713,7 @@ fn titles_change_only_the_second_window_and_stay_out_of_logs() {
     exercise("titles", |tour, trace| {
         let default = yard::startup::application().product.name;
         let first = tour.first;
-        assert_title(tour, first, default);
+        assert_native_title_under_page(tour, first, default);
         let opening_titles = Rc::new(RefCell::new(Vec::new()));
         tour.cx.update(|cx| {
             let opening_titles = opening_titles.clone();
@@ -698,10 +723,10 @@ fn titles_change_only_the_second_window_and_stay_out_of_logs() {
                     .push(options.titlebar.as_ref().and_then(|bar| bar.title.clone()));
             });
         });
-        let second = tour.opened_by(TITLED.0);
+        let second = tour.opened_window_by(TITLED.0);
         assert_eq!(*opening_titles.borrow(), [Some(NOTES.into())]);
-        assert_title(tour, second, NOTES);
-        assert_title(tour, first, default);
+        assert_drawn_title(tour, second, NOTES);
+        assert_native_title_under_page(tour, first, default);
         for (control, expected) in [
             (RENAME, DRAFT),
             (BLANK, default),
@@ -709,8 +734,8 @@ fn titles_change_only_the_second_window_and_stay_out_of_logs() {
             (RESET, default),
         ] {
             tour.press(first, control.0);
-            assert_title(tour, second, expected);
-            assert_title(tour, first, default);
+            assert_drawn_title(tour, second, expected);
+            assert_native_title_under_page(tour, first, default);
         }
 
         let set = groups(trace, "window-title-set");

@@ -8,13 +8,13 @@ Every test extension in `examples/` is turned on by its own variable, and withou
 
 ## The contract
 
-`cargo run -p yard dev` opens one window. Its root lists every tour. Each tour is a page, so it opens as a tab beside the others.
+`cargo run -p yard dev` opens one window. Its left side bar lists every tour, in the **Tours** view ([tours-sidebar](./tours-sidebar.md), S47). Each tour is a page, so it opens as a tab beside the others.
 
 ### 1. The tour list
 
-When no tour claims the root (point 5), a dev-only extension `tour_list` places a root titled **Tours**.
+When no tour claims the root (point 5), a dev-only extension `tour_list` registers a left side bar view `tours`, titled **Tours**, with its icon in the Activity Bar. A fresh window without a variable opens with it shown. The root shows only a hint: "Choose a tour in the Tours side bar".
 
-The root holds:
+The view holds:
 - a search field;
 - the tours, grouped under muted headings, in this order:
   - **Window and layout**
@@ -33,7 +33,7 @@ Each row shows:
 Rows are sorted by title inside a group.
 
 Behaviour:
-- Search matches title and description, ignoring case and accents. A group with no match is hidden. With no match at all, the root shows "No tours match".
+- Search matches title and description, ignoring case and accents. A group with no match is hidden. With no match at all, the view shows "No tours match".
 - Clicking a row, or pressing Enter on it, opens the tour's tab. Arrow keys move between rows.
 - The command palette has one command per tour, **Tours: Open <title>**, which does the same.
 
@@ -127,7 +127,7 @@ These tours are about the window, the startup, or the application itself:
 | `file_open_tour` | files handed over by the system |
 | `settings_editor_tour` | sections added to Settings |
 
-They keep their variables, unchanged: with the variable set, they behave exactly as today, and the tour list does not claim the root.
+They keep their variables, unchanged: with the variable set, they behave exactly as today, and `tour_list` registers neither its view nor its root.
 
 Without the variable, each still has a tab. The tab shows:
 - what the tour demonstrates;
@@ -198,7 +198,7 @@ Catalog:
 - `review.rs` lists exactly the catalog.
 
 The tour list:
-- It is the root without variables.
+- It is the `tours` side bar view, shown in a fresh window without variables, over a hint root.
 - It lists the groups and rows in order, with their tags.
 - Search filters it; "No tours match" shows when nothing matches.
 - Click, Enter and the palette each open the tab.

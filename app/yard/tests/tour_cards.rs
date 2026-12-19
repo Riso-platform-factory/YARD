@@ -634,7 +634,20 @@ fn verify_typography_and_filled_buttons(spec: TourSpec) {
     let all_lines = tour.redraw_capturing(&trace);
     let render = trace.snapshot();
     let card_lines = subtract_baseline(all_lines, &baseline_lines);
-    let card_labels = subtract_baseline_labels(render.labels.clone(), &baseline_render.labels);
+    let mut baseline_labels = baseline_render.labels.clone();
+    // A page tour hides the title bar's window-title label that the empty baseline draws.
+    if baseline_tour
+        .visual()
+        .debug_bounds("window-title")
+        .is_some()
+        && tour.visual().debug_bounds("window-title").is_none()
+        && let Some(pos) = baseline_labels
+            .iter()
+            .position(|(size, color)| size == "Small" && color == "Muted")
+    {
+        baseline_labels.remove(pos);
+    }
+    let card_labels = subtract_baseline_labels(render.labels.clone(), &baseline_labels);
 
     assert!(
         render.cards >= 1,

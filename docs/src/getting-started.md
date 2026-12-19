@@ -85,7 +85,7 @@ YARD's platform crates separate code into two stages:
 Running the sample reflects these two stages:
 
 - `cargo run -p yard` runs production code only.
-- `cargo run -p yard dev` runs production code together with the part currently listed in `UNDER_REVIEW` in `app/yard/src/dev/review.rs`. It opens the **Tours** list: every tour in `examples/` opens as a tab from that list or from the command palette (**Tours: Open <title>**), and does nothing until its tab is first selected. A tour's variable, such as `CACHE_TOUR=1`, opens its tab on that case at start. Tours about the window or the startup have a **Run in its own window** button.
+- `cargo run -p yard dev` runs production code together with the part currently listed in `UNDER_REVIEW` in `app/yard/src/dev/review.rs`. It shows the **Tours** view in the left side bar: every tour in `examples/` opens as a tab from that list or from the command palette (**Tours: Open <title>**), and does nothing until its tab is first selected. A tour's variable, such as `CACHE_TOUR=1`, opens its tab on that case at start. Tours about the window or the startup have a **Run in its own window** button.
 
 To build or test production code without any `dev` code:
 

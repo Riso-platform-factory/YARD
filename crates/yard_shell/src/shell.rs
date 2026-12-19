@@ -713,10 +713,12 @@ impl Render for WindowFrame {
                 (None, Some(root))
                     if node_title(&root, cx).is_none_or(|(title, _)| title.is_empty()) =>
                 {
-                    body
+                    body.aria_label(effective_window_title(window, cx).unwrap_or_default())
                 }
                 (None, Some(root)) => body.aria_label(tab_title(&root, cx).0),
-                (None, None) => body,
+                (None, None) => {
+                    body.aria_label(effective_window_title(window, cx).unwrap_or_default())
+                }
             }
         })
         .map(|body| {
@@ -749,10 +751,16 @@ impl Render for WindowFrame {
             region(1, div().flex_none().w(activity_width).h_full())
                 .child(keep_focus(div().size_full()).child(activity))
         });
-        let left = side_bars::panel(SideBar::Left, left_width, window, cx)
-            .map(|panel| region(2, div().flex_none().w(left_width).h_full()).child(panel));
-        let right = side_bars::panel(SideBar::Right, right_width, window, cx)
-            .map(|panel| region(4, div().flex_none().w(right_width).h_full()).child(panel));
+        let left = side_bars::panel(SideBar::Left, left_width, window, cx).map(|panel| {
+            region(2, div().flex_none().w(left_width).h_full()).child(
+                yard_ui::production_a11y_element(panel, |_, _, _, _| Vec::new()),
+            )
+        });
+        let right = side_bars::panel(SideBar::Right, right_width, window, cx).map(|panel| {
+            region(4, div().flex_none().w(right_width).h_full()).child(
+                yard_ui::production_a11y_element(panel, |_, _, _, _| Vec::new()),
+            )
+        });
         yard_ui::v_flex()
             .id("window-bars")
             .size_full()
@@ -822,14 +830,15 @@ impl Render for TitleBarFrame {
         let right = items::elements(cx, Bar::Title(Side::Right));
         let config = side_bars::config(cx);
         let segments = side_bars::segments(config.title, cx, window);
-        if segments[0] == Pixels::ZERO {
+        let has_pages = pages::top(cx, window.window_handle().window_id()).is_some();
+        if has_pages && segments[0] == Pixels::ZERO {
             left.append(&mut center);
         }
         tracing::trace!(
             left = left.len(),
             center = center.len(),
             right = right.len(),
-            title = false,
+            title = !has_pages,
             "rendering title bar",
         );
         let mut bar = yard_ui::TitleBar::new(SharedString::from(self.node.to_string()))
@@ -846,28 +855,40 @@ impl Render for TitleBarFrame {
         for icon in side_bars::icons(cx, SideBar::Left, ViewIcons::TitleBar) {
             bar = bar.left(icon);
         }
-        let tabs = pages::page_tabs(window, cx);
-        let tab_min_width = pages::page_tabs_min_width(window, cx);
-        bar = bar.zone_min_width(tab_min_width);
-        bar = if center.is_empty() {
-            bar.zone(tabs)
+        if !has_pages {
+            bar = bar.center(
+                div().debug_selector(|| "window-title".into()).child(
+                    yard_ui::Label::caption(effective_window_title(window, cx).unwrap_or_default())
+                        .id("window-title"),
+                ),
+            );
+            for item in center.drain(..) {
+                bar = bar.center(item);
+            }
         } else {
-            // Keep the joined group's cut aligned with its side bar. Center
-            // contributions precede the scrolling tabs outside that fixed cut.
-            bar.zone(
-                yard_ui::h_flex()
-                    .size_full()
-                    .min_w_0()
-                    .child(
-                        yard_ui::h_flex()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .gap_1()
-                            .children(center),
-                    )
-                    .child(div().flex_1().min_w(tab_min_width).h_full().child(tabs)),
-            )
-        };
+            let tabs = pages::page_tabs(window, cx);
+            let tab_min_width = pages::page_tabs_min_width(window, cx);
+            bar = bar.zone_min_width(tab_min_width);
+            bar = if center.is_empty() {
+                bar.zone(tabs)
+            } else {
+                // Keep the joined group's cut aligned with its side bar. Center
+                // contributions precede the scrolling tabs outside that fixed cut.
+                bar.zone(
+                    yard_ui::h_flex()
+                        .size_full()
+                        .min_w_0()
+                        .child(
+                            yard_ui::h_flex()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .gap_1()
+                                .children(center),
+                        )
+                        .child(div().flex_1().min_w(tab_min_width).h_full().child(tabs)),
+                )
+            };
+        }
         for icon in side_bars::icons(cx, SideBar::Right, ViewIcons::TitleBar) {
             bar = bar.right(icon);
         }
@@ -877,14 +898,17 @@ impl Render for TitleBarFrame {
         if let Some(toggle) = side_bars::toggle_control(cx, SideBar::Right) {
             bar = bar.right(toggle);
         }
-        div()
-            .id("title-area")
-            .debug_selector(|| "yard-title-bar".into())
-            .relative()
-            .w_full()
-            .role(Role::Group)
-            .aria_label(yard_i18n::t(cx, "yard_shell.window_bars.title_bar"))
-            .child(bar)
+        yard_ui::production_a11y_element(
+            div()
+                .id("title-area")
+                .debug_selector(|| "yard-title-bar".into())
+                .relative()
+                .w_full()
+                .role(Role::Group)
+                .aria_label(yard_i18n::t(cx, "yard_shell.window_bars.title_bar"))
+                .child(bar),
+            |_, _, _, _| Vec::new(),
+        )
     }
 }
 

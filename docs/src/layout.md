@@ -198,7 +198,7 @@ ext.set_item_hidden(cx, "sync", true);
 
 ### Pages
 
-The body shows one **page** at a time in each window, and every open page is a tab in the middle of the title bar ([page-tabs](development/page-tabs.md)). The application's root (`place_root`, with its layout tree) is the first tab. An extension can register its own pages and open them as tabs:
+The body shows one **page** at a time in each window, and every open page is a tab in the middle of the title bar ([page-tabs](development/page-tabs.md)). The application's root (`place_root`, with its layout tree) is not a page and has no tab: the body shows it while no page is open. An extension can register its own pages and open them as tabs:
 
 ```rust
 ext.register_page(cx, Page::new("workspace").title("Workspace"),
@@ -212,14 +212,14 @@ ext.close_page(window, cx, "workspace");
 
 **The tabs:**
 - `open_page` adds the page's tab after the selected one and selects it. Opening an open page selects its tab.
-- `close_page`, the tab's close button, a middle click, or `yard::ClosePage` (`cmd-w` / `ctrl-w`) closes it; the tab selected before it shows again. The root cannot be closed.
-- `ctrl-tab` and `ctrl-shift-tab` (`yard::SelectNextPage`, `yard::SelectPreviousPage`) switch tabs. Escape does not close a page.
+- `close_page`, the tab's close button, a middle click, or `yard::ClosePage` (`cmd-w` / `ctrl-w`) closes it; the page selected before it shows again, else a neighbour. Closing the last page shows the root.
+- `ctrl-tab` and `ctrl-shift-tab` (`yard::SelectNextPage`, `yard::SelectPreviousPage`) switch between pages. Escape does not close a page.
 - A page's view is created when it first opens in a window, and kept while the window lives.
-- The root's tree stays alive while another tab is selected, but counts as hidden. Zoom and layout actions are refused meanwhile.
+- The root's tree stays alive while a page is shown, but counts as hidden. Zoom and layout actions are refused meanwhile.
 - The tabs open in each window, their order, and the selected one are remembered in the session.
 
 **The middle of the bars:**
-- The title bar's middle holds the page tabs; the window's title is the root tab's label. Items placed in the center move to the end of the left group.
+- With no page open, the title bar's middle shows the window's title and the items placed in the center. While a page is open, it holds the page tabs, and items placed in the center move to the end of the left group.
 - The selected page may claim the middle of the status bar with `Tabs` (a tab list the shell draws) or with items. It takes all the room between the two groups.
 - The claim ends when the page closes or another tab is selected, and comes back when the page is selected again.
 - Tabs and items are controls. The blank space still drags the window.

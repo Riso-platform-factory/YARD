@@ -6,25 +6,54 @@ use tour_tabs_support::*;
 use yard_test::{capture_trace, press_key};
 
 #[gpui::test]
-fn dev_root_is_the_tour_list_with_no_open_tour(cx: &mut TestAppContext) {
+fn dev_starts_with_tours_sidebar_open_hint_root_and_no_open_tour(cx: &mut TestAppContext) {
     capture_trace(|trace| {
         let _env = Environment::new(&[]);
         let app = boot(cx);
-        assert!(
-            app.visual(cx).debug_bounds("tour-list").is_some(),
-            "plain dev must show the Tours root"
+        let mut visual = app.visual(cx);
+        let left_state = visual
+            .update(|_, cx| yard_shell::side_bar_state(cx, yard_app::SideBar::Left))
+            .expect("plain dev must register the Tours left side bar view");
+        assert!(left_state.open, "fresh dev window opens on the Tours view");
+        assert_eq!(left_state.view.as_deref(), Some("tours"));
+        assert!(visual.debug_bounds("yard-view-icon-tours").is_some());
+        let left_bar = visual
+            .debug_bounds("yard-left-side-bar")
+            .expect("left side bar drawn");
+        let list = visual
+            .debug_bounds("tour-list")
+            .expect("Tours list drawn in the side bar");
+        assert_eq!(
+            left_bar.intersect(&list),
+            list,
+            "tour-list must live inside the left side bar"
         );
-        assert!(app.visual(cx).debug_bounds("tour-search").is_some());
+        assert!(visual.debug_bounds("tour-search").is_some());
+        let body = visual.debug_bounds("yard-body").expect("body drawn");
+        let hint = visual
+            .debug_bounds("tours-hint")
+            .expect("dev root must show the tours-hint label");
+        assert_eq!(
+            body.intersect(&hint),
+            hint,
+            "tours-hint must sit inside the body"
+        );
+        assert!(visual.debug_bounds("page-tabs").is_none());
+        assert!(visual.debug_bounds("window-title").is_some());
         assert!(cx.read(yard_shell::open_pages).is_empty());
         assert_eq!(cx.windows().len(), 1);
         assert_eq!(
             cx.read(|cx| yard_shell::application_window_title(cx).map(ToString::to_string)),
             Some(yard::startup::application().product.name.to_owned())
         );
+        let tree = nodes(&app, cx);
         assert!(
-            nodes(&app, cx)
-                .iter()
+            tree.iter()
                 .any(|(_, n)| n.role() == Role::List && n.label() == Some("Tours"))
+        );
+        assert!(
+            tree.iter()
+                .any(|(_, n)| n.label() == Some("Choose a tour in the Tours side bar"))
         );
         assert!(
             !trace
@@ -81,11 +110,23 @@ fn list_click_opens_one_tab_and_repeat_click_only_selects_it(cx: &mut TestAppCon
         click(&app, cx, "tour-row:cache_tour");
         assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
         selected(&app, cx, "Cache folder");
+        let row_focus = app
+            .visual(cx)
+            .update(|window, cx| window.focused(cx))
+            .expect("row keeps focus on click");
         group(
             trace,
             "tour-open",
             tracing::Level::INFO,
             &[("tour", "cache_tour"), ("via", "list")],
+        );
+        // A repeat click on the row selects the same tab without duplicating it and keeps row focus.
+        click(&app, cx, "tour-row:cache_tour");
+        assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
+        assert_eq!(
+            app.visual(cx).update(|window, cx| window.focused(cx)),
+            Some(row_focus),
+            "clicking a row keeps focus in the Tours view"
         );
         // A second public open must select the same page, without a duplicate tab.
         open(&app, cx, "cache_tour");
@@ -152,6 +193,20 @@ fn variables_open_tabs_in_catalog_order_select_requested_case_before_frame(
     capture_trace(|trace| {
         let _env = Environment::new(&[("VIRTUAL_LIST_TOUR", "chat"), ("WEBSOCKET_TOUR", "events")]);
         let app = boot(cx);
+        let left_state = app
+            .visual(cx)
+            .update(|_, cx| yard_shell::side_bar_state(cx, yard_app::SideBar::Left))
+            .expect("tours view registered with page tour variables");
+        assert!(
+            !left_state.open,
+            "page tour variables start the left side bar closed"
+        );
+        assert!(
+            app.visual(cx)
+                .debug_bounds("yard-view-icon-tours")
+                .is_some()
+        );
+        assert!(app.visual(cx).debug_bounds("yard-left-side-bar").is_none());
         assert_eq!(
             cx.read(yard_shell::open_pages),
             ["tour:virtual_list_tour", "tour:websocket_tour"]
@@ -178,7 +233,16 @@ fn own_window_variable_keeps_its_existing_root(cx: &mut TestAppContext) {
     capture_trace(|_| {
         let _env = Environment::new(&[("LAYOUT_TOUR", "card")]);
         let app = boot(cx);
-        assert!(app.visual(cx).debug_bounds("tour-list").is_none());
+        let mut visual = app.visual(cx);
+        assert!(
+            visual
+                .update(|_, cx| yard_shell::side_bar_state(cx, yard_app::SideBar::Left))
+                .is_none(),
+            "own-window tour registers no Tours side bar view"
+        );
+        assert!(visual.debug_bounds("yard-view-icon-tours").is_none());
+        assert!(visual.debug_bounds("tour-list").is_none());
+        assert!(visual.debug_bounds("tours-hint").is_none());
         assert!(cx.read(yard_shell::open_pages).is_empty());
         assert!(
             cx.read(|cx| yard_shell::node_focus_handle(cx, "root"))

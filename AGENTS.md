@@ -135,7 +135,7 @@ Every change to the YARD platform itself follows these steps in order. No step i
 
 - After `cargo xtask new-app`, `cargo run` runs the developer's application (`default-members = ["app/<name>"]`).
 - `cargo run -p yard` runs the sample application with production code only.
-- `cargo run -p yard dev` runs production code plus the single part named by `UNDER_REVIEW` in `app/yard/src/dev/review.rs`, and opens the **Tours** list: every tour in `examples/` is a tab opened from it or from the command palette (**Tours: Open <title>**). A tour's variable opens its tab at start.
+- `cargo run -p yard dev` runs production code plus the single part named by `UNDER_REVIEW` in `app/yard/src/dev/review.rs`, and shows the **Tours** view in the left side bar: every tour in `examples/` is a tab opened from it or from the command palette (**Tours: Open <title>**). A tour's variable opens its tab at start.
 - A test extension in `examples/` exercises the part under review through `app/yard`, driven by its own CLI/env parameters, and acting only once its tab is opened. Only the dev tour catalog (`app/yard/src/dev/tours.rs`, which `review.rs` reads) lists it; `examples/` crates have no stage and are never in production.
 - Platform extensions in `extensions/` (such as `command_palette`) have stages, parts, tests, and logging like engines in `crates/`. They reach the platform only through `yard_shell::Extension` and `yard_ui`, and never depend on Zed's GPL crates.
 

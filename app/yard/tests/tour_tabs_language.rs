@@ -1,9 +1,36 @@
 #![cfg(feature = "dev")]
 mod tour_tabs_support;
 mod window_bars_support;
-use gpui::{Role, TestAppContext};
+use gpui::{Bounds, Pixels, Role, TestAppContext};
+use std::{sync::Arc, time::Duration};
 use tour_tabs_support::*;
 use yard_test::capture_trace;
+
+type A11yTree = Vec<(gpui::accesskit::NodeId, gpui::accesskit::Node)>;
+
+const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
+
+fn node_at(
+    tree: &A11yTree,
+    role: Role,
+    target: Bounds<Pixels>,
+    scale: f64,
+) -> &gpui::accesskit::Node {
+    tree.iter()
+        .find_map(|(_, node)| {
+            if node.role() != role {
+                return None;
+            }
+            let rect = node.bounds()?;
+            let tol = 2.0;
+            let matches = ((rect.x0 / scale) as f32 - f32::from(target.left())).abs() <= tol
+                && ((rect.y0 / scale) as f32 - f32::from(target.top())).abs() <= tol
+                && ((rect.x1 / scale) as f32 - f32::from(target.right())).abs() <= tol
+                && ((rect.y1 / scale) as f32 - f32::from(target.bottom())).abs() <= tol;
+            matches.then_some(node)
+        })
+        .unwrap_or_else(|| panic!("missing {role:?} node at {target:?}"))
+}
 
 #[gpui::test]
 fn keyboard_layout_tab_and_both_palette_catalogs_match_the_card_title(cx: &mut TestAppContext) {
@@ -60,6 +87,34 @@ fn list_owned_labels_are_translated_in_en_and_vi_but_tour_titles_and_cases_stay_
             } else {
                 assert!(!list_name.is_empty());
                 assert_ne!(list_name, "Tours");
+            }
+            assert!(
+                tree.iter()
+                    .any(|(_, n)| n.role() == Role::Button && n.label() == Some(list_name)),
+                "{locale}: Activity Bar icon carries the localized Tours title"
+            );
+            assert!(
+                tree.iter()
+                    .any(|(_, n)| n.role() == Role::Group && n.label() == Some(list_name)),
+                "{locale}: left side bar group carries the localized Tours title"
+            );
+            assert!(
+                app.visual(&run).debug_bounds("tours-hint").is_some(),
+                "{locale}: root hint label must be drawn when no page is open"
+            );
+            if locale == "en" {
+                assert!(
+                    tree.iter()
+                        .any(|(_, n)| n.label() == Some("Choose a tour in the Tours side bar")),
+                    "English root hint label"
+                );
+            } else {
+                assert!(
+                    !tree
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("Choose a tour in the Tours side bar")),
+                    "Vietnamese root hint must be translated"
+                );
             }
             for (_, heading) in GROUPS {
                 assert_eq!(
@@ -199,6 +254,121 @@ fn localization_uses_english_tour_titles_and_translates_its_demo_heading(cx: &mu
                 "{locale}: card={title:?}, catalog={:?}, selected tab={:?}",
                 row.1.label(),
                 tab.1.label()
+            );
+        }
+    });
+}
+
+#[test]
+fn tours_view_icon_tooltip_and_sidebar_group_follow_live_locale_switches() {
+    capture_trace(|trace| {
+        let _env = Environment::new(&[]);
+        let text = Arc::new(window_bars_support::TextRecorder::default());
+        let mut cx = TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            text.clone(),
+        );
+        let app = builder("en").boot(&mut cx);
+        window_bars_support::resize(app.window().into(), &mut cx, 1400., 900.);
+
+        for (step, (locale, expected, stale)) in [
+            ("en", "Tours", "Các chuyến tham quan"),
+            ("vi", "Các chuyến tham quan", "Tours"),
+            ("en", "Tours", "Các chuyến tham quan"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Move pointer away so any prior tooltip closes cleanly before switching locale.
+            let away = window_bars_support::bounds(&mut app.visual(&cx), window_bars_support::BODY)
+                .center();
+            app.visual(&cx)
+                .simulate_mouse_move(away, None, Default::default());
+            app.draw(&mut cx);
+
+            if step > 0 {
+                app.write_settings(
+                    &mut cx,
+                    serde_json::json!({ "language": { "locale": locale } }),
+                );
+                app.draw(&mut cx);
+            }
+
+            assert_eq!(
+                cx.read(|cx| yard_i18n::t(cx, "tour_list.title").to_string()),
+                expected,
+                "step {step} ({locale}): active catalog must resolve tour_list.title"
+            );
+
+            let icon_bounds =
+                window_bars_support::bounds(&mut app.visual(&cx), "yard-view-icon-tours");
+            let left_bounds =
+                window_bars_support::bounds(&mut app.visual(&cx), window_bars_support::LEFT);
+            let scale = app.visual(&cx).update(|window, _| window.scale_factor()) as f64;
+            let tree = nodes(&app, &mut cx);
+
+            let icon_node = node_at(&tree, Role::Button, icon_bounds, scale);
+            assert_eq!(
+                icon_node.label(),
+                Some(expected),
+                "step {step} ({locale}): Activity Bar icon name must follow current language"
+            );
+
+            let left_group = node_at(&tree, Role::Group, left_bounds, scale);
+            assert_eq!(
+                left_group.label(),
+                Some(expected),
+                "step {step} ({locale}): left side bar group name must follow current language"
+            );
+
+            // Confirm neither tooltip string is drawn before hovering the icon.
+            text.lines.lock().unwrap().clear();
+            cx.read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
+            app.draw(&mut cx);
+            assert!(
+                !text
+                    .lines
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|line| line == expected || line == stale),
+                "step {step} ({locale}): tooltip text should not appear before hovering"
+            );
+
+            // Hover the Activity Bar icon and inspect both the tooltip-show trace and drawn text.
+            let group_mark = trace.groups().len();
+            text.lines.lock().unwrap().clear();
+            cx.read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
+            app.visual(&cx)
+                .simulate_mouse_move(icon_bounds.center(), None, Default::default());
+            app.draw(&mut cx);
+            cx.executor().advance_clock(TOOLTIP_DELAY);
+            cx.run_until_parked();
+            app.draw(&mut cx);
+
+            let tooltip_titles: Vec<_> = trace.groups()[group_mark..]
+                .iter()
+                .filter(|group| group.name == "tooltip-show")
+                .filter_map(|group| group.fields.get("title").cloned())
+                .collect();
+            assert!(
+                tooltip_titles.iter().any(|title| title == expected),
+                "step {step} ({locale}): hovering Tours icon must show tooltip {expected:?}, got {tooltip_titles:?}"
+            );
+            assert!(
+                !tooltip_titles.iter().any(|title| title == stale),
+                "step {step} ({locale}): tooltip-show must not keep stale {stale:?}, got {tooltip_titles:?}"
+            );
+
+            let shaped = text.lines.lock().unwrap().clone();
+            assert!(
+                shaped.iter().any(|line| line == expected),
+                "step {step} ({locale}): hovered tooltip must paint {expected:?}, got {shaped:?}"
+            );
+            assert!(
+                !shaped.iter().any(|line| line == stale),
+                "step {step} ({locale}): hovered tooltip must not paint stale {stale:?}, got {shaped:?}"
             );
         }
     });

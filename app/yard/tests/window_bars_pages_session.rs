@@ -98,8 +98,13 @@ fn tabs_round_trip_in_order_and_the_selected_page_shows(cx: &mut TestAppContext)
     assert_eq!(shown(&mut visual), Some("one"));
     assert_eq!(constructions(&run, "one"), 1);
     close(window, &mut run, "one");
-    assert_eq!(shown(&mut visual), None);
+    assert_eq!(
+        shown(&mut visual),
+        Some("two"),
+        "closing the first restored tab with no prior history selects its right neighbour"
+    );
     close(window, &mut run, "three");
+    assert_eq!(shown(&mut visual), Some("two"));
     close(window, &mut run, "two");
     assert_eq!(shown(&mut visual), None);
 }

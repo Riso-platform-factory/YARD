@@ -43,28 +43,24 @@ fn observe_stop(
     visual: &mut VisualTestContext,
     visited: &RefCell<Vec<&'static str>>,
 ) {
-    for selector in ["page-tab:root", SELECTED_TAB] {
-        let bounds = visual.debug_bounds(selector).expect("tab");
-        let tab_focused = visual.update(|window, cx| {
-            let color = yard_ui::palette(cx).border_focused;
-            let scale = window.scale_factor();
-            window.painted_quads().iter().any(|quad| {
-                if quad.border_color != color || quad.border_widths.top.as_f32() == 0. {
-                    return false;
-                }
-                let ring = quad.bounds.map(|edge| px(edge.as_f32() / scale));
-                (f32::from(ring.left() - bounds.left())).abs() <= 2.
-                    && (f32::from(ring.right() - bounds.right())).abs() <= 2.
-                    && (f32::from(ring.top() - bounds.top())).abs() <= 2.
-                    && (f32::from(ring.bottom() - bounds.bottom())).abs() <= 2.
-            })
-        });
-        if tab_focused {
-            visited.borrow_mut().push(selector);
-            return;
-        }
-    }
-    {
+    let bounds = visual.debug_bounds(SELECTED_TAB).expect("the selected tab");
+    let tab_focused = visual.update(|window, cx| {
+        let color = yard_ui::palette(cx).border_focused;
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            if quad.border_color != color || quad.border_widths.top.as_f32() == 0. {
+                return false;
+            }
+            let ring = quad.bounds.map(|edge| px(edge.as_f32() / scale));
+            (f32::from(ring.left() - bounds.left())).abs() <= 2.
+                && (f32::from(ring.right() - bounds.right())).abs() <= 2.
+                && (f32::from(ring.top() - bounds.top())).abs() <= 2.
+                && (f32::from(ring.bottom() - bounds.bottom())).abs() <= 2.
+        })
+    });
+    if tab_focused {
+        visited.borrow_mut().push(SELECTED_TAB);
+    } else {
         press_key(visual, "space");
         draw(window, cx);
     }
@@ -220,7 +216,6 @@ fn tab_and_shift_tab_visit_shell_regions_in_screen_order_with_nested_groups(
         "tb-plain",
         "tb-first",
         "tb-second",
-        "page-tab:root",
         SELECTED_TAB,
         "tab-bar-new",
         "body-plain",

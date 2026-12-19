@@ -266,7 +266,7 @@ fn assert_inside(outer: Bounds<Pixels>, inner: Bounds<Pixels>) {
 }
 
 /// Measure the expanded fixture, including its actual caption controls and
-/// padding, then leave the menus 16px short of their required room.
+/// window title, then leave the menus 16px short of their required room.
 fn collapse_with_measured_budget(cx: &mut TestAppContext, harness: &mut Harness) {
     bounds(&mut harness.visual, "app-menu-0");
     assert!(
@@ -275,21 +275,23 @@ fn collapse_with_measured_budget(cx: &mut TestAppContext, harness: &mut Harness)
             .debug_bounds("yard-menu-bar-overflow")
             .is_none()
     );
-    let title = bounds(&mut harness.visual, "yard-title-bar");
+    assert!(
+        harness.visual.debug_bounds("page-tabs").is_none(),
+        "no tab strip while only the root is shown"
+    );
     let menu = bounds(&mut harness.visual, "yard-menu-bar");
-    let strip = bounds(&mut harness.visual, "page-tabs");
-    let selected = bounds(&mut harness.visual, "page-tab:menu-bar-root");
-    assert_inside(strip, selected);
-    let chrome = title.size.width - menu.size.width - strip.size.width;
-    let narrow = menu.size.width + selected.size.width + chrome - px(16.);
+    let middle = bounds(&mut harness.visual, "yard-title-middle");
+    let title = bounds(&mut harness.visual, "window-title");
+    assert_inside(middle, title);
+    let [left_caption, right_caption] = harness
+        .visual
+        .update(|window, cx| yard_ui::caption_footprint(window, cx));
+    let narrow = left_caption + menu.size.width + right_caption + middle.size.width - px(16.);
     cx.simulate_window_resize(harness.window.into(), size(narrow, px(600.)));
     draw(&mut harness.visual);
     let overflow = bounds(&mut harness.visual, "yard-menu-bar-overflow");
-    let tab = bounds(&mut harness.visual, "page-tab:menu-bar-root");
-    assert_eq!(tab.size.width, selected.size.width);
-    assert_inside(bounds(&mut harness.visual, "page-tabs"), tab);
     assert_inside(bounds(&mut harness.visual, "yard-title-left"), overflow);
-    assert!(overflow.size.width + selected.size.width + chrome <= narrow);
+    assert!(harness.visual.debug_bounds("window-title").is_some());
 }
 
 fn press_and_release(visual: &mut VisualTestContext, position: Point<Pixels>) -> (bool, bool) {
@@ -1235,7 +1237,7 @@ fn oversized_window_title_does_not_clip_collapsed_menu_bar_trigger(cx: &mut Test
     let baseline = bounds(&mut harness.visual, "yard-menu-bar-overflow");
     assert!(baseline.size.width > px(0.));
 
-    // An oversized root-tab title must not squeeze the left group so that the
+    // An oversized window title must not squeeze the left group so that the
     // compact "Application menu" trigger is clipped.
     let wide_title = "Oversized Window Title ".repeat(12);
     cx.update(|cx| yard_shell::set_window_title(cx, &wide_title));

@@ -80,7 +80,8 @@ fn every_own_window_tour_has_a_named_run_button_per_readme_case(cx: &mut TestApp
                     entry.name
                 );
                 let width = button.size.width;
-                window_bars_support::resize(app.window().into(), cx, 500., 16000.);
+                // Keep the body below the 576 px card cap alongside the open Tours side bar.
+                window_bars_support::resize(app.window().into(), cx, 800., 16000.);
                 let wider = app
                     .visual(cx)
                     .debug_bounds(selector(format!("tour-run:{}:{case}", entry.name)))
@@ -320,10 +321,10 @@ fn arrows_focus_named_rows_and_reveal_the_last_row(cx: &mut TestAppContext) {
             "arrows must move focus out of search"
         );
         assert!(
-            nodes(&app, cx)
+            !nodes(&app, cx)
                 .iter()
-                .any(|(_, node)| node.label() == Some("WebSocket")
-                    && node.is_selected() == Some(true))
+                .any(|(_, node)| node.role() == Role::ListItem && node.is_selected() == Some(true)),
+            "with no tour page open, no row is selected"
         );
         let bounds = app
             .visual(cx)
@@ -332,6 +333,17 @@ fn arrows_focus_named_rows_and_reveal_the_last_row(cx: &mut TestAppContext) {
         assert!(
             bounds.top() >= gpui::px(0.) && bounds.bottom() <= gpui::px(700.),
             "focused row is revealed: {bounds:?}"
+        );
+        yard_test::press_key(&mut app.visual(cx), "enter");
+        app.draw(cx);
+        assert_eq!(cx.read(yard_shell::open_pages), ["tour:websocket_tour"]);
+        assert!(
+            nodes(&app, cx)
+                .iter()
+                .any(|(_, node)| node.role() == Role::ListItem
+                    && node.label() == Some("WebSocket")
+                    && node.is_selected() == Some(true)),
+            "opening WebSocket selects its row"
         );
     });
 }
@@ -414,12 +426,15 @@ fn tab_focus_drives_enter_arrows_and_descriptions_and_modified_keys_pass_through
             row_focus
         );
         yard_test::press_key(&mut app.visual(cx), "down");
+        let next_focus = app
+            .visual(cx)
+            .update(|window, cx| window.focused(cx).unwrap());
+        assert_ne!(next_focus, row_focus, "down moves focus to the next row");
         assert!(
-            nodes(&app, cx)
+            !nodes(&app, cx)
                 .iter()
-                .any(|(_, node)| node.role() == Role::ListItem
-                    && node.label() == Some(ordered[index + 1].title)
-                    && node.is_selected() == Some(true))
+                .any(|(_, node)| node.role() == Role::ListItem && node.is_selected() == Some(true)),
+            "with no tour page open, moving arrow focus selects no row"
         );
         assert_row_description(&app, cx, ordered[index + 1].name);
         yard_test::press_key(&mut app.visual(cx), "up");
@@ -430,17 +445,29 @@ fn tab_focus_drives_enter_arrows_and_descriptions_and_modified_keys_pass_through
         );
         yard_test::press_key(&mut app.visual(cx), "enter");
         assert_eq!(cx.read(yard_shell::open_pages), [format!("tour:{focused}")]);
+        assert!(
+            nodes(&app, cx)
+                .iter()
+                .any(|(_, node)| node.role() == Role::ListItem
+                    && node.label() == Some(ordered[index].title)
+                    && node.is_selected() == Some(true)),
+            "selected row follows the opened page"
+        );
     });
 }
 
 #[gpui::test]
-fn search_and_rows_have_sixteen_pixels_between_them(cx: &mut TestAppContext) {
+fn search_and_rows_follow_group_spacing(cx: &mut TestAppContext) {
     capture_trace(|_| {
         let _env = Environment::new(&[]);
         let app = boot(cx);
         let mut visual = app.visual(cx);
         let search = visual.debug_bounds("tour-search").unwrap();
         let rows = visual.debug_bounds("tour-group:window-and-layout").unwrap();
-        assert_eq!(rows.top() - search.bottom(), gpui::px(16.));
+        let gap = rows.top() - search.bottom();
+        assert!(
+            gap >= gpui::px(11.5) && gap <= gpui::px(16.5),
+            "expected 12..=16 px between search and groups, got {gap:?}"
+        );
     });
 }

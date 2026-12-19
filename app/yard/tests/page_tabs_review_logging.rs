@@ -11,11 +11,13 @@ fn keyboard_selection(cx: &mut TestAppContext, key: &str) {
         fn fixture(cx: &mut gpui::App, ext: &yard_shell::Extension) {
             counted_root(cx, ext);
             register_page(cx, ext, "one", "Page One");
+            register_page(cx, ext, "two", "Page Two");
         }
         let (app, window) = app(cx, fixture);
         let mut visual = app.visual(cx);
         open(window, cx, "one");
-        let focus = focus_of(window, cx, "one");
+        open(window, cx, "two");
+        let focus = focus_of(window, cx, "two");
         visual.update(|window, cx| focus.focus(window, cx));
         press_key(&mut visual, "f6");
         draw(window, cx);

@@ -102,16 +102,21 @@ fn click_named(visual: &mut VisualTestContext, role: Role, label: &str) {
 }
 
 #[gpui::test]
-fn root_and_a_page_with_the_same_string_id_have_independent_tabs(cx: &mut TestAppContext) {
+fn a_page_with_the_same_string_id_as_the_root_opens_and_closes_independently(
+    cx: &mut TestAppContext,
+) {
     fn fixture(cx: &mut App, ext: &Extension) {
         counted_root(cx, ext);
         register_page(cx, ext, "document", "Collision page");
     }
     let (app, window) = app(cx, fixture);
     let mut visual = app.visual(cx);
-    let title = visual.window_title().expect("root title");
-    click_named(&mut visual, Role::Tab, &title);
-    draw(window, cx);
+    let tree = nodes(&mut visual);
+    assert!(
+        !tree.iter().any(|(_, node)| node.role() == Role::Tab),
+        "no root tab before opening the page"
+    );
+    bounds(&mut visual, "window-title");
     bounds(&mut visual, "document");
     open(window, cx, "document");
     let tree = nodes(&mut visual);
@@ -119,24 +124,10 @@ fn root_and_a_page_with_the_same_string_id_have_independent_tabs(cx: &mut TestAp
         .iter()
         .filter(|(_, node)| node.role() == Role::Tab)
         .collect();
-    assert_eq!(tabs.len(), 2, "root and registered page both have tabs");
-    assert_ne!(
-        tabs[0].0, tabs[1].0,
-        "root and page must have distinct element-derived AccessKit ids"
-    );
-    assert_eq!(
-        tabs.iter()
-            .filter(|(_, node)| node.is_selected() == Some(true))
-            .count(),
-        1,
-        "exactly one tab is selected"
-    );
-    click_named(&mut visual, Role::Tab, &title);
-    draw(window, cx);
-    absent(&mut visual, &["page-document"]);
-    bounds(&mut visual, "document");
-    click_named(&mut visual, Role::Tab, "Collision page");
-    draw(window, cx);
+    assert_eq!(tabs.len(), 1, "only the registered page has a tab");
+    assert_eq!(tabs[0].1.label(), Some("Collision page"));
+    assert_eq!(tabs[0].1.is_selected(), Some(true));
+    absent(&mut visual, &["window-title"]);
     bounds(&mut visual, "page-document");
     click_named(&mut visual, Role::Button, "Close Collision page");
     draw(window, cx);
@@ -144,6 +135,9 @@ fn root_and_a_page_with_the_same_string_id_have_independent_tabs(cx: &mut TestAp
         open_ids(window, cx).is_empty(),
         "the colliding page closes normally"
     );
+    absent(&mut visual, &["page-document", "page-tabs"]);
+    bounds(&mut visual, "window-title");
+    bounds(&mut visual, "document");
     close(window, cx, "document");
     dispatch(&mut visual, "yard::ClosePage");
     draw(window, cx);

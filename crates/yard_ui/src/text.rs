@@ -167,7 +167,8 @@ impl Label {
         self
     }
 
-    pub(crate) fn truncate(mut self) -> Self {
+    /// Truncates a single line with an ellipsis when its available width is exceeded.
+    pub fn truncate(mut self) -> Self {
         self.truncate = true;
         self
     }

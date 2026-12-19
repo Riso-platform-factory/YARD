@@ -5,10 +5,10 @@ use gpui::{
     Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use yard_i18n::{t, t_with};
-use yard_shell::{Extension, Page};
+use yard_shell::{Extension, Page, View};
 use yard_ui::{
-    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, Label, ListItem, SectionHeader,
-    Space, TextField, TextInputEvent, Toast, ToastKind, v_flex,
+    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, IconName, Label, ListItem,
+    SectionHeader, Space, TextField, TextInputEvent, Toast, ToastKind, v_flex,
 };
 
 mod actions;
@@ -72,32 +72,70 @@ pub fn init(cx: &mut App, extension: &Extension) {
         return;
     }
     let owner = extension.clone();
-    extension.register(cx, "tour_list.root", &[], move |_, _, window, cx| {
-        let view = cx.new(|cx| {
-            let search =
-                cx.new(|cx| TextField::new(window, cx).placeholder(t(cx, "tour_list.search")));
-            let changes = cx.subscribe(&search, |this: &mut Browser, _, event, cx| {
-                if matches!(event, TextInputEvent::Changed) {
-                    this.highlight = None;
-                    cx.notify();
+    extension.register_view(
+        cx,
+        View::new("tours")
+            .title_key("tour_list.title")
+            .icon(IconName::ListTree.into()),
+        move |window, cx| {
+            let _group = tracing::debug_span!("tour-list-view").entered();
+            let view = cx.new(|cx| {
+                let search =
+                    cx.new(|cx| TextField::new(window, cx).placeholder(t(cx, "tour_list.search")));
+                let changes = cx.subscribe(&search, |this: &mut Browser, _, event, cx| {
+                    if matches!(event, TextInputEvent::Changed) {
+                        this.highlight = None;
+                        cx.notify();
+                    }
+                });
+                Browser {
+                    owner: owner.clone(),
+                    search,
+                    highlight: None,
+                    rows: catalog()
+                        .iter()
+                        .map(|tour| (tour.name, cx.focus_handle()))
+                        .collect(),
+                    _changes: changes,
                 }
             });
-            Browser {
-                owner: owner.clone(),
-                search,
-                highlight: None,
-                rows: catalog()
-                    .iter()
-                    .map(|tour| (tour.name, cx.focus_handle()))
-                    .collect(),
-                _changes: changes,
-            }
-        });
-        cx.new(|_| CardScroll::new(view).with_title(|cx| t(cx, "tour_list.title")))
-            .into()
+            let scroll = cx.new(|_| CardScroll::new(view));
+            cx.new(|_| ToursView(scroll)).into()
+        },
+    );
+    if !variable {
+        extension.show_view_at_first(cx, "tours");
+    }
+    extension.register(cx, "tour_list.root", &[], |_, _, _, cx| {
+        cx.new(|_| Hint).into()
     });
-    extension.register_title::<CardScroll>(cx, "tour_list.root");
     extension.place_root(cx, "tour-list-root", "tour_list.root");
+}
+
+struct ToursView(Entity<CardScroll>);
+impl Render for ToursView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .debug_selector(|| "tour-list".into())
+            .child(self.0.clone())
+    }
+}
+
+struct Hint;
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .debug_selector(|| "tours-hint".into())
+                    .child(Label::caption(t(cx, "tour_list.hint")).id("tours-hint")),
+            )
+    }
 }
 
 struct Browser {
@@ -122,6 +160,11 @@ impl Browser {
                 &self.owner,
                 rows[focused.or(self.highlight).unwrap_or(0)].name,
                 "list",
+                window,
+                cx,
+            );
+            super::tours::focus(
+                rows[focused.or(self.highlight).unwrap_or(0)].name,
                 window,
                 cx,
             );
@@ -163,7 +206,7 @@ pub(super) fn open(owner: &Extension, name: &str, via: &str, window: &mut Window
 }
 
 impl Render for Browser {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let matches = self.matching(cx);
         let owner = self.owner.clone();
         let weak = cx.weak_entity();
@@ -175,8 +218,7 @@ impl Render for Browser {
             let entries: Vec<_> = matches
                 .iter()
                 .copied()
-                .enumerate()
-                .filter(|(_, tour)| tour.group == *slug)
+                .filter(|tour| tour.group == *slug)
                 .collect();
             if entries.is_empty() {
                 continue;
@@ -190,10 +232,11 @@ impl Render for Browser {
                 .aria_label(group_label.clone())
                 .debug_selector(move || selector)
                 .child(SectionHeader::new(group_label));
-            for (index, tour) in entries {
+            for tour in entries {
                 let selector = format!("tour-row:{}", tour.name);
                 let tag_selector = format!("tour-tag:{}", tour.name);
                 let owner = owner.clone();
+                let focus = self.rows[tour.name].clone();
                 let tag = if tour.kind == TourKind::OwnWindow {
                     Some(t(cx, "tour_list.own_window"))
                 } else if uses_system(tour.name) {
@@ -202,28 +245,42 @@ impl Render for Browser {
                     None
                 };
                 group = group.child(CardScroll::focus_target(yard_ui::production_a11y_element(
-                    div().id(tour.name).debug_selector(move || selector).child(
-                        ListItem::new(tour.name)
-                            .track_focus(&self.rows[tour.name])
-                            .aria_label(tour.title)
-                            .aria_description(tour.description)
-                            .aria_selected(self.highlight == Some(index))
-                            .child(
-                                v_flex()
-                                    .gap(Space::S4.rems(cx))
-                                    .child(Label::new(tour.title).id((tour.name, "title")))
-                                    .child(
-                                        Label::caption(tour.description)
-                                            .id((tour.name, "description")),
-                                    ),
-                            )
-                            .end_slot(div().debug_selector(move || tag_selector).children(
-                                tag.map(|tag| Label::caption(tag).id((tour.name, "tag"))),
-                            ))
-                            .on_click(move |window, cx| {
-                                open(&owner, tour.name, "list", window, cx)
-                            }),
-                    ),
+                    div()
+                        .id(tour.name)
+                        .w_full()
+                        .tooltip(yard_ui::Tooltip::text(tour.description))
+                        .debug_selector(move || selector)
+                        .child(
+                            ListItem::new(tour.name)
+                                .track_focus(&self.rows[tour.name])
+                                .aria_label(tour.title)
+                                .aria_description(tour.description)
+                                .aria_selected(yard_shell::page_is_visible(
+                                    window,
+                                    cx,
+                                    tour.page_id,
+                                ))
+                                .inset(false)
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(Space::S4.rems(cx))
+                                        .child(Label::new(tour.title).id((tour.name, "title")))
+                                        .child(
+                                            Label::caption(tour.description)
+                                                .id((tour.name, "description"))
+                                                .truncate(),
+                                        ),
+                                )
+                                .end_slot(div().debug_selector(move || tag_selector).children(
+                                    tag.map(|tag| Label::caption(tag).id((tour.name, "tag"))),
+                                ))
+                                .on_click(move |window, cx| {
+                                    focus.focus(window, cx);
+                                    open(&owner, tour.name, "list", window, cx)
+                                }),
+                        ),
                     |_, _, _, _| Vec::new(),
                 )));
             }
@@ -231,9 +288,10 @@ impl Render for Browser {
                 yard_ui::production_a11y_element(group, |_, _, _, _| Vec::new()).into_any_element(),
             );
         }
-        Card::new()
-            .debug_selector(|| "tour-list".into())
-            .child(Headline::new(t(cx, "tour_list.title")).size(HeadlineSize::Small))
+        v_flex()
+            .id("tour-list")
+            .w_full()
+            .p(Space::S8.rems(cx))
             .child(
                 v_flex()
                     .gap(Space::S16.rems(cx))

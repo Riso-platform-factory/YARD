@@ -134,37 +134,29 @@ fn title_and_status_groups_keep_slot_order_and_caption_clearance(cx: &mut TestAp
                     assert_eq!(child.intersect(&area), child, "{member} belongs to {group}");
                 }
             }
-            let left_group = bounds(&mut visual, "yard-title-left");
+            absent(&mut visual, &["page-tabs"]);
+            let window_title = bounds(&mut visual, "window-title");
             let center = bounds(&mut visual, "yard-item-probe-title-center");
-            let tabs = bounds(&mut visual, "page-tabs");
+            let middle = bounds(&mut visual, "yard-title-middle");
             assert_eq!(
                 title.intersect(&center),
                 center,
                 "the center item is fully visible"
             );
-            if meet == Meet::Joined {
-                assert_eq!(
-                    center.left(),
-                    left_group.right(),
-                    "the center item follows the fixed left group"
-                );
-                assert!(
-                    center.right() <= tabs.left(),
-                    "the center item precedes the page tabs"
-                );
-                let middle = bounds(&mut visual, "yard-title-middle");
-                assert_eq!(
-                    middle.intersect(&center),
-                    center,
-                    "the center item is unclipped in the middle"
-                );
-            } else {
-                assert_eq!(
-                    left_group.intersect(&center),
-                    center,
-                    "the center item remains in the flexible left group"
-                );
-            }
+            assert_eq!(
+                middle.intersect(&window_title),
+                window_title,
+                "the window title sits in the middle with no page open"
+            );
+            assert_eq!(
+                middle.intersect(&center),
+                center,
+                "the center item sits in the middle with no page open"
+            );
+            assert!(
+                window_title.right() <= center.left(),
+                "the center item follows the window title in the middle"
+            );
             let status_middle_group = bounds(&mut visual, "yard-status-middle");
             assert!(
                 (bounds(&mut visual, "yard-item-probe-status-center")
@@ -190,7 +182,7 @@ fn title_and_status_groups_keep_slot_order_and_caption_clearance(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn root_title_tab_stays_when_center_items_move_to_the_left(cx: &mut TestAppContext) {
+fn window_title_stays_in_middle_with_center_items_following_it(cx: &mut TestAppContext) {
     fn title_center(cx: &mut gpui::App, ext: &Extension) {
         root(cx, ext);
         text_item(
@@ -213,13 +205,19 @@ fn root_title_tab_stays_when_center_items_move_to_the_left(cx: &mut TestAppConte
     let mut visual = app.visual(cx);
     cx.update(|cx| yard_shell::set_window_title(cx, "Window bars probe"));
     app.draw(cx);
-    bounds(&mut visual, "page-tab:document");
+    absent(&mut visual, &["page-tabs", "page-tab:document"]);
+    let title = bounds(&mut visual, "window-title");
+    let center = bounds(&mut visual, "yard-item-probe-title-center");
+    let middle = bounds(&mut visual, "yard-title-middle");
+    assert_eq!(title.intersect(&middle), title);
+    assert_eq!(center.intersect(&middle), center);
+    assert!(title.right() <= center.left());
     visual.update(|_, cx| {
         let ext = cx.global::<Probe>().0.clone();
         ext.set_item_hidden(cx, "probe-title-center", true);
     });
     app.draw(cx);
-    let title = bounds(&mut visual, "page-tab:document");
+    let title = bounds(&mut visual, "window-title");
     let middle = bounds(&mut visual, "yard-title-middle");
     assert_eq!(title.intersect(&middle), title);
     bounds(&mut visual, "yard-item-probe-title-left");

@@ -41,15 +41,25 @@ fn assert_title(cx: &TestAppContext, window: AnyWindowHandle, expected: &str) {
         window.refresh();
         let _ = window.draw(cx);
     });
-    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
     assert!(
-        frames
-            .last()
-            .expect("root tab accessibility frame")
-            .nodes
+        visual.debug_bounds("page-tabs").is_none(),
+        "no tab strip with no page open"
+    );
+    assert!(
+        visual.debug_bounds("window-title").is_some(),
+        "window title label drawn in the title bar"
+    );
+    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let nodes = &frames.last().expect("title accessibility frame").nodes;
+    assert!(
+        nodes
             .iter()
-            .any(|(_, node)| node.role() == gpui::Role::Tab && node.label() == Some(expected)),
-        "root tab label {expected:?}"
+            .any(|(_, node)| node.role() == gpui::Role::Label && node.label() == Some(expected)),
+        "window title label {expected:?}"
+    );
+    assert!(
+        !nodes.iter().any(|(_, node)| node.role() == gpui::Role::Tab),
+        "no root tab when no page is open"
     );
 }
 

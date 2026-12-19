@@ -159,22 +159,51 @@ fn selection_tour_distinguishes_equal_records_and_exercises_both_modes() {
     }
 }
 
+fn focus_copy_table(tour: &mut BootedTour) {
+    let mut visual = tour.visual();
+    let table_focused = |visual: &mut VisualTestContext| {
+        visual.update(|window, _| {
+            window.context_stack().iter().any(|context| {
+                context
+                    .primary()
+                    .is_some_and(|entry| entry.key == "YardDataTable")
+            })
+        })
+    };
+    let mut seen = Vec::new();
+    const MAX_TABS: usize = 20;
+    for step in 0..MAX_TABS {
+        if table_focused(&mut visual) {
+            return;
+        }
+        if let Some(handle) = visual.update(|window, cx| window.focused(cx)) {
+            assert!(
+                !seen.contains(&handle),
+                "Tab wrapped after {step} presses without reaching the copy table (`YardDataTable`)"
+            );
+            seen.push(handle);
+        }
+        press_key(&mut visual, "tab");
+        tour.redraw();
+    }
+    assert!(
+        table_focused(&mut visual),
+        "Tab did not reach the copy table (`YardDataTable`) within {MAX_TABS} presses"
+    );
+}
+
 #[test]
 fn copy_tour_has_special_values_and_copies_the_same_tsv_through_both_routes() {
     let _lock = lock_tests();
     let mut tour = open(Some("copy"));
+    focus_copy_table(&mut tour);
     let mut visual = tour.visual();
     seed_clipboard(&mut visual);
-    // Skip the page tab in the title bar and the tour's Cases tab row,
-    // which comes first in the tour body's Tab order before the card.
-    press_key(&mut visual, "tab");
-    press_key(&mut visual, "tab");
-    press_key(&mut visual, "tab");
     press_key(&mut visual, "shift-f10");
     tour.redraw();
     let (_, _, items) = visual
         .update(|window, cx| yard_ui::Menu::a11y_nodes(window, cx))
-        .expect("the copy table is the first card tab stop after the Cases row");
+        .expect("Shift-F10 on the focused copy table should open its context menu");
     assert!(
         items[0].1.is_disabled(),
         "the tour should start without a selection"

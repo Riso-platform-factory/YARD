@@ -203,7 +203,7 @@ struct RegisteredPage {
 
 #[derive(Default)]
 struct WindowPages {
-    /// The open page tabs, in order after the root.
+    /// The open page tabs, in order.
     stack: Vec<String>,
     closing_session: Option<ClosedPages>,
     selected: Option<String>,
@@ -240,6 +240,8 @@ struct Transition {
     recorded: Option<FocusHandle>,
     /// The page showing then, or `None` for the root.
     from: Option<String>,
+    /// A navigator explicitly asked to focus even an already selected page.
+    explicit: bool,
     /// Whether the focus follows the body: it was in the body or nowhere, and
     /// no modal was open.
     follows: bool,
@@ -365,6 +367,7 @@ fn restore_pages(
             known
         })
         .collect();
+    let selected = selected.or_else(|| ids.last().cloned());
     let _group = tracing::info_span!(
         "page-select",
         page = selected.as_deref().unwrap_or("root"),
@@ -387,6 +390,7 @@ fn restore_pages(
     pages.transition = Some(Transition {
         recorded: None,
         from: None,
+        explicit: false,
         follows: true,
     });
 }
@@ -491,23 +495,30 @@ fn begin_transition(window: &Window, cx: &mut App, window_id: WindowId) {
     let focused = window.focused(cx);
     let from = top(cx, window_id);
     let follows = !modal && focus_in_body(window, cx, window_id, focused.as_ref(), from.is_none());
+    let remembered = focused.as_ref().filter(|focus| {
+        !window
+            .root::<Shell>()
+            .flatten()
+            .is_some_and(|shell| shell.read(cx).handle == **focus)
+    });
     let pages = window_pages(cx, window_id);
     if follows
         && let Some(from) = &from
-        && let Some(focused) = &focused
+        && let Some(focused) = remembered
     {
         pages.focus.insert(from.clone(), focused.downgrade());
     }
-    if from.is_none() && follows && focused.is_some() {
+    if from.is_none()
+        && follows
+        && let Some(focused) = remembered
+    {
         // The root remembers its exact focused handle as a page covers it.
-        pages.root_focus = focused
-            .as_ref()
-            .filter(|_| follows)
-            .map(FocusHandle::downgrade);
+        pages.root_focus = Some(focused.downgrade());
     }
     pages.transition = Some(Transition {
         recorded: focused,
         from,
+        explicit: false,
         follows,
     });
 }
@@ -534,7 +545,7 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
         to = to.as_deref().unwrap_or("root")
     )
     .entered();
-    if to == transition.from || !transition.follows {
+    if (to == transition.from && !transition.explicit) || !transition.follows {
         tracing::debug!("the focus stays");
         return;
     }
@@ -562,6 +573,7 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
         let container = container(cx, window_id);
         if let Some(handle) = remembered.filter(|handle| container.contains(handle, window)) {
             handle.focus(window, cx);
+            remember_focus(window, cx);
             return;
         }
         // The wrapper only starts the search: it never keeps the focus.
@@ -573,6 +585,7 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
         if !inside {
             window.blur(cx);
         }
+        remember_focus(window, cx);
         tracing::debug!(inside, "focus moved into the page");
         return;
     }
@@ -603,6 +616,7 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
     } else {
         window.blur(cx);
     }
+    remember_focus(window, cx);
     tracing::debug!("focus restored in the root");
 }
 
@@ -618,6 +632,16 @@ fn focus_in_body(
     let Some(focused) = focused else {
         return true;
     };
+    // The shell receives focus after an explicit blur; it represents no
+    // focused control, so closing a page still restores the body's control.
+    if window
+        .root::<Shell>()
+        .flatten()
+        .is_some_and(|shell| shell.read(cx).handle == *focused)
+    {
+        return true;
+    }
+
     if root_shows {
         focused_node(window, cx).is_some()
     } else {
@@ -959,6 +983,27 @@ impl Extension {
         changed(window, cx);
     }
 
+    /// Moves focus into an owned, selected page after its next draw.
+    /// Restores its remembered control, or finds its first focusable control.
+    pub fn focus_page(&self, window: &mut Window, cx: &mut App, id: &str) {
+        let _group = tracing::debug_span!("page-focus-request", page = id).entered();
+        let _scope = window_scope(window, cx);
+        let window_id = window.window_handle().window_id();
+        if !self.own_page(cx, id)
+            || top(cx, window_id).as_deref() != Some(id)
+            || has_modal(window, cx)
+        {
+            return;
+        }
+        window_pages(cx, window_id).transition = Some(Transition {
+            recorded: window.focused(cx),
+            from: Some(id.into()),
+            explicit: true,
+            follows: true,
+        });
+        changed(window, cx);
+    }
+
     /// Closes a tab, returning to its previous selection when it was selected.
     pub fn close_page(&self, window: &mut Window, cx: &mut App, id: &str) {
         let _scope = window_scope(window, cx);
@@ -1118,11 +1163,19 @@ fn close(
     if top(cx, window_id).as_deref() == Some(id) {
         let pages = window_pages(cx, window_id);
         let next = match pages.previous.get(&Some(id.to_string())) {
-            Some(None) => None,
             Some(Some(previous)) if pages.stack.contains(previous) => Some(previous.clone()),
-            _ => at.checked_sub(1).map(|left| pages.stack[left].clone()),
+            _ => at
+                .checked_sub(1)
+                .or_else(|| (at + 1 < pages.stack.len()).then_some(at + 1))
+                .map(|next| pages.stack[next].clone()),
         };
-        select(window, cx, next, "close");
+        if next.is_some() {
+            select(window, cx, next, "close");
+        } else {
+            begin_transition(window, cx, window_id);
+            window_pages(cx, window_id).selected = None;
+            tracing::debug!("root shown");
+        }
     }
     window_pages(cx, window_id).stack.retain(|open| open != id);
     if let Some(callback) = registered(cx, id).and_then(|page| page.page.on_close.clone()) {
@@ -1185,8 +1238,10 @@ pub(super) fn adjacent(window: &mut Window, cx: &mut App, forward: bool) {
         return;
     }
     let window_id = window.window_handle().window_id();
-    let mut ids = vec![None];
-    ids.extend(stack(cx, window_id).into_iter().map(Some));
+    let ids: Vec<_> = stack(cx, window_id).into_iter().map(Some).collect();
+    if ids.is_empty() {
+        return;
+    }
     let at = ids
         .iter()
         .position(|id| *id == top(cx, window_id))
@@ -1205,11 +1260,7 @@ pub(super) fn page_tabs(window: &Window, cx: &mut App) -> AnyElement {
         .map(PageIdentity::Page)
         .unwrap_or(PageIdentity::Root)
         .tab_id();
-    let mut entries = vec![Tab::new(
-        PageIdentity::Root.tab_id(),
-        effective_window_title(window, cx).unwrap_or_default(),
-    )];
-    entries.extend(stack(cx, window_id).into_iter().filter_map(|id| {
+    let entries = stack(cx, window_id).into_iter().filter_map(|id| {
         Some(
             Tab::new(
                 PageIdentity::Page(id.clone()).tab_id(),
@@ -1217,7 +1268,7 @@ pub(super) fn page_tabs(window: &Window, cx: &mut App) -> AnyElement {
             )
             .closable(),
         )
-    }));
+    });
     let tabs = Tabs::new(entries)
         .selected(selected)
         .on_select(|id, window, cx| {

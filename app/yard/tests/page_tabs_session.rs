@@ -70,9 +70,8 @@ fn restore_preserves_tab_order_and_a_selection_in_the_middle(cx: &mut TestAppCon
                 Some("two"),
                 "selection differs from the last tab"
             );
-            let mut ordered = vec!["document"];
-            ordered.extend(expected);
-            assert_order(&mut visual, &ordered);
+            assert_order(&mut visual, &expected);
+            absent(&mut visual, &["page-tab:document", "window-title"]);
             assert!(
                 trace.groups()[mark..]
                     .iter()
@@ -93,7 +92,7 @@ fn without_one(cx: &mut App, ext: &Extension) {
 }
 
 #[gpui::test]
-fn selecting_root_after_restoring_a_page_focuses_its_first_control(cx: &mut TestAppContext) {
+fn closing_restored_last_page_focuses_the_roots_first_control(cx: &mut TestAppContext) {
     capture_trace(|_| {
         let home = builder(Bars::default(), split_pages).boot(cx);
         {
@@ -112,8 +111,7 @@ fn selecting_root_after_restoring_a_page_focuses_its_first_control(cx: &mut Test
         assert_eq!(shown(&mut visual), Some("one"));
         let page = focus_of(window, &run, "one");
         visual.update(|window, cx| page.focus(window, cx));
-        select(&mut visual, "document");
-        draw(window, &mut run);
+        close(window, &mut run, "one");
         let first = visual
             .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
             .expect("first root control");
@@ -125,7 +123,9 @@ fn selecting_root_after_restoring_a_page_focuses_its_first_control(cx: &mut Test
 }
 
 #[gpui::test]
-fn selecting_root_after_its_remembered_control_was_removed_focuses_first(cx: &mut TestAppContext) {
+fn closing_last_page_after_roots_remembered_control_was_removed_focuses_first(
+    cx: &mut TestAppContext,
+) {
     capture_trace(|_| {
         let (app, window) = app(cx, split_pages);
         let mut visual = app.visual(cx);
@@ -136,8 +136,7 @@ fn selecting_root_after_its_remembered_control_was_removed_focuses_first(cx: &mu
         open(window, cx, "one");
         visual.update(|_, cx| ext(cx).remove(cx, "right-pane"));
         draw(window, cx);
-        select(&mut visual, "document");
-        draw(window, cx);
+        close(window, cx, "one");
         let first = visual
             .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
             .expect("remaining root control");

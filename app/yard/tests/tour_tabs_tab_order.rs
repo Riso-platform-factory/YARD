@@ -172,20 +172,47 @@ fn tour_cases_tab_precedes_card_controls_in_tab_and_shift_tab_order(cx: &mut Tes
 
         let targets = control_bounds(&app, cx);
         assert_visual_drawing_order(&app, cx, &targets);
+        assert!(
+            app.visual(cx).debug_bounds("yard-toggle-left").is_some(),
+            "Tours left side bar toggle must be in the title bar"
+        );
+        assert!(
+            app.visual(cx)
+                .debug_bounds("yard-view-icon-tours")
+                .is_some(),
+            "Tours Activity Bar icon must be present"
+        );
 
-        // Start from the beginning of the window so the first Tab lands on the page tab
-        // immediately before the tour page start.
+        // Start from the beginning of the window: Tab visits the left side bar toggle,
+        // the active page tab, the Tours Activity Bar icon, then the tour page start.
         app.visual(cx).update(|window, cx| {
             window.blur(cx);
             window.activate_window();
         });
         app.draw(cx);
 
+        press_key(&mut app.visual(cx), "tab");
+        app.draw(cx);
+        let toggle_handle = app
+            .visual(cx)
+            .update(|window, cx| window.focused(cx))
+            .expect("first Tab stop must be the left side bar toggle");
+
         let (first_label, page_tab_handle) = step_focus(&app, cx, "tab", &targets);
         assert_eq!(
             first_label, PAGE_TAB,
-            "first Tab stop from window start must be the active page tab"
+            "second Tab stop must be the active page tab"
         );
+        assert_ne!(page_tab_handle, toggle_handle);
+
+        press_key(&mut app.visual(cx), "tab");
+        app.draw(cx);
+        let tours_icon_handle = app
+            .visual(cx)
+            .update(|window, cx| window.focused(cx))
+            .expect("third Tab stop must be the Tours Activity Bar icon");
+        assert_ne!(tours_icon_handle, toggle_handle);
+        assert_ne!(tours_icon_handle, page_tab_handle);
 
         let expected_page_order: Vec<&str> =
             std::iter::once(CASES_TAB).chain(CARD_CONTROLS).collect();
@@ -197,12 +224,16 @@ fn tour_cases_tab_precedes_card_controls_in_tab_and_shift_tab_order(cx: &mut Tes
             forward_handles.push(handle);
         }
 
-        // One more Tab wraps back to the page tab, proving no extra or disabled stops exist.
-        let (wrapped_label, wrapped_handle) = step_focus(&app, cx, "tab", &targets);
-        assert_eq!(wrapped_label, PAGE_TAB);
-        assert_eq!(wrapped_handle, page_tab_handle);
+        // One more Tab wraps back to the left side bar toggle, proving no extra stops exist.
+        press_key(&mut app.visual(cx), "tab");
+        app.draw(cx);
+        assert_eq!(
+            app.visual(cx).update(|window, cx| window.focused(cx)),
+            Some(toggle_handle.clone()),
+            "Tab past the last card control wraps back to the left side bar toggle"
+        );
 
-        // Shift-Tab from the page tab walks the page in exact reverse order.
+        // Shift-Tab from the toggle walks the page in exact reverse order, then back through chrome.
         let mut reverse_labels = Vec::with_capacity(expected_page_order.len());
         let mut reverse_handles = Vec::with_capacity(expected_page_order.len());
         for _ in 0..expected_page_order.len() {
@@ -210,9 +241,22 @@ fn tour_cases_tab_precedes_card_controls_in_tab_and_shift_tab_order(cx: &mut Tes
             reverse_labels.push(label);
             reverse_handles.push(handle);
         }
+        press_key(&mut app.visual(cx), "shift-tab");
+        app.draw(cx);
+        assert_eq!(
+            app.visual(cx).update(|window, cx| window.focused(cx)),
+            Some(tours_icon_handle),
+            "Shift-Tab from Cases returns to the Tours Activity Bar icon"
+        );
         let (back_to_page_tab, back_handle) = step_focus(&app, cx, "shift-tab", &targets);
         assert_eq!(back_to_page_tab, PAGE_TAB);
         assert_eq!(back_handle, page_tab_handle);
+        press_key(&mut app.visual(cx), "shift-tab");
+        app.draw(cx);
+        assert_eq!(
+            app.visual(cx).update(|window, cx| window.focused(cx)),
+            Some(toggle_handle)
+        );
 
         let expected_reverse_of_forward: Vec<&str> = forward_labels.iter().copied().rev().collect();
         let expected_reverse_handles: Vec<FocusHandle> =
@@ -243,10 +287,19 @@ fn opening_tour_tab_starts_page_focus_on_cases_before_card_controls(cx: &mut Tes
         click(&app, cx, "tour-search");
         type_text(&mut app.visual(cx), "Keyboard navigation");
         app.draw(cx);
+        // Clicking the row opens the tab while keeping focus on the row in the Tours view.
         click(&app, cx, "tour-row:keyboard_nav_tour");
         app.draw(cx);
         selected(&app, cx, PAGE_TAB);
         selected(&app, cx, CASES_TAB);
+        let row_focus = app
+            .visual(cx)
+            .update(|window, cx| window.focused(cx))
+            .expect("clicking a tour row keeps focus on that row");
+
+        // Pressing Enter on the row moves focus into the page, starting on Cases.
+        press_key(&mut app.visual(cx), "enter");
+        app.draw(cx);
 
         let targets = control_bounds(&app, cx);
         assert_visual_drawing_order(&app, cx, &targets);
@@ -254,7 +307,11 @@ fn opening_tour_tab_starts_page_focus_on_cases_before_card_controls(cx: &mut Tes
         let initial_focus = app
             .visual(cx)
             .update(|window, cx| window.focused(cx))
-            .expect("opening a tour tab must focus its first control");
+            .expect("Enter on a tour row must focus the page's first control");
+        assert_ne!(
+            initial_focus, row_focus,
+            "Enter must move focus out of the Tours row into the page"
+        );
 
         let mut forward = Vec::with_capacity(CARD_CONTROLS.len());
         let mut forward_handles = Vec::with_capacity(CARD_CONTROLS.len());

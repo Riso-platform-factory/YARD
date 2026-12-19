@@ -12,7 +12,10 @@ use window_bars_support::*;
 use yard_shell::Extension;
 use yard_test::press_key;
 
-fn menu_collapses_before_selected_tab_is_cut(cx: &mut TestAppContext, page: bool) {
+fn menu_collapses_when_narrow_without_clipping_title_or_selected_tab(
+    cx: &mut TestAppContext,
+    page: bool,
+) {
     fn fixture(cx: &mut App, ext: &Extension) {
         yard_shell::force_menu_bar(cx, true);
         yard::menus::register_catalogs(cx);
@@ -29,37 +32,45 @@ fn menu_collapses_before_selected_tab_is_cut(cx: &mut TestAppContext, page: bool
     app.draw(cx);
     if page {
         open(window, cx, "one");
-    }
-    let selector = if page {
-        "page-tab:one"
+        let full = bounds(&mut visual, "page-tab:one");
+        assert!(full.size.width > px(0.));
+        bounds(&mut visual, "app-menu-0");
+        let menu = bounds(&mut visual, "yard-menu-bar");
+        let [left_caption, right_caption] =
+            visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
+        // Leave room for the expanded menus but only half the selected tab.
+        // The menu must yield its space to the complete selected tab first.
+        let narrow = left_caption + menu.size.width + right_caption + full.size.width / 2.;
+        resize(window, cx, narrow.into(), 900.);
+        app.draw(cx);
+        let tab = bounds(&mut visual, "page-tab:one");
+        let strip = bounds(&mut visual, "page-tabs");
+        // Compare against the same selected tab at full width, including its
+        // label and close button, so a shrunken or truncated tab cannot pass.
+        assert_eq!(
+            tab.size.width, full.size.width,
+            "selected tab label must retain its full width"
+        );
+        assert_eq!(
+            strip.intersect(&tab),
+            tab,
+            "selected tab must be fully visible after resize"
+        );
+        assert_eq!(bounds(&mut visual, TITLE).intersect(&tab), tab);
     } else {
-        "page-tab:document"
-    };
-    let full = bounds(&mut visual, selector);
-    assert!(full.size.width > px(0.));
-    bounds(&mut visual, "app-menu-0");
-    let menu = bounds(&mut visual, "yard-menu-bar");
-    let [left_caption, right_caption] =
-        visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
-    // Leave room for the expanded menus but only half the selected tab.
-    // The menu must yield its space to the complete selected tab first.
-    let narrow = left_caption + menu.size.width + right_caption + full.size.width / 2.;
-    resize(window, cx, narrow.into(), 900.);
-    app.draw(cx);
-    let tab = bounds(&mut visual, selector);
-    let strip = bounds(&mut visual, "page-tabs");
-    // Compare against the same selected tab at full width, including its
-    // label and close button, so a shrunken or truncated tab cannot pass.
-    assert_eq!(
-        tab.size.width, full.size.width,
-        "selected tab label must retain its full width"
-    );
-    assert_eq!(
-        strip.intersect(&tab),
-        tab,
-        "selected tab must be fully visible after resize"
-    );
-    assert_eq!(bounds(&mut visual, TITLE).intersect(&tab), tab);
+        absent(&mut visual, &["page-tabs", "page-tab:document"]);
+        let title = bounds(&mut visual, "window-title");
+        assert!(title.size.width > px(0.));
+        bounds(&mut visual, "app-menu-0");
+        let menu = bounds(&mut visual, "yard-menu-bar");
+        let [left_caption, right_caption] =
+            visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
+        let narrow = left_caption + menu.size.width + right_caption + title.size.width - px(16.);
+        resize(window, cx, narrow.into(), 900.);
+        app.draw(cx);
+        absent(&mut visual, &["page-tabs"]);
+        bounds(&mut visual, "window-title");
+    }
     bounds(&mut visual, "yard-menu-bar-overflow");
     absent(&mut visual, &["app-menu-0"]);
     resize(window, cx, 1200., 900.);
@@ -70,13 +81,13 @@ fn menu_collapses_before_selected_tab_is_cut(cx: &mut TestAppContext, page: bool
 }
 
 #[gpui::test]
-fn application_menu_collapses_before_the_root_tab_is_cut(cx: &mut TestAppContext) {
-    menu_collapses_before_selected_tab_is_cut(cx, false);
+fn application_menu_collapses_when_narrow_with_window_title(cx: &mut TestAppContext) {
+    menu_collapses_when_narrow_without_clipping_title_or_selected_tab(cx, false);
 }
 
 #[gpui::test]
 fn application_menu_collapses_before_the_selected_page_tab_is_cut(cx: &mut TestAppContext) {
-    menu_collapses_before_selected_tab_is_cut(cx, true);
+    menu_collapses_when_narrow_without_clipping_title_or_selected_tab(cx, true);
 }
 
 #[gpui::test]
@@ -95,19 +106,21 @@ fn page_navigation_actions_are_registered(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn root_is_the_first_tab_and_cannot_be_closed_by_any_route(cx: &mut TestAppContext) {
+fn root_has_no_tab_and_close_with_no_page_keeps_root_and_window(cx: &mut TestAppContext) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
-    bounds(&mut visual, "page-tabs");
-    bounds(&mut visual, "page-tab:document");
-    absent(&mut visual, &["page-tab-close:document"]);
-    middle(&mut visual, "page-tab:document");
+    absent(
+        &mut visual,
+        &["page-tabs", "page-tab:document", "page-tab-close:document"],
+    );
+    bounds(&mut visual, "window-title");
     close(window, cx, "document");
     dispatch(&mut visual, "yard::ClosePage");
     press_key(&mut visual, CLOSE_KEY);
     draw(window, cx);
     assert_eq!(shown(&mut visual), None);
-    bounds(&mut visual, "page-tab:document");
+    bounds(&mut visual, "window-title");
+    absent(&mut visual, &["page-tabs", "page-tab:document"]);
     assert_eq!(cx.windows(), [window]);
 }
 
@@ -120,7 +133,8 @@ fn open_inserts_after_selection_and_reopening_selects_without_reordering(cx: &mu
     select(&mut visual, "one");
     open(window, cx, "three");
     assert_eq!(open_ids(window, cx), ["one", "three", "two"]);
-    assert_order(&mut visual, &["document", "one", "three", "two"]);
+    assert_order(&mut visual, &["one", "three", "two"]);
+    absent(&mut visual, &["page-tab:document", "window-title"]);
     assert_eq!(shown(&mut visual), Some("three"));
     open(window, cx, "one");
     assert_eq!(open_ids(window, cx), ["one", "three", "two"]);
@@ -131,7 +145,7 @@ fn open_inserts_after_selection_and_reopening_selects_without_reordering(cx: &mu
 }
 
 #[gpui::test]
-fn closing_uses_selection_history_then_left_neighbour_and_keeps_cached_views(
+fn closing_uses_selection_history_then_left_then_right_and_keeps_cached_views(
     cx: &mut TestAppContext,
 ) {
     let (app, window) = app(cx, pages);
@@ -163,6 +177,16 @@ fn closing_uses_selection_history_then_left_neighbour_and_keeps_cached_views(
         Some("one"),
         "missing previous selection falls back left"
     );
+    open(window, cx, "two");
+    open(window, cx, "three");
+    select(&mut visual, "one");
+    close(window, cx, "three");
+    close(window, cx, "one");
+    assert_eq!(
+        shown(&mut visual),
+        Some("two"),
+        "missing previous selection with no left neighbour falls back right"
+    );
     open(window, cx, "three");
     assert_eq!(
         constructions(cx, "three"),
@@ -171,23 +195,32 @@ fn closing_uses_selection_history_then_left_neighbour_and_keeps_cached_views(
     );
     middle(&mut visual, "page-tab:three");
     draw(window, cx);
-    assert_eq!(shown(&mut visual), Some("one"));
+    assert_eq!(shown(&mut visual), Some("two"));
     absent(&mut visual, &["page-tab:three", "page-tab-close:three"]);
+    close(window, cx, "two");
+    assert_eq!(shown(&mut visual), None);
+    absent(&mut visual, &["page-tabs"]);
+    bounds(&mut visual, "window-title");
 }
 
 #[gpui::test]
-fn page_actions_and_keys_wrap_and_close_only_the_selected_page(cx: &mut TestAppContext) {
+fn page_actions_and_keys_cycle_pages_only_and_close_selected_page(cx: &mut TestAppContext) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
+    // With no page open, ctrl-tab and ctrl-shift-tab do nothing.
+    for key in ["ctrl-tab", "ctrl-shift-tab"] {
+        press_key(&mut visual, key);
+        draw(window, cx);
+        assert_eq!(shown(&mut visual), None, "{key} with no page");
+        absent(&mut visual, &["page-tabs"]);
+    }
     for id in ["one", "two"] {
         open(window, cx, id);
     }
     for (key, expected) in [
-        ("ctrl-tab", None),
         ("ctrl-tab", Some("one")),
         ("ctrl-tab", Some("two")),
         ("ctrl-shift-tab", Some("one")),
-        ("ctrl-shift-tab", None),
         ("ctrl-shift-tab", Some("two")),
     ] {
         press_key(&mut visual, key);
@@ -196,14 +229,24 @@ fn page_actions_and_keys_wrap_and_close_only_the_selected_page(cx: &mut TestAppC
     }
     dispatch(&mut visual, "yard::SelectNextPage");
     draw(window, cx);
-    assert_eq!(shown(&mut visual), None);
+    assert_eq!(shown(&mut visual), Some("one"));
     dispatch(&mut visual, "yard::SelectPreviousPage");
     draw(window, cx);
     assert_eq!(shown(&mut visual), Some("two"));
     press_key(&mut visual, CLOSE_KEY);
     draw(window, cx);
     assert_eq!(open_ids(window, cx), ["one"]);
+    assert_eq!(shown(&mut visual), Some("one"));
+    // With one page open, cycling keeps that page selected instead of showing root.
+    press_key(&mut visual, "ctrl-tab");
+    draw(window, cx);
+    assert_eq!(shown(&mut visual), Some("one"));
+    press_key(&mut visual, CLOSE_KEY);
+    draw(window, cx);
+    assert!(open_ids(window, cx).is_empty());
     assert_eq!(shown(&mut visual), None);
+    absent(&mut visual, &["page-tabs"]);
+    bounds(&mut visual, "window-title");
     dispatch(&mut visual, "yard::ClosePage");
     draw(window, cx);
     assert_eq!(shown(&mut visual), None);
@@ -234,8 +277,7 @@ fn layout_tab_keys_still_switch_the_focused_root_container(cx: &mut TestAppConte
     let (app, window) = app(cx, fixture);
     let mut visual = app.visual(cx);
     open(window, cx, "one");
-    select(&mut visual, "document");
-    draw(window, cx);
+    close(window, cx, "one");
     click(&mut visual, "first");
     draw(window, cx);
     assert_eq!(
@@ -254,7 +296,7 @@ fn layout_tab_keys_still_switch_the_focused_root_container(cx: &mut TestAppConte
             .as_deref(),
         Some("second")
     );
-    assert_eq!(open_ids(window, cx), ["one"]);
+    assert!(open_ids(window, cx).is_empty());
     absent(&mut visual, &["page-one"]);
     bounds(&mut visual, "second");
 }
@@ -302,6 +344,12 @@ fn first_selection_focuses_the_page_and_clicking_back_restores_its_control(
     press_key(&mut visual, "ctrl-shift-tab");
     draw(window, cx);
     assert_focused(&mut visual, cx, "one", 1);
+    close(window, cx, "one");
+    close(window, cx, "two");
+    assert!(
+        visual.update(|window, _| root.is_focused(window)),
+        "closing the last page restores focus to the root"
+    );
 }
 
 #[gpui::test]
@@ -341,9 +389,19 @@ fn selection_leaves_bar_focus_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn title_center_items_move_to_the_end_of_the_left_group(cx: &mut TestAppContext) {
-    let (app, _) = app(cx, pages);
+fn title_center_items_follow_title_without_page_and_move_left_with_page(cx: &mut TestAppContext) {
+    let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
+    absent(&mut visual, &["page-tabs"]);
+    let middle = bounds(&mut visual, "yard-title-middle");
+    let title = bounds(&mut visual, "window-title");
+    let item = bounds(&mut visual, "yard-item-probe-title-center");
+    assert_eq!(middle.intersect(&title), title);
+    assert_eq!(middle.intersect(&item), item);
+    assert!(title.right() <= item.left());
+
+    open(window, cx, "one");
+    absent(&mut visual, &["window-title"]);
     let left = bounds(&mut visual, "yard-title-left");
     let item = bounds(&mut visual, "yard-item-probe-title-center");
     let preceding = bounds(&mut visual, "yard-item-probe-title-left");
@@ -351,6 +409,14 @@ fn title_center_items_move_to_the_end_of_the_left_group(cx: &mut TestAppContext)
     assert_eq!(left.intersect(&item), item);
     assert!(preceding.right() <= item.left());
     assert!(item.right() <= strip.left());
+
+    close(window, cx, "one");
+    absent(&mut visual, &["page-tabs"]);
+    let middle = bounds(&mut visual, "yard-title-middle");
+    let title = bounds(&mut visual, "window-title");
+    let item = bounds(&mut visual, "yard-item-probe-title-center");
+    assert_eq!(middle.intersect(&item), item);
+    assert!(title.right() <= item.left());
 }
 
 #[gpui::test]
@@ -395,12 +461,14 @@ fn f6_then_arrows_reaches_the_page_tabs(cx: &mut TestAppContext) {
     fn fixture(cx: &mut App, ext: &Extension) {
         counted_root(cx, ext);
         register_page(cx, ext, "one", "Page One");
+        register_page(cx, ext, "two", "Page Two");
     }
     let (app, window) = app(cx, fixture);
     let mut visual = app.visual(cx);
     open(window, cx, "one");
-    bounds(&mut visual, "page-tab:one");
-    let page = focus_of(window, cx, "one");
+    open(window, cx, "two");
+    bounds(&mut visual, "page-tab:two");
+    let page = focus_of(window, cx, "two");
     visual.update(|window, cx| page.focus(window, cx));
     press_key(&mut visual, "f6");
     draw(window, cx);
@@ -432,15 +500,15 @@ fn overflowing_pages_scroll_and_selection_is_fully_visible(cx: &mut TestAppConte
     let strip = bounds(&mut visual, "page-tabs");
     let last = bounds(&mut visual, "page-tab:t29");
     assert_eq!(strip.intersect(&last), last);
-    let root = bounds(&mut visual, "page-tab:document");
+    let first = bounds(&mut visual, "page-tab:t00");
     assert!(
-        root.left() < strip.left(),
+        first.left() < strip.left(),
         "opening the last page scrolled the strip"
     );
     press_key(&mut visual, "ctrl-tab");
     draw(window, cx);
-    let root = bounds(&mut visual, "page-tab:document");
-    assert_eq!(strip.intersect(&root), root);
+    let first = bounds(&mut visual, "page-tab:t00");
+    assert_eq!(strip.intersect(&first), first);
     press_key(&mut visual, "ctrl-shift-tab");
     draw(window, cx);
     let last = bounds(&mut visual, "page-tab:t29");
@@ -449,7 +517,7 @@ fn overflowing_pages_scroll_and_selection_is_fully_visible(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn status_claim_tracks_selection_and_root_releases_it(cx: &mut TestAppContext) {
+fn status_claim_tracks_selection_and_closing_last_page_releases_it(cx: &mut TestAppContext) {
     let (app, window) = app(cx, pages);
     let mut visual = app.visual(cx);
     for (id, item) in [("one", "claim-one"), ("two", "claim-two")] {
@@ -469,7 +537,7 @@ fn status_claim_tracks_selection_and_root_releases_it(cx: &mut TestAppContext) {
     draw(window, cx);
     bounds(&mut visual, "yard-item-claim-two");
     absent(&mut visual, &["yard-item-claim-one"]);
-    select(&mut visual, "document");
-    draw(window, cx);
+    close(window, cx, "two");
+    close(window, cx, "one");
     absent(&mut visual, &[STATUS_ZONE, "yard-item-claim-two"]);
 }

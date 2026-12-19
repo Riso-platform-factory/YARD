@@ -15,7 +15,7 @@ This slice lets one extension put such an icon up, with a tooltip and a menu bui
 GPUI has no tray support at Zed rev `ddb90e5`, and Zed has none. YARD calls each system directly, as `yard_shell/secrets` does:
 - **macOS:** `NSStatusBar` and `NSMenu` through `objc2-app-kit`, already in `Cargo.lock`.
 - **Windows:** `Shell_NotifyIconW` and a popup menu through the `windows` crate, already in `Cargo.lock`.
-- **Linux:** the StatusNotifierItem and dbusmenu D-Bus interfaces through `ksni` 0.3 with its `async-io` feature, over the `zbus` already in `Cargo.lock`. No GTK is involved. `ksni` is under the Unlicense, a public-domain dedication compatible with YARD's GPL; the user approved this dependency on 2026-11-28.
+- **Linux:** the StatusNotifierItem and dbusmenu D-Bus interfaces through `ksni` 0.3 with its `async-io` feature, over the `zbus` already in `Cargo.lock`. No GTK is involved. `ksni` is under the Unlicense, a public-domain dedication compatible with YARD's GPL; the user approved this dependency.
 
 Electron's `Tray` and Tauri's `TrayIconBuilder` were read for comparison. The sources are in the proposal.
 

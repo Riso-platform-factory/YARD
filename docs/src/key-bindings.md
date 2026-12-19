@@ -34,7 +34,7 @@ Every visible layout node can take keyboard focus, and actions run against the f
 | `yard::ToggleRightSideBar` | `cmd-alt-b` | `ctrl-alt-b` | *(global)* | Open or close the right side bar |
 | `yard::SelectNextPage` | `ctrl-tab` | `ctrl-tab` | `Shell` | Select the next [page tab](./development/page-tabs.md) in the title bar, wrapping around |
 | `yard::SelectPreviousPage` | `ctrl-shift-tab` | `ctrl-shift-tab` | `Shell` | Select the previous page tab, wrapping around |
-| `yard::ClosePage` | `cmd-w` | `ctrl-w` | `Shell` | Close the selected page tab (the root's tab cannot be closed) |
+| `yard::ClosePage` | `cmd-w` | `ctrl-w` | `Shell` | Close the selected page and its tab (with no page open, it does nothing) |
 | `yard::FocusNextRegion` | `f6` | `f6` | *(global)* | Move the focus to the next [region](./layout.md#focus) that holds something focusable |
 | `yard::FocusPreviousRegion` | `shift-f6` | `shift-f6` | *(global)* | Move the focus to the previous region |
 

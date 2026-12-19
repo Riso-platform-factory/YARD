@@ -141,5 +141,5 @@ The lead drives it from the keyboard and checks the rings, the order, and VoiceO
 ## Not in this slice
 
 - Following macOS's "Keyboard navigation" setting.
-- A Windows and GNOME style `Ctrl+Tab`/`F6` to jump between major regions; the workbench frame (#44) adds it.
+- A Windows and GNOME style `Ctrl+Tab`/`F6` to jump between major regions; no row plans it (`ctrl-tab` selects the next page tab).
 - Keyboard navigation of side bar views and bar items (#54). They use part B's patterns.

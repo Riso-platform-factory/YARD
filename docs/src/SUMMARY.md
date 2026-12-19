@@ -81,8 +81,6 @@
   - [Accessibility Preferences](./development/a11y-preferences.md)
   - [Icon Registry](./development/icon-registry.md)
   - [Icon Set](./development/icon-set.md)
-  - [Workbench Frame](./development/workbench-frame.md)
-  - [Workbench Arrangement](./development/workbench-arrangement.md)
   - [Window Bars](./development/window-bars.md)
   - [Cache Directory](./development/cache-dir.md)
   - [Keyboard Layouts](./development/keyboard-layouts.md)

@@ -2,7 +2,7 @@
 
 Stability row S47. It changes [page-tabs](./page-tabs.md) (S43) and [tour-tabs](./tour-tabs.md) (S45).
 
-The user, on 19 December 2026: every tour is an extension, so it should open the way any extension opens its work. The list sits in the side bar, with its icon in the Activity Bar. A tour opens its page in the body, and the page's tab goes in the title bar. That is what [window-bars](./window-bars.md) set out on 30 November.
+Every tour is an extension (the user's direction), so it should open the way any extension opens its work. The list sits in the side bar, with its icon in the Activity Bar. A tour opens its page in the body, and the page's tab goes in the title bar. That is what [window-bars](./window-bars.md) sets out.
 
 ## The problem
 

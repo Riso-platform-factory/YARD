@@ -49,7 +49,7 @@ YARD is a template repository on GitHub. "Use this template" makes a repository 
 - On the update branch it first makes a join commit: the developer's tree unchanged, with two parents, `HEAD` and that YARD commit. It changes no file; it records that the application descends from that YARD. The merge of the new YARD then follows as for any repository, with that YARD commit as the base, the same conflicts, and `--continue`. A stop after the join with nothing to resolve returns the update branch to the developer's commit.
 - From then on the histories are joined and later updates are ordinary.
 - A repository made by cloning or forking YARD shares the history already.
-- GitHub's copy keeps every tree entry identical: a private repository made from the template on 2026-11-25 had one root commit whose tree equals the tree of YARD's `main` (`.github/` included).
+- GitHub's copy keeps every tree entry identical: a private repository made from the template had one root commit whose tree equals the tree of YARD's `main` (`.github/` included).
 
 ## Logging
 

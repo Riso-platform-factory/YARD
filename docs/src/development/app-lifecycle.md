@@ -118,4 +118,4 @@ They are stamped again after each part's review, by the standing approval.
 
 - **The Services submenu** (`SystemMenuType::Services`). GPUI at the pinned revision passes a menu item where AppKit expects a menu (`gpui_macos/src/platform.rs`), which needs checking or a GPUI fix. `TODO(app-lifecycle)`.
 - **Bring All to Front.** Zed does not have it either.
-- **A drawn menu bar on Linux and Windows.** No row plans one since #49 was removed (2026-11-30).
+- **A drawn menu bar on Linux and Windows.** That is row #58, [app-menu-bar](./app-menu-bar.md).

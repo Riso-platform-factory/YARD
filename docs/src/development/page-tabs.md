@@ -1,6 +1,6 @@
 # page-tabs: every open page is a tab in the title bar
 
-Stability row S43. The user, on 17 December 2026: YARD's design is tabs everywhere, so Settings, and every other page, opens as a tab. The shell's page stack becomes a tab strip that every application gets, whether or not its own layout has a `yard.tabs` container.
+Stability row S43. YARD's design is tabs everywhere (the user's direction), so Settings, and every other page, opens as a tab. The shell's page stack is a tab strip that every application gets, whether or not its own layout has a `yard.tabs` container.
 
 ## Problem
 

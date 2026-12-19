@@ -3,13 +3,13 @@
 <p><img src="../images/tours/window_bars_tour.gif" alt="Window bars: Reveal the left and right sidebars, then open Recent Files from the status bar." width="960" /></p>
 <p><sub><code>WINDOW_BARS_TOUR=plain cargo run -p yard dev</code>: Reveal the left and right sidebars, then open Recent Files from the status bar.</sub></p>
 
-The user, on 2026-11-30, set the direction in four points:
+The user set the direction in four points:
 1. **The regions are always there.** A window has a title bar, an Activity Bar, a left side bar, a body, a right side bar, and a status bar. A region shows only when an extension contributes to it.
 2. **Contributions are typed.** An extension contributes only what YARD provides a component for, and each region takes its own kinds. A tree in the title bar is not possible.
 3. **Controls follow from contributions.** A side bar that has a view gets its toggle in the title bar. While the toggle is on, the view's icon and the view's body show. While it is off, both are hidden.
-4. **The page open in the body may take the middle of the title bar and of the status bar,** pushing the other items to the two sides, as Orca puts its tab navigation in the title bar.
+4. **The pages open in the body show as tabs in the middle of the title bar** ([page-tabs](./page-tabs.md)), and the selected page may take the middle of the status bar, pushing the other items to the two sides, as Orca puts its tab navigation in the title bar.
 
-This belongs to the window and the layout. The workbench (#44) is a layer above them that is not needed, so this slice takes it apart. It replaces #45 `sidebar-views`, #48 `status-bar-items`, and #53 `workbench-arrangement`.
+This belongs to the window and the layout. There is no workbench layer above them.
 
 ## The regions
 
@@ -26,10 +26,10 @@ This belongs to the window and the layout. The workbench (#44) is a layer above 
   ▣ ▢ view icons    ◧ ◨ side bar toggles    the narrow column on the left is the Activity Bar
 ```
 
-- **The regions belong to the shell,** as `window`, `title_bar`, `body`, and `status_bar` do today. An extension cannot place, move, or remove them, or place nodes in them with `ext.place`. Until part B brings items, `ext.place` into the `title_bar` and `status_bar` slots keeps working, and a node placed there counts as a contribution.
+- **The regions belong to the shell,** as `window`, `title_bar`, `body`, and `status_bar` do today. An extension cannot place, move, or remove them, or place nodes in them with `ext.place`.
 - **A region nothing contributes to draws nothing** and takes no space: no Activity Bar, no side bar, no status bar.
 - **The title bar is the exception:** it is always drawn, because it holds the window controls, the area that drags the window, and the window's title.
-- **`Application::workbench()` and its anchors go away.** The body holds the application's root again (`place_root`).
+- **There is no `Application::workbench()`.** The body holds the application's root (`place_root`).
 
 ## What an extension can contribute
 
@@ -39,7 +39,8 @@ This belongs to the window and the layout. The workbench (#44) is a layer above 
 | Activity Bar | **Item** | an icon and a tooltip, with the same click |
 | Left side bar, right side bar | **View** | an icon, a title, and a body view, which is the extension's own |
 | Body | **Page** | a title and a body view, which is the extension's own |
-| The middle of the title bar and status bar, by the open page | **Tabs**, **Item** | YARD's bar components |
+| The middle of the title bar | the page tabs, one per open page | the shell |
+| The middle of the status bar, by the selected page | **Tabs**, **Item** | YARD's bar components |
 
 - **The API's types enforce this.** The function that registers into a bar takes an `Item`. There is no way to pass it a view.
 - **Free content has two homes:**
@@ -183,7 +184,7 @@ ext.set_item_hidden(cx, "sync", true);
 - **The view is created each time the popup opens,** and dropped when it closes.
 
 **Free nodes in the bars:**
-- With part B, `ext.place` into `title_bar` and `status_bar` is refused with an `INFO`. The bars take only items.
+- `ext.place` into `title_bar` and `status_bar` is refused with an `INFO`. The bars take only items.
 - **Saved layouts:** operations that add or move a node into those slots are skipped with an `INFO` when replayed, and drop out at the next save.
 - `yard.toggle` stays a component for the body.
 
@@ -330,12 +331,12 @@ Written first, by a worker who does not write the code. Each part's tests come b
 
 ### The test extension
 
-`examples/window_bars_tour` replaces `workbench_tour` and `arrangement_tour`. In `cargo run -p yard dev` it is the **Window bars** tab, with a **Run in its own window** button per case; with `WINDOW_BARS_TOUR` set it runs as below. With a value it registers:
+`examples/window_bars_tour` shows the regions. In `cargo run -p yard dev` it is the **Window bars** tab, with a **Run in its own window** button per case; with `WINDOW_BARS_TOUR` set it runs as below. With a value it registers:
 - **an "Explorer" view** in the right side bar and a second view beside it;
 - **two views** in the left side bar, one with a badge;
 - **items** on each side of the title bar and the status bar: one opens a popup with a list in it, and one updates its text every second;
 - **an Activity Bar item** that opens a page;
-- **that page,** which claims the title bar's middle with tabs and the status bar's middle with an item.
+- **that page,** which claims the status bar's middle with tabs.
 
 The value names the arrangement: `plain` or `joined`.
 
@@ -360,11 +361,10 @@ The slice is built in three parts:
 
 When done:
 - `docs/src/layout.md` and `docs/src/windows.md` describe the regions and what each takes;
-- `docs/src/key-bindings.md` lists the actions;
-- the contracts of #44 and #53 say what replaced them.
+- `docs/src/key-bindings.md` lists the actions.
 
 On the wiki:
-- the Workbench page becomes a page about the window's regions and contributions;
+- Window Regions describes the window's regions and contributions;
 - Arrange the Layout keeps its place as the first, optional step under Develop, with `Plain` and `Joined`.
 
 ## Not in this slice

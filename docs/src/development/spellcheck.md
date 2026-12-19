@@ -13,7 +13,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## Linux: Spellbook
 
-Linux has no system spell service. YARD reads the Hunspell dictionaries the distribution installed with Spellbook (`spellbook` 0.4.2, MPL-2.0, compatible with YARD's GPL-3.0-or-later; chosen by the user 2026-12-12) and bundles no dictionary. The research for this slice read Spellbook at 0.4.2, Hunspell, Nuspell, Enchant, Firefox, LibreOffice, Flatpak, and the Debian, Ubuntu, and Fedora packages; the lead keeps it.
+Linux has no system spell service. YARD reads the Hunspell dictionaries the distribution installed with Spellbook (`spellbook` 0.4.2, MPL-2.0, compatible with YARD's GPL-3.0-or-later; chosen by the user) and bundles no dictionary. The research for this slice read Spellbook at 0.4.2, Hunspell, Nuspell, Enchant, Firefox, LibreOffice, Flatpak, and the Debian, Ubuntu, and Fedora packages; the lead keeps it.
 
 - **Where dictionaries are found,** in this order, the first pair of a name winning: each folder in `DICPATH`; `$XDG_DATA_HOME/hunspell` (`~/.local/share/hunspell`); then `hunspell`, `myspell`, and `myspell/dicts` in each folder of `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` when unset). Relative folders are ignored. This also finds a Flatpak's `/app/share` and its runtime, and a Snap's `DICPATH`.
 - **A dictionary** is a `<name>.aff` and a `<name>.dic` in the same folder, following links. Only names that are a plain language tag count: a language of 2 or 3 letters, then an optional 4-letter script, then an optional 2-letter or 3-digit region, joined by `_` (`en_US`, `vi_VN`, `sr_Latn_RS`). Others (`en_US-large`, `de_DE_frami`, `hyph_en_US`) are skipped, so a bare language is never made ambiguous by a variant file.

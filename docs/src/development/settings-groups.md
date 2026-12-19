@@ -1,6 +1,6 @@
 # settings-groups: Settings arranged as Orca arranges its own
 
-Stability row S44. The user, on 17 December 2026, asked that the Settings editor be arranged as Orca arranges its settings. Screenshots of Orca's Settings (General, Appearance) are kept by the lead. Settings opens as a tab (row S43, [page-tabs](./page-tabs.md)).
+Stability row S44. The user asked that the Settings editor be arranged as Orca arranges its settings. Screenshots of Orca's Settings (General, Appearance) are kept by the lead. Settings opens as a tab (row S43, [page-tabs](./page-tabs.md)).
 
 ## What Orca does
 

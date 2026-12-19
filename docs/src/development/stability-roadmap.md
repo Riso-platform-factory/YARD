@@ -4,22 +4,22 @@
 
 Phase 2 (the [platform roadmap](./platform-roadmap.md)) gives YARD its features. Phase 3 makes it a base an application can be built on without losing its user's work or being broken by every change.
 
-The first rows came from an independent architecture review. A second review of the whole design (15 December 2026) added rows and changed the order. Its finding ids (R1, D2, P1, and so on) are in the "Review" column.
+Rows come from two reviews of the design, an architecture review and a review of the whole design, and from the user. The "Review" column gives each row's section or finding id (R1, D2, P1, and so on), or "user".
 
-## Decisions (15 December 2026)
+## Decisions
 
 - **No release.** The first application is built locally and used to find and fix YARD's bugs. Nothing is published, signed, or updated automatically.
 - **No paid developer accounts**, for Apple or for Windows. No notarization, Developer ID, or store submission.
 - **YARD-testing runs Linux and Windows only.** macOS is checked on the lead's machine.
-- **Work safety before restructuring.** Saved data, in-app Settings, and privacy come before the shell split. S2 is no longer a prerequisite of S3, S8, or S9.
+- **Work safety before restructuring.** Saved data, in-app Settings, and privacy come before the shell split. S2 is not a prerequisite of S3, S8, or S9.
 
 ## How this roadmap is followed
 
-- **Order:** rows run in waves:
-  1. **Wave 0–1:** the first batch of fixable YARD issues, then S24 to S27, S10, and S19. When this wave is done, the first local end-app starts; the waves after it run beside that app.
-  2. **Wave 2:** the remaining batches of fixable issues, with S33 and S34.
-  3. **Wave 2b, tabs and showcase (the user, 17 December 2026):** S43, S44, S45, S46, in that order, then S47 (the user, 19 December 2026).
-  4. **Wave 3, the user's work:** S9, S28, S3, S4, S6, S29 to S32, S11.
+- **Order:** rows run in waves. Waves 0 to 2b are done, so the first local end-app can start; the waves after them run beside it.
+  1. **Wave 0–1 (done):** the first batch of fixable YARD issues, then S24 to S27, S10, and S19.
+  2. **Wave 2 (done):** the remaining batches of fixable issues, with S33 and S34.
+  3. **Wave 2b, tabs and showcase (done):** S43, S44, S45, S46, and S47.
+  4. **Wave 3, the user's work (next):** S9, S28, S3, S4, S6, S29 to S32, S11.
   5. **Wave 4, checks:** S17, S20 to S23, S18.
   6. **Wave 5, structure:** S2, S5, S8, S12, S13, S14, S35 to S37.
   7. **Deferred while nothing is released:** S15, S16, S38 to S42.
@@ -37,11 +37,11 @@ Status is one of the statuses of the platform roadmap.
 | S3 | `explicit-window` | Every per-window call takes the window (`&Window`, or a `WindowHandle` in async code): `set_props`, `remove`, `move_node`, `set_hidden`, zoom, `node_bounds`, `is_hidden`, and the rest. The ambient "current window" becomes private to code that runs inside a window callback. | §2.1, A1 | L | none | planned |
 | S4 | `api-results` | Layout and registration calls return `Result<_, LayoutError>` and keep their logging. Typed ids at the public surface (`NodeId`, `ComponentId`, `SlotName`). One reserved-name list, checked when an extension is created (adding `update`, `theme`, `accessibility`, `language`). One namespacing rule for components, nodes, items, views, and pages. `yard_settings::try_get` beside `get`. | §2.2, §2.3, §2.6 | M | S3 | planned |
 | S5 | `extension-crate` | Moves the extension handle to a small crate (`yard_extension`, with a public `name()`), and the OS services (tray, autostart, secrets, notifications, external open, single instance) to `yard_os`. Each adds its methods through an extension trait. `yard_shell` keeps windows and layout, and `yard_update` no longer depends on the whole shell. | §1.2, §1.3 | L | S2 | planned |
-| S6 | `per-window-contributions` | A bar item's text and visibility can differ per window. View, item, and page texts take a closure or a catalog key, so they follow a live language switch. | §2.4, §6 | M | S3 | planned |
+| S6 | `per-window-contributions` | A bar item's text and visibility can differ per window. View, item, and page texts take a closure or a catalog key, so they follow a live language switch (a view's title already does, with `View::title_key`). | §2.4, §6 | M | S3 | planned |
 | S8 | `layout-compaction` | Compacts the saved layout's operation log on save. It drops operations on removed nodes, keeps the last props per key, and keeps hide and show operations whose replay changes the result. Compaction is accepted only when replay gives the same layout. The write moves off the UI thread. The retired-anchor replay becomes migration step 1→2, and the shim in the shell goes. | §3.1, D6 | M | S9 | planned |
 | S9 | `save-queue` | One save-queue type for the session, the state file, and the extension stores. Quit waits for the pending writes and checks their results before the system ends the process; a failed write keeps the app open with a retry. Joining after the run returns is not enough: AppKit does not run code after its event loop on a normal quit. | §3.2, D2 | M | none | planned |
-| S10 | `data-folder-lock` | An advisory lock in the data folder on every system. The lock is taken before migrations, log setup, and extensions start. A second process on the same folder forwards its request and exits; there is no shared read-only mode. macOS has no single-instance guard today. | §3.3, D1 | M | none | planned |
-| S11 | `settings-lenient` | Parses `settings.json` and `keymap.json` as JSON with comments and trailing commas, as Zed does. Shows a toast when the file cannot be read. Watches the file instead of polling. In-app repair moves to S33. Keeping comments when the app writes the file waits for a workflow that needs it. | §3.4 | M | none | planned |
+| S10 | `data-folder-lock` | An advisory lock in the data folder on every system. The lock is taken before migrations, log setup, and extensions start. A second process on the same folder forwards its request and exits; there is no shared read-only mode. | §3.3, D1 | M | none | done: [data-folder-lock](./data-folder-lock.md) |
+| S11 | `settings-lenient` | Parses `settings.json` and `keymap.json` as JSON with comments and trailing commas, as Zed does. Shows a toast when the file cannot be read. Watches the file instead of polling. In-app repair is S33. Keeping comments when the app writes the file waits for a workflow that needs it. | §3.4 | M | none | planned |
 | S12 | `ledger-coverage` | `production.json` also fingerprints each crate's `Cargo.toml`, `build.rs`, assets, and locales, plus the templates and `Cargo.lock`. A stamp can record "moved, content unchanged". The staging indirections left in production code are removed: the `dead_code` allowances, the type-erased HTTP slot, `run_with_preparation`, and the dev hooks in crate roots. Promotion gains a step that removes them. | §4.3, §4.5, §4.6 | M | none | planned |
 | S13 | `tooling-stage` | `tooling/` has no stage: the stage check skips it, and `xtask`'s code moves out of `dev/` and drops its `dev` feature. | §4.4 | S | none | planned |
 | S14 | `zed-pin-procedure` | Writes the procedure for moving the GPUI/Zed pin, and runs it once: move the pin, fix `yard_ui`, walk the "waits on GPUI" list, and run the three systems. The pinned revision goes into the ledger. Theme keys that use Zed's internal names in users' files get a YARD name. | §5.2, §5.3 | L | S12 | planned |
@@ -49,15 +49,15 @@ Status is one of the statuses of the platform roadmap.
 | S16 | `standalone-app` | A second shape for an application: its own repository, depending on YARD's crates by git tag, beside today's copy of the monorepo. | §8.2 | M | S15 | deferred: nothing is released |
 | S17 | `three-system-checks` | Runner checks on Linux and Windows in the public YARD-testing repository (macOS on the lead's machine): build, `cargo test -p yard_shell`, start the sample, open and close a window, a native probe of the window chrome per system, and a two-process test for saved files. | §7.3 | M | none | in progress |
 | S18 | `logging-tests-merge` | Moves logging tests onto `capture_trace` and merges them into one test binary per crate. They assert on group names, fields, and levels, not on message text. | §7.2 | M | none | planned |
-| S19 | `docs-drift` | Brings the docs back in line with the code: `getting-started.md` and the template, closing the last window on macOS, the crate list, and the store's unsupported-version rule. Opening a window no longer panics on a bad saved display. | §3.5, §8.4 | S | none | planned |
+| S19 | `docs-drift` | Brings the docs back in line with the code: `getting-started.md` and the template, closing the last window on macOS, the crate list, and the store's unsupported-version rule. Opening a window does not panic on a bad saved display. | §3.5, §8.4 | S | none | done: [docs-drift](./docs-drift.md) |
 | S20 | `runner-all-features` | The features checked once in the backfill join the list run on every push, on Linux and Windows. Results are written back to their issues. | — | M | none | planned |
 | S21 | `runner-visual-checks` | Runner checks read text colour and contrast in screenshots, not only logs and single pixels: one helper for every tour. | — | M | none | planned |
 | S22 | `hand-tests-to-runner` | Every hand-test item the runner can do becomes a runner case. Only what needs a real desktop stays with a person. | — | M | none | planned |
 | S23 | `wayland-runner` | One Linux job runs a small set of cases under a headless Wayland compositor. | — | M | none | planned |
-| S24 | `starter-tests` | The starter's tests compare the current action names (`yard::Undo`). The test that generates, builds, and tests a new app runs instead of being ignored. | Q1 | S | none | planned |
-| S25 | `starter-settings` | A new app and Pocket Tasks include the settings editor, removable, with a Settings menu entry and Cmd/Ctrl+,. Pocket Tasks registers one editable setting. User settings files no longer get a `$schema` key. | P2 | M | none | planned |
-| S26 | `proxy-credentials` | The proxy setting refuses a URL with a username or password. A saved value that has one is found and never shown. | P1 | M | none | planned |
-| S27 | `log-privacy` | Notification titles and tags stay out of logs. Dependency log lines that carry a dropped URL are filtered. Checked with fake private strings in the real log file. | Q2 | S | none | planned |
+| S24 | `starter-tests` | The starter's tests compare the current action names (`yard::Undo`). The test that generates, builds, and tests a new app runs instead of being ignored. | Q1 | S | none | done |
+| S25 | `starter-settings` | A new app and Pocket Tasks include the settings editor, removable, with a Settings menu entry and Cmd/Ctrl+,. Pocket Tasks registers one editable setting. User settings files get no `$schema` key. | P2 | M | none | done: [starter-settings](./starter-settings.md) |
+| S26 | `proxy-credentials` | The proxy setting refuses a URL with a username or password. A saved value that has one is found and never shown. | P1 | M | none | done: [proxy-credentials](./proxy-credentials.md) |
+| S27 | `log-privacy` | Notification titles and tags stay out of logs. Dependency log lines that carry a dropped URL are filtered. Checked with fake private strings in the real log file. | Q2 | S | none | done: [log-privacy](./log-privacy.md) |
 | S28 | `window-identity` | Session and state use durable window ids in one snapshot, not matching by position. Old files that do not match keep their originals and drop the uncertain links. | D3 | L | S9 | planned |
 | S29 | `schema-handle` | A data handle is bound to its declared schema, version 0 included, and checks the stored version before use. The migration result reaches the app. | D4 | M | none | planned |
 | S30 | `save-failure-visible` | A store that cannot be written (newer file, failed backup, corruption) reports a read-only state to the app and the user instead of looking saved. Backups do not overwrite each other. | D5 | M | none | planned |
@@ -73,9 +73,9 @@ Status is one of the statuses of the platform roadmap.
 | S40 | `update-setting-truth` | The update setting shows only when an updater runs, and turning it off stops it. | P4 | M | none | deferred: nothing is released |
 | S41 | `release-features` | A release build uses the app's own features and the lock file, and writes a build manifest. | R4 | M | none | deferred: nothing is released |
 | S42 | `required-policy` | Managed policy can be required for chosen operations, and a policy that cannot be read is reported. | P5 | M | none | deferred: no managed deployment |
-| S43 | `page-tabs` | Every open page is a tab in the middle of the title bar: the root first, then each page (Settings included), closable, switched by click and keys, remembered in the session. `PageBars::title_bar` goes away; Escape no longer closes a page. | user | M | none | done: [page-tabs](./page-tabs.md) |
+| S43 | `page-tabs` | Every open page (Settings included) is a tab in the middle of the title bar, closable, switched by click and keys, remembered in the session. The middle of the title bar belongs to the tabs, and Escape does not close a page. | user | M | none | done: [page-tabs](./page-tabs.md) |
 | S44 | `settings-groups` | Settings arranged as Orca arranges its own: a side bar with search and grouped pages, each page with a breadcrumb, a description, and sub-groups in framed cards of rows; "Advanced" folds rare settings; Accessibility gets its page. | user | M | S43 | done: [settings-groups](./settings-groups.md) |
-| S45 | `tour-tabs` | `cargo run -p yard dev` opens one window whose root lists every tour; each opens as a tab and acts only when opened or when its buttons are pressed. Tours about the window or startup run in their own window from their tab. Variables still open their tab, so the runner keeps working. [Tour Tabs](./tour-tabs.md) | user | L | S43 | done: [tour-tabs](./tour-tabs.md) |
+| S45 | `tour-tabs` | `cargo run -p yard dev` opens one window; each tour opens as a page with its tab and acts only when opened or when its buttons are pressed. Tours about the window or startup run in their own window from their tab. Variables still open their tab, so the runner keeps working. [Tour Tabs](./tour-tabs.md) | user | L | S43 | done: [tour-tabs](./tour-tabs.md) |
 | S46 | `tour-gifs` | `examples/screenshot` records each tour's storyboard off screen into `docs/src/images/tours/<tour>.gif`, shown at the top of the feature's page and on a Tours page, as the README shows the sample app. [Tour GIFs](./tour-gifs.md) | user | L | S45 | done: [tour-gifs](./tour-gifs.md), [Every tour, recorded](../tours.md) |
 | S47 | `tours-sidebar` | Only pages have tabs: the root has none, and with no page open the title bar shows the window's title. The tour list becomes a left side bar view with its Activity Bar icon; each tour opens its page and tab from it. [Tours Side Bar](./tours-sidebar.md) | user | M | S43, S45 | done: [tours-sidebar](./tours-sidebar.md) |
 

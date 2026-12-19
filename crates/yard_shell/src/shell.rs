@@ -853,7 +853,9 @@ impl Render for TitleBarFrame {
             bar = bar.left(toggle);
         }
         for icon in side_bars::icons(cx, SideBar::Left, ViewIcons::TitleBar) {
-            bar = bar.left(icon);
+            bar = bar.left(yard_ui::production_a11y_element(icon, |_, _, _, _| {
+                Vec::new()
+            }));
         }
         if !has_pages {
             bar = bar.center(
@@ -890,7 +892,9 @@ impl Render for TitleBarFrame {
             };
         }
         for icon in side_bars::icons(cx, SideBar::Right, ViewIcons::TitleBar) {
-            bar = bar.right(icon);
+            bar = bar.right(yard_ui::production_a11y_element(icon, |_, _, _, _| {
+                Vec::new()
+            }));
         }
         for item in right {
             bar = bar.right(item);

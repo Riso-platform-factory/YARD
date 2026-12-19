@@ -32,6 +32,38 @@ fn node_at(
         .unwrap_or_else(|| panic!("missing {role:?} node at {target:?}"))
 }
 
+fn node_inside(
+    tree: &A11yTree,
+    role: Role,
+    container: Bounds<Pixels>,
+    scale: f64,
+) -> &gpui::accesskit::Node {
+    let tol = 2.0;
+    let matches: Vec<_> = tree
+        .iter()
+        .filter_map(|(_, node)| {
+            if node.role() != role {
+                return None;
+            }
+            let rect = node.bounds()?;
+            let inside = rect.x1 > rect.x0
+                && rect.y1 > rect.y0
+                && (rect.x0 / scale) as f32 >= f32::from(container.left()) - tol
+                && (rect.y0 / scale) as f32 >= f32::from(container.top()) - tol
+                && (rect.x1 / scale) as f32 <= f32::from(container.right()) + tol
+                && (rect.y1 / scale) as f32 <= f32::from(container.bottom()) + tol;
+            inside.then_some(node)
+        })
+        .collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "expected exactly one {role:?} node inside {container:?}, found {}",
+        matches.len()
+    );
+    matches[0]
+}
+
 #[gpui::test]
 fn keyboard_layout_tab_and_both_palette_catalogs_match_the_card_title(cx: &mut TestAppContext) {
     capture_trace(|_| {
@@ -369,6 +401,72 @@ fn tours_view_icon_tooltip_and_sidebar_group_follow_live_locale_switches() {
             assert!(
                 !shaped.iter().any(|line| line == stale),
                 "step {step} ({locale}): hovered tooltip must not paint stale {stale:?}, got {shaped:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn tours_view_search_placeholder_and_accessible_name_follow_live_locale_switches() {
+    capture_trace(|_| {
+        let _env = Environment::new(&[]);
+        let text = Arc::new(window_bars_support::TextRecorder::default());
+        let mut cx = TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            text.clone(),
+        );
+        let app = builder("en").boot(&mut cx);
+        window_bars_support::resize(app.window().into(), &mut cx, 1400., 900.);
+
+        for (step, (locale, expected, stale)) in [
+            ("en", "Search tours", "Tìm chuyến tham quan"),
+            ("vi", "Tìm chuyến tham quan", "Search tours"),
+            ("en", "Search tours", "Tìm chuyến tham quan"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if step > 0 {
+                app.write_settings(
+                    &mut cx,
+                    serde_json::json!({ "language": { "locale": locale } }),
+                );
+                app.draw(&mut cx);
+            }
+
+            assert_eq!(
+                cx.read(|cx| yard_i18n::t(cx, "tour_list.search").to_string()),
+                expected,
+                "step {step} ({locale}): active catalog must resolve tour_list.search"
+            );
+
+            text.lines.lock().unwrap().clear();
+            cx.read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
+            let tree = nodes(&app, &mut cx);
+            let shaped = text.lines.lock().unwrap().clone();
+
+            let search_bounds = window_bars_support::bounds(&mut app.visual(&cx), "tour-search");
+            let scale = app.visual(&cx).update(|window, _| window.scale_factor()) as f64;
+            let search_node = node_inside(&tree, Role::TextInput, search_bounds, scale);
+
+            assert_eq!(
+                search_node.placeholder(),
+                Some(expected),
+                "step {step} ({locale}): search field placeholder must follow current language"
+            );
+            assert_eq!(
+                search_node.label(),
+                Some(expected),
+                "step {step} ({locale}): search field accessible name must follow current language"
+            );
+            assert!(
+                shaped.iter().any(|line| line == expected),
+                "step {step} ({locale}): search field must paint placeholder {expected:?}, got {shaped:?}"
+            );
+            assert!(
+                !shaped.iter().any(|line| line == stale),
+                "step {step} ({locale}): search field must not paint stale placeholder {stale:?}, got {shaped:?}"
             );
         }
     });

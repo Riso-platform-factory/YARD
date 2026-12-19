@@ -664,7 +664,11 @@ fn control(
         .justify_center()
         .role(Role::Button)
         .aria_label(title.clone())
-        .aria_selected(selected)
+        .aria_toggled(if selected {
+            gpui::accesskit::Toggled::True
+        } else {
+            gpui::accesskit::Toggled::False
+        })
         .tooltip(yard_ui::Tooltip::text(title))
         .rounded_sm()
         .when(selected, |control| {

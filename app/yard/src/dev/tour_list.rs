@@ -2,7 +2,7 @@
 use super::tours::{Tour, TourKind, catalog};
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use yard_i18n::{t, t_with};
 use yard_shell::{Extension, Page, View};
@@ -80,8 +80,9 @@ pub fn init(cx: &mut App, extension: &Extension) {
         move |window, cx| {
             let _group = tracing::debug_span!("tour-list-view").entered();
             let view = cx.new(|cx| {
+                let search_placeholder = t(cx, "tour_list.search");
                 let search =
-                    cx.new(|cx| TextField::new(window, cx).placeholder(t(cx, "tour_list.search")));
+                    cx.new(|cx| TextField::new(window, cx).placeholder(search_placeholder.clone()));
                 let changes = cx.subscribe(&search, |this: &mut Browser, _, event, cx| {
                     if matches!(event, TextInputEvent::Changed) {
                         this.highlight = None;
@@ -91,6 +92,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
                 Browser {
                     owner: owner.clone(),
                     search,
+                    search_placeholder,
                     highlight: None,
                     rows: catalog()
                         .iter()
@@ -141,6 +143,7 @@ impl Render for Hint {
 struct Browser {
     owner: Extension,
     search: Entity<TextField>,
+    search_placeholder: SharedString,
     highlight: Option<usize>,
     rows: std::collections::BTreeMap<&'static str, FocusHandle>,
     _changes: Subscription,
@@ -207,6 +210,17 @@ pub(super) fn open(owner: &Extension, name: &str, via: &str, window: &mut Window
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let search_placeholder = t(cx, "tour_list.search");
+        if self.search_placeholder != search_placeholder {
+            self.search
+                .read(cx)
+                .input()
+                .clone()
+                .update(cx, |input, cx| {
+                    input.set_placeholder(search_placeholder.clone(), cx);
+                });
+            self.search_placeholder = search_placeholder;
+        }
         let matches = self.matching(cx);
         let owner = self.owner.clone();
         let weak = cx.weak_entity();

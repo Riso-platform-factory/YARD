@@ -486,11 +486,11 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "6dd9882f16d85bee",
+      "crates/yard_shell/src/shell.rs": "70763008a637e1b2",
       "crates/yard_shell/src/shell/debug.rs": "98c86de9ae28c733",
       "crates/yard_shell/src/shell/items.rs": "8920c49c082760c5",
       "crates/yard_shell/src/shell/pages.rs": "f8078ff359267dc9",
-      "crates/yard_shell/src/shell/side_bars.rs": "522a3437aa035eaf"
+      "crates/yard_shell/src/shell/side_bars.rs": "a20d94982b3cd5c1"
     },
     "promoted": "2026-12-19"
   },

@@ -1,11 +1,13 @@
 mod window_bars_support;
 
-use gpui::{App, TestAppContext};
+use gpui::{App, Hsla, Role, TestAppContext, VisualTestContext, accesskit::Toggled};
 use serde_json::{Map, Value, json};
 use std::{fs, path::Path};
 use window_bars_support::*;
+use yard_app::SideBar;
 use yard_shell::Extension;
-use yard_test::capture_trace;
+use yard_test::{TestApp, capture_trace, press_key};
+use yard_ui::{color, debug_enable_production_a11y, debug_take_production_a11y_updates};
 
 const SHELL_NAMES: [&str; 3] = ["Title Bar", "Activity Bar", "Status Bar"];
 const REGIONS: [(&str, &str); 6] = [
@@ -131,7 +133,12 @@ fn regions_and_derived_controls_report_roles_names_and_states() {
             .collect();
         assert_eq!(matches.len(), 1, "{name}");
         let aria = &matches[0]["aria"];
-        assert_eq!(aria["selected"], selected);
+        assert_eq!(aria["role"], "Button");
+        assert_eq!(
+            aria["toggled"],
+            if selected { "True" } else { "False" },
+            "{name} view icon must report toggled state: {aria}"
+        );
         if selected {
             assert!(
                 aria["description"]
@@ -142,6 +149,45 @@ fn regions_and_derived_controls_report_roles_names_and_states() {
                 "Explorer's accessible description contains its badge value: {aria}"
             );
         }
+    }
+
+    let closed_activity = one(&closed, |aria| {
+        aria["role"] == "Toolbar" && aria["label"] == "Activity Bar"
+    });
+    let mut closed_icons = Vec::new();
+    descendants(&closed, closed_activity, &mut closed_icons);
+    for name in ["Explorer", "Search"] {
+        let matches: Vec<_> = closed_icons
+            .iter()
+            .filter(|node| node["aria"]["label"] == name)
+            .collect();
+        assert_eq!(matches.len(), 1, "closed {name}");
+        let aria = &matches[0]["aria"];
+        assert_eq!(aria["role"], "Button");
+        assert_eq!(
+            aria["toggled"], "False",
+            "closed side bar's {name} view icon must not be toggled: {aria}"
+        );
+    }
+
+    let open_title = one(&open, |aria| {
+        aria["role"] == "Group" && aria["label"] == "Title Bar"
+    });
+    let mut title_buttons = Vec::new();
+    descendants(&open, open_title, &mut title_buttons);
+    for (name, selected) in [("Outline", true), ("History", false)] {
+        let matches: Vec<_> = title_buttons
+            .iter()
+            .filter(|node| node["aria"]["label"] == name)
+            .collect();
+        assert_eq!(matches.len(), 1, "title bar {name}");
+        let aria = &matches[0]["aria"];
+        assert_eq!(aria["role"], "Button");
+        assert_eq!(
+            aria["toggled"],
+            if selected { "True" } else { "False" },
+            "right side bar {name} title icon must report toggled state: {aria}"
+        );
     }
 
     let status = one(&open, |aria| {
@@ -286,3 +332,308 @@ fn badges_keep_the_exact_count_in_the_accessible_description() {
 
 #[path = "window_bars_support/badge_text.rs"]
 mod badge_text;
+
+type A11yNodes = Vec<(gpui::accesskit::NodeId, gpui::accesskit::Node)>;
+
+fn a11y_nodes(app: &TestApp, cx: &mut TestAppContext) -> A11yNodes {
+    app.visual(cx).update(debug_enable_production_a11y);
+    app.draw(cx);
+    app.visual(cx)
+        .update(debug_take_production_a11y_updates)
+        .pop()
+        .expect("AccessKit frame")
+        .nodes
+}
+
+fn find_view_icon_node<'a>(
+    tree: &'a A11yNodes,
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+) -> Option<&'a gpui::accesskit::Node> {
+    let target = bounds(visual, selector);
+    let scale = visual.update(|window, _| window.scale_factor()) as f64;
+    tree.iter().find_map(|(_, node)| {
+        if node.role() != Role::Button {
+            return None;
+        }
+        let rect = node.bounds()?;
+        let tol = 2.0;
+        let matches = ((rect.x0 / scale) as f32 - f32::from(target.left())).abs() <= tol
+            && ((rect.y0 / scale) as f32 - f32::from(target.top())).abs() <= tol
+            && ((rect.x1 / scale) as f32 - f32::from(target.right())).abs() <= tol
+            && ((rect.y1 / scale) as f32 - f32::from(target.bottom())).abs() <= tol;
+        matches.then_some(node)
+    })
+}
+
+fn icon_has_selected_bg(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+    selected_bg: Hsla,
+) -> bool {
+    let target = bounds(visual, selector);
+    visual.update(|window, _| {
+        let scale = window.scale_factor();
+        let center = target.center().scale(scale);
+        window.painted_quads().iter().any(|quad| {
+            quad.bounds.contains(&center)
+                && quad.content_mask.bounds.contains(&center)
+                && quad.background.as_solid() == Some(selected_bg)
+        })
+    })
+}
+
+fn assert_view_icons(
+    app: &TestApp,
+    cx: &mut TestAppContext,
+    expected: &[(&'static str, &str, bool)],
+    context: &str,
+    a11y_failures: &mut Vec<String>,
+) {
+    // Move the pointer off the bar controls so hover styling does not confound visual selection.
+    let away = bounds(&mut app.visual(cx), BODY).center();
+    app.visual(cx)
+        .simulate_mouse_move(away, None, Default::default());
+    let tree = a11y_nodes(app, cx);
+    let selected_bg = cx.read(|cx| color("ghost_element_selected", cx).unwrap());
+    let mut visual = app.visual(cx);
+    for &(selector, label, selected) in expected {
+        assert_eq!(
+            icon_has_selected_bg(&mut visual, selector, selected_bg),
+            selected,
+            "{context}: {selector} ({label}) visual selected background"
+        );
+    }
+    for &(selector, label, selected) in expected {
+        let Some(node) = find_view_icon_node(&tree, &mut visual, selector) else {
+            a11y_failures.push(format!(
+                "{context}: missing accessible Role::Button node for {selector} ({label:?}) at {:?}",
+                bounds(&mut visual, selector)
+            ));
+            continue;
+        };
+        assert_eq!(
+            node.label(),
+            Some(label),
+            "{context}: {selector} accessible label"
+        );
+        let expected_toggled = if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        };
+        if node.toggled() != Some(expected_toggled) {
+            a11y_failures.push(format!(
+                "{context}: {selector} ({label}) toggled state: got {:?}, expected Some({expected_toggled:?})",
+                node.toggled()
+            ));
+        }
+    }
+}
+
+#[gpui::test]
+fn activity_bar_view_icons_report_toggled_state_and_follow_clicks_and_shortcut(
+    cx: &mut TestAppContext,
+) {
+    capture_trace(|_| {
+        let app = large_app(cx, both_open(), with_bars);
+        let toggle_left = if cfg!(target_os = "macos") {
+            "cmd-b"
+        } else {
+            "ctrl-b"
+        };
+        let mut failures = Vec::new();
+
+        assert_state(&mut app.visual(cx), SideBar::Left, true, "explorer");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-explorer", "Explorer", true),
+                ("yard-view-icon-favorites", "Favorites", false),
+                ("yard-view-icon-search", "Search", false),
+            ],
+            "initial open left side bar on Explorer",
+            &mut failures,
+        );
+
+        // Clicking another view's icon switches selection to that view.
+        click(&mut app.visual(cx), "yard-view-icon-search");
+        app.draw(cx);
+        assert_state(&mut app.visual(cx), SideBar::Left, true, "search");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-explorer", "Explorer", false),
+                ("yard-view-icon-favorites", "Favorites", false),
+                ("yard-view-icon-search", "Search", true),
+            ],
+            "after switching left side bar to Search",
+            &mut failures,
+        );
+
+        // Clicking the shown view's icon closes the side bar; every icon reports False.
+        click(&mut app.visual(cx), "yard-view-icon-search");
+        app.draw(cx);
+        assert_state(&mut app.visual(cx), SideBar::Left, false, "search");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-explorer", "Explorer", false),
+                ("yard-view-icon-favorites", "Favorites", false),
+                ("yard-view-icon-search", "Search", false),
+            ],
+            "after closing left side bar by clicking Search icon",
+            &mut failures,
+        );
+
+        // Toggling open and closed with cmd-b / ctrl-b updates the remembered view's icon.
+        press_key(&mut app.visual(cx), toggle_left);
+        app.draw(cx);
+        assert_state(&mut app.visual(cx), SideBar::Left, true, "search");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-explorer", "Explorer", false),
+                ("yard-view-icon-favorites", "Favorites", false),
+                ("yard-view-icon-search", "Search", true),
+            ],
+            "after reopening left side bar with shortcut",
+            &mut failures,
+        );
+
+        press_key(&mut app.visual(cx), toggle_left);
+        app.draw(cx);
+        assert_state(&mut app.visual(cx), SideBar::Left, false, "search");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-explorer", "Explorer", false),
+                ("yard-view-icon-favorites", "Favorites", false),
+                ("yard-view-icon-search", "Search", false),
+            ],
+            "after closing left side bar with shortcut",
+            &mut failures,
+        );
+
+        // Clicking a different view's icon while closed reopens on that view.
+        click(&mut app.visual(cx), "yard-view-icon-explorer");
+        app.draw(cx);
+        assert_state(&mut app.visual(cx), SideBar::Left, true, "explorer");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-explorer", "Explorer", true),
+                ("yard-view-icon-favorites", "Favorites", false),
+                ("yard-view-icon-search", "Search", false),
+            ],
+            "after reopening left side bar on Explorer by click",
+            &mut failures,
+        );
+
+        assert!(
+            failures.is_empty(),
+            "Activity Bar view icon accessibility mismatches:\n{}",
+            failures.join("\n")
+        );
+    });
+}
+
+#[gpui::test]
+fn right_side_bar_title_icons_report_toggled_state_and_follow_selection_and_toggle(
+    cx: &mut TestAppContext,
+) {
+    capture_trace(|_| {
+        let app = large_app(cx, both_open(), with_bars);
+        let toggle_right = if cfg!(target_os = "macos") {
+            "cmd-alt-b"
+        } else {
+            "ctrl-alt-b"
+        };
+        let mut failures = Vec::new();
+
+        assert_state(&mut app.visual(cx), SideBar::Right, true, "outline");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-outline", "Outline", true),
+                ("yard-view-icon-history", "History", false),
+            ],
+            "initial open right side bar on Outline",
+            &mut failures,
+        );
+
+        // Clicking History switches selection in the title bar.
+        click(&mut app.visual(cx), "yard-view-icon-history");
+        app.draw(cx);
+        assert_state(&mut app.visual(cx), SideBar::Right, true, "history");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-outline", "Outline", false),
+                ("yard-view-icon-history", "History", true),
+            ],
+            "after switching right side bar to History",
+            &mut failures,
+        );
+
+        // Clicking the already-shown title bar view icon keeps the right side bar open on it.
+        click(&mut app.visual(cx), "yard-view-icon-history");
+        app.draw(cx);
+        assert_state(&mut app.visual(cx), SideBar::Right, true, "history");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-outline", "Outline", false),
+                ("yard-view-icon-history", "History", true),
+            ],
+            "after clicking History title icon again",
+            &mut failures,
+        );
+
+        // Closing the right side bar hides its title-bar icons; reopening restores toggled state.
+        press_key(&mut app.visual(cx), toggle_right);
+        app.draw(cx);
+        assert_state(&mut app.visual(cx), SideBar::Right, false, "history");
+        absent(
+            &mut app.visual(cx),
+            &["yard-view-icon-outline", "yard-view-icon-history"],
+        );
+        let closed_tree = a11y_nodes(&app, cx);
+        assert!(
+            !closed_tree
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button
+                    && matches!(node.label(), Some("Outline" | "History"))),
+            "closed right side bar must not expose title-bar view icons"
+        );
+
+        press_key(&mut app.visual(cx), toggle_right);
+        app.draw(cx);
+        assert_state(&mut app.visual(cx), SideBar::Right, true, "history");
+        assert_view_icons(
+            &app,
+            cx,
+            &[
+                ("yard-view-icon-outline", "Outline", false),
+                ("yard-view-icon-history", "History", true),
+            ],
+            "after reopening right side bar with shortcut",
+            &mut failures,
+        );
+
+        assert!(
+            failures.is_empty(),
+            "Right side bar title view icon accessibility mismatches:\n{}",
+            failures.join("\n")
+        );
+    });
+}

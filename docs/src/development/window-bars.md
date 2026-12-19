@@ -252,7 +252,7 @@ A developer who writes nothing gets the default. Users cannot change any of this
 
 - **Derived controls:**
   - a toggle says which side bar it controls and whether that side bar is open;
-  - a view icon says whether it is selected;
+  - a view icon says whether it is selected, as a toggle button that is pressed while its view shows (a button's "selected" state is not reported on Windows);
   - the tabs in the page's zone are a tab list.
 - **A click on blank space** in a bar does not take the focus. A click on an item, a toggle, or a view icon moves the focus to it, and a fully clipped one takes no focus and does nothing.
 

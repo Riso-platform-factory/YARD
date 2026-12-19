@@ -4,7 +4,7 @@
 mod tour_tabs_support;
 mod window_bars_support;
 
-use gpui::{Bounds, Pixels, Role, TestAppContext, VisualTestContext, px};
+use gpui::{Bounds, Pixels, Role, TestAppContext, VisualTestContext, accesskit::Toggled, px};
 use std::{cell::RefCell, time::Duration};
 use tour_tabs_support::*;
 use window_bars_support::{
@@ -34,6 +34,45 @@ fn selected_list_items(app: &TestApp, cx: &mut TestAppContext) -> Vec<String> {
                 .then(|| node.label().unwrap_or_default().to_owned())
         })
         .collect()
+}
+
+fn check_tours_icon_toggled(
+    app: &TestApp,
+    cx: &mut TestAppContext,
+    expected: Toggled,
+    context: &str,
+    failures: &mut Vec<String>,
+) {
+    let tree = nodes(app, cx);
+    let mut visual = app.visual(cx);
+    let target = rect_bounds(&mut visual, "yard-view-icon-tours");
+    let scale = visual.update(|window, _| window.scale_factor()) as f64;
+    let icon = tree
+        .iter()
+        .find_map(|(_, node)| {
+            if node.role() != Role::Button {
+                return None;
+            }
+            let rect = node.bounds()?;
+            let tol = 2.0;
+            let matches = ((rect.x0 / scale) as f32 - f32::from(target.left())).abs() <= tol
+                && ((rect.y0 / scale) as f32 - f32::from(target.top())).abs() <= tol
+                && ((rect.x1 / scale) as f32 - f32::from(target.right())).abs() <= tol
+                && ((rect.y1 / scale) as f32 - f32::from(target.bottom())).abs() <= tol;
+            matches.then_some(node)
+        })
+        .unwrap_or_else(|| panic!("{context}: missing Role::Button node for yard-view-icon-tours"));
+    assert_eq!(
+        icon.label(),
+        Some("Tours"),
+        "{context}: Tours view icon label"
+    );
+    if icon.toggled() != Some(expected) {
+        failures.push(format!(
+            "{context}: Tours view icon toggled state: got {:?}, expected Some({expected:?})",
+            icon.toggled()
+        ));
+    }
 }
 
 fn row_paint(visual: &mut VisualTestContext, selector: &'static str) -> RowPaint {
@@ -125,10 +164,8 @@ fn fresh_window_without_variables_opens_tours_sidebar_with_activity_icon_and_hin
         assert!(visual.debug_bounds("window-title").is_some());
 
         // Accessibility: Activity Bar icon, left side bar, list, and hint.
+        let mut toggled_failures = Vec::new();
         let tree = nodes(&app, cx);
-        assert!(tree.iter().any(|(_, n)| n.role() == Role::Button
-            && n.label() == Some("Tours")
-            && n.is_selected() == Some(true)));
         assert!(
             tree.iter()
                 .any(|(_, n)| n.role() == Role::Group && n.label() == Some("Tours"))
@@ -141,6 +178,13 @@ fn fresh_window_without_variables_opens_tours_sidebar_with_activity_icon_and_hin
             tree.iter()
                 .any(|(_, n)| n.label() == Some("Choose a tour in the Tours side bar"))
         );
+        check_tours_icon_toggled(
+            &app,
+            cx,
+            Toggled::True,
+            "fresh open Tours side bar",
+            &mut toggled_failures,
+        );
 
         // Clicking the Activity Bar icon closes and reopens the Tours view.
         click(&app, cx, "yard-view-icon-tours");
@@ -150,6 +194,13 @@ fn fresh_window_without_variables_opens_tours_sidebar_with_activity_icon_and_hin
         assert!(visual.debug_bounds("tour-list").is_none());
         assert!(visual.debug_bounds("yard-view-icon-tours").is_some());
         assert!(visual.debug_bounds("tours-hint").is_some());
+        check_tours_icon_toggled(
+            &app,
+            cx,
+            Toggled::False,
+            "after clicking icon to close",
+            &mut toggled_failures,
+        );
 
         click(&app, cx, "yard-view-icon-tours");
         let mut visual = app.visual(cx);
@@ -157,6 +208,47 @@ fn fresh_window_without_variables_opens_tours_sidebar_with_activity_icon_and_hin
         assert!(reopened.open);
         assert_eq!(reopened.view.as_deref(), Some("tours"));
         assert!(visual.debug_bounds("tour-list").is_some());
+        check_tours_icon_toggled(
+            &app,
+            cx,
+            Toggled::True,
+            "after clicking icon to reopen",
+            &mut toggled_failures,
+        );
+
+        // Toggling the left side bar with the platform shortcut keeps the icon state in sync.
+        let toggle_key = if cfg!(target_os = "macos") {
+            "cmd-b"
+        } else {
+            "ctrl-b"
+        };
+        press_key(&mut app.visual(cx), toggle_key);
+        app.draw(cx);
+        assert!(!side_bar(&mut app.visual(cx), SideBar::Left).open);
+        check_tours_icon_toggled(
+            &app,
+            cx,
+            Toggled::False,
+            "after shortcut closes side bar",
+            &mut toggled_failures,
+        );
+
+        press_key(&mut app.visual(cx), toggle_key);
+        app.draw(cx);
+        assert!(side_bar(&mut app.visual(cx), SideBar::Left).open);
+        check_tours_icon_toggled(
+            &app,
+            cx,
+            Toggled::True,
+            "after shortcut reopens side bar",
+            &mut toggled_failures,
+        );
+
+        assert!(
+            toggled_failures.is_empty(),
+            "Tours Activity Bar icon toggled mismatches:\n{}",
+            toggled_failures.join("\n")
+        );
     });
 }
 
@@ -393,8 +485,16 @@ fn page_tour_variable_starts_sidebar_closed_with_icon_and_selected_tab(cx: &mut 
         assert!(visual.debug_bounds("window-title").is_none());
         assert!(visual.debug_bounds("tours-hint").is_none());
 
+        let mut toggled_failures = Vec::new();
         assert_eq!(cx.read(yard_shell::open_pages), ["tour:a11y_prefs_tour"]);
         selected(&app, cx, "Accessibility preferences");
+        check_tours_icon_toggled(
+            &app,
+            cx,
+            Toggled::False,
+            "closed Tours side bar at start",
+            &mut toggled_failures,
+        );
 
         // Opening the side bar from its Activity Bar icon shows the active tour row selected.
         click(&app, cx, "yard-view-icon-tours");
@@ -402,6 +502,18 @@ fn page_tour_variable_starts_sidebar_closed_with_icon_and_selected_tab(cx: &mut 
         assert!(side_bar(&mut app.visual(cx), SideBar::Left).open);
         assert!(app.visual(cx).debug_bounds("tour-list").is_some());
         assert_eq!(selected_list_items(&app, cx), ["Accessibility preferences"]);
+        check_tours_icon_toggled(
+            &app,
+            cx,
+            Toggled::True,
+            "after opening Tours side bar",
+            &mut toggled_failures,
+        );
+        assert!(
+            toggled_failures.is_empty(),
+            "Tours Activity Bar icon toggled mismatches:\n{}",
+            toggled_failures.join("\n")
+        );
     });
 }
 

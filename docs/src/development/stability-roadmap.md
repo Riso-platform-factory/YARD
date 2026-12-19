@@ -18,7 +18,7 @@ The first rows came from an independent architecture review. A second review of 
 - **Order:** rows run in waves:
   1. **Wave 0–1:** the first batch of fixable YARD issues, then S24 to S27, S10, and S19. When this wave is done, the first local end-app starts; the waves after it run beside that app.
   2. **Wave 2:** the remaining batches of fixable issues, with S33 and S34.
-  3. **Wave 2b, tabs and showcase (the user, 17 December 2026):** S43, S44, S45, S46, in that order.
+  3. **Wave 2b, tabs and showcase (the user, 17 December 2026):** S43, S44, S45, S46, in that order, then S47 (the user, 19 December 2026).
   4. **Wave 3, the user's work:** S9, S28, S3, S4, S6, S29 to S32, S11.
   5. **Wave 4, checks:** S17, S20 to S23, S18.
   6. **Wave 5, structure:** S2, S5, S8, S12, S13, S14, S35 to S37.
@@ -77,6 +77,7 @@ Status is one of the statuses of the platform roadmap.
 | S44 | `settings-groups` | Settings arranged as Orca arranges its own: a side bar with search and grouped pages, each page with a breadcrumb, a description, and sub-groups in framed cards of rows; "Advanced" folds rare settings; Accessibility gets its page. | user | M | S43 | done: [settings-groups](./settings-groups.md) |
 | S45 | `tour-tabs` | `cargo run -p yard dev` opens one window whose root lists every tour; each opens as a tab and acts only when opened or when its buttons are pressed. Tours about the window or startup run in their own window from their tab. Variables still open their tab, so the runner keeps working. [Tour Tabs](./tour-tabs.md) | user | L | S43 | done: [tour-tabs](./tour-tabs.md) |
 | S46 | `tour-gifs` | `examples/screenshot` records each tour's storyboard off screen into `docs/src/images/tours/<tour>.gif`, shown at the top of the feature's page and on a Tours page, as the README shows the sample app. [Tour GIFs](./tour-gifs.md) | user | L | S45 | done: [tour-gifs](./tour-gifs.md), [Every tour, recorded](../tours.md) |
+| S47 | `tours-sidebar` | Only pages have tabs: the root has none, and with no page open the title bar shows the window's title. The tour list becomes a left side bar view with its Activity Bar icon; each tour opens its page and tab from it. [Tours Side Bar](./tours-sidebar.md) | user | M | S43, S45 | contract: [tours-sidebar](./tours-sidebar.md) |
 
 ## Not in scope
 

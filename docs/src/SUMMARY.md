@@ -56,6 +56,7 @@
   - [Settings Groups](./development/settings-groups.md)
   - [Tour Tabs](./development/tour-tabs.md)
   - [Tour GIFs](./development/tour-gifs.md)
+  - [Tours Side Bar](./development/tours-sidebar.md)
   - [Docs Drift and Restore](./development/docs-drift.md)
   - [Extension Toggle](./development/extension-toggle.md)
   - [Data Store](./development/data-store.md)

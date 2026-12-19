@@ -31,7 +31,7 @@ A repository based on YARD is used in one of two ways. Identify which workflow a
 
 ## Workflow A: Building an Application on YARD (End Product)
 
-Follow this workflow when building an end-user product from the YARD template (see `docs/src/getting-started.md` and `docs/src/building/`).
+Follow this workflow when building an end-user product from the YARD template (see `docs/src/getting-started.md`, `docs/src/building/`, and the window's regions in `docs/src/layout.md`).
 
 ### 1. Workspace Ownership
 
@@ -48,20 +48,37 @@ Follow this workflow when building an end-user product from the YARD template (s
 - **Production platform only:** Developer applications under `app/<name>/` depend on YARD crates with `default-features = false`. They do not define a `dev` stage feature and are not tracked in `production.json`.
 - **Extensions:** Implement product features as compiled-in Rust extensions registered in `app/<name>/src/startup.rs`, reaching the platform through `yard_shell::Extension`, `yard_ui`, `yard_settings`, `yard_state`, `yard_data`, `yard_http`, and `yard_log`.
 - **GPL boundary:** Never depend directly on Zed's GPL-3.0-or-later crates (`ui`, `theme`, `icons`, `menu`). `yard_ui` is the only crate in the workspace permitted to wrap them, enforced across every workspace member by `cargo test -p yard --test gpl_boundary`.
+- **The window's regions, not your own chrome.** A feature is an extension that contributes YARD's typed components to the window's regions ([The Window's Regions](docs/src/layout.md#the-windows-regions)). The shell draws the regions and the controls that follow from them:
+  - a **view** in the left or right side bar (`ext.register_view`): the left side bar's views get their icons in the Activity Bar, and a side bar with a view gets its toggle in the title bar;
+  - an **item** in the title bar, the status bar, or the Activity Bar (`ext.register_item`): an icon, a short text, a tooltip, and a click that runs an action or opens a popup. Nodes and trees do not go in the bars;
+  - a **page** in the body (`ext.register_page`, `ext.open_page`): each open page is a tab with a close button in the middle of the title bar, and the selected page may claim the middle of the status bar (`ext.set_page_bars`);
+  - the **root** (`ext.place_root`): the application's layout tree, shown in the body while no page is open. It is not a page and has no tab.
+
+  Never draw a tab strip, a side bar, an Activity Bar, a title bar, or a status bar of your own, and never open another kind of window for preferences or tools: Settings and every other screen is a page in the main window. How the bars meet the side bars is the developer's choice in `application!()` ([Arranging the Bars](docs/src/layout.md#arranging-the-bars)); users do not rearrange it.
+- **Settings are edited in the app.** Each settings section the user may change is registered with `ext.register_editable_settings`, and the user changes it on the Settings page (`settings_editor`). Nothing is designed for editing `settings.json` in another editor.
+- **Every user-facing text is translated.** Strings come from the application's and its extensions' catalogs (`locales/<language>.json`, see [Translations](docs/src/building/translations.md)). Views and pages take their title with `title_key`, so it follows a live language switch.
+- **The platform before your own infrastructure.** Data, state, secrets, HTTP, background jobs, dialogs, notifications, the tray, and the other services are in `docs/src/building/`. The application uses them and never writes a parallel version.
 
 ### 3. Steps for End-Product Changes
 
-1. **Design.** Check `docs/src/building/` for existing platform capabilities before writing custom infrastructure. Surface assumptions and tradeoffs before implementing non-trivial changes.
+1. **Design.** Check `docs/src/building/` and `docs/src/layout.md` for existing platform capabilities before writing custom infrastructure. Decide which region each part of the feature goes in (view, item, page, or root). Surface assumptions and tradeoffs before implementing non-trivial changes.
 2. **Implement with logging.** Every application and extension crate logs from the start with `yard_log` and `tracing` (see "Logging" below).
 3. **Test.** Exercise extension behavior, state, settings, key bindings, and logs headlessly with `yard_test` (`TestApp`, `capture_trace`, `capture_logs`). Run new logging tests repeatedly (for example 20 times) to catch flakiness.
 4. **Verify.** All checks must pass before reporting completion:
    ```sh
-   cargo test -p <app>
+   cargo test -p <app> -p <each app extension>
    cargo test -p yard --test gpl_boundary
    cargo clippy --workspace --all-targets -- -D warnings
    cargo fmt --all --check
    ```
-5. **Run & package.** Run locally with `cargo run` (or ask the user to run it when working in a headless environment). Build native installers/bundles when requested with `cargo xtask bundle <macos|linux|windows>`.
+5. **Run & package.** Run locally with `cargo run` (or ask the user to run it when working in a headless environment), and check the screen against the checklist of [`ui-design-rules.md`](docs/src/development/ui-design-rules.md). Build native installers/bundles only when the user asks, with `cargo xtask bundle <macos|linux|windows>`.
+
+### 4. When YARD Lacks Something or Has a Bug
+
+- Do not change a YARD-owned path to fix it, and do not hide it behind a workaround in the application.
+- Stop and tell the user what is missing or wrong, how to reproduce it, and what the application needs. It becomes an issue in [YARD](https://github.com/Riso-platform-factory/YARD/issues) and is fixed in YARD by Workflow B.
+- The application takes the fix with `cargo xtask update` ([Upstream Updates](docs/src/development/upstream-updates.md)).
+- A workaround in the application is written only when the user agrees, marked with `// TODO(<slug>): <what is missing>. <what unblocks it>.` and the YARD issue's link on the line below.
 
 ---
 
@@ -73,7 +90,7 @@ Every change to the YARD platform itself follows these steps in order. No step i
 2. **Foundation.** Build the part in `src/dev/`, with its tests and its logging. Nothing is committed.
 3. **In the application.** Wire the part into `app/yard`, in the place where it belongs in production, not in a harness beside the application.
 4. **Test extension.** A crate in `examples/` exercises the part through the running application, with a `README.md` that gives each case, its command, and what to look for.
-   - It registers a tab in the dev tour list (`app/yard/src/dev/tours.rs`) and acts only when its tab is first selected or its buttons are pressed. Cases are chosen by the extension's own parameters: its variable opens its tab on that case at start. A tour about the window or the startup runs in its own window instead, from its tab's **Run in its own window** button or with its variable set.
+   - It registers its tour in the dev tour catalog (`app/yard/src/dev/tours.rs`): the tour is listed in the **Tours** side bar view, opens as a page with its tab, and acts only when its page is first shown or its buttons are pressed. Cases are chosen by the extension's own parameters: its variable opens its tab on that case at start. A tour about the window or the startup runs in its own window instead, from its tab's **Run in its own window** button or with its variable set.
    - It has a `storyboard.toml` and a `doc_page` in the catalog. The lead records its GIF on macOS with `cargo run -p screenshot --features record -- record --all` and embeds it under its feature page's title and in `docs/src/tours.md` ([`tour-gifs.md`](docs/src/development/tour-gifs.md)); `cargo test -p yard --test tour_gifs` checks all of it.
    - Nothing is staged to look like something else. Every group surrounds work that runs, and every error is one that really happens.
 5. **Review.** Passing tests alone do not show that the code does the right thing:

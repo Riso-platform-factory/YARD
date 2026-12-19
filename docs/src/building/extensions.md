@@ -2,6 +2,8 @@
 
 Applications built on YARD are composed of extensions. An extension is a Rust crate compiled into the application and listed in the application's composition root. There is no runtime plugin loading; extensions may depend on each other's crates directly.
 
+What an extension shows goes in the window's regions: views in the side bars, items in the bars, and pages in the body, each page with its tab in the title bar ([The Window's Regions](../layout.md#the-windows-regions)). An extension never draws bars, side bars, or tabs of its own.
+
 Platform extensions that ship with YARD (such as `command_palette`) live in `extensions/`. They reach the platform only through `yard_shell::Extension` and `yard_ui`, and never depend on Zed's GPL crates.
 
 ## Application Extensions

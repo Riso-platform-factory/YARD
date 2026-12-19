@@ -126,6 +126,8 @@ ext.register_view(cx, View::new("explorer")
 ext.set_view_badge(cx, "explorer", Some(3));
 ```
 
+In an application, give the view its title with `.title_key("<catalog key>")` instead of `.title(..)`: the title is read from the catalogs on each draw, so it follows a live language switch. Pages take `.title_key` the same way.
+
 **What the shell draws for the views** (no extension draws these):
 - **The toggle:** a side bar with a view gets its toggle in the title bar, on that side.
 - **The left side bar's view icons** are in the Activity Bar.

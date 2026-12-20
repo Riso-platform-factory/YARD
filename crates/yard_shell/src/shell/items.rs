@@ -21,40 +21,48 @@ pub enum End {
 }
 
 /// The bar, and its place in it, where an item is drawn.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Bar {
     Title(Side),
     Status(Side),
     Activity(End),
+    Tabs(String),
 }
 
 impl Bar {
-    fn names(self) -> (&'static str, &'static str) {
+    /// Places an item at the end of the named tabs node’s bar.
+    pub fn tabs(node: impl Into<String>) -> Self {
+        Self::Tabs(node.into())
+    }
+
+    fn names(&self) -> (&'static str, &str) {
         let side = |side| match side {
             Side::Left => "left",
             Side::Center => "center",
             Side::Right => "right",
         };
         match self {
-            Self::Title(at) => ("title", side(at)),
-            Self::Status(at) => ("status", side(at)),
+            Self::Title(at) => ("title", side(*at)),
+            Self::Status(at) => ("status", side(*at)),
             Self::Activity(End::Top) => ("activity", "top"),
             Self::Activity(End::Bottom) => ("activity", "bottom"),
+            Self::Tabs(node) => ("tabs", node),
         }
     }
 
-    fn region(self) -> Region {
+    fn region(&self) -> Region {
         match self {
             Self::Title(_) => Region::TitleBar,
             Self::Status(_) => Region::StatusBar,
             Self::Activity(_) => Region::ActivityBar,
+            Self::Tabs(_) => Region::Body,
         }
     }
 
     /// Where a popup goes: toward the inside of the window, attached to the
     /// item, and lined up with the item's side or its center.
     fn popup_origin(
-        self,
+        &self,
         item: Bounds<Pixels>,
         size: Size<Pixels>,
         viewport: Size<Pixels>,
@@ -73,11 +81,25 @@ impl Bar {
         };
         match self {
             Self::Title(side) => point(
-                along(x_span, size.width, x_room, aligned(side)),
+                along(x_span, size.width, x_room, aligned(*side)),
+                outward(y_span, size.height, y_room, true),
+            ),
+            Self::Tabs(_) => point(
+                // Keep the item edge when it fits in the window, including
+                // the tab bar end slot, whose inset is smaller than a popup margin.
+                along(
+                    x_span,
+                    size.width,
+                    (
+                        margin.min(item.left()),
+                        (viewport.width - margin).max(item.right()),
+                    ),
+                    Align::End,
+                ),
                 outward(y_span, size.height, y_room, true),
             ),
             Self::Status(side) => point(
-                along(x_span, size.width, x_room, aligned(side)),
+                along(x_span, size.width, x_room, aligned(*side)),
                 outward(y_span, size.height, y_room, false),
             ),
             Self::Activity(end) => point(
@@ -282,7 +304,9 @@ impl Item {
     }
 
     pub(super) fn problem(&self) -> Option<&'static str> {
-        if matches!(self.bar, Bar::Activity(_)) && self.icon.is_none() {
+        if matches!(&self.bar, Bar::Tabs(node) if node.trim().is_empty()) {
+            Some("a tabs item needs a non-blank node id")
+        } else if matches!(self.bar, Bar::Activity(_)) && self.icon.is_none() {
             Some("an Activity Bar item needs an icon")
         } else if self.icon.is_none() && self.text.is_none() {
             Some("an item needs an icon or a text")
@@ -576,7 +600,23 @@ fn shown_item_in(cx: &App, window: Option<WindowId>, key: &ItemKey) -> Option<(S
             .try_global::<ItemRegistry>()
             .and_then(|registry| registry.items.get(id))
             .and_then(|entry| {
-                shown(cx, entry.item.bar)
+                if let Bar::Tabs(node) = &entry.item.bar {
+                    let state = cx
+                        .try_global::<Registry>()?
+                        .windows
+                        .get(&window?)?
+                        .upgrade()?;
+                    let state = state.borrow();
+                    let target = runtime_id(cx, node)?;
+                    let tree = state.tree.borrow();
+                    if node_of(tree.current(), &target)?.component.as_str() != "yard.tabs" {
+                        return None;
+                    }
+                    find_in_drawn(cx.global::<Registry>(), &state, cx, |current| {
+                        (current == &target).then_some(())
+                    })?;
+                }
+                shown(cx, entry.item.bar.clone())
                     .into_iter()
                     .find(|(_, item)| &item.id == id)
             }),
@@ -688,6 +728,14 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
         .and_then(|registry| registry.windows.get(&window_id))
         .and_then(|items| items.popup.as_ref())
         .is_some_and(|popup| popup.id == key);
+    let tabs = matches!(item.bar, Bar::Tabs(_));
+    // Match the default Wide new-item button: Small glyph, Base04
+    // horizontal padding, and the default button height.
+    let control_size = if tabs {
+        yard_ui::IconSize::Small.rems() + yard_ui::Space::S4.rems(cx) * 2.
+    } else {
+        rems(1.5)
+    };
     let activity = matches!(item.bar, Bar::Activity(_));
     let text = item.text.clone().filter(|_| !activity);
     let name = item.name();
@@ -713,10 +761,16 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
     let element = yard_ui::h_flex()
         .id(selector.clone())
         .debug_selector(move || selector.clone())
-        .h(rems(1.5))
-        .when(!has_text, |element| element.w(rems(1.5)))
+        .h(if tabs {
+            yard_ui::ButtonSize::Default.rems()
+        } else {
+            control_size
+        })
+        .when(!has_text, |element| element.w(control_size))
         .when(has_text, |element| {
-            if dynamic {
+            if tabs {
+                element.px(yard_ui::Space::S4.rems(cx))
+            } else if dynamic {
                 element.px(yard_ui::Space::S6.rems(cx))
             } else {
                 element.px(rems(0.375))
@@ -724,7 +778,11 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
         })
         .flex_none()
         .justify_center()
-        .gap(rems(0.25))
+        .gap(if tabs {
+            yard_ui::Space::S4.rems(cx)
+        } else {
+            rems(0.25)
+        })
         .role(Role::Button)
         .aria_label(name.clone())
         .when(popup, |element| element.aria_expanded(open))
@@ -811,14 +869,22 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             .inset_0()
             .size_full(),
         )
-        .children(item.icon.filter(|_| content.is_none()).map(Icon::new))
+        .children(item.icon.filter(|_| content.is_none()).map(|icon| {
+            Icon::new(icon).size(if tabs {
+                yard_ui::IconSize::Small
+            } else {
+                yard_ui::IconSize::default()
+            })
+        }))
         .children(text.map(|text| {
             yard_ui::Label::new(text)
                 .id(format!("bar-item-text:{id:?}"))
                 .size(yard_ui::LabelSize::Small)
         }))
         .cursor_pointer()
-        .when(cfg!(target_os = "windows"), |element| element.occlude())
+        .when(cfg!(target_os = "windows") && !tabs, |element| {
+            element.occlude()
+        })
         .on_mouse_down(gpui::MouseButton::Left, {
             let handle = focus.handle.clone();
             move |_, window, cx| {
@@ -876,7 +942,9 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
                 offered_width,
             ))
     });
-    yard_ui::BarItem::new(element, focus.handle.clone()).enabled(enabled)
+    yard_ui::BarItem::new(element, focus.handle.clone())
+        .enabled(enabled)
+        .record_accessibility(tabs)
 }
 
 fn click(id: &ItemKey, window: &mut Window, cx: &mut App) {

@@ -447,6 +447,7 @@ static TOURS: &[Tour] = &[
             "item-tabs",
             "named-layouts",
             "actions",
+            "tab-actions",
         ],
         init: init_layout_tour,
     },

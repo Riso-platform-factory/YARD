@@ -1054,7 +1054,7 @@ fn zone_items(zone: Zone, bar: Bar) -> Zone {
         ZoneKind::Items(items) => Zone(ZoneKind::Items(
             items
                 .into_iter()
-                .map(|item| item.at(bar))
+                .map(|item| item.at(bar.clone()))
                 .filter(|item| match item.problem() {
                     Some(reason) => {
                         tracing::info!(id = item.id(), reason, "page item left out");

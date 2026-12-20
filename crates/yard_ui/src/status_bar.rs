@@ -178,6 +178,7 @@ pub struct BarItem {
     element: Stateful<Div>,
     focus: FocusHandle,
     enabled: bool,
+    record_accessibility: bool,
 }
 
 impl BarItem {
@@ -186,7 +187,14 @@ impl BarItem {
             element,
             focus,
             enabled: true,
+            record_accessibility: false,
         }
+    }
+
+    /// Records this control in headless accessibility snapshots.
+    pub fn record_accessibility(mut self, record: bool) -> Self {
+        self.record_accessibility = record;
+        self
     }
 
     /// Whether the control is a tab stop and an arrow-key stop.
@@ -201,13 +209,16 @@ impl RenderOnce for BarItem {
         let (focus, toolbar) =
             crate::toolbar::toolbar_control(self.focus, self.enabled, window, cx);
         let ring = focus.is_focused(window) && window.last_input_was_keyboard();
-        toolbar.wrap(
-            div().flex_none().child(
-                self.element
-                    .track_focus(&focus)
-                    .when(ring, |element| element.child(crate::button::focus_ring(cx))),
-            ),
-        )
+        let element = self
+            .element
+            .track_focus(&focus)
+            .when(ring, |element| element.child(crate::button::focus_ring(cx)));
+        let element = if self.record_accessibility {
+            crate::a11y_producer::produce(element, |_, _, _, _| Vec::new()).into_any_element()
+        } else {
+            element.into_any_element()
+        };
+        toolbar.wrap(div().flex_none().child(element))
     }
 }
 

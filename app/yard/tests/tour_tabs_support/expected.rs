@@ -248,7 +248,8 @@ pub const EXPECTED: &[Expected] = &[
             "item-slots",
             "item-tabs",
             "named-layouts",
-            "actions"
+            "actions",
+            "tab-actions"
         ]
     ),
     entry!(

@@ -3285,6 +3285,33 @@ impl Render for TabsView {
         } else {
             bar
         };
+        let mut bar = bar;
+        let items = items::elements(cx, Bar::tabs(self.node.to_string()));
+        if !items.is_empty() {
+            let append_parent = self.node.clone();
+            let padding = yard_ui::Space::S6.rems(cx);
+            bar =
+                bar.end_child(
+                    yard_ui::h_flex()
+                        .id("tabs-items-drop-target")
+                        .flex_none()
+                        .h_full()
+                        .gap(yard_ui::Space::S4.rems(cx))
+                        // Include Zed's trailing padding without adding space to the bar.
+                        .pr(padding)
+                        .mr(-padding)
+                        .drag_over::<DraggedNode>(|style, _, _, cx| {
+                            style.bg(yard_ui::palette(cx).drop_target)
+                        })
+                        .on_drop::<DraggedNode>(move |dragged, window, cx| {
+                            let _window_scope = window_scope(window, cx);
+                            drop_on_tab_bar(cx, &dragged.node, &append_parent);
+                        })
+                        .children(items.into_iter().enumerate().map(|(index, item)| {
+                            tab_region(index as isize + 2, div()).child(item)
+                        })),
+                );
+        }
         let content = div().flex().flex_col().size_full();
         content
             .on_children_prepainted(move |children_bounds, window, cx| {
@@ -3309,7 +3336,11 @@ impl Render for TabsView {
                     tracing::trace!(tabs = %tabs.node, offset = ?offset.x, "tab bar scrolled");
                 }
             }))
-            .child(tab_region(0, div().flex_none().w_full()).child(bar))
+            .child(
+                tab_region(0, div().flex_none().w_full())
+                    .id("tabs-bar-region")
+                    .child(bar),
+            )
             .children(
                 selected_index
                     .and_then(|index| nodes.get(index))

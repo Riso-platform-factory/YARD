@@ -52,56 +52,58 @@ impl Render for Details {
     }
 }
 
-const CASES: [(Bar, &str, &str, &str); 8] = [
-    (
-        Bar::Title(Side::Left),
-        "title-left",
-        "yard-item-title-left",
-        "yard-popup-title-left",
-    ),
-    (
-        Bar::Title(Side::Center),
-        "title-center",
-        "yard-item-title-center",
-        "yard-popup-title-center",
-    ),
-    (
-        Bar::Title(Side::Right),
-        "title-right",
-        "yard-item-title-right",
-        "yard-popup-title-right",
-    ),
-    (
-        Bar::Status(Side::Left),
-        "status-left",
-        "yard-item-status-left",
-        "yard-popup-status-left",
-    ),
-    (
-        Bar::Status(Side::Center),
-        "status-center",
-        "yard-item-status-center",
-        "yard-popup-status-center",
-    ),
-    (
-        Bar::Status(Side::Right),
-        "status-right",
-        "yard-item-status-right",
-        "yard-popup-status-right",
-    ),
-    (
-        Bar::Activity(End::Top),
-        "activity-top",
-        "yard-item-activity-top",
-        "yard-popup-activity-top",
-    ),
-    (
-        Bar::Activity(End::Bottom),
-        "activity-bottom",
-        "yard-item-activity-bottom",
-        "yard-popup-activity-bottom",
-    ),
-];
+fn cases() -> [(Bar, &'static str, &'static str, &'static str); 8] {
+    [
+        (
+            Bar::Title(Side::Left),
+            "title-left",
+            "yard-item-title-left",
+            "yard-popup-title-left",
+        ),
+        (
+            Bar::Title(Side::Center),
+            "title-center",
+            "yard-item-title-center",
+            "yard-popup-title-center",
+        ),
+        (
+            Bar::Title(Side::Right),
+            "title-right",
+            "yard-item-title-right",
+            "yard-popup-title-right",
+        ),
+        (
+            Bar::Status(Side::Left),
+            "status-left",
+            "yard-item-status-left",
+            "yard-popup-status-left",
+        ),
+        (
+            Bar::Status(Side::Center),
+            "status-center",
+            "yard-item-status-center",
+            "yard-popup-status-center",
+        ),
+        (
+            Bar::Status(Side::Right),
+            "status-right",
+            "yard-item-status-right",
+            "yard-popup-status-right",
+        ),
+        (
+            Bar::Activity(End::Top),
+            "activity-top",
+            "yard-item-activity-top",
+            "yard-popup-activity-top",
+        ),
+        (
+            Bar::Activity(End::Bottom),
+            "activity-bottom",
+            "yard-item-activity-bottom",
+            "yard-popup-activity-bottom",
+        ),
+    ]
+}
 
 fn popup_item(cx: &mut App, ext: &Extension, id: &'static str, bar: Bar, width: f32, height: f32) {
     ext.register_item(
@@ -131,7 +133,7 @@ fn popup_item(cx: &mut App, ext: &Extension, id: &'static str, bar: Bar, width: 
 
 fn popups(cx: &mut App, ext: &Extension) {
     root(cx, ext);
-    for (bar, id, _, _) in CASES {
+    for (bar, id, _, _) in cases() {
         popup_item(cx, ext, id, bar, 180., 120.);
     }
 }
@@ -147,7 +149,7 @@ fn near(actual: gpui::Pixels, expected: gpui::Pixels, edge: &str) {
 fn each_popup_attaches_to_its_item_and_lines_up_on_its_side(cx: &mut TestAppContext) {
     let app = large_app(cx, Bars::default(), popups);
     let mut visual = app.visual(cx);
-    for (bar, id, trigger, popup) in CASES {
+    for (bar, id, trigger, popup) in cases() {
         click(&mut visual, trigger);
         app.draw(cx);
         let item = bounds(&mut visual, trigger);
@@ -158,12 +160,14 @@ fn each_popup_attaches_to_its_item_and_lines_up_on_its_side(cx: &mut TestAppCont
             |x: gpui::Pixels| x.clamp(margin, viewport.width - margin - panel.size.width);
         let fitted_y =
             |y: gpui::Pixels| y.clamp(margin, viewport.height - margin - panel.size.height);
-        match bar {
+        match &bar {
             Bar::Title(_) => near(panel.top(), item.bottom(), id),
             Bar::Status(_) => near(panel.bottom(), item.top(), id),
             Bar::Activity(_) => near(panel.left(), item.right(), id),
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("cases covers window bars only"),
         }
-        match bar {
+        match &bar {
             Bar::Title(Side::Left) | Bar::Status(Side::Left) => {
                 near(panel.left(), fitted_x(item.left()), id)
             }
@@ -179,6 +183,8 @@ fn each_popup_attaches_to_its_item_and_lines_up_on_its_side(cx: &mut TestAppCont
             Bar::Activity(End::Bottom) => {
                 near(panel.top(), fitted_y(item.bottom() - panel.size.height), id)
             }
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("cases covers window bars only"),
         }
         press_key(&mut visual, "escape");
         app.draw(cx);

@@ -144,6 +144,7 @@ ext.set_item_hidden(cx, "sync", true);
 - A wrong pairing cannot be written.
 - A lower order is drawn first; ties go by id.
 - In the Activity Bar, items come after the view icons at the top, or sit at the bottom.
+- `Bar::tabs("<node>")` puts an item at the end of a `yard.tabs` node's bar in the body, with the same renderer, popups, and logging (`bar = "tabs"`, `side` = the node id): [tabs-trailing-actions](./tabs-trailing-actions.md).
 
 **What an item must have:**
 - At least an icon or a text; a text that is empty or only spaces counts as none. In the Activity Bar, an icon.

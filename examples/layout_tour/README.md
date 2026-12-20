@@ -527,3 +527,18 @@ With a `keymap.json` in the fresh home's `config/`, the user's keys act on the `
 | `LAYOUT_TOUR=zoom cargo run dev` with no `keymap.json`; click card `b`; write `[{"context": "Shell", "bindings": {"cmd-shift-z": "yard::ToggleZoom"}}]` to `config/keymap.json`; press `cmd-shift-z` | `b` zooms, without restarting. `keymap-reload` with `defaults bound` and `keymap-load` inside it. |
 | Remove that binding from the file; press `cmd-shift-z` | Nothing. `shift-escape` still zooms. |
 | Break the file (delete a bracket) | The `WARN`; the default keys still work. |
+
+## Feature 31: tabs-trailing-actions
+
+`LAYOUT_TOUR=tab-actions`: a `yard.tabs` root `tabs` with the cards `a`, `b`, and `c`, and three items placed with `Bar::tabs` ([tabs-trailing-actions](../../docs/src/development/tabs-trailing-actions.md)).
+
+| Command and action | What to look for |
+|---|---|
+| `LAYOUT_TOUR=tab-actions cargo run dev` | Tabs `a`, `b`, `c`, then at the bar's end **Count** (a `+` icon) and **Options** (an icon and its text), the same size as the tabs' controls. **Nowhere** is not shown: its node is not in the tree. Three `item-register` groups with `bar=tabs`. |
+| Click **Count** twice | Card `a` shows `Count: 2`. Two `item-click{id=tab-actions-count}` groups. |
+| Narrow the window until the tabs do not fit | The tabs scroll; Count and Options stay at the end. |
+| Click **Options** | A popup under it, its right edge lined up with the item's. `item-popup{open=true}`. |
+| Click **Hide Count** | Count leaves the bar; the button now reads **Show Count**. Click it to bring Count back. |
+| Press `escape` | The popup closes and the focus is on Options. |
+| Press `tab` from the last tab | The focus goes through the tabs, then Count, then Options; `enter` or `space` activates the focused one. |
+| Drag tab `c` onto the space around Count or Options | `c` moves to the end of the tabs. |

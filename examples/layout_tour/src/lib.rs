@@ -43,10 +43,12 @@
 //! `LAYOUT_TOUR=named-layouts cargo run dev`: switch layouts with independent user layers.
 //! `LAYOUT_TOUR=item-tabs cargo run dev`: tabs following a list of item keys, closed and added through the model.
 //! `LAYOUT_TOUR=toggle cargo run dev`: status bar toggles show and hide side cards, one at a time in a column.
+//! `LAYOUT_TOUR=tab-actions cargo run dev`: Count and Options items at the end of a tabs bar.
 
 mod item_slots;
 mod item_tabs;
 mod named_layouts;
+mod tab_actions;
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +67,7 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
     }
     let _group = tracing::info_span!("layout-tour", case).entered();
     match case.as_str() {
+        "tab-actions" => tab_actions::init(cx, ext),
         "named-layouts" => named_layouts::init(cx, ext),
         "item-slots" => item_slots::init(cx, ext),
         "item-tabs" => item_tabs::init(cx, ext),

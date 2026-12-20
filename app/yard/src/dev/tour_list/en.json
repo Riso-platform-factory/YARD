@@ -113,6 +113,7 @@
   "case.layout_tour.item-tabs": "Add and close runtime tabs; required ada cannot close and newly added tabs become selected.",
   "case.layout_tour.named-layouts": "Switch default, swap and focus: shared card b keeps its count. Hiding and resetting affect only the active layout.",
   "case.layout_tour.actions": "Focus a card then use next tab, hide and zoom. Missing focus or a tabs ancestor produces an INFO refusal.",
+  "case.layout_tour.tab-actions": "Count and Options sit after the tabs. Count adds one on card a; Options hides or shows Count. Nowhere never appears.",
   "case.app_menu_bar_tour.1": "Open Review and run a sample to increment its count; disabled entries do nothing. Focus the text field to enable Edit, switch language and narrow the window to collapse menus.",
   "case.file_open_tour.on": "Open yardnote files through the system or command line: one toast reports each batch count without filenames; unsupported extensions are refused at INFO.",
   "case.keys_tour.all": "Focus a then press Ctrl+Alt+I twice: only a counts to 2. Ctrl+Alt+P increments both cards' ping counts, with or without card focus.",

@@ -113,6 +113,7 @@
   "case.layout_tour.item-tabs": "Thêm và đóng tab lúc chạy; không thể đóng ada bắt buộc, tab mới được chọn.",
   "case.layout_tour.named-layouts": "Chuyển default, swap, focus: thẻ b chung giữ bộ đếm. Ẩn và đặt lại chỉ tác động bố cục đang dùng.",
   "case.layout_tour.actions": "Đặt tiêu điểm vào thẻ rồi dùng tab kế, ẩn, phóng. Thiếu tiêu điểm hoặc tổ tiên tab gây từ chối INFO.",
+  "case.layout_tour.tab-actions": "Count và Options nằm sau các tab. Count cộng một trên thẻ a; Options ẩn hoặc hiện Count. Nowhere không bao giờ hiện.",
   "case.app_menu_bar_tour.1": "Mở Review và chạy mẫu để tăng bộ đếm; mục vô hiệu không làm gì. Đặt tiêu điểm vào ô để bật Edit, đổi ngôn ngữ và thu cửa sổ để gộp menu.",
   "case.file_open_tour.on": "Mở tệp yardnote qua hệ thống hoặc dòng lệnh: một thông báo báo số tệp mỗi lô mà không lộ tên; đuôi không hỗ trợ bị từ chối ở mức INFO.",
   "case.keys_tour.all": "Chọn a rồi nhấn Ctrl+Alt+I hai lần: chỉ a đếm tới 2. Ctrl+Alt+P tăng bộ đếm ping cả hai thẻ, dù thẻ có tiêu điểm hay không.",

@@ -19,6 +19,7 @@ The shell provides three built-in layout containers:
 - **Overflow:** Tabs keep their natural width. When tabs exceed the bar's width, the tab bar scrolls horizontally with a trackpad gesture or mouse wheel (horizontal or vertical). Selecting a tab automatically scrolls it fully into view. Tab-bar scroll position is not saved between runs.
 - **Closing tabs:** Hovering over a tab reveals a close button (`Close Tab` tooltip) on the right side of the tab. Clicking the close button or middle-clicking the tab removes the node. Required nodes have no close button and ignore middle clicks. Closing, hiding, or losing the selected tab falls back to selecting the first shown tab.
 - **Item tabs:** Tabs backed by an extension's dynamic item list (such as open documents) show a `+` button (`New Item`) at the end of the bar outside the scrolling area, and closing a tab asks the owning model to close that item.
+- **Bar items:** Extensions can put items at the end of a tabs container's bar with `Bar::tabs("<node>")` (see [Bar Items](#bar-items)). They come after the `+`, stay put while the tabs scroll, and a tab dropped on them goes to the end of the bar.
 - **Keyboard switching:** Move between tabs in the focused container with `yard::SelectNextTab` (`cmd-}` / `alt-cmd-right` on macOS, `ctrl-pagedown` on Linux and Windows) and `yard::SelectPreviousTab` (`cmd-{` / `alt-cmd-left` on macOS, `ctrl-pageup` on Linux and Windows).
 
 ## Drag to Move and Split on Drop
@@ -178,6 +179,7 @@ ext.set_item_hidden(cx, "sync", true);
 
 **Placement and content:**
 - **Where:** `Bar::Title(Side)` and `Bar::Status(Side)` take `Side::Left`, `Center`, or `Right`; `Bar::Activity(End)` takes `End::Top` or `Bottom`. A lower `order` comes first; ties go by id.
+- **At the end of a tabs bar:** `Bar::tabs("<node>")` draws the item at the end of the bar of the `yard.tabs` node with that id, in every window that shows it, after the item tabs' `+`, with the `+`'s size. Where no such node is shown, the item is not drawn, and that is not an error; a blank node id is refused with an `ERROR`. Its popup opens under it, lined up with its right edge ([tabs-trailing-actions](./development/tabs-trailing-actions.md)).
 - **Required content:** an item needs an icon or a non-empty text. An Activity Bar item needs an icon.
 - **Refusals:** an item without the content it needs, or with an id another extension has taken, is refused with an `ERROR`.
 - **Names and keys:** each item is a button named by its text, else its tooltip, else its id. `enter` and `space` activate it.

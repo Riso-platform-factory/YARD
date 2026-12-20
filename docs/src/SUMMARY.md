@@ -115,5 +115,6 @@
   - [Linux Flatpak](./development/linux-flatpak.md)
   - [Windows Forced Colors](./development/windows-forced-colors.md)
   - [UI Design Rules](./development/ui-design-rules.md)
+  - [Tabs Trailing Actions](./development/tabs-trailing-actions.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

@@ -112,7 +112,7 @@ Done. `yard_ui/virtual_list` was written in `src/dev/` and promoted (`6f729c0`).
 ## Not in this slice
 
 - Row selection and copy (`DataTable`, #62 `tree-view`).
-- Focusable controls inside rows, and moving into them from the keyboard.
+- Text inputs inside rows. Buttons, checkboxes, switches, and radio groups in rows are in [list-row-controls](./list-row-controls.md) (#83).
 - Virtualizing along the horizontal axis, grids, and sticky section headers.
 - Reordering rows by drag (#66 `clipboard-dnd`).
 - Animated scrolling.

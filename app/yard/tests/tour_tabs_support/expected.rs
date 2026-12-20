@@ -385,7 +385,7 @@ pub const EXPECTED: &[Expected] = &[
         "controls",
         false,
         "VIRTUAL_LIST_TOUR",
-        ["large", "chat", "scroll-area", "empty"]
+        ["large", "chat", "scroll-area", "empty", "controls"]
     ),
     entry!(
         "websocket_tour",

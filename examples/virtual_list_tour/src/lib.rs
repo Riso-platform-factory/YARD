@@ -1,4 +1,5 @@
 //! The virtual list and scroll area review tour.
+//! VIRTUAL_LIST_TOUR=controls exercises controls inside message rows.
 
 #![cfg(feature = "dev")]
 
@@ -14,6 +15,8 @@ use yard_ui::{
     SectionHeader, Space, StatusLine, VirtualList, VirtualListRow, h_flex, palette, v_flex,
 };
 
+mod controls;
+
 const VARIABLE: &str = "VIRTUAL_LIST_TOUR";
 const LARGE_COUNT: usize = 100_000;
 
@@ -25,12 +28,13 @@ pub fn init(cx: &mut App, extension: &Extension) {
         "virtual_list_tour",
         "Virtual list",
         "VIRTUAL_LIST_TOUR",
-        &["large", "chat", "scroll-area", "empty"],
+        &["large", "chat", "scroll-area", "empty", "controls"],
         move |_selected_case, _window, cx| {
             let _extension = &owner;
 
             let case = std::ffi::OsString::from(_selected_case);
             let create = match case.to_str() {
+                Some("controls") => Tour::controls,
                 Some("large") => Tour::large,
                 Some("chat") => Tour::chat,
                 Some("scroll-area") => Tour::scroll_areas,
@@ -225,6 +229,7 @@ impl ListExample {
 }
 
 enum Tour {
+    Controls(controls::ControlsExample),
     Large(ListExample),
     Chat {
         list: ListExample,
@@ -238,6 +243,10 @@ enum Tour {
 }
 
 impl Tour {
+    fn controls(cx: &mut Context<Self>) -> Self {
+        Self::Controls(controls::ControlsExample::new(cx))
+    }
+
     fn large(cx: &mut Context<Self>) -> Self {
         Self::Large(ListExample::new(
             "virtual-list-tour-large-list",
@@ -572,6 +581,7 @@ fn scroll_group(index: usize, handle: &ScrollHandle, cx: &Context<Tour>) -> AnyE
 impl Render for Tour {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let groups = match self {
+            Self::Controls(example) => vec![example.render(cx)],
             Self::Large(list) => vec![Self::large_group(list, cx)],
             Self::Chat { list, stream } => vec![Self::chat_group(list, stream.is_some(), cx)],
             Self::ScrollAreas(handles) => handles

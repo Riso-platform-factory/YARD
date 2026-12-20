@@ -2,6 +2,7 @@
 //! licensed GPL-3.0-or-later. Copyright Zed Industries, Inc.
 
 mod accessibility;
+pub(crate) mod controls;
 mod heights;
 
 use crate::{
@@ -95,6 +96,7 @@ pub struct VirtualList {
     id: ElementId,
     name: SharedString,
     focus: FocusHandle,
+    controls: Rc<RefCell<controls::Controls>>,
     was_focused: bool,
     active: Option<usize>,
     active_moved: bool,
@@ -144,6 +146,7 @@ impl VirtualList {
             id: id.into(),
             name: name.into(),
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            controls: Rc::default(),
             was_focused: false,
             active: (count > 0).then_some(0),
             active_moved: false,
@@ -329,6 +332,33 @@ impl VirtualList {
             // GPUI only shifts an explicit anchor. At the untouched top it may have none.
             self.state.scroll_to(self.state.logical_scroll_top());
         }
+        {
+            let mut controls = self.controls.borrow_mut();
+            controls.rows = std::mem::take(&mut controls.rows)
+                .into_iter()
+                .filter_map(|(index, members)| {
+                    if range.contains(&index) {
+                        None
+                    } else {
+                        Some((
+                            if index >= range.end {
+                                index - removed + added
+                            } else {
+                                index
+                            },
+                            members,
+                        ))
+                    }
+                })
+                .collect();
+            if let Some((index, _)) = controls.focused.as_mut() {
+                if range.contains(index) {
+                    controls.removed = true;
+                } else if *index >= range.end {
+                    *index = *index - removed + added;
+                }
+            }
+        }
         let active_removed = self.active.is_some_and(|index| range.contains(&index));
         let shifted = self.active.map(|index| {
             if index >= range.end {
@@ -357,6 +387,9 @@ impl VirtualList {
 
     pub fn reset(&mut self, count: usize, cx: &mut Context<Self>) {
         let _span = tracing::info_span!("virtual-list-reset", total = count).entered();
+        if self.controls.borrow().focused.is_some() {
+            self.controls.borrow_mut().removed = true;
+        }
         self.state.reset(count);
         self.release_tall_row();
         self.change_active(self.active_after_edit(self.active), cx);
@@ -501,6 +534,7 @@ impl Render for VirtualList {
         drop(heights);
 
         let is_focused = self.focus.is_focused(window);
+        let control_focused = !is_focused && self.focus.contains_focused(window, cx);
         let keyboard_focus = is_focused && window.last_input_was_keyboard();
         let entering_with_keyboard = keyboard_focus && !self.was_focused;
         self.was_focused = is_focused;
@@ -512,6 +546,17 @@ impl Render for VirtualList {
             .then_some(active)
             .flatten();
         let count = self.count();
+        {
+            let mut controls = self.controls.borrow_mut();
+            for member in controls.rows.values().flatten() {
+                member.drawn.set(false);
+            }
+            controls.owned_focus_before_layout = controls
+                .focused
+                .as_ref()
+                .is_some_and(|(_, focus)| focus.is_focused(window));
+        }
+        let controls = self.controls.clone();
         let item_id = self.item_id.clone();
         let render_item = self.render_item.clone();
         let hover = color("ghost_element_hover", cx);
@@ -536,6 +581,12 @@ impl Render for VirtualList {
             );
             let accessibility =
                 RowAccessibility::new(id.clone(), index, count, row.label, is_active, cx);
+            let scope = controls::Scope {
+                index,
+                controls: controls.clone(),
+                entity: entity.clone(),
+                owners: Rc::default(),
+            };
             let entity = entity.clone();
             let child = div()
                 .id(id)
@@ -554,11 +605,14 @@ impl Render for VirtualList {
                 })
                 .child(row.content)
                 .when(is_active && keyboard_focus, |row| row.child(focus_ring(cx)));
-            let child = accessibility.attach(child).into_any_element();
+            let child = accessibility
+                .attach(child, control_focused)
+                .into_any_element();
             ListRow {
                 child: Some(child),
                 accessibility: Some(accessibility),
                 frame: row_frame.clone(),
+                scope,
             }
             .into_any_element()
         };
@@ -592,8 +646,38 @@ impl Render for VirtualList {
             .overflow_hidden()
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|list, _: &MoveUp, _, cx| list.move_active(-1, cx)))
-            .on_action(cx.listener(|list, _: &MoveDown, _, cx| list.move_active(1, cx)))
+            .on_key_down(|event, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                }
+            })
+            .on_action(cx.listener(|list, _: &MoveUp, window, cx| {
+                if !list.focus.is_focused(window) {
+                    list.leave_control("arrow", window, cx);
+                }
+                list.move_active(-1, cx);
+            }))
+            .on_action(cx.listener(|list, _: &MoveDown, window, cx| {
+                if !list.focus.is_focused(window) {
+                    list.leave_control("arrow", window, cx);
+                }
+                list.move_active(1, cx);
+            }))
+            .on_action(
+                cx.listener(|list, _: &ControlNext, window, cx| {
+                    list.control_tab(false, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|list, _: &ControlPrevious, window, cx| {
+                list.control_tab(true, window, cx)
+            }))
+            .on_action(cx.listener(|list, _: &ControlEscape, window, cx| {
+                if list.controls.borrow().focused.is_some() {
+                    list.leave_control("escape", window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|list, _: &PageUp, _, cx| {
                 list.move_active(-(list.visible_range().len().max(1) as isize), cx);
             }))
@@ -607,7 +691,11 @@ impl Render for VirtualList {
                 }
             }))
             .on_action(cx.listener(|list, _: &MoveLast, _, cx| list.move_last(cx)))
-            .on_action(cx.listener(|list, _: &Activate, _, cx| {
+            .on_action(cx.listener(|list, _: &Activate, window, cx| {
+                if !list.focus.is_focused(window) {
+                    cx.propagate();
+                    return;
+                }
                 if let Some(index) = list.active {
                     list.activate(index, "key", cx);
                 }
@@ -618,7 +706,8 @@ impl Render for VirtualList {
             .a11y_synthetic_children(move |builder| {
                 let drawn = drawn.borrow();
                 let root = builder.parent_node();
-                if let Some(index) = drawn.rows.iter().position(|row| row.is_active())
+                if !control_focused
+                    && let Some(index) = drawn.rows.iter().position(|row| row.is_active())
                     && let Some(child) = root.children().get(index).copied()
                 {
                     root.set_active_descendant(child);
@@ -786,6 +875,7 @@ fn pixels(value: f64) -> Pixels {
 
 #[derive(Default)]
 struct FrameRows {
+    control_warning: Rc<Cell<bool>>,
     ids: HashMap<ElementId, usize>,
     duplicate_id: bool,
     measurements: Vec<(usize, LayoutId)>,
@@ -835,6 +925,7 @@ struct ListRow {
     child: Option<AnyElement>,
     accessibility: Option<RowAccessibility>,
     frame: Rc<RefCell<FrameRows>>,
+    scope: controls::Scope,
 }
 
 impl IntoElement for ListRow {
@@ -864,7 +955,18 @@ impl Element for ListRow {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let id = self.child.as_mut().unwrap().request_layout(window, cx);
+        self.scope.owners.borrow_mut().clear();
+        self.scope.owners.borrow_mut().insert(window.current_view());
+        self.scope
+            .controls
+            .borrow_mut()
+            .rows
+            .entry(self.scope.index)
+            .or_default()
+            .retain(|member| member.owner != window.current_view());
+        let id = controls::scoped(self.scope.clone(), || {
+            self.child.as_mut().unwrap().request_layout(window, cx)
+        });
         let index = self.accessibility.as_ref().unwrap().index;
         self.frame.borrow_mut().measurements.push((index, id));
         (id, ())
@@ -880,7 +982,7 @@ impl Element for ListRow {
         cx: &mut App,
     ) {
         let mut child = self.child.take().unwrap();
-        child.prepaint(window, cx);
+        controls::scoped(self.scope.clone(), || child.prepaint(window, cx));
         let mut frame = self.frame.borrow_mut();
         if !frame.retrying
             && let Some(request) = window.take_autoscroll()
@@ -1064,6 +1166,13 @@ impl Element for ListViewport {
         if self.scroll.is_following() != self.scroll.reported_following {
             defer_follow_update(self.scroll.entity.clone(), cx);
         }
+        let entity = self.scroll.entity.clone();
+        let warning_frame = self.frame.borrow().control_warning.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = entity.update(cx, |list, cx| {
+                list.reconcile_controls(window, cx, &warning_frame)
+            });
+        });
         hitbox
     }
 
@@ -1098,6 +1207,11 @@ impl Element for ListViewport {
             let mut frame = self.frame.borrow_mut();
             if std::mem::take(&mut frame.duplicate_id) {
                 tracing::warn!("duplicate row id in virtual list");
+            }
+            if let Some(entity) = self.scroll.entity.upgrade() {
+                entity
+                    .read(cx)
+                    .warn_duplicate_controls(false, &frame.control_warning);
             }
             for row in &mut frame.elements {
                 row.paint(window, cx);

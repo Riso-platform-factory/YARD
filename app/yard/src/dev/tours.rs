@@ -700,7 +700,7 @@ static TOURS: &[Tour] = &[
         group: "controls",
         variable: "VIRTUAL_LIST_TOUR",
         kind: TourKind::Page,
-        cases: &["large", "chat", "scroll-area", "empty"],
+        cases: &["large", "chat", "scroll-area", "empty", "controls"],
         init: init_virtual_list_tour,
     },
     Tour {

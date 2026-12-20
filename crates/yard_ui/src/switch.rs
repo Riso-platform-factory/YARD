@@ -128,6 +128,14 @@ impl RenderOnce for Switch {
             window,
             cx,
         );
+        let row_control = crate::virtual_list::controls::register(
+            &self.id,
+            &focus,
+            enabled,
+            true,
+            window,
+            || (self.a11y_node(), None),
+        );
         let theme = cx.theme();
         let colors = theme.colors();
         let forced = crate::forced_colors_active(cx);
@@ -305,7 +313,8 @@ impl RenderOnce for Switch {
         toolbar.wrap(
             div()
                 .debug_selector(|| control.id.to_string())
-                .child(switch),
+                .child(switch)
+                .when_some(row_control, |element, wrap| wrap(element)),
         )
     }
 }

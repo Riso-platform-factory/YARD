@@ -16,3 +16,6 @@ log.workspace = true
 tracing.workspace = true
 yard_shell.workspace = true
 yard_ui.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

@@ -170,6 +170,7 @@ pub(crate) fn with_focus_ring(
 #[derive(IntoElement)]
 pub struct Button {
     inner: ui::ButtonLike,
+    row_control_label: Option<SharedString>,
     label: SharedString,
     start_icon: Option<IconId>,
     end_icon: Option<IconId>,
@@ -190,6 +191,7 @@ impl Button {
         let label = label.into();
         Self {
             inner: ui::ButtonLike::new(id.clone()).aria_label(label.clone()),
+            row_control_label: Some(label.clone()),
             label,
             start_icon: None,
             end_icon: None,
@@ -224,6 +226,8 @@ impl Button {
     }
 
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        self.row_control_label = Some(label.clone());
         self.inner = self.inner.aria_label(label);
         self
     }
@@ -324,6 +328,19 @@ impl Button {
             window,
             cx,
         );
+        let row_control = crate::virtual_list::controls::register(
+            &self.id,
+            &focus,
+            self.clickable && !self.disabled,
+            true,
+            window,
+            || {
+                (
+                    row_button_node(self.row_control_label.as_ref(), self.disabled),
+                    None,
+                )
+            },
+        );
         let label_color = match (self.disabled, self.toggled) {
             (true, _) => ui::Color::Disabled,
             (false, true) => ui::Color::Selected,
@@ -349,12 +366,10 @@ impl Button {
             style: self.style,
             selected: self.toggled,
         };
-        toolbar.wrap(with_focus_ring(
-            decorate(control, window, cx),
-            &focus,
-            window,
-            cx,
-        ))
+        toolbar.wrap(
+            with_focus_ring(decorate(control, window, cx), &focus, window, cx)
+                .when_some(row_control, |element, wrap| wrap(element)),
+        )
     }
 }
 
@@ -542,6 +557,7 @@ pub(crate) fn button_content(
 #[derive(IntoElement)]
 pub struct IconButton {
     inner: ui::ButtonLike,
+    row_control_label: Option<SharedString>,
     icon: IconId,
     icon_size: IconSize,
     icon_color: TextColor,
@@ -564,6 +580,7 @@ impl IconButton {
         let id = id.into();
         Self {
             inner: ui::ButtonLike::new(id.clone()),
+            row_control_label: None,
             icon: icon.into(),
             icon_size: IconSize::default(),
             icon_color: TextColor::default(),
@@ -619,6 +636,8 @@ impl IconButton {
     }
 
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        self.row_control_label = Some(label.clone());
         self.inner = self.inner.aria_label(label);
         self
     }
@@ -703,6 +722,8 @@ impl RenderOnce for IconButton {
         };
         let size = self.icon_size.rems().to_pixels(window.rem_size());
         let bytes = self.icon.bytes(cx);
+        let row_label = self.row_control_label.clone();
+        let row_id = self.id.clone();
         let button = a11y_click(
             self.inner,
             self.click_handler,
@@ -738,6 +759,14 @@ impl RenderOnce for IconButton {
             window,
             cx,
         );
+        let row_control = crate::virtual_list::controls::register(
+            &row_id,
+            &focus,
+            self.clickable && !self.disabled,
+            true,
+            window,
+            || (row_button_node(row_label.as_ref(), self.disabled), None),
+        );
         let button = forced_button(
             button
                 .track_focus(&focus)
@@ -759,7 +788,9 @@ impl RenderOnce for IconButton {
                 None => format!("ICON-{id}"),
             }
         });
-        toolbar.wrap(button).into_any_element()
+        toolbar
+            .wrap(button.when_some(row_control, |element, wrap| wrap(element)))
+            .into_any_element()
     }
 }
 
@@ -863,3 +894,14 @@ fn a11y_click(
 
 #[cfg(test)]
 mod tests;
+
+fn row_button_node(label: Option<&SharedString>, disabled: bool) -> Node {
+    let mut node = Node::new(Role::Button);
+    if let Some(label) = label {
+        node.set_label(label.to_string());
+    }
+    if disabled {
+        node.set_disabled();
+    }
+    node
+}

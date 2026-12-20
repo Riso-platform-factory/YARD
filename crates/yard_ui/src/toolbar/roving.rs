@@ -160,6 +160,22 @@ impl RovingGroup {
                 Self::move_focus(kind, activate_on_move, &state, event, window, cx);
             }
         });
+        let div = if kind == RovingKind::Radio && crate::virtual_list::controls::in_row() {
+            let up = state.clone();
+            let down = state.clone();
+            div.on_action(
+                move |_: &crate::theming::virtual_list_keys::MoveUp, window, cx| {
+                    Self::move_focus_key(kind, activate_on_move, &up, "up", window, cx)
+                },
+            )
+            .on_action(
+                move |_: &crate::theming::virtual_list_keys::MoveDown, window, cx| {
+                    Self::move_focus_key(kind, activate_on_move, &down, "down", window, cx)
+                },
+            )
+        } else {
+            div
+        };
         Self { div, kind, state }
     }
 
@@ -174,6 +190,24 @@ impl RovingGroup {
         if event.keystroke.modifiers.modified() {
             return;
         }
+        Self::move_focus_key(
+            kind,
+            activate_on_move,
+            state,
+            event.keystroke.key.as_str(),
+            window,
+            cx,
+        );
+    }
+
+    fn move_focus_key(
+        kind: RovingKind,
+        activate_on_move: bool,
+        state: &GroupState,
+        key: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let mut state = state.borrow_mut();
         if kind == RovingKind::Tabs
             && state
@@ -194,7 +228,7 @@ impl RovingGroup {
             kind == RovingKind::List || state.members[*candidate].activate_on_move.is_some()
         };
         let end = state.members.len();
-        let next = match (kind, event.keystroke.key.as_str()) {
+        let next = match (kind, key) {
             (RovingKind::Tabs, "left") | (RovingKind::List, "up") => {
                 (0..index).rev().find(eligible)
             }

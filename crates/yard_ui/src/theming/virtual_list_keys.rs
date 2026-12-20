@@ -6,12 +6,24 @@ pub(crate) const KEY_CONTEXT: &str = "YardVirtualList";
 gpui::actions!(
     yard_virtual_list,
     [
-        MoveUp, MoveDown, PageUp, PageDown, MoveFirst, MoveLast, Activate
+        MoveUp,
+        MoveDown,
+        PageUp,
+        PageDown,
+        MoveFirst,
+        MoveLast,
+        Activate,
+        ControlNext,
+        ControlPrevious,
+        ControlEscape
     ]
 );
 
 pub(super) fn bind_keys(cx: &mut App) {
     let mut keys: Vec<(&str, Box<dyn Action>)> = vec![
+        ("tab", Box::new(ControlNext)),
+        ("shift-tab", Box::new(ControlPrevious)),
+        ("escape", Box::new(ControlEscape)),
         ("up", Box::new(MoveUp)),
         ("down", Box::new(MoveDown)),
         ("pageup", Box::new(PageUp)),

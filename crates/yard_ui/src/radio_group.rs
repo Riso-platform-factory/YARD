@@ -177,6 +177,11 @@ impl RenderOnce for RadioGroup {
             })
             .or_else(|| self.options.iter().position(|option| !option.disabled));
         let group = Rc::new(self);
+        let row_group_node = crate::virtual_list::controls::in_row().then(|| {
+            let mut node = Node::new(Role::RadioGroup);
+            group.write_group_a11y(&mut node);
+            Rc::new(node)
+        });
         let options = v_flex()
             .items_start()
             .when(group.horizontal, |options| options.flex_row())
@@ -185,6 +190,7 @@ impl RenderOnce for RadioGroup {
                 group: group.clone(),
                 index,
                 entry: entry == Some(index),
+                row_group_node: row_group_node.clone(),
             }));
         let element = v_flex()
             .id(group.id.clone())
@@ -213,6 +219,7 @@ struct RadioOption {
     group: Rc<RadioGroup>,
     index: usize,
     entry: bool,
+    row_group_node: Option<Rc<Node>>,
 }
 
 impl RenderOnce for RadioOption {
@@ -221,6 +228,7 @@ impl RenderOnce for RadioOption {
             group,
             index,
             entry,
+            row_group_node,
         } = self;
         let option = &group.options[index];
         let enabled = !group.disabled && !option.disabled;
@@ -235,6 +243,24 @@ impl RenderOnce for RadioOption {
             entry,
             Some(activate.clone()),
         );
+        let row_control = crate::virtual_list::controls::register(
+            &option.id,
+            &focus,
+            enabled,
+            self.entry || focus.is_focused(window),
+            window,
+            || {
+                let mut node = Node::new(Role::RadioButton);
+                group.write_option_a11y(index, &mut node);
+                (
+                    node,
+                    Some((
+                        group.id.clone(),
+                        row_group_node.clone().expect("radio group in row scope"),
+                    )),
+                )
+            },
+        );
         let theme = cx.theme();
         let colors = theme.colors();
         let forced = crate::forced_colors_active(cx);
@@ -242,7 +268,7 @@ impl RenderOnce for RadioOption {
             .map(|p| gpui::Hsla::from(p[3]))
             .unwrap_or(colors.text);
         let selected = group.selected == Some(index);
-        h_flex()
+        let element = h_flex()
             .id(option.id.clone())
             .debug_selector(|| option.id.to_string())
             .role(Role::RadioButton)
@@ -386,7 +412,11 @@ impl RenderOnce for RadioOption {
             .when(
                 enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
                 |element| element.child(crate::checkbox::control_row_focus_ring(cx)),
-            )
+            );
+        match row_control {
+            Some(wrap) => wrap(div().child(element)).into_any_element(),
+            None => element.into_any_element(),
+        }
     }
 }
 

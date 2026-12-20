@@ -150,6 +150,14 @@ impl RenderOnce for Checkbox {
         let enabled = !self.disabled;
         let (focus, toolbar) =
             toolbar_control(control_focus(&self.id, window, cx), enabled, window, cx);
+        let row_control = crate::virtual_list::controls::register(
+            &self.id,
+            &focus,
+            enabled,
+            true,
+            window,
+            || (self.a11y_node(), None),
+        );
         let theme = cx.theme();
         let colors = theme.colors();
         let forced = crate::forced_colors_active(cx);
@@ -270,7 +278,11 @@ impl RenderOnce for Checkbox {
                         checkbox.change(window, cx);
                     })
                 });
-        toolbar.wrap(div().child(element))
+        toolbar.wrap(
+            div()
+                .child(element)
+                .when_some(row_control, |element, wrap| wrap(element)),
+        )
     }
 }
 

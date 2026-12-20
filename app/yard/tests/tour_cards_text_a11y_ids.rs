@@ -408,6 +408,7 @@ cases!(virtual_list_tour, "VIRTUAL_LIST_TOUR",
     chat => "chat",
     scroll_area => "scroll-area",
     empty => "empty",
+    controls => "controls",
 );
 
 cases!(window_bars_tour, "WINDOW_BARS_TOUR",

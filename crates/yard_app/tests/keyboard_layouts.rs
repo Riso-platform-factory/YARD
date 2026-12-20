@@ -298,6 +298,9 @@ fn rich_text_selection_keys() -> Vec<(&'static str, &'static str)> {
 
 fn virtual_list_keys() -> Vec<(&'static str, &'static str)> {
     let mut keys = vec![
+        ("tab", "ControlNext"),
+        ("shift-tab", "ControlPrevious"),
+        ("escape", "ControlEscape"),
         ("up", "MoveUp"),
         ("down", "MoveDown"),
         ("pageup", "PageUp"),

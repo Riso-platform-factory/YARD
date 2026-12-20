@@ -42,14 +42,18 @@ impl RowAccessibility {
         self.description.is_some()
     }
 
-    pub fn attach(&self, row: Stateful<Div>) -> Stateful<Div> {
+    pub fn attach(&self, row: Stateful<Div>, control_focused: bool) -> Stateful<Div> {
         let row = row
             .role(Role::ListItem)
             .aria_label(self.label.clone())
             .aria_position_in_set(self.index);
         if let Some(description) = &self.description {
-            row.aria_description(description.clone())
-                .aria_active_descendant()
+            let row = row.aria_description(description.clone());
+            if control_focused {
+                row
+            } else {
+                row.aria_active_descendant()
+            }
         } else {
             row
         }
@@ -90,7 +94,19 @@ impl super::VirtualList {
         root.set_size_of_set(self.count());
         root.set_children(drawn.rows.iter().map(row_id).collect::<Vec<_>>());
         let active = drawn.rows.iter().find(|row| row.is_active()).map(row_id);
-        if let Some(active) = active {
+        let controls = self.controls.borrow();
+        let focused_control = controls
+            .rows
+            .values()
+            .flatten()
+            .find(|member| {
+                member
+                    .focus
+                    .upgrade()
+                    .is_some_and(|focus| focus.is_focused(window))
+            })
+            .map(|member| super::controls::node_id(&member.id));
+        if let Some(active) = active.filter(|_| focused_control.is_none()) {
             root.set_active_descendant(active);
         }
         let mut nodes: Vec<_> = drawn
@@ -98,12 +114,36 @@ impl super::VirtualList {
             .iter()
             .map(|row| (row_id(row), row.node()))
             .collect();
+        for row in &drawn.rows {
+            let mut children = Vec::new();
+            let mut groups = std::collections::HashMap::new();
+            for member in controls.rows.get(&row.index).into_iter().flatten() {
+                let id = super::controls::node_id(&member.id);
+                nodes.push((id, member.node.clone()));
+                if let Some((group_id, group_node)) = &member.group {
+                    let group_id = super::controls::node_id(group_id);
+                    let position = *groups.entry(group_id).or_insert_with(|| {
+                        children.push(group_id);
+                        nodes.push((group_id, group_node.as_ref().clone()));
+                        nodes.len() - 1
+                    });
+                    nodes[position].1.push_child(id);
+                } else {
+                    children.push(id);
+                }
+            }
+            if let Some((_, node)) = nodes.iter_mut().find(|(id, _)| *id == row_id(row)) {
+                node.set_children(children);
+            }
+        }
         nodes.push((root_id, root));
         TreeUpdate {
             nodes,
             tree: Some(Tree::new(root_id)),
             tree_id: TreeId::ROOT,
-            focus: if self.focus.is_focused(window) {
+            focus: if let Some(control) = focused_control {
+                control
+            } else if self.focus.is_focused(window) {
                 active.unwrap_or(root_id)
             } else {
                 root_id

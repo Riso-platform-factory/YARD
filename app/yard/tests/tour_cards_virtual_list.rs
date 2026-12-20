@@ -77,6 +77,7 @@ fn virtual_list_tour_follows_the_shared_card_template_in_every_case() {
         ("chat", TOUR.min_groups(1), 1usize),
         ("scroll-area", TOUR.min_groups(3).without_buttons(), 3usize),
         ("empty", TOUR.min_groups(2).single_control(), 2usize),
+        ("controls", TOUR.min_groups(1), 1usize),
     ];
     for (case, spec, groups) in cases {
         verify_tour_card_template_with_env(spec, case);

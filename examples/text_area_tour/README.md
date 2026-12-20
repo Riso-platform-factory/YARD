@@ -1,6 +1,6 @@
 # Text area tour
 
-This tour exercises `text-area` (#55): `yard_ui::TextArea`, the multi-line text input.
+This tour exercises `text-area` (#55): `yard_ui::TextArea`, the multi-line text input, and `text-area-grow` (#84): a `TextArea` whose height follows its text.
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
@@ -10,6 +10,12 @@ In `cargo run -p yard dev` it is the **Text area** tab: open it from the Tours l
 
 ```sh
 TEXT_AREA_TOUR=1 YARD_LIFECYCLE=debug cargo run -p yard dev
+```
+
+The growing text areas are the case `grow`:
+
+```sh
+TEXT_AREA_TOUR=grow YARD_LIFECYCLE=trace cargo run -p yard dev
 ```
 
 To measure the 100 KB samples, use a release build:
@@ -49,3 +55,25 @@ The keys below are macOS's. The contract's key table gives Windows and Linux.
 | Accessibility | Turn on VoiceOver and move into Notes. | It is read as a multi-line text field named "Notes", with its value. The read-only area is announced as read-only. VoiceOver reads by line and word, and its selection follows the caret. |
 
 Switching the input source or turning on VoiceOver changes a system setting. Do it on a machine where that is fine.
+
+## The grow card (`TEXT_AREA_TOUR=grow`)
+
+- **Message:** a `TextArea` with `auto_height(1, Some(6))` and the placeholder "Write a message…", in a field frame. Under it:
+  - "Send", which clears it, as the confirm key does;
+  - "Fill 10 lines", which puts ten lines in it;
+  - "Narrow" and "Wide", which change the card's width;
+  - a status line, "Rows: N", or "Rows: 6, scrolling" above the limit.
+- **Notes (no limit):** a `TextArea` with `auto_height(2, None)`.
+
+| Case | What to do | What to look for |
+|---|---|---|
+| Empty | Open the card. | Message is one row tall and Notes two, whatever the placeholder. The status line says "Rows: 1". |
+| Growing | Click into Message, type a line, press `enter`, and type again, up to six lines. | Message grows by one row with each line, in the same frame as the key, and the status line follows. Nothing scrolls. The trace has `text-area-height{rows}` at each change, and never the text. |
+| Limit | Press `enter` and type past six lines. | Message stays six rows tall and scrolls inside with the caret in view. The status line says "Rows: 6, scrolling" at once. The wheel scrolls Message, then the card at its limit. |
+| Fill | Press "Fill 10 lines". | Message is six rows tall and shows the ten lines from the top, as `set_text` does; the wheel scrolls it. The status line says "Rows: 6, scrolling" at once, without moving the pointer. |
+| Shrinking | Delete lines back under six. | Message shrinks with each deleted line. The scroll goes back to the top, with no empty gap under the last row. |
+| Send | Press "Send", or the confirm key (`cmd-enter`). | Message is empty and one row tall at once. The trace has `text-area-tour-send`. |
+| Soft wrap | Type one long line with no `enter`. | Each wrapped row counts: Message grows as the line wraps. |
+| Narrow and wide | With a few long lines in Message, press "Narrow", then "Wide". | The text reflows and Message grows or shrinks in the same frame as the width, with no frame at the old height. |
+| No limit | Type or paste many lines into Notes. | Notes grows without a limit. The card scrolls, and the wheel over Notes scrolls the card. |
+| Accessibility | With VoiceOver on, move into Message and type lines. | Message is read as a multi-line text field named "Message", with its value. Its frame follows its height. |

@@ -182,6 +182,20 @@ fn draw_frame(visual: &mut VisualTestContext) {
     visual.run_until_parked();
 }
 
+/// Pumps only frames GPUI scheduled itself (executor tasks and `on_next_frame`
+/// callbacks). Never calls `window.refresh()` or `window.draw(cx)`, so GPUI's
+/// `flush_effects` draws the window only when GPUI itself marked it dirty.
+fn settle_scheduled_frames(visual: &mut VisualTestContext) {
+    visual.run_until_parked();
+    for _ in 0..16 {
+        let ran = visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+        if ran == 0 {
+            break;
+        }
+    }
+}
+
 fn open_in_card_scroll<V: Render + 'static>(
     cx: &mut TestAppContext,
     width: f32,
@@ -243,27 +257,25 @@ fn assert_wheel_cancels_pending_reveal(cx: &mut TestAppContext, wheel_delta: f32
         let log = log.clone();
         move |_, _| PlainButtonsCard { log }
     });
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     visual.update(|window, cx| {
         window.activate_window();
         host_focus.focus(window, cx);
     });
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     press_tab(&mut visual);
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     let top_focus = visual.update(|window, cx| window.focused(cx).expect("top button focus"));
     let natural = visual
         .debug_bounds("bottom-button")
         .expect("bottom button bounds at top scroll limit");
     assert!(natural.bottom() > px(viewport_height));
 
-    // Paint only the frame that schedules the reveal. Do not use press_tab/draw_frame here:
-    // their run_until_parked would apply the pending reveal before the wheel can arrive.
+    // Paint only the frame that schedules the reveal. Do not run scheduled
+    // next-frame callbacks yet so the wheel arrives before the reveal frame.
     log.borrow_mut().clear();
     visual.update(|window, cx| {
         window.focus_next(cx);
-        window.refresh();
-        window.draw(cx).clear(cx);
     });
     let bottom_focus = visual.update(|window, cx| window.focused(cx).expect("bottom button focus"));
     assert_ne!(
@@ -298,9 +310,8 @@ fn assert_wheel_cancels_pending_reveal(cx: &mut TestAppContext, wheel_delta: f32
             bottom_focus.is_focused(window),
             "wheel must keep the same focus"
         );
-        window.refresh();
-        window.draw(cx).clear(cx);
     });
+    settle_scheduled_frames(&mut visual);
     let after_wheel = visual
         .debug_bounds("bottom-button")
         .expect("bottom button bounds after wheel");
@@ -324,10 +335,10 @@ fn assert_wheel_cancels_pending_reveal(cx: &mut TestAppContext, wheel_delta: f32
 
     // A new keyboard focus change must enable reveal again.
     press_tab(&mut visual);
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     assert!(visual.update(|window, _| top_focus.is_focused(window)));
     press_tab(&mut visual);
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     assert!(visual.update(|window, _| bottom_focus.is_focused(window)));
     let revealed = visual
         .debug_bounds("bottom-button")
@@ -371,7 +382,7 @@ fn card_scroll_reveal_of_plain_button_below_fold_prepaints_once_per_frame(cx: &m
         "window accessibility support must be enabled in tests"
     );
 
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     let bottom_before = visual
         .debug_bounds("bottom-button")
         .expect("bottom button bounds before reveal");
@@ -385,10 +396,10 @@ fn card_scroll_reveal_of_plain_button_below_fold_prepaints_once_per_frame(cx: &m
         window.activate_window();
         host_focus.focus(window, cx);
     });
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     log.borrow_mut().clear();
     press_tab(&mut visual);
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     assert!(
         log.borrow().duplicates_in_any_frame().is_empty(),
         "focusing visible top button must not prepaint any button twice in one frame: {:?}",
@@ -398,7 +409,7 @@ fn card_scroll_reveal_of_plain_button_below_fold_prepaints_once_per_frame(cx: &m
     // Tab to the below-the-fold button so CardScroll scrolls to reveal it.
     log.borrow_mut().clear();
     press_tab(&mut visual);
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
 
     let bottom_after = visual
         .debug_bounds("bottom-button")
@@ -487,7 +498,7 @@ mod with_virtual_list {
             });
         let list = list_holder.borrow().clone().expect("list created");
 
-        draw_frame(&mut visual);
+        settle_scheduled_frames(&mut visual);
         let button_before = visual
             .debug_bounds("below-list-button")
             .expect("below-list button bounds before reveal");
@@ -501,9 +512,9 @@ mod with_virtual_list {
             window.activate_window();
             host_focus.focus(window, cx);
         });
-        draw_frame(&mut visual);
+        settle_scheduled_frames(&mut visual);
         press_tab(&mut visual);
-        draw_frame(&mut visual);
+        settle_scheduled_frames(&mut visual);
         assert!(
             visual.update(|window, cx| list.read(cx).focus_handle(cx).is_focused(window)),
             "first Tab must focus the VirtualList"
@@ -512,7 +523,7 @@ mod with_virtual_list {
         // Tab out of the VirtualList to the below-the-fold Button, triggering CardScroll reveal.
         log.borrow_mut().clear();
         press_tab(&mut visual);
-        draw_frame(&mut visual);
+        settle_scheduled_frames(&mut visual);
 
         let button_after = visual
             .debug_bounds("below-list-button")
@@ -640,7 +651,7 @@ fn card_scroll_reveal_after_insertion_before_focus_target_reveals_focused_contro
         }
     });
 
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     let c_before = visual
         .debug_bounds(DynamicTarget::C.tag())
         .expect("target C bounds before reveal");
@@ -653,9 +664,9 @@ fn card_scroll_reveal_after_insertion_before_focus_target_reveals_focused_contro
         window.activate_window();
         host_focus.focus(window, cx);
     });
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     press_tab(&mut visual);
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
 
     // Insert a new focus target before A and move keyboard focus to C in the same update.
     log.borrow_mut().clear();
@@ -667,9 +678,7 @@ fn card_scroll_reveal_after_insertion_before_focus_target_reveals_focused_contro
     ];
     let target_c = handles[&DynamicTarget::C].clone();
     visual.update(|window, cx| target_c.focus(window, cx));
-    for _ in 0..3 {
-        draw_frame(&mut visual);
-    }
+    settle_scheduled_frames(&mut visual);
 
     let c_after = visual
         .debug_bounds(DynamicTarget::C.tag())
@@ -712,16 +721,16 @@ fn card_scroll_reveal_after_reordering_focus_target_before_first_reveals_focused
         }
     });
 
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     visual.update(|window, cx| {
         window.activate_window();
         host_focus.focus(window, cx);
     });
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     // Tab through A -> B so the top of the card is scrolled above the viewport before moving C before A.
     for _ in 0..2 {
         press_tab(&mut visual);
-        draw_frame(&mut visual);
+        settle_scheduled_frames(&mut visual);
     }
     let a_before = visual
         .debug_bounds(DynamicTarget::A.tag())
@@ -736,9 +745,7 @@ fn card_scroll_reveal_after_reordering_focus_target_before_first_reveals_focused
     *order.borrow_mut() = vec![DynamicTarget::C, DynamicTarget::A, DynamicTarget::B];
     let target_c = handles[&DynamicTarget::C].clone();
     visual.update(|window, cx| target_c.focus(window, cx));
-    for _ in 0..3 {
-        draw_frame(&mut visual);
-    }
+    settle_scheduled_frames(&mut visual);
 
     let c_after = visual
         .debug_bounds(DynamicTarget::C.tag())
@@ -780,17 +787,17 @@ fn card_scroll_reveal_after_removal_before_focus_target_reveals_focused_control(
         }
     });
 
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
     visual.update(|window, cx| {
         window.activate_window();
         host_focus.focus(window, cx);
     });
-    draw_frame(&mut visual);
+    settle_scheduled_frames(&mut visual);
 
     // Tab through A -> B -> C so the viewport scrolls down to C and B is above the fold.
     for _ in 0..3 {
         press_tab(&mut visual);
-        draw_frame(&mut visual);
+        settle_scheduled_frames(&mut visual);
     }
     let b_before = visual
         .debug_bounds(DynamicTarget::B.tag())
@@ -805,9 +812,7 @@ fn card_scroll_reveal_after_removal_before_focus_target_reveals_focused_control(
     *order.borrow_mut() = vec![DynamicTarget::B, DynamicTarget::C];
     let target_b = handles[&DynamicTarget::B].clone();
     visual.update(|window, cx| target_b.focus(window, cx));
-    for _ in 0..3 {
-        draw_frame(&mut visual);
-    }
+    settle_scheduled_frames(&mut visual);
 
     let b_after = visual
         .debug_bounds(DynamicTarget::B.tag())

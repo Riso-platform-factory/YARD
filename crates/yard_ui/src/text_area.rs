@@ -288,6 +288,13 @@ pub struct TextArea {
     label: Option<SharedString>,
     placeholder: SharedString,
     rows: usize,
+    auto_height: Option<(usize, Option<usize>)>,
+    shown_rows: Option<usize>,
+    measured_wrap_width: Option<Pixels>,
+    /// Smallest-width measurements can also be content-sizing probes. Keep
+    /// them from evicting the layout used to paint the final width.
+    narrow_layout: Option<Rc<Layout>>,
+    bad_height_warned: bool,
     read_only: bool,
     disabled: bool,
     /// The x that vertical movement keeps across short rows.
@@ -372,6 +379,11 @@ impl TextArea {
             label: None,
             placeholder: SharedString::default(),
             rows: DEFAULT_ROWS,
+            auto_height: None,
+            shown_rows: None,
+            measured_wrap_width: None,
+            narrow_layout: None,
+            bad_height_warned: false,
             read_only: false,
             disabled: false,
             preferred_x: None,
@@ -425,7 +437,46 @@ impl TextArea {
     /// The viewport's height in lines. The default is 3.
     pub fn rows(mut self, rows: usize) -> Self {
         self.rows = rows.max(1);
+        self.auto_height = None;
         self
+    }
+
+    /// Fixes the viewport height to a number of rows.
+    pub fn set_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
+        self.rows = rows.max(1);
+        self.auto_height = None;
+        self.reveal = true;
+        cx.notify();
+    }
+
+    /// Grows with wrapped content, optionally up to a row limit.
+    pub fn auto_height(mut self, min_rows: usize, max_rows: Option<usize>) -> Self {
+        self.configure_auto_height(min_rows, max_rows);
+        self
+    }
+
+    /// Changes the growing viewport limits.
+    pub fn set_auto_height(
+        &mut self,
+        min_rows: usize,
+        max_rows: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.configure_auto_height(min_rows, max_rows);
+        self.reveal = true;
+        cx.notify();
+    }
+
+    fn configure_auto_height(&mut self, min_rows: usize, max_rows: Option<usize>) {
+        let min_rows = min_rows.max(1);
+        if max_rows.is_some_and(|max| max < min_rows) {
+            tracing::warn!(min_rows, max_rows, "text area maximum rows below minimum");
+            if !self.bad_height_warned {
+                self.bad_height_warned = true;
+                log::warn!("text area maximum rows below minimum; using minimum");
+            }
+        }
+        self.auto_height = Some((min_rows, max_rows.map(|max| max.max(min_rows))));
     }
 
     /// Refuses user input and removes this editor from tab traversal.
@@ -502,6 +553,12 @@ impl TextArea {
     #[doc(hidden)]
     pub fn scroll_y(&self) -> Pixels {
         self.scroll_y
+    }
+
+    /// The number of visual rows at the last laid-out width, in constant time.
+    /// Returns zero before the first layout.
+    pub fn visual_row_count(&self) -> usize {
+        self.layout.as_ref().map_or(0, |layout| layout.row_count())
     }
 
     /// The byte extents of the visual rows from the last layout.
@@ -917,6 +974,10 @@ impl TextArea {
             color: metrics.color,
             marked: self.editing.marked(),
         };
+        self.cached_layout(key, window)
+    }
+
+    fn cached_layout(&mut self, key: LayoutKey, window: &Window) -> Option<Rc<Layout>> {
         if let Some(layout) = &self.layout
             && layout.key == key
         {
@@ -947,12 +1008,24 @@ impl TextArea {
     }
 
     fn max_scroll(&self, layout: &Layout) -> Pixels {
+        if matches!(self.auto_height, Some((_, None))) {
+            return Pixels::ZERO;
+        }
         (layout.content_height() - self.inner().size.height).max(Pixels::ZERO)
     }
 
     /// The rows the on-screen viewport shows, for page movement.
     fn page_rows(&self, layout: &Layout) -> usize {
-        ((self.inner().size.height / layout.line_height()).floor() as usize).max(1)
+        let visible = if matches!(self.auto_height, Some((_, None))) {
+            self.metrics
+                .as_ref()
+                .map_or_else(Bounds::default, |metrics| {
+                    metrics.inner.intersect(&metrics.viewport)
+                })
+        } else {
+            self.inner()
+        };
+        ((visible.size.height / layout.line_height()).floor() as usize).max(1)
     }
 
     fn hit(&self, layout: &Layout, position: Point<Pixels>) -> (usize, Affinity) {
@@ -1003,11 +1076,16 @@ impl TextArea {
     ) -> Frame {
         let (font, font_size, line_height) = style;
         let (padding_x, padding_y) = (padding.width, padding.height);
-        // The viewport is what is on screen: the bounds given, clipped by the
-        // parents, without the padding.
         let viewport = bounds.intersect(&clip);
-        let top = bounds.top().max(clip.top()) + padding_y;
-        let bottom = (bounds.bottom().min(clip.bottom()) - padding_y).max(top);
+        // Unlimited areas belong to their parent scroll region. Bounded and
+        // fixed areas retain the visible viewport for their internal scrolling.
+        let scroll_bounds = if matches!(self.auto_height, Some((_, None))) {
+            bounds
+        } else {
+            viewport
+        };
+        let top = scroll_bounds.top() + padding_y;
+        let bottom = (scroll_bounds.bottom() - padding_y).max(top);
         let inner = Bounds::from_corners(
             point(bounds.left() + padding_x, top),
             point(
@@ -1015,8 +1093,12 @@ impl TextArea {
                 bottom,
             ),
         );
-        let width =
-            (bounds.size.width - padding_x * 2. - CARET_WIDTH).max(Space::S2.px(window, cx));
+        let width = self
+            .auto_height
+            .and(self.measured_wrap_width)
+            .unwrap_or_else(|| {
+                (bounds.size.width - padding_x * 2. - CARET_WIDTH).max(Space::S2.px(window, cx))
+            });
         if self
             .metrics
             .as_ref()
@@ -1037,8 +1119,8 @@ impl TextArea {
             },
             width,
             viewport,
-            // Rows are placed from the on-screen inner top, so a parent that
-            // clips the top still lets the first rows scroll into view.
+            // Unlimited areas keep their layout origin as the parent scrolls;
+            // bounded and fixed areas place rows from the visible inner top.
             text_origin: point(bounds.left() + padding_x, inner.top()),
             inner,
         });
@@ -1056,21 +1138,51 @@ impl TextArea {
                 hitbox: None,
             };
         };
+        if let Some((min, max)) = self.auto_height {
+            let rows = layout.row_count().max(min).min(max.unwrap_or(usize::MAX));
+            if self.shown_rows != Some(rows) {
+                tracing::trace!(rows, "text-area-height");
+                self.shown_rows = Some(rows);
+            }
+        } else {
+            self.shown_rows = Some(self.rows);
+        }
         let cursor = self.editing.cursor();
         let caret_row = layout.row_of(cursor, self.affinity());
         let max_scroll = self.max_scroll(&layout);
         if std::mem::take(&mut self.reveal) {
-            let top = layout.line_height() * caret_row as f32;
-            if top < self.scroll_y {
-                self.scroll_y = top;
-            } else if top + layout.line_height() > self.scroll_y + inner.size.height {
-                self.scroll_y = top + layout.line_height() - inner.size.height;
+            if matches!(self.auto_height, Some((_, None))) {
+                self.scroll_y = Pixels::ZERO;
+                if self.focus.is_focused(window) {
+                    window.request_autoscroll(self.caret_bounds(&layout, caret_row, cursor));
+                }
+            } else {
+                let top = layout.line_height() * caret_row as f32;
+                if top < self.scroll_y {
+                    self.scroll_y = top;
+                } else if top + layout.line_height() > self.scroll_y + inner.size.height {
+                    self.scroll_y = top + layout.line_height() - inner.size.height;
+                }
             }
             tracing::trace!(scroll_y = f32::from(self.scroll_y), "text area reveal");
         }
         self.scroll_y = self.scroll_y.clamp(Pixels::ZERO, max_scroll);
-        let first_row = (self.scroll_y / layout.line_height()).floor() as usize;
-        let last_row = ((self.scroll_y + inner.size.height) / layout.line_height()).ceil() as usize;
+        let (first_row, last_row) = if matches!(self.auto_height, Some((_, None))) {
+            let visible = inner.intersect(&viewport);
+            (
+                ((visible.top() - inner.top()) / layout.line_height())
+                    .max(0.)
+                    .floor() as usize,
+                ((visible.bottom() - inner.top()) / layout.line_height())
+                    .max(0.)
+                    .ceil() as usize,
+            )
+        } else {
+            (
+                (self.scroll_y / layout.line_height()).floor() as usize,
+                ((self.scroll_y + inner.size.height) / layout.line_height()).ceil() as usize,
+            )
+        };
         let visible_rows = first_row.min(layout.row_count())..last_row.min(layout.row_count());
         let origin = point(bounds.left() + padding_x, inner.top() - self.scroll_y);
         let effective_clip = inner.intersect(&viewport);
@@ -1472,9 +1584,16 @@ impl TextArea {
     /// Scrolls by how far the pointer is past the viewport, then selects to
     /// the pointer held inside it, so the overflow counts once.
     fn drag_to(&mut self, layout: &Layout, cx: &mut Context<Self>) -> bool {
-        let (Some(position), Some(inner)) =
-            (self.drag_position, self.metrics.as_ref().map(|m| m.inner))
-        else {
+        let (Some(position), Some(inner)) = (
+            self.drag_position,
+            self.metrics.as_ref().map(|m| {
+                if matches!(self.auto_height, Some((_, None))) {
+                    m.inner.intersect(&m.viewport)
+                } else {
+                    m.inner
+                }
+            }),
+        ) else {
             return false;
         };
         let past = if position.y > inner.bottom() {
@@ -1484,7 +1603,8 @@ impl TextArea {
         } else {
             Pixels::ZERO
         };
-        if past != Pixels::ZERO {
+        let unlimited = matches!(self.auto_height, Some((_, None)));
+        if past != Pixels::ZERO && !unlimited {
             self.scroll_y = (self.scroll_y + past).clamp(Pixels::ZERO, self.max_scroll(layout));
             tracing::trace!(scroll_y = f32::from(self.scroll_y), "text area drag scroll");
         }
@@ -1494,7 +1614,11 @@ impl TextArea {
             position.x,
             position.y.clamp(inner.top(), last_y.max(inner.top())),
         );
-        let (offset, affinity) = self.hit(layout, held);
+        let (offset, affinity) = self.hit(layout, if unlimited { position } else { held });
+        if unlimited && past != Pixels::ZERO {
+            // Prepaint passes the selected row to the parent scroll region.
+            self.reveal = true;
+        }
         self.editing.select_to(offset);
         self.set_affinity(affinity);
         self.show_cursor(cx);
@@ -1793,7 +1917,7 @@ impl Render for TextArea {
                     .debug_selector(|| "yard-text-area-viewport".into())
                     .relative()
                     .w_full()
-                    .h(height)
+                    .when(self.auto_height.is_none(), |viewport| viewport.h(height))
                     .overflow_hidden()
                     .child(TextAreaElement {
                         area: cx.entity(),

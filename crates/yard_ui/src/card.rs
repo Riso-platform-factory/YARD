@@ -113,7 +113,11 @@ impl Render for CardScroll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = window.focused(cx);
         let viewport = window.viewport_size();
-        let retry = self.pending_reveal.borrow().is_some();
+        let retry = self
+            .pending_reveal
+            .borrow()
+            .as_ref()
+            .is_some_and(|pending| pending.keyboard_only);
         if self.wheel_focus != focus {
             self.wheel_focus = None;
         }
@@ -164,6 +168,7 @@ struct RevealTarget {
 }
 
 struct PendingReveal {
+    keyboard_only: bool,
     focus: FocusHandle,
     offset: gpui::Point<Pixels>,
 }
@@ -243,17 +248,26 @@ impl Element for CardViewport {
         // the previous frame, before any content emits accessibility nodes.
         if let Some(pending) = self.pending_reveal.borrow_mut().take()
             && pending.focus.is_focused(window)
-            && window.last_input_was_keyboard()
+            && (!pending.keyboard_only || window.last_input_was_keyboard())
         {
             self.scroll.set_offset(pending.offset);
         }
 
+        // Isolate this content's request from an earlier sibling's request,
+        // which still belongs to our parent scroll region.
+        let previous_autoscroll = window.take_autoscroll();
         let targets = RevealTargets::default();
-        {
+        let content_focus = {
             let _scope = RevealScopeGuard::enter(targets.clone(), cx);
-            self.child.prepaint(window, cx);
+            self.child.prepaint(window, cx)
+        };
+        let autoscroll = window.take_autoscroll();
+        if let Some(previous) = previous_autoscroll {
+            window.request_autoscroll(previous);
         }
-        if self.reveal {
+        // A descendant's caret request takes precedence even if its target is
+        // already visible: revealing a taller focus wrapper would hide it.
+        if self.reveal && autoscroll.is_none() {
             let targets = targets.borrow();
             let mut control = None;
             let mut group = None;
@@ -286,15 +300,36 @@ impl Element for CardViewport {
                 // changed again; never retry prepaint within this frame.
                 if offset != self.scroll.offset() {
                     *self.pending_reveal.borrow_mut() = Some(PendingReveal {
+                        keyboard_only: true,
                         focus: target.focus.clone(),
                         offset,
                     });
                     tracing::trace!(?offset, "scheduled card focus reveal");
-                    window.refresh();
+                    window.on_next_frame(|window, _| window.refresh());
                 }
             }
         }
-        window.take_autoscroll();
+        if let Some(target) = autoscroll
+            && let Some(focus) = content_focus
+            && focus.is_focused(window)
+        {
+            let mut offset = self.scroll.offset();
+            if target.top() < bounds.top() {
+                offset.y += bounds.top() - target.top();
+            } else if target.bottom() > bounds.bottom() {
+                offset.y += bounds.bottom() - target.bottom();
+            }
+            offset.y = offset.y.clamp(-self.scroll.max_offset().y, Pixels::ZERO);
+            if offset != self.scroll.offset() {
+                *self.pending_reveal.borrow_mut() = Some(PendingReveal {
+                    keyboard_only: false,
+                    focus,
+                    offset,
+                });
+                tracing::trace!(?offset, "scheduled card autoscroll");
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        }
     }
 
     fn paint(

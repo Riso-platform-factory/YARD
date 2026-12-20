@@ -616,7 +616,7 @@ static TOURS: &[Tour] = &[
         group: "text-and-input",
         variable: "TEXT_AREA_TOUR",
         kind: TourKind::Page,
-        cases: &["1"],
+        cases: &["1", "grow"],
         init: init_text_area_tour,
     },
     Tour {

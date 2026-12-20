@@ -342,7 +342,7 @@ pub const EXPECTED: &[Expected] = &[
         "text-and-input",
         false,
         "TEXT_AREA_TOUR",
-        ["1"]
+        ["1", "grow"]
     ),
     entry!(
         "theme_tour",

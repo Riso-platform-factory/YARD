@@ -6,7 +6,7 @@ use gpui::{AnyWindowHandle, FocusHandle, Modifiers, px};
 use serde_json::json;
 use tour_cards_support::{
     BootedTour, RenderTrace, TourSpec, approx, contains_rect, focused_border_quads_in, lock_tests,
-    verify_text_entries_framed, verify_tour_card_template,
+    verify_text_entries_framed, verify_tour_card_template, verify_tour_card_template_with_env,
     window_bars_support::{BODY, bounds, click, dispatch, draw},
 };
 use yard_test::press_key;
@@ -595,6 +595,7 @@ fn batch2_text_area_tour() {
 
     // Checks 1-5: tour card template.
     verify_tour_card_template(TEXT_AREA_TOUR);
+    verify_tour_card_template_with_env(TEXT_AREA_TOUR, "grow");
 }
 
 #[test]

@@ -2,13 +2,18 @@
 //! caret, clipped to the viewport. Only logical lines with a visible row are
 //! painted.
 
-use super::{TextArea, layout::Layout};
+use super::{
+    CARET_WIDTH, TextArea,
+    layout::{Layout, LayoutKey},
+};
+use crate::Space;
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
     MouseMoveEvent, PaintQuad, Pixels, Point, Size, Style, TextAlign, Window, point, relative,
 };
 use std::{ops::Range, rc::Rc};
+use theme::ActiveTheme;
 
 pub(super) struct TextAreaElement {
     pub(super) area: Entity<TextArea>,
@@ -58,8 +63,82 @@ impl Element for TextAreaElement {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = relative(1.).into();
-        (window.request_layout(style, [], cx), ())
+        if self.area.read(cx).auto_height.is_some() {
+            let area = self.area.clone();
+            let padding = self.padding;
+            let text_style = window.text_style();
+            let font = text_style.font();
+            let font_size = text_style.font_size.to_pixels(window.rem_size());
+            let line_height = window.line_height();
+            let id = window.request_measured_layout(style, move |known, available, window, cx| {
+                let width = known
+                    .width
+                    .or(match available.width {
+                        gpui::AvailableSpace::Definite(width) => Some(width),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                area.update(cx, |area, cx| {
+                    let (min, max) = area.auto_height.unwrap();
+                    // Intrinsic probes must not replace the definite-width layout.
+                    if !matches!(available.width, gpui::AvailableSpace::Definite(_)) {
+                        return gpui::size(
+                            width,
+                            known
+                                .height
+                                .unwrap_or(line_height * min as f32 + padding.height * 2.),
+                        );
+                    }
+                    let colors = cx.theme().colors();
+                    // Snapping the outer width down is conservative for either
+                    // snapped origin, with at most one device pixel of slack.
+                    let scale = window.scale_factor();
+                    let outer_width = (width * scale).floor() / scale;
+                    let minimum_width = Space::S2.px(window, cx);
+                    let wrap_width =
+                        (outer_width - padding.width * 2. - CARET_WIDTH).max(minimum_width);
+                    area.measured_wrap_width = Some(wrap_width);
+                    let key = LayoutKey {
+                        revision: area.revision,
+                        width: wrap_width,
+                        font: font.clone(),
+                        font_size,
+                        line_height,
+                        color: if area.disabled {
+                            colors.text_disabled
+                        } else {
+                            colors.editor_foreground
+                        },
+                        marked: area.editing.marked(),
+                    };
+                    // Taffy can probe with a definite zero width while sizing
+                    // content. Measure it faithfully without replacing the
+                    // final-width cache on every unchanged frame.
+                    let narrow = wrap_width == minimum_width;
+                    if narrow {
+                        std::mem::swap(&mut area.layout, &mut area.narrow_layout);
+                    }
+                    let layout = area.cached_layout(key, window);
+                    if narrow {
+                        std::mem::swap(&mut area.layout, &mut area.narrow_layout);
+                    }
+                    let rows = layout
+                        .map_or(min, |layout| layout.row_count())
+                        .max(min)
+                        .min(max.unwrap_or(usize::MAX));
+                    gpui::size(
+                        width,
+                        known
+                            .height
+                            .unwrap_or(line_height * rows as f32 + padding.height * 2.),
+                    )
+                })
+            });
+            (id, ())
+        } else {
+            style.size.height = relative(1.).into();
+            (window.request_layout(style, [], cx), ())
+        }
     }
 
     fn prepaint(

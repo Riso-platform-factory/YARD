@@ -1,6 +1,6 @@
 # Text area tour
 
-This tour exercises `text-area` (#55): `yard_ui::TextArea`, the multi-line text input, and `text-area-grow` (#84): a `TextArea` whose height follows its text.
+This tour exercises `text-area` (#55): `yard_ui::TextArea`, the multi-line text input, `text-area-grow` (#84): a `TextArea` whose height follows its text, and `text-completion` (#85): suggestions while typing after a trigger character.
 
 Its card follows the tour card template (`docs/src/development/ui-design-rules.md`): a title naming the feature, section headings for its case groups, and each group's status line inside the group. Test-only fixtures sit in their own group.
 
@@ -16,6 +16,12 @@ The growing text areas are the case `grow`:
 
 ```sh
 TEXT_AREA_TOUR=grow YARD_LIFECYCLE=trace cargo run -p yard dev
+```
+
+The suggestions while typing are the case `complete`:
+
+```sh
+TEXT_AREA_TOUR=complete YARD_LIFECYCLE=trace cargo run -p yard dev
 ```
 
 To measure the 100 KB samples, use a release build:
@@ -77,3 +83,33 @@ Switching the input source or turning on VoiceOver changes a system setting. Do 
 | Narrow and wide | With a few long lines in Message, press "Narrow", then "Wide". | The text reflows and Message grows or shrinks in the same frame as the width, with no frame at the old height. |
 | No limit | Type or paste many lines into Notes. | Notes grows without a limit. The card scrolls, and the wheel over Notes scrolls the card. |
 | Accessibility | With VoiceOver on, move into Message and type lines. | Message is read as a multi-line text field named "Message", with its value. Its frame follows its height. |
+
+## The complete card (`TEXT_AREA_TOUR=complete`)
+
+- **Message:** a `TextArea` with `auto_height(1, Some(6))` in a field frame, with suggestions for two triggers:
+  - `@` gives people (Ada, Alan, Grace, Linus, Margaret, Barbara, Ken), each with an icon and their role as a muted detail;
+  - `#` gives threads (`release-notes`, `login-bug`, `design-review`, `onboarding`) from a source that answers after 300 ms.
+
+  Under the field, a status line shows the last accepted item's id ("Accepted: @grace") and how many items the list shows ("3 items" or "closed").
+- **Search:** a `TextInput` with only `#` suggestions.
+- **In a dialog:** a button that opens a dialog holding a `TextInput` named "Person" with `@` suggestions.
+
+| Case | What to do | What to look for |
+|---|---|---|
+| Open | Click into Message and type `@`. | A list opens under the `@`, as a raised surface with the menu's rows: an icon, the name, and the role, muted. The first row is selected. The status line says "7 items". The field keeps the focus and its caret. |
+| Filter | Type `a`, then `d`, then press `backspace`. | The list narrows to the names that start with the query first, then those that contain it. `backspace` widens it again. The status line follows the count. |
+| Move | Press `down` and `up` past the last and the first row. | The selection moves and wraps at both ends. The caret in the field does not move. |
+| Insert | Select Grace and press `enter`; then type `@l` and press `tab`. | `@grace ` replaces `@` and the query, with a space after it, and the caret goes after the space. The status line says "Accepted: @grace" and "closed". `tab` inserts too, and does not move the focus. |
+| Undo | After an insert, press `cmd-z`, then `cmd-shift-z`. | One undo brings back the `@` and the query as typed; redo puts the name back. |
+| Click | Type `@`, then click a row. | The row is inserted and the field keeps the focus. Moving the pointer over rows highlights them without changing the selected row. |
+| Close | Type `@a`, then try each: `escape`, `left` past the `@`, a click elsewhere in the text, a space, deleting the `@`, clicking outside the field. | Each closes the list and leaves the text as it is. After `escape`, typing more of the same query does not reopen it; typing a new `@` does. |
+| Not a trigger | Type `mail@host` and `@ ` (with a space). | No list opens. A trigger after `(`, `[`, or `{` opens one. |
+| Closed keys | With the list closed, press `enter`, `up`, and `down` in Message, and `tab` in Search. | They do what they did before: a new line and caret moves in Message; `tab` moves the focus. |
+| Pending | Type `#` in Message. | Nothing shows for 300 ms, then the threads appear. Typing `l` keeps the previous items until the new ones arrive. An item from an older query never replaces a newer one. |
+| Growing | Fill Message to several rows and type `@` on the last row. | The list sits under the `@` row, or above it when there is no room below. Inserting a long name that wraps makes Message one row taller. |
+| Window edge | Make the window small, or scroll the card, with the list open. | The list stays inside the window and flips above the trigger near the bottom. It follows the field while the card scrolls and hides while the `@` row is out of view. |
+| Search | Type `#` in Search. | The same threads, under the single-line field. `enter` inserts and does not submit. |
+| In a dialog | Press "In a dialog", type `@` in Person, then press `escape` twice. | The list is drawn above the dialog. The first `escape` closes the list, the second the dialog. |
+| IME | With a composing input source (Vietnamese Telex or Japanese), type `@` and compose. | While text is being composed, no list opens and the arrow and `enter` keys go to the composition. After it is committed, the list follows the new query. |
+| Logging | Run with `YARD_LIFECYCLE=trace` and open, filter, accept, and close the list. | A `text-completion{trigger}` group per opening, with `text-completion-items{count}`, `text-completion-accept{index}`, and `text-completion-close{reason}`. No line holds the query, a name, or the inserted text. |
+| Accessibility | With VoiceOver on, type `@` in Message and press `down`. | Message is still read as a multi-line text field with its value. VoiceOver reads the selected suggestion and its position ("Alan, 2 of 7") as it moves. |

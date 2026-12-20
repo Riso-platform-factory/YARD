@@ -114,7 +114,10 @@ pub use tabs::*;
 pub use text::*;
 pub use text_area::*;
 pub use text_field::*;
-pub use text_input::{TextInput, TextInputEvent, bind_number_field_keys, bind_text_input_keys};
+pub use text_input::{
+    CompletionItem, CompletionProvider, CompletionQuery, CompletionResult, StaticCompletions,
+    TextInput, TextInputEvent, bind_number_field_keys, bind_text_input_keys,
+};
 pub use text_menu::register_text_menu_provider;
 #[cfg(feature = "test-support")]
 pub use theme_catalog::load_bundled_vscode_for_test;

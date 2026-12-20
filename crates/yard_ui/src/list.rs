@@ -240,6 +240,15 @@ impl ListItem {
         self
     }
 
+    pub(crate) fn rounded(mut self) -> Self {
+        self.inner = self.inner.rounded();
+        self
+    }
+    pub(crate) fn height(mut self, height: gpui::DefiniteLength) -> Self {
+        self.inner = self.inner.height(height);
+        self
+    }
+
     pub fn inset(mut self, inset: bool) -> Self {
         self.inner = self.inner.inset(inset);
         self

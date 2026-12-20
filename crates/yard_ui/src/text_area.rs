@@ -6,6 +6,7 @@ mod element;
 pub(crate) mod layout;
 pub(crate) mod runs;
 
+use crate::text_input::completion;
 use crate::text_input::{
     editing::{Edit, Editing, HistoryLimit},
     history_actions::{Redo, Undo},
@@ -93,6 +94,7 @@ use actions::*;
 
 /// Registers the platform's multi-line editing keys in the `TextArea` context.
 pub fn bind_text_area_keys(cx: &mut App) {
+    completion::bind_keys(cx);
     let mut bindings: Vec<(&str, Box<dyn gpui::Action>)> = vec![
         ("enter", Box::new(Newline)),
         ("shift-enter", Box::new(Newline)),
@@ -281,6 +283,8 @@ const AUTOSCROLL: Duration = Duration::from_millis(30);
 /// A multi-line text input with wrapping, vertical scrolling, selection,
 /// clipboard, undo, and IME composition.
 pub struct TextArea {
+    completion: completion::State,
+    completion_input: Option<bool>,
     pub(crate) spelling: EditorSpellcheck,
     focus: FocusHandle,
     pub(crate) menu: crate::text_input::context_menu::Options,
@@ -344,7 +348,15 @@ impl TextArea {
                 this.focused = true;
                 this.show_cursor(cx);
             }),
-            cx.on_blur(&focus, window, |this, _, cx| {
+            cx.on_blur(&focus, window, |this, window, cx| {
+                if this.completion.open() || this.completion.pending() {
+                    // Focus callbacks can run after this frame was drawn.
+                    let view = cx.weak_entity();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                    this.completion.close("blur", cx);
+                }
                 this.focused = false;
                 this.stop_drag();
                 cx.notify();
@@ -375,6 +387,8 @@ impl TextArea {
         Self {
             focus,
             menu: Default::default(),
+            completion: completion::State::new(window.window_handle().window_id()),
+            completion_input: None,
             editing: Editing::with_history_limit(HISTORY),
             label: None,
             placeholder: SharedString::default(),
@@ -503,9 +517,18 @@ impl TextArea {
             self.revision += 1;
         }
         self.read_only = read_only;
+        if read_only {
+            self.completion.close("read-only", cx);
+        }
         self.spelling
             .refresh_eligibility(self.spelling_eligible(), cx);
         cx.notify();
+    }
+
+    /// Cumulative character visits made by the completion scan.
+    #[doc(hidden)]
+    pub fn completion_chars_scanned(&self) -> usize {
+        self.completion.chars_scanned
     }
 
     pub fn text(&self) -> &str {
@@ -515,6 +538,7 @@ impl TextArea {
     /// Replaces the value, forgets the undo history, puts the caret at the
     /// end, and scrolls to the top.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.completion.reset(cx);
         let _group = tracing::info_span!("text-area-set").entered();
         let text = normalize(&text.into());
         let changed = self.text() != text;
@@ -820,29 +844,40 @@ impl TextArea {
     }
 
     fn show_cursor(&mut self, cx: &mut Context<Self>) {
+        completion::State::sync(self, false, cx);
+        self.wake_cursor(cx);
+    }
+
+    fn wake_cursor(&mut self, cx: &mut Context<Self>) {
         self.blink_on = true;
         self.active = true;
         cx.notify();
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        self.show_cursor(cx);
+        completion::State::sync(self, false, cx);
+        self.changed_after_sync(cx);
+    }
+
+    fn changed_after_sync(&mut self, cx: &mut Context<Self>) {
+        self.wake_cursor(cx);
         self.failed.0.set(false);
         tracing::trace!(text_len = self.text().len(), "text changed");
         cx.emit(TextInputEvent::Changed);
     }
 
     /// After the value or the composition changed.
-    fn edited(&mut self, changed: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn edited(&mut self, changed: bool, allow: bool, window: &mut Window, cx: &mut Context<Self>) {
+        completion::State::sync(self, allow, cx);
         self.spelling.changed(cx);
         self.revision += 1;
         self.preferred_x = None;
         self.reveal = true;
         window.notify_text_input_changed(&self.focus);
         if changed {
-            self.changed(cx);
+            self.changed_after_sync(cx);
         } else {
-            self.show_cursor(cx);
+            self.wake_cursor(cx);
         }
     }
 
@@ -859,6 +894,13 @@ impl TextArea {
     ) {
         let _group = tracing::info_span!("text-area-edit", kind).entered();
         let before = self.text().len();
+        let allow = self.completion_input.take().unwrap_or(
+            matches!(edit, Edit::Typing | Edit::TypingStart)
+                || (text.is_empty() && kind == "delete"),
+        );
+        if self.completion.provider.is_some() {
+            self.completion.whitespace_input = text.chars().any(char::is_whitespace);
+        }
         let changed = self.editing.replace(range, text, edit);
         let after = self.text().len();
         tracing::debug!(
@@ -873,7 +915,7 @@ impl TextArea {
             // the row of the new text. A deletion keeps the caret's row.
             self.set_affinity(Affinity::Upstream);
         }
-        self.edited(changed, window, cx);
+        self.edited(changed, allow, window, cx);
     }
 
     pub(crate) fn spelling_eligible(&self) -> bool {
@@ -1386,7 +1428,7 @@ impl TextArea {
             "history"
         );
         if done {
-            self.edited(true, window, cx);
+            self.edited(true, false, window, cx);
         }
     }
 
@@ -1397,6 +1439,7 @@ impl TextArea {
         }
         let end = self.text().len();
         self.editing.select(0..end);
+        completion::State::sync(self, false, cx);
         self.set_affinity(Affinity::Upstream);
         window.notify_text_selection_changed(&self.focus);
         cx.notify();
@@ -1708,7 +1751,7 @@ impl EntityInputHandler for TextArea {
         let _group = tracing::info_span!("text-area-edit", kind = "ime").entered();
         self.editing.unmark();
         tracing::debug!(text_len = self.text().len(), "composition ended");
-        self.edited(false, window, cx);
+        self.edited(false, true, window, cx);
     }
 
     fn replace_text_in_range(
@@ -1721,8 +1764,11 @@ impl EntityInputHandler for TextArea {
         if self.read_only || self.disabled {
             return;
         }
+        self.focused = self.focus.is_focused(window);
         let composing = self.editing.marked().is_some();
-        let range = range_utf16.map(|range| self.range_from_utf16(&range));
+        let range = range_utf16
+            .clone()
+            .map(|range| self.range_from_utf16(&range));
         let text = normalize(new_text);
         // One typed character joins the typing before it in the undo history;
         // a space starts the next word's entry.
@@ -1736,6 +1782,26 @@ impl EntityInputHandler for TextArea {
             None => Edit::Other,
         };
         let kind = if composing { "ime" } else { "type" };
+        self.completion_input =
+            Some((range_utf16.is_none() && (single.is_some() || text.is_empty())) || composing);
+        let trigger_start = range
+            .as_ref()
+            .map_or(self.editing.selection().start, |r| r.start);
+        if self.completion_input == Some(true)
+            && (trigger_start == 0
+                || self.text()[..trigger_start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_whitespace() || "([{".contains(c)))
+            && new_text.chars().count() == 1
+            && self
+                .completion
+                .provider
+                .as_ref()
+                .is_some_and(|p| p.triggers().contains(&new_text.chars().next().unwrap()))
+        {
+            self.completion.clear_suppression();
+        }
         self.edit(kind, range, &text, edit, window, cx);
     }
 
@@ -1752,6 +1818,11 @@ impl EntityInputHandler for TextArea {
         }
         let _group = tracing::info_span!("text-area-edit", kind = "ime").entered();
         let range = range_utf16.map(|range| self.range_from_utf16(&range));
+        let replaced = range
+            .clone()
+            .or_else(|| self.editing.marked())
+            .unwrap_or_else(|| self.editing.selection());
+        self.completion.composition_replaces(&replaced);
         // The selection inside the new text is mapped through normalization.
         let (text, selected) = normalize_mapped(new_text, new_selected_range_utf16.clone());
         let selected = new_selected_range_utf16.map(|_| selected);
@@ -1770,7 +1841,7 @@ impl EntityInputHandler for TextArea {
         if !text.is_empty() {
             self.set_affinity(Affinity::Upstream);
         }
-        self.edited(changed, window, cx);
+        self.edited(changed, false, window, cx);
     }
 
     fn bounds_for_range(
@@ -1858,7 +1929,8 @@ impl Render for TextArea {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> crate::a11y_producer::Produced<Stateful<Div>> {
+    ) -> completion::FieldContext<crate::a11y_producer::Produced<Stateful<Div>>> {
+        completion::State::subscribe(self, cx);
         let font = crate::ui_font(cx);
         let font_size = crate::LabelSize::Default
             .rems()
@@ -1888,10 +1960,19 @@ impl Render for TextArea {
         let read_only = self.read_only;
         let disabled = self.disabled;
         let show_placeholder = self.text().is_empty() && !self.placeholder.is_empty();
+        let completion_popup = completion::popup(self, window, cx);
         let area = div()
             .id(ElementId::View(cx.entity_id()))
             .debug_selector(|| "yard-text-area".into())
-            .key_context(KEY_CONTEXT)
+            .key_context(
+                if self.completion.open() && self.editing.marked().is_none() {
+                    "TextCompletion"
+                } else if self.completion.pending() && self.editing.marked().is_none() {
+                    "TextCompletionPending"
+                } else {
+                    KEY_CONTEXT
+                },
+            )
             .when(!disabled, |area| area.track_focus(&self.focus))
             .relative()
             .role(Role::MultilineTextInput)
@@ -1945,7 +2026,14 @@ impl Render for TextArea {
             let area = area
                 .capture_any_mouse_down(|_, window, _| window.prevent_default())
                 .on_a11y_action(AccessibleAction::Focus, |_, _, _| {});
-            return self.produced_area(area);
+            return completion::field_context(
+                self.produced_area(
+                    completion::listeners(area, cx).children(completion_popup),
+                    cx.entity(),
+                ),
+                KEY_CONTEXT,
+                self.completion.provider.is_some(),
+            );
         }
         let area = area
             .on_a11y_action(AccessibleAction::SetTextSelection, {
@@ -2037,33 +2125,109 @@ impl Render for TextArea {
             Self::prepare_menu,
             cx,
         );
-        self.produced_area(area)
+        completion::field_context(
+            self.produced_area(
+                completion::listeners(area, cx).children(completion_popup),
+                cx.entity(),
+            ),
+            KEY_CONTEXT,
+            self.completion.provider.is_some(),
+        )
     }
 }
 
 impl TextArea {
-    fn produced_area(&self, area: Stateful<Div>) -> crate::a11y_producer::Produced<Stateful<Div>> {
+    fn produced_area(
+        &self,
+        area: Stateful<Div>,
+        entity: gpui::Entity<Self>,
+    ) -> crate::a11y_producer::Produced<Stateful<Div>> {
         let a11y = self.a11y.clone();
         let read_only = self.read_only;
         let disabled = self.disabled;
-        crate::a11y_producer::produce(area, move |id, node, _, _| {
+        crate::a11y_producer::produce(area, move |id, node, _, cx| {
             if read_only {
                 node.set_read_only();
             }
             if disabled {
                 node.set_disabled();
             }
-            if let Some((nodes, selection)) = a11y
+            if let Some((mut nodes, selection)) = a11y
                 .borrow_mut()
                 .nodes(|key| crate::a11y_producer::synthetic(id, key))
             {
                 if let Some(selection) = selection {
                     node.set_text_selection(selection);
                 }
+                node.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+                nodes.extend(entity.read(cx).completion.accessibility(id, node));
                 nodes
             } else {
-                Vec::new()
+                entity.read(cx).completion.accessibility(id, node)
             }
         })
+        .with_explicit_child_order()
+    }
+}
+
+impl TextArea {
+    /// Adds suggestions at a provider-defined trigger, keeping focus in the field.
+    pub fn completions(mut self, provider: Rc<dyn crate::CompletionProvider>) -> Self {
+        self.completion.provider = Some(provider);
+        self
+    }
+    /// Replaces or removes the provider and closes its current list.
+    pub fn set_completions(
+        &mut self,
+        provider: Option<Rc<dyn crate::CompletionProvider>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.completion.reset(cx);
+        self.completion.provider = provider;
+        completion::State::subscribe(self, cx);
+        completion::State::sync(self, false, cx);
+        cx.notify();
+    }
+}
+impl completion::Host for TextArea {
+    fn completion(&mut self) -> &mut completion::State {
+        &mut self.completion
+    }
+    fn completion_state(&self) -> &completion::State {
+        &self.completion
+    }
+    fn completion_editing(&self) -> &Editing {
+        &self.editing
+    }
+    fn completion_fallback(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            "enter" => self.newline(&Newline, window, cx),
+            "up" => self.go(Motion::Up, false, window, cx),
+            "down" => self.go(Motion::Down, false, window, cx),
+            _ => cx.propagate(),
+        }
+    }
+    fn completion_enabled(&self) -> bool {
+        self.focused && !self.disabled && !self.read_only
+    }
+    fn completion_insert(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.read_only || self.disabled {
+            return false;
+        }
+        self.edit(
+            "completion",
+            Some(range),
+            &normalize(text),
+            Edit::Other,
+            window,
+            cx,
+        );
+        true
     }
 }

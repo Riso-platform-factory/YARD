@@ -211,6 +211,7 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
 - Opt-in Tab insertion.
 - No-wrap with horizontal scroll.
 - Auto-growing height: done in [text-area-grow](./text-area-grow.md) (#84), `.auto_height(min_rows, max_rows)`.
+- Suggestions while typing: done in [text-completion](./text-completion.md) (#85), `.completions(provider)`.
 - Syntax styling.
 - Multiple cursors.
 - Indent commands.

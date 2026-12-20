@@ -532,6 +532,18 @@ fn expected_specs() -> Vec<Spec> {
         }
     }
     extend(
+        &[
+            ("up", "Previous", Some("TextCompletion")),
+            ("down", "Next", Some("TextCompletion")),
+            ("enter", "Accept", Some("TextCompletion")),
+            ("tab", "Complete", Some("TextCompletion")),
+            ("escape", "Close", Some("TextCompletion")),
+            ("escape", "Close", Some("TextCompletionPending")),
+        ],
+        "text_completion",
+        Ui,
+    );
+    extend(
         &text_input_keys()
             .into_iter()
             .map(|(keys, action)| {

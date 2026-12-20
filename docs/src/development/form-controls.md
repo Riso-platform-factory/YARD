@@ -278,6 +278,7 @@ A button toggles an error on the name field.
 
 - A password reveal button.
 - A live character counter in the field.
+- Suggestions while typing in a `TextInput`: done in [text-completion](./text-completion.md) (#85), `.completions(provider)`.
 - Locale decimal separators (#74).
 - Expressions in the number field.
 - A vertical slider, tick marks, and a value tooltip.

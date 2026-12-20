@@ -166,6 +166,31 @@ impl Element for TextAreaElement {
                 cx,
             )
         });
+        self.area.update(cx, |area, cx| {
+            let clip = frame.clip.intersect(&clip);
+            let was_visible = area.completion.visible.get();
+            area.completion.visible.set(false);
+            area.completion.anchor.set(None);
+            if let Some(start) = area.completion.start()
+                && let Some(layout) = &frame.layout
+            {
+                let row = layout.row_of(start, super::Affinity::Downstream);
+                let anchor = area.caret_bounds(layout, row, start);
+                area.completion.anchor.set(Some(anchor));
+                area.completion.visible.set(
+                    clip.size.width > Pixels::ZERO
+                        && clip.size.height > Pixels::ZERO
+                        && anchor.intersects(&clip)
+                        && crate::text_input::completion_room(anchor, window, cx),
+                );
+            }
+            if was_visible != area.completion.visible.get() {
+                let view = cx.weak_entity();
+                window.on_next_frame(move |_, cx| {
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                });
+            }
+        });
         if !self.area.read(cx).disabled {
             frame.hitbox = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
         }

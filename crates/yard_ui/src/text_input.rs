@@ -4,8 +4,12 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed Apache-2.0. That example
 //! supplies the input handler and painting; editing and undo are ported from crew_ui.
 
+pub(crate) mod completion;
 pub(crate) mod context_menu;
 pub(crate) mod editing;
+pub use completion::{
+    CompletionItem, CompletionProvider, CompletionQuery, CompletionResult, StaticCompletions,
+};
 mod failure;
 mod number_keys;
 pub use number_keys::bind_number_field_keys;
@@ -111,6 +115,7 @@ pub fn is_text_history_target(focus: &FocusHandle, window: &Window, cx: &App) ->
 
 /// Binds the platform's single-line editing keys.
 pub fn bind_text_input_keys(cx: &mut App) {
+    completion::bind_keys(cx);
     let mut bindings: Vec<(&str, Box<dyn gpui::Action>)> = vec![
         ("backspace", Box::new(Backspace)),
         ("delete", Box::new(Delete)),
@@ -352,6 +357,8 @@ impl NumericAccessibility {
 
 /// A borderless single-line input with selection, clipboard, undo and IME composition.
 pub struct TextInput {
+    completion: completion::State,
+    completion_input: Option<bool>,
     accessible_listbox: crate::ListBoxState,
     accessible_status: Option<SharedString>,
     accessible_snapshot: Rc<RefCell<Option<gpui::accesskit::TreeUpdate>>>,
@@ -475,7 +482,15 @@ impl TextInput {
                 this.focused = true;
                 this.show_cursor(cx);
             }),
-            cx.on_blur(&focus, window, |this, _, cx| {
+            cx.on_blur(&focus, window, |this, window, cx| {
+                if this.completion.open() || this.completion.pending() {
+                    // Focus callbacks can run after this frame was drawn.
+                    let view = cx.weak_entity();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                    this.completion.close("blur", cx);
+                }
                 this.focused = false;
                 this.selecting = false;
                 cx.notify();
@@ -503,6 +518,8 @@ impl TextInput {
             }
         });
         Self {
+            completion: completion::State::new(window.window_handle().window_id()),
+            completion_input: None,
             accessible_listbox: crate::ListBoxState::default(),
             accessible_status: None,
             accessible_snapshot: Rc::default(),
@@ -601,6 +618,9 @@ impl TextInput {
             self.cancel_composition(cx);
         }
         self.apply_disabled(disabled);
+        if disabled {
+            self.completion.close("blur", cx);
+        }
         self.spelling
             .refresh_eligibility(self.spelling_eligible(), cx);
         cx.notify();
@@ -620,6 +640,9 @@ impl TextInput {
             self.cancel_composition(cx);
         }
         self.read_only = read_only;
+        if read_only {
+            self.completion.close("read-only", cx);
+        }
         self.spelling
             .refresh_eligibility(self.spelling_eligible(), cx);
         cx.notify();
@@ -646,6 +669,9 @@ impl TextInput {
             self.cancel_composition(cx);
         }
         self.masked = masked;
+        if masked {
+            self.completion.close("blur", cx);
+        }
         self.spelling
             .refresh_eligibility(self.spelling_eligible(), cx);
         self.layout = None;
@@ -770,6 +796,7 @@ impl TextInput {
 
     /// Replaces the text and forgets the undo history.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.completion.reset(cx);
         let text = single_line(&text.into());
         let changed = self.text() != text;
         self.editing.set_text(text);
@@ -811,14 +838,24 @@ impl TextInput {
     }
 
     fn show_cursor(&mut self, cx: &mut Context<Self>) {
+        completion::State::sync(self, false, cx);
+        self.wake_cursor(cx);
+    }
+
+    fn wake_cursor(&mut self, cx: &mut Context<Self>) {
         self.blink_on = true;
         self.active = true;
         cx.notify();
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        completion::State::sync(self, false, cx);
+        self.changed_after_sync(cx);
+    }
+
+    fn changed_after_sync(&mut self, cx: &mut Context<Self>) {
         self.spelling.changed(cx);
-        self.show_cursor(cx);
+        self.wake_cursor(cx);
         self.failed.changed();
         tracing::trace!(length = self.text().len(), "text changed");
         cx.emit(TextInputEvent::Changed);
@@ -832,13 +869,22 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         let composing = self.editing.marked().is_some();
-        if self.editing.replace(range, text, edit) {
-            self.changed(cx);
+        let allow = self
+            .completion_input
+            .take()
+            .unwrap_or(matches!(edit, Edit::Typing | Edit::TypingStart) || text.is_empty());
+        if self.completion.provider.is_some() {
+            self.completion.whitespace_input = text.chars().any(char::is_whitespace);
+        }
+        let changed = self.editing.replace(range, text, edit);
+        completion::State::sync(self, allow, cx);
+        if changed {
+            self.changed_after_sync(cx);
         } else {
             if composing {
                 self.spelling.changed(cx);
             }
-            self.show_cursor(cx);
+            self.wake_cursor(cx);
         }
     }
 
@@ -846,6 +892,12 @@ impl TextInput {
         range
             .or_else(|| self.editing.marked())
             .unwrap_or_else(|| self.editing.selection())
+    }
+
+    /// Cumulative character visits made by the completion scan.
+    #[doc(hidden)]
+    pub fn completion_chars_scanned(&self) -> usize {
+        self.completion.chars_scanned
     }
 
     #[doc(hidden)]
@@ -1023,24 +1075,26 @@ impl TextInput {
         if needs_limit {
             // Keep the oversized preedit out of the undo history.
             self.editing.delete_from_composition(selection);
-            if !self.commit_composition(cx) {
+            if !self.commit_composition(false, cx) {
                 self.changed(cx);
             }
         } else {
             self.editing.unmark();
+            self.completion_input = Some(false);
             self.edit(Some(selection), "", Edit::Other, cx);
         }
         window.notify_text_input_changed(&self.focus);
     }
 
     /// Settles the preedit and reports whether truncation emitted a change.
-    fn commit_composition(&mut self, cx: &mut Context<Self>) -> bool {
+    fn commit_composition(&mut self, open_completion: bool, cx: &mut Context<Self>) -> bool {
         if let Some(marked) = self.editing.marked() {
             let text = self.text()[marked.clone()].to_owned();
             let limited = self
                 .limit_input(&marked, &text, true, cx)
                 .unwrap_or_default();
             if text.len() != limited.len() {
+                self.completion_input = Some(open_completion);
                 self.edit(Some(marked), limited, Edit::Other, cx);
                 return true;
             }
@@ -1198,6 +1252,7 @@ impl TextInput {
         }
         let text = single_line(suggestion);
         if let Some(text) = self.limit_input(&range, &text, false, cx) {
+            self.completion_input = Some(false);
             self.edit(Some(range), text, Edit::Other, cx);
             window.notify_text_input_changed(&self.focus);
         }
@@ -1301,9 +1356,16 @@ impl EntityInputHandler for TextInput {
         if !self.editable() {
             return;
         }
-        self.commit_composition(cx);
+        let composing = self.editing.marked().is_some();
+        let changed = self.commit_composition(true, cx);
+        if composing && !changed {
+            completion::State::sync(self, true, cx);
+        }
         window.notify_text_input_changed(&self.focus);
-        cx.notify();
+        if !composing {
+            completion::State::sync(self, false, cx);
+        }
+        self.wake_cursor(cx);
     }
 
     fn replace_text_in_range(
@@ -1316,9 +1378,13 @@ impl EntityInputHandler for TextInput {
         if !self.editable() {
             return;
         }
+        self.focused = self.focus.is_focused(window);
         let composing = self.editing.marked().is_some();
-        let range =
-            self.replacement_range(range_utf16.map(|range| self.editing.range_from_utf16(&range)));
+        let range = self.replacement_range(
+            range_utf16
+                .clone()
+                .map(|range| self.editing.range_from_utf16(&range)),
+        );
         // One typed character joins the typing before it in the undo history.
         let mut graphemes = new_text.graphemes(true);
         let typing = graphemes.next().is_some_and(|g| g != "\n") && graphemes.next().is_none();
@@ -1327,6 +1393,23 @@ impl EntityInputHandler for TextInput {
         let Some(text) = self.limit_input(&range, &text, composing, cx) else {
             return;
         };
+        self.completion_input =
+            Some((range_utf16.is_none() && (typing || text.is_empty())) || composing);
+        if self.completion_input == Some(true)
+            && (range.start == 0
+                || self.text()[..range.start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_whitespace() || "([{".contains(c)))
+            && new_text.chars().count() == 1
+            && self
+                .completion
+                .provider
+                .as_ref()
+                .is_some_and(|p| p.triggers().contains(&new_text.chars().next().unwrap()))
+        {
+            self.completion.clear_suppression();
+        }
         self.edit(Some(range), text, edit, cx);
         window.notify_text_input_changed(&self.focus);
     }
@@ -1342,16 +1425,24 @@ impl EntityInputHandler for TextInput {
         if !self.editable() || self.masked {
             return;
         }
-        let range = range_utf16.map(|range| self.editing.range_from_utf16(&range));
+        let range = range_utf16
+            .clone()
+            .map(|range| self.editing.range_from_utf16(&range));
+        let replaced = range
+            .clone()
+            .or_else(|| self.editing.marked())
+            .unwrap_or_else(|| self.editing.selection());
+        self.completion.composition_replaces(&replaced);
         let before = self.text().to_owned();
         self.editing
             .compose(range, &single_line(new_text), new_selected_range_utf16);
         window.notify_text_input_changed(&self.focus);
+        completion::State::sync(self, false, cx);
         if self.text() != before {
-            self.changed(cx);
+            self.changed_after_sync(cx);
         } else {
             self.spelling.changed(cx);
-            self.show_cursor(cx);
+            self.wake_cursor(cx);
         }
     }
 
@@ -1658,6 +1749,26 @@ impl Element for TextElement {
             .max(cursor.x + CARET_WIDTH - bounds.size.width)
             .clamp(Pixels::ZERO, max_scroll);
         let origin = point(bounds.left() - scroll, bounds.top());
+        let was_visible = input.completion.visible.get();
+        input.completion.visible.set(false);
+        input.completion.anchor.set(None);
+        if let Some(start) = input.completion.start() {
+            let position = layout.position(start);
+            let anchor = Bounds::new(origin + position, size(CARET_WIDTH, layout.line_height));
+            input.completion.anchor.set(Some(anchor));
+            input.completion.visible.set(
+                clip.size.width > Pixels::ZERO
+                    && clip.size.height > Pixels::ZERO
+                    && anchor.intersects(&clip)
+                    && completion_room(anchor, window, cx),
+            );
+        }
+        if was_visible != input.completion.visible.get() {
+            let view = self.input.downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = view.update(cx, |_, cx| cx.notify());
+            });
+        }
         let selection = input.editing.selection();
         let mut selection_quads = Vec::new();
         if !input.disabled && !selection.is_empty() {
@@ -1792,6 +1903,7 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        completion::State::subscribe(self, cx);
         let rem = crate::ui_font_size(cx);
         let font = crate::ui_font(cx);
         let font_size = rem * 0.875;
@@ -1811,9 +1923,18 @@ impl Render for TextInput {
         }
         let view = cx.weak_entity();
         let listbox = self.accessible_listbox.clone();
+        let completion_popup = completion::popup(self, window, cx);
         let input = div()
             .id(ElementId::View(cx.entity_id()))
-            .key_context(KEY_CONTEXT)
+            .key_context(
+                if self.completion.open() && self.editing.marked().is_none() {
+                    "TextCompletion"
+                } else if self.completion.pending() && self.editing.marked().is_none() {
+                    "TextCompletionPending"
+                } else {
+                    KEY_CONTEXT
+                },
+            )
             .track_focus(&self.focus)
             .relative()
             .role(self.a11y_role())
@@ -1927,6 +2048,7 @@ impl Render for TextInput {
                 if this.disabled { return; }
                 let end = this.editing.text().len();
                 this.editing.select(0..end);
+                completion::State::sync(this, false, cx);
                 window.notify_text_selection_changed(&this.focus);
                 cx.notify();
             },
@@ -1946,6 +2068,7 @@ impl Render for TextInput {
                         return;
                     }
                     tracing::debug!(length = limited.len(), "pasted");
+                    this.completion_input = Some(false);
                     this.edit(Some(range), limited, Edit::Other, cx);
                     window.notify_text_input_changed(&this.focus);
                 }
@@ -1955,6 +2078,7 @@ impl Render for TextInput {
         .when(self.show_focus_ring && !crate::text_field::field_frame_has_focus() && !self.disabled && self.focus.is_focused(window) && window.last_input_was_keyboard(), |input| {
             input.child(crate::button::focus_ring(cx))
         });
+        let editor = completion::listeners(editor, cx).children(completion_popup);
         let editor = if self.is_disabled() {
             editor
         } else {
@@ -1966,14 +2090,15 @@ impl Render for TextInput {
                 cx,
             )
         };
-        InputAccessibility {
+        let input = InputAccessibility {
             element: editor,
             input: cx.entity(),
             listbox,
             status: self.accessible_status.clone(),
             snapshot: self.accessible_snapshot.clone(),
             node_id: gpui::accesskit::NodeId(0),
-        }
+        };
+        completion::field_context(input, KEY_CONTEXT, self.completion.provider.is_some())
     }
 }
 
@@ -2133,6 +2258,7 @@ impl<E: Element> Element for InputAccessibility<E> {
         if let Some(id) = self.listbox.active_descendant() {
             parent.set_active_descendant(id);
         }
+        nodes.extend(input.completion.accessibility(self.node_id, &mut parent));
         nodes.push((self.node_id, parent));
         crate::a11y_producer::record(window, cx, nodes.clone());
         *self.snapshot.borrow_mut() = Some(gpui::accesskit::TreeUpdate {
@@ -2173,12 +2299,13 @@ impl<E: Element> Element for InputAccessibility<E> {
         if let Some(tree) = self.snapshot.borrow().as_ref() {
             for (id, node) in &tree.nodes {
                 if *id == self.node_id {
-                    let children = builder.parent_node().children().to_vec();
                     *builder.parent_node() = node.clone();
-                    builder.parent_node().set_children(children);
                 } else {
                     builder.push_child(*id, node.clone());
                 }
+            }
+            if let Some((_, node)) = tree.nodes.iter().find(|(id, _)| *id == self.node_id) {
+                builder.parent_node().set_children(node.children().to_vec());
             }
         }
     }
@@ -2193,3 +2320,69 @@ impl<E> InputAccessibility<E> {
 
 #[cfg(test)]
 mod tests;
+
+impl TextInput {
+    /// Adds suggestions at a provider-defined trigger, keeping focus in the field.
+    pub fn completions(mut self, provider: Rc<dyn crate::CompletionProvider>) -> Self {
+        self.completion.provider = Some(provider);
+        self
+    }
+    /// Replaces or removes the provider and closes its current list.
+    pub fn set_completions(
+        &mut self,
+        provider: Option<Rc<dyn crate::CompletionProvider>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.completion.reset(cx);
+        self.completion.provider = provider;
+        completion::State::subscribe(self, cx);
+        completion::State::sync(self, false, cx);
+        cx.notify();
+    }
+}
+impl completion::Host for TextInput {
+    fn completion(&mut self) -> &mut completion::State {
+        &mut self.completion
+    }
+    fn completion_state(&self) -> &completion::State {
+        &self.completion
+    }
+    fn completion_editing(&self) -> &Editing {
+        &self.editing
+    }
+    fn completion_fallback(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            "enter" => self.enter(&Enter, window, cx),
+            _ => cx.propagate(),
+        }
+    }
+    fn completion_enabled(&self) -> bool {
+        self.focused && !self.disabled && !self.read_only && !self.masked
+    }
+    fn completion_insert(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editable() {
+            return false;
+        }
+        let text = single_line(text);
+        if self.limit_input(&range, &text, false, cx).is_none() {
+            return false;
+        }
+        self.edit(Some(range), &text, Edit::Other, cx);
+        window.notify_text_input_changed(&self.focus);
+        true
+    }
+}
+
+pub(crate) fn completion_room(anchor: Bounds<Pixels>, window: &Window, cx: &App) -> bool {
+    let margin = crate::Space::S8.px(window, cx);
+    let row = crate::menu::MenuRows::new(window, cx).entry;
+    window.viewport_size().width > margin * 2.
+        && (anchor.top() - margin).max(window.viewport_size().height - anchor.bottom() - margin)
+            >= row
+}

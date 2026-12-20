@@ -89,10 +89,11 @@ Status is one of: done, in progress, planned (with a contract ready when one is 
 | 82 | `tabs-trailing-actions` | Items at the end of a `yard.tabs` container's bar (`Bar::tabs(node)`): drawn after the item tabs' `+` with its size, outside the scrolling tabs, with the bars' clicks, popups, keys, and logging; a tab dropped on them goes to the end | Zed `Pane::set_render_tab_bar_buttons`, `render_tab_bar` | S | window-bars, item-tabs | done: [tabs-trailing-actions](./tabs-trailing-actions.md) |
 | 83 | `list-row-controls` | Buttons, checkboxes, switches, and radio groups inside `VirtualList` rows: `tab` goes from the active row into its controls and on through them, `escape` and the arrows come back to the list, and a screen reader reads each control in its row | ARIA feed and grid patterns, Slack messages | M | virtual-list, form-controls | done: no text inputs in rows ([list-row-controls](./list-row-controls.md)) |
 | 84 | `text-area-grow` | A `TextArea` whose height follows its wrapped text, from `min_rows` up to `max_rows` (or without a limit), measured in the same frame as the edit or the width change, scrolling inside above the limit; an unlimited one lets its scrolling parent show the caret | Zed `EditorMode::AutoHeight`, chat message boxes | S | text-area | done: no height in pixels or from the window ([text-area-grow](./text-area-grow.md)) |
+| 85 | `text-completion` | Suggestions while typing in a `TextInput` or `TextArea`: a list that opens after a trigger character (`@`, `#`, …) at the start of a word, filtered by the query, with keymap keys, one-step undo of the insert, pending lookups that drop stale results, and the selected item read by screen readers as the field's active descendant | Zed `CompletionsMenu`, chat mentions | M | text-area, form-controls, context-menu | done: no atomic mention tokens, no trigger-less shortcut, no queries with spaces ([text-completion](./text-completion.md)) |
 
 ## Next
 
-Wave 2c gives end-app #1 what it needs from YARD, in this order: #85 `text-completion`, #86 `markdown`, #87 `child-processes`, #88 `code-view`, #89 `canvas`. The stability work continues in the [stability roadmap](./stability-roadmap.md).
+Wave 2c gives end-app #1 what it needs from YARD, in this order: #86 `markdown`, #87 `child-processes`, #88 `code-view`, #89 `canvas`. The stability work continues in the [stability roadmap](./stability-roadmap.md).
 
 #40 `bidi-rtl` waits for GPUI. Nothing is released and no developer account is bought, so the release slices (#2–#7), #12, #13, #16, and #23 are deferred.
 

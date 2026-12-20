@@ -377,6 +377,7 @@ cases!(system_events_tour, "SYSTEM_EVENTS_TOUR",
 cases!(text_area_tour, "TEXT_AREA_TOUR",
     initial => "1",
     grow => "grow",
+    complete => "complete",
 );
 
 cases!(theme_tour, "THEME_TOUR",

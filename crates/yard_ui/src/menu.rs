@@ -107,14 +107,14 @@ pub struct MenuBarNavigation {
 }
 
 #[derive(Clone, Copy)]
-struct MenuRows {
-    entry: Pixels,
+pub(crate) struct MenuRows {
+    pub(crate) entry: Pixels,
     header: Pixels,
     separator: Pixels,
 }
 
 impl MenuRows {
-    fn new(window: &Window, cx: &App) -> Self {
+    pub(crate) fn new(window: &Window, cx: &App) -> Self {
         let step = |space: Space| space.px(window, cx);
         Self {
             entry: window.pixel_snap(step(Space::S20) + step(Space::S8)),
@@ -805,11 +805,12 @@ pub(super) fn focused_text_menu(
 }
 
 pub(super) fn menu_contains_point(position: Point<Pixels>, window: &Window, cx: &App) -> bool {
-    active(window, cx).is_some_and(|state| {
-        let state = state.borrow();
-        state.scroll.bounds().contains(&position)
-            || (state.sub.is_some() && state.sub_scroll.bounds().contains(&position))
-    })
+    crate::text_input::completion::contains_point(position, window, cx)
+        || active(window, cx).is_some_and(|state| {
+            let state = state.borrow();
+            state.scroll.bounds().contains(&position)
+                || (state.sub.is_some() && state.sub_scroll.bounds().contains(&position))
+        })
 }
 
 fn active(window: &Window, cx: &App) -> Option<Rc<RefCell<OpenMenu>>> {

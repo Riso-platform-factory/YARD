@@ -596,6 +596,7 @@ fn batch2_text_area_tour() {
     // Checks 1-5: tour card template.
     verify_tour_card_template(TEXT_AREA_TOUR);
     verify_tour_card_template_with_env(TEXT_AREA_TOUR, "grow");
+    verify_tour_card_template_with_env(TEXT_AREA_TOUR.single_control(), "complete");
 }
 
 #[test]

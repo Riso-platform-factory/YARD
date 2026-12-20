@@ -34,13 +34,18 @@ pub fn init(cx: &mut App, ext: &Extension) {
         "text_area_tour",
         "Text area",
         "TEXT_AREA_TOUR",
-        &["1", "grow"],
+        &["1", "grow", "complete"],
         move |selected_case, _window, cx| {
             let _ext = &owner;
 
             let _group = tracing::info_span!("text-area-tour-init").entered();
             let view: gpui::AnyView = {
-                if selected_case == "grow" {
+                if selected_case == "complete" {
+                    let card =
+                        cx.new(|cx| crate::complete::CompleteCard::new(owner.clone(), _window, cx));
+                    cx.new(|_| CardScroll::new(card).with_title(|_| "Text area".into()))
+                        .into()
+                } else if selected_case == "grow" {
                     let card = cx.new(|cx| crate::grow::GrowCard::new(_window, cx));
                     cx.new(|_| CardScroll::new(card).with_title(|_| "Text area".into()))
                         .into()

@@ -528,7 +528,7 @@ With a `keymap.json` in the fresh home's `config/`, the user's keys act on the `
 | Remove that binding from the file; press `cmd-shift-z` | Nothing. `shift-escape` still zooms. |
 | Break the file (delete a bracket) | The `WARN`; the default keys still work. |
 
-## Feature 31: tabs-trailing-actions
+### Feature 32: tabs-trailing-actions
 
 `LAYOUT_TOUR=tab-actions`: a `yard.tabs` root `tabs` with the cards `a`, `b`, and `c`, and three items placed with `Bar::tabs` ([tabs-trailing-actions](../../docs/src/development/tabs-trailing-actions.md)).
 

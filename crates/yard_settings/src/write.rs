@@ -70,7 +70,8 @@ pub(crate) fn write_outcome<T: Settings + serde::Serialize>(
             publish_if_changed(cx, &path, content);
             WriteOutcome::Unchanged
         }
-        Err(reason) => {
+        Err(UpdateError::BrokenLink) => broken_link_refusal(),
+        Err(UpdateError::Refused(reason)) => {
             match reason {
                 UnknownSection => log::error!("section {key} is not registered"),
                 UnknownField => log::error!("section {key} has no field {field}"),
@@ -103,6 +104,35 @@ pub(crate) fn publish(cx: &mut App, path: &Path, content: Map<String, Value>) {
 
 type Content = Map<String, Value>;
 
+// Keep a broken link distinct until the caller has logged the refusal.
+// Other write failures are errors for a typed write.
+pub(crate) enum UpdateError {
+    BrokenLink,
+    Refused(WriteRefusal),
+}
+
+impl From<WriteRefusal> for UpdateError {
+    fn from(reason: WriteRefusal) -> Self {
+        Self::Refused(reason)
+    }
+}
+
+pub(crate) fn broken_link_refusal() -> WriteOutcome {
+    log::warn!("the settings file is not written: its symbolic link could not be resolved");
+    WriteOutcome::Refused(WriteRefusal::WriteFailed)
+}
+
+fn write_target(path: &Path) -> Result<PathBuf, UpdateError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_symlink() => {
+            fs::canonicalize(path).map_err(|_| UpdateError::BrokenLink)
+        }
+        Ok(_) => Ok(path.to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.to_owned()),
+        Err(_) => Err(WriteRefusal::UnreadableFile.into()),
+    }
+}
+
 pub(crate) struct FieldUpdate {
     pub path: PathBuf,
     pub content: Content,
@@ -119,7 +149,7 @@ pub(crate) fn update_field<T: Settings + serde::Serialize>(
     cx: &mut App,
     field: &str,
     change: impl FnMut(Content) -> Result<Option<Content>, WriteRefusal>,
-) -> Result<FieldUpdate, WriteRefusal> {
+) -> Result<FieldUpdate, UpdateError> {
     update_field_impl::<T>(cx, Some(field), change, false)
 }
 
@@ -127,7 +157,7 @@ pub(crate) fn update_field<T: Settings + serde::Serialize>(
 pub(crate) fn update_section_preserving<T: Settings + serde::Serialize>(
     cx: &mut App,
     change: impl FnMut(Content) -> Result<Option<Content>, WriteRefusal>,
-) -> Result<FieldUpdate, WriteRefusal> {
+) -> Result<FieldUpdate, UpdateError> {
     update_field_impl::<T>(cx, None, change, true)
 }
 fn update_field_impl<T: Settings + serde::Serialize>(
@@ -135,17 +165,17 @@ fn update_field_impl<T: Settings + serde::Serialize>(
     field: Option<&str>,
     mut change: impl FnMut(Content) -> Result<Option<Content>, WriteRefusal>,
     preserve: bool,
-) -> Result<FieldUpdate, WriteRefusal> {
+) -> Result<FieldUpdate, UpdateError> {
     use WriteRefusal::*;
     if !sections::is_registered(cx, T::KEY) {
-        return Err(UnknownSection);
+        return Err(UnknownSection.into());
     }
     if !sections::is_registered_type::<T>(cx) {
-        return Err(TypeMismatch);
+        return Err(TypeMismatch.into());
     }
     if let Some(field) = field {
         if sections::is_managed(cx, T::KEY, field) {
-            return Err(Managed);
+            return Err(Managed.into());
         }
         let defaults = serde_json::to_value(T::default()).map_err(|_| InvalidValue)?;
         if !crate::schema::described_field(cx, T::KEY, field)
@@ -153,12 +183,15 @@ fn update_field_impl<T: Settings + serde::Serialize>(
                 .as_object()
                 .is_some_and(|defaults| defaults.contains_key(field))
         {
-            return Err(UnknownField);
+            return Err(UnknownField.into());
         }
     }
     let path = sections::file_path(cx).ok_or(UnreadableFile)?;
-    let mut before = read_bytes(&path)?;
+    // Keep the configured path for publication and watching. A retargeted
+    // link also invalidates the snapshot, even if both files have equal bytes.
     for _ in 0..=3 {
+        let target = write_target(&path)?;
+        let before = read_bytes(&target)?;
         let content = parse_snapshot(before.as_deref())?;
         if let Some(bytes) = before.as_deref() {
             check_unique_members(bytes, Some(T::KEY)).map_err(|_| UnreadableFile)?;
@@ -173,26 +206,15 @@ fn update_field_impl<T: Settings + serde::Serialize>(
             .map_err(|_| WriteFailed)?;
             // The preserved bytes must represent exactly the state we publish.
             if parse_snapshot(Some(&bytes))? != content {
-                return Err(WriteFailed);
+                return Err(WriteFailed.into());
             }
-            let mut reread = None;
-            let mut read_failed = false;
-            let written = yard_paths::write_atomic_if(&path, &bytes, || {
-                let current = read_bytes(&path).map_err(|_| {
-                    read_failed = true;
-                    io::Error::other("settings.json could not be read")
-                })?;
-                let matches = current == before;
-                reread = Some(current);
-                Ok(matches)
+            let mut checked = Ok(false);
+            let written = yard_paths::write_atomic_if_keeping_mode(&target, &bytes, || {
+                checked = snapshot_matches(&path, &target, &before);
+                Ok(matches!(checked, Ok(true)))
             })
-            .map_err(|_| {
-                if read_failed {
-                    UnreadableFile
-                } else {
-                    WriteFailed
-                }
-            })?;
+            .map_err(|_| WriteFailed)?;
+            checked?;
             if written {
                 sections::record_written_bytes(cx, bytes);
                 return Ok(FieldUpdate {
@@ -201,20 +223,23 @@ fn update_field_impl<T: Settings + serde::Serialize>(
                     written: true,
                 });
             }
-            before = reread.expect("the replacement check ran");
-        } else {
-            let current = read_bytes(&path)?;
-            if current == before {
-                return Ok(FieldUpdate {
-                    path,
-                    content: parse_snapshot(current.as_deref())?,
-                    written: false,
-                });
-            }
-            before = current;
+        } else if snapshot_matches(&path, &target, &before)? {
+            return Ok(FieldUpdate {
+                path,
+                content: parse_snapshot(before.as_deref())?,
+                written: false,
+            });
         }
     }
-    Err(ConcurrentChange)
+    Err(ConcurrentChange.into())
+}
+
+fn snapshot_matches(
+    path: &Path,
+    target: &Path,
+    before: &Option<Vec<u8>>,
+) -> Result<bool, UpdateError> {
+    Ok(write_target(path)? == target && read_bytes(target)? == *before)
 }
 
 fn parse_snapshot(bytes: Option<&[u8]>) -> Result<Content, WriteRefusal> {

@@ -88,6 +88,16 @@ fn a_write_opens_a_group_and_a_failed_write_is_a_warning() {
         assert!(yard_paths::write_atomic(&taken, b"x").is_err());
     });
 
+    let checked = Trace::default();
+    tracing::subscriber::with_default(checked.clone(), || {
+        assert!(yard_paths::write_atomic_if_keeping_mode(&file, b"secret", || Ok(true)).unwrap());
+    });
+    let checked = checked.0.lock().unwrap();
+    assert_eq!(checked.len(), 2, "{checked:#?}");
+    assert!(checked[0].starts_with("INFO file-write"), "{checked:#?}");
+    assert_eq!(checked[1], "  DEBUG message=written bytes=6");
+    assert!(!checked.join("\n").contains("secret"));
+
     let lines = trace.0.lock().unwrap();
     assert_eq!(
         *lines,

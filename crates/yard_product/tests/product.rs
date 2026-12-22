@@ -50,3 +50,9 @@ fn new_returns_a_product_for_identifiers_the_contract_accepts_and_refuses() {
         assert_eq!(product.identifier, identifier, "{identifier}");
     }
 }
+
+#[test]
+fn allow_root_uses_the_product_environment_prefix() {
+    let product = yard_product::Product::new("Sample-app 2.0", "1", "vn.risotech.sample");
+    assert_eq!(product.allow_root_variable(), "SAMPLE_APP_2_0_ALLOW_ROOT");
+}

@@ -295,14 +295,55 @@ pub fn start_instance(
     scheme: &str,
 ) -> (Instance, (Vec<String>, Vec<PathBuf>)) {
     let _group = tracing::info_span!("instance-start").entered();
+    let (request, batch) = read_arguments(arguments, scheme);
+    let instance = check_instance(paths, identifier, &request);
+    log_forwarded(&instance, request.len(), &batch);
+    (instance, batch)
+}
+
+/// The first half of [`start_instance`], for a start that does not own the
+/// profile yet: hands the arguments to an instance that already listens, and
+/// never listens itself, so that a start still waiting for the profile holds
+/// no request that it could lose. `None` when no instance listens; then
+/// [`listen_instance`] looks again once the profile is this start's.
+pub fn forward_instance(
+    paths: &yard_paths::Paths,
+    identifier: &str,
+    arguments: impl IntoIterator<Item = OsString>,
+    scheme: &str,
+) -> (Option<Instance>, (Vec<String>, Vec<PathBuf>)) {
+    let _group = tracing::info_span!("instance-start").entered();
+    let (request, batch) = read_arguments(arguments, scheme);
+    let instance = find_instance(paths, identifier, &request);
+    if let Some(instance) = &instance {
+        log_forwarded(instance, request.len(), &batch);
+    }
+    (instance, batch)
+}
+
+/// The second half, once the profile is this start's: makes it the one
+/// instance, unless one that holds no profile lock listens by now.
+pub fn listen_instance(
+    paths: &yard_paths::Paths,
+    identifier: &str,
+    arguments: &(Vec<String>, Vec<PathBuf>),
+) -> Instance {
+    let _group = tracing::info_span!("instance-start").entered();
+    let request = instance_arguments(&arguments.0, &arguments.1);
+    let instance = check_instance(paths, identifier, &request);
+    log_forwarded(&instance, request.len(), arguments);
+    instance
+}
+
+/// The request for the command line's `arguments`, and the URLs and files
+/// this start opens itself if it goes on.
+fn read_arguments(
+    arguments: impl IntoIterator<Item = OsString>,
+    scheme: &str,
+) -> (Vec<String>, (Vec<String>, Vec<PathBuf>)) {
     let cwd = std::env::current_dir().unwrap_or_default();
     let (urls, files) = classify_arguments(arguments, scheme, &cwd);
-    let mut request = urls.clone();
-    request.extend(
-        files
-            .iter()
-            .filter_map(|path| Url::from_file_path(path).ok().map(String::from)),
-    );
+    let request = instance_arguments(&urls, &files);
     let encoded_paths = request.len() - urls.len();
     if encoded_paths != files.len() {
         log::warn!(
@@ -310,11 +351,59 @@ pub fn start_instance(
             files.len() - encoded_paths
         );
     }
-    let instance = check_instance(paths, identifier, &request);
+    (request, (urls, files))
+}
+
+fn log_forwarded(instance: &Instance, sent: usize, (urls, _): &(Vec<String>, Vec<PathBuf>)) {
     if matches!(instance, Instance::Forwarded) {
-        tracing::debug!(urls = urls.len(), paths = encoded_paths, "forwarded");
+        tracing::debug!(urls = urls.len(), paths = sent - urls.len(), "forwarded");
     }
-    (instance, (urls, files))
+}
+
+/// Only probes for a peer during a lock retry, and changes nothing: the
+/// profile's wait owns the retry schedule, and `deadline` is its end, which no
+/// try outlasts. `None` leaves the start to try again; [`Instance::Forwarded`]
+/// and [`Instance::Refused`] are final, and a refusal is already logged. A
+/// start never probes the `listener` it holds, which would take its own
+/// request.
+#[cfg(any(target_os = "linux", windows))]
+pub fn retry_instance(
+    paths: &yard_paths::Paths,
+    identifier: &str,
+    arguments: &(Vec<String>, Vec<PathBuf>),
+    listener: Option<&InstanceListener>,
+    deadline: std::time::Instant,
+) -> Option<Instance> {
+    #[cfg(target_os = "linux")]
+    {
+        // A datagram is taken at once or not at all.
+        let _ = (identifier, deadline);
+        if listener.is_some_and(|current| current.inner.owns_socket()) {
+            return None;
+        }
+        let request = encode_request(&instance_arguments(&arguments.0, &arguments.1));
+        unix::retry(&paths.instance_dir(), &paths.instance_socket(), &request)
+    }
+    #[cfg(windows)]
+    {
+        // The Windows listener thread holds the unique instance mutex.
+        if listener.is_some_and(|current| !current.inner.thread.is_finished()) {
+            return None;
+        }
+        let names = windows::Names::new(&instance_name(paths, identifier)).ok()?;
+        let request = encode_request(&instance_arguments(&arguments.0, &arguments.1));
+        windows::retry(&names, &request, deadline)
+    }
+}
+
+fn instance_arguments(urls: &[String], files: &[PathBuf]) -> Vec<String> {
+    let mut request = urls.to_vec();
+    request.extend(
+        files
+            .iter()
+            .filter_map(|path| Url::from_file_path(path).ok().map(String::from)),
+    );
+    request
 }
 
 /// Hands the arguments to the instance already running, or, when none runs,
@@ -360,6 +449,92 @@ pub fn check_instance(
             tracing::debug!(reason);
             Instance::Alone(reason.into())
         }
+    }
+}
+
+/// The Unix socket's [`check_instance`] with the receiver's `spawn` given, so
+/// that a test can fail it.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn check_instance_with_spawn(
+    paths: &yard_paths::Paths,
+    arguments: &[String],
+    spawn: impl FnOnce(
+        std::os::unix::net::UnixDatagram,
+    ) -> std::io::Result<futures::channel::mpsc::UnboundedReceiver<Vec<u8>>>,
+) -> Instance {
+    let socket = paths.instance_socket();
+    let _group = tracing::info_span!("instance-check", socket = %socket.display()).entered();
+    unix::check_with(
+        &paths.instance_dir(),
+        &socket,
+        &paths.instance_lock(),
+        arguments,
+        spawn,
+    )
+}
+
+/// [`check_instance`] on Windows with a step run before the listener's event,
+/// and one before its thread, is made, so that a test can fail either.
+#[cfg(all(windows, feature = "test-support"))]
+#[doc(hidden)]
+pub fn check_instance_with_receiver_setup(
+    paths: &yard_paths::Paths,
+    identifier: &str,
+    before_event: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    before_spawn: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) -> Instance {
+    let names = match windows::Names::new(&instance_name(paths, identifier)) {
+        Ok(names) => names,
+        Err(reason) => return windows::alone(reason),
+    };
+    let _group = tracing::info_span!("instance-check", socket = %names.pipe).entered();
+    windows::check_with(&names, &[], before_event, before_spawn)
+}
+
+/// The wait for an instance that disconnected to exit, with its looks, its
+/// clock, and its sleeps given, so that a test can count them.
+#[cfg(all(windows, feature = "test-support"))]
+#[doc(hidden)]
+pub fn wait_for_instance_exit_with(
+    mutex_exists: impl FnMut() -> bool,
+    remaining: impl FnMut() -> std::time::Duration,
+    sleep: impl FnMut(std::time::Duration),
+) -> bool {
+    windows::wait_for_exit(mutex_exists, remaining, sleep)
+}
+
+/// As [`check_instance`], without ever listening or changing the data folder.
+fn find_instance(
+    paths: &yard_paths::Paths,
+    identifier: &str,
+    arguments: &[String],
+) -> Option<Instance> {
+    #[cfg(windows)]
+    {
+        let name = instance_name(paths, identifier);
+        match windows::Names::new(&name) {
+            Ok(names) => {
+                let _group = tracing::info_span!("instance-check", socket = %names.pipe).entered();
+                windows::forward(&names, arguments)
+            }
+            Err(reason) => {
+                let _group = tracing::info_span!("instance-check", socket = %name).entered();
+                Some(windows::alone(reason))
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = identifier;
+        let socket = paths.instance_socket();
+        let _group = tracing::info_span!("instance-check", socket = %socket.display()).entered();
+        unix::forward(&paths.instance_dir(), &socket, arguments)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (paths, identifier, arguments);
+        None
     }
 }
 
@@ -470,6 +645,7 @@ mod unix {
     use gpui::App;
     use std::{
         fs,
+        hash::{BuildHasher as _, RandomState},
         io::ErrorKind,
         os::unix::{
             fs::{
@@ -506,6 +682,16 @@ mod unix {
     }
 
     impl Listener {
+        /// Whether the socket at the instance path is this listener's. Only
+        /// device and inode say so: the receiving thread keeps the socket
+        /// open, so no other gets its inode, while anyone who may write the
+        /// socket may change its modification time.
+        pub(super) fn owns_socket(&self) -> bool {
+            fs::symlink_metadata(&self.cleanup.path).is_ok_and(|metadata| {
+                (metadata.dev(), metadata.ino()) == (self.cleanup.id.dev, self.cleanup.id.ino)
+            })
+        }
+
         #[cfg(test)]
         pub(super) fn requests_for_tests(&mut self) -> &mut UnboundedReceiver<Vec<u8>> {
             &mut self.requests
@@ -582,12 +768,60 @@ mod unix {
     }
 
     /// Looks for the instance on `socket` and hands it the arguments, or,
-    /// when none listens, binds `socket` and receives on a thread of its
-    /// own. The lock is held from the second look to the bind, so two
-    /// starts never both bind, and none removes the socket of another that
-    /// just bound it.
+    /// when none listens, receives on a thread of its own and puts its socket
+    /// there. The lock is held from the second look to the end, so two starts
+    /// never both listen, and none removes the socket of another that just
+    /// did.
     pub(super) fn check(dir: &Path, socket: &Path, lock: &Path, arguments: &[String]) -> Instance {
         check_with(dir, socket, lock, arguments, receive)
+    }
+
+    /// The first look of [`check`]: hands the arguments to the instance on
+    /// `socket`, or returns `None` when none listens there. It only reads, so
+    /// a start that does not own the profile yet may call it.
+    pub(super) fn forward(dir: &Path, socket: &Path, arguments: &[String]) -> Option<Instance> {
+        let uid = own_uid();
+        if let Err(error) = SocketAddr::from_pathname(socket) {
+            return Some(alone(format!(
+                "the instance socket's path cannot be used ({error})"
+            )));
+        }
+        match may_look_in(dir, uid) {
+            Ok(true) => send(socket, &encode_request(arguments), uid, false),
+            Ok(false) => None,
+            Err(reason) => Some(alone(reason)),
+        }
+    }
+
+    /// One try to hand the request over, which only reads and never waits:
+    /// `None` while no instance can be reached.
+    pub(super) fn retry(
+        dir: &Path,
+        socket: &Path,
+        request: &Result<Vec<u8>, RequestError>,
+    ) -> Option<Instance> {
+        let uid = own_uid();
+        if !matches!(may_look_in(dir, uid), Ok(true)) {
+            return None;
+        }
+        send(socket, request, uid, true)
+            .filter(|instance| matches!(instance, Instance::Forwarded | Instance::Refused(_)))
+    }
+
+    /// Whether a socket may be looked for in `dir`, judged without changing
+    /// anything: `Ok(false)` while there is no folder that only `uid` may
+    /// write to, which [`private_folder`] later makes.
+    fn may_look_in(dir: &Path, uid: u32) -> Result<bool, String> {
+        let metadata = match fs::symlink_metadata(dir) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("the instance folder cannot be read ({error})")),
+        };
+        if let Some(parent) = dir.parent() {
+            parent_is_safe(parent, uid)?;
+        }
+        is_own_folder(&metadata, uid)?;
+        Ok(metadata.mode() & 0o022 == 0)
     }
 
     pub(super) fn check_with(
@@ -597,25 +831,20 @@ mod unix {
         arguments: &[String],
         spawn: impl FnOnce(UnixDatagram) -> std::io::Result<UnboundedReceiver<Vec<u8>>>,
     ) -> Instance {
-        let uid = own_uid();
-        if let Err(error) = SocketAddr::from_pathname(socket) {
-            return alone(format!(
-                "the instance socket's path cannot be used ({error})"
-            ));
+        if let Some(instance) = forward(dir, socket, arguments) {
+            return instance;
         }
+        let uid = own_uid();
         if let Err(reason) = private_folder(dir, uid) {
             return alone(reason);
         }
         let request = encode_request(arguments);
-        if let Some(instance) = send(socket, &request, uid) {
-            return instance;
-        }
         let _lock = match take_lock(lock, uid) {
             Ok(lock) => lock,
             Err(reason) => return alone(reason),
         };
         // Another start may have bound the socket while this one waited.
-        if let Some(instance) = send(socket, &request, uid) {
+        if let Some(instance) = send(socket, &request, uid, false) {
             return instance;
         }
         match fs::symlink_metadata(socket) {
@@ -637,23 +866,23 @@ mod unix {
                 tracing::debug!("stale socket removed");
             }
         }
-        let listener = match UnixDatagram::bind(socket) {
+        // Bound under a name of this start's own and published only once it
+        // is read, so that no start has a request taken that no one will read.
+        // The name is no longer than the socket's, so a path that fits the one
+        // fits the other.
+        let own = RandomState::new().hash_one(std::process::id()) as u32;
+        let staging = socket.with_file_name(format!("new.{own:08x}"));
+        let listener = match UnixDatagram::bind(&staging) {
             Ok(listener) => listener,
-            Err(error) if error.kind() == ErrorKind::AddrInUse => {
-                if let Some(instance) = send(socket, &request, uid) {
-                    return instance;
-                }
-                return alone(format!("the instance socket cannot be bound ({error})"));
-            }
             Err(error) => return alone(format!("the instance socket cannot be bound ({error})")),
         };
-        let id = match fs::set_permissions(socket, fs::Permissions::from_mode(0o600))
-            .and_then(|()| mark_socket(socket))
+        let id = match fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))
+            .and_then(|()| mark_socket(&staging))
         {
             Ok(id) => id,
             Err(error) => {
                 drop(listener);
-                let _ = fs::remove_file(socket);
+                let _ = fs::remove_file(&staging);
                 return alone(format!(
                     "the instance socket cannot be made private ({error})"
                 ));
@@ -662,12 +891,19 @@ mod unix {
         let requests = match spawn(listener) {
             Ok(requests) => requests,
             Err(error) => {
-                let _ = fs::remove_file(socket);
+                remove_staging(&staging, id);
                 let reason = format!("the instance listener did not start ({error})");
                 log::error!("{reason}; running without a single instance");
                 return Instance::Alone(reason);
             }
         };
+        // A second name for the socket, since a rename would replace what was
+        // put at the path meanwhile.
+        let published = fs::hard_link(&staging, socket);
+        remove_staging(&staging, id);
+        if let Err(error) = published {
+            return alone(format!("the instance socket cannot be published ({error})"));
+        }
         tracing::debug!("listening");
         Instance::Listening(InstanceListener {
             inner: Listener {
@@ -679,6 +915,14 @@ mod unix {
                 },
             },
         })
+    }
+
+    /// Removes the socket `id` from `staging`, and nothing that took its
+    /// place there.
+    fn remove_staging(staging: &Path, id: SocketId) {
+        if fs::symlink_metadata(staging).is_ok_and(|metadata| SocketId::of(&metadata) == id) {
+            let _ = fs::remove_file(staging);
+        }
     }
 
     fn alone(reason: String) -> Instance {
@@ -711,7 +955,12 @@ mod unix {
     /// Sends the request to the instance listening on `socket`, and says
     /// what came of it, or `None` when no instance listens there, or one
     /// may be starting.
-    fn send(socket: &Path, request: &Result<Vec<u8>, RequestError>, uid: u32) -> Option<Instance> {
+    pub(super) fn send(
+        socket: &Path,
+        request: &Result<Vec<u8>, RequestError>,
+        uid: u32,
+        nonblocking: bool,
+    ) -> Option<Instance> {
         match fs::symlink_metadata(socket) {
             Err(error) if error.kind() == ErrorKind::NotFound => return None,
             Err(error) => {
@@ -728,9 +977,12 @@ mod unix {
             Ok(_) => {}
         }
         let sender = match UnixDatagram::unbound().and_then(|sender| {
-            sender
-                .set_write_timeout(Some(SEND_TIMEOUT))
-                .map(|()| sender)
+            if nonblocking {
+                sender.set_nonblocking(true)?;
+            } else {
+                sender.set_write_timeout(Some(SEND_TIMEOUT))?;
+            }
+            Ok(sender)
         }) {
             Ok(sender) => sender,
             Err(error) => {
@@ -741,8 +993,8 @@ mod unix {
         };
         match sender.connect(socket) {
             Ok(()) => {}
-            // Refused: a stale socket. Denied: a socket bound but not yet
-            // made private, so its instance is starting.
+            // Refused: a stale socket. Denied: a socket that is not writable
+            // yet, so its instance is starting.
             Err(error)
                 if matches!(
                     error.kind(),
@@ -769,6 +1021,7 @@ mod unix {
                 Some(Instance::Forwarded)
             }
             Err(error) if error.kind() == ErrorKind::ConnectionRefused => None,
+            Err(error) if nonblocking && error.kind() == ErrorKind::WouldBlock => None,
             Err(error) => Some(refused(error.to_string())),
         }
     }
@@ -813,6 +1066,28 @@ mod unix {
         Ok(())
     }
 
+    fn parent_is_safe(parent: &Path, uid: u32) -> Result<(), String> {
+        let metadata = fs::metadata(parent)
+            .map_err(|error| format!("the data folder cannot be read ({error})"))?;
+        data_folder_is_safe(
+            metadata.mode(),
+            metadata.uid(),
+            metadata.gid(),
+            uid,
+            own_egid(),
+        )
+    }
+
+    fn is_own_folder(metadata: &fs::Metadata, uid: u32) -> Result<(), String> {
+        if !metadata.is_dir() {
+            return Err("the instance folder's path is not a folder".into());
+        }
+        if metadata.uid() != uid {
+            return Err("the instance folder belongs to another user".into());
+        }
+        Ok(())
+    }
+
     /// Makes `dir` a folder of `uid` that only `uid` may enter, in a folder
     /// of `uid` that no one else may write to, so no one can swap it.
     pub(super) fn private_folder(dir: &Path, uid: u32) -> Result<(), String> {
@@ -827,15 +1102,7 @@ mod unix {
                     .and_then(|()| fs::set_permissions(parent, fs::Permissions::from_mode(0o700)))
                     .map_err(|error| format!("the data folder cannot be created ({error})"))?;
             }
-            let metadata = fs::metadata(parent)
-                .map_err(|error| format!("the data folder cannot be read ({error})"))?;
-            data_folder_is_safe(
-                metadata.mode(),
-                metadata.uid(),
-                metadata.gid(),
-                uid,
-                own_egid(),
-            )?;
+            parent_is_safe(parent, uid)?;
         }
         match fs::DirBuilder::new().mode(0o700).create(dir) {
             Ok(()) => {}
@@ -846,12 +1113,7 @@ mod unix {
         }
         let metadata = fs::symlink_metadata(dir)
             .map_err(|error| format!("the instance folder cannot be read ({error})"))?;
-        if !metadata.is_dir() {
-            return Err("the instance folder's path is not a folder".into());
-        }
-        if metadata.uid() != uid {
-            return Err("the instance folder belongs to another user".into());
-        }
+        is_own_folder(&metadata, uid)?;
         if metadata.mode() & 0o077 != 0 {
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
                 .map_err(|error| format!("the instance folder cannot be made private ({error})"))?;
@@ -1012,9 +1274,8 @@ mod windows {
 
     #[derive(Debug)]
     pub(super) struct Listener {
-        // TODO(windows-listener-teardown): A refused start keeps its pipe and mutex until it exits, so a third start's request is read and dropped. Cancel the pending ConnectNamedPipe and release the mutex on drop.
-        // https://github.com/Riso-platform-factory/YARD/issues/80
         pub(super) requests: UnboundedReceiver<Vec<u8>>,
+        pub(super) thread: std::thread::JoinHandle<()>,
     }
 
     /// A handle this module opened, closed when dropped.
@@ -1026,6 +1287,10 @@ mod windows {
             let _ = unsafe { CloseHandle(self.0) };
         }
     }
+
+    // SAFETY: a kernel handle may be used and closed from any thread, and each
+    // `Handle` has one owner.
+    unsafe impl Send for Handle {}
 
     /// The server end of the instance pipe, which the listener's thread owns.
     pub(super) struct Pipe(Handle);
@@ -1047,6 +1312,17 @@ mod windows {
     /// is reached, the mutex is created again, within the same
     /// [`SEND_TIMEOUT`].
     pub(super) fn check(names: &Names, arguments: &[String]) -> Instance {
+        check_with(names, arguments, || Ok(()), || Ok(()))
+    }
+
+    /// [`check`], with the steps [`start_listener`] takes before it makes its
+    /// event and its thread.
+    pub(super) fn check_with(
+        names: &Names,
+        arguments: &[String],
+        before_event: impl FnOnce() -> std::io::Result<()>,
+        before_spawn: impl FnOnce() -> std::io::Result<()>,
+    ) -> Instance {
         let request = encode_request(arguments);
         let deadline = Instant::now() + SEND_TIMEOUT;
         let mutex_name = HSTRING::from(&names.mutex);
@@ -1059,7 +1335,7 @@ mod windows {
             let status = unsafe { GetLastError() };
             let sent = match created {
                 Ok(mutex) if status != ERROR_ALREADY_EXISTS => {
-                    return listen(names, Handle(mutex));
+                    return listen(names, Handle(mutex), before_event, before_spawn);
                 }
                 Ok(mutex) => {
                     drop(Handle(mutex));
@@ -1082,8 +1358,39 @@ mod windows {
         }
     }
 
-    /// Makes this start, which created `mutex`, the one instance.
-    fn listen(names: &Names, mutex: Handle) -> Instance {
+    /// Hands the arguments to the running instance, or returns `None` when
+    /// none runs. It creates neither the mutex nor the pipe.
+    pub(super) fn forward(names: &Names, arguments: &[String]) -> Option<Instance> {
+        let mutex = HSTRING::from(&names.mutex);
+        if !mutex_exists(&mutex) {
+            return None;
+        }
+        let request = encode_request(arguments);
+        match send(&names.pipe, &mutex, &request, Instant::now() + SEND_TIMEOUT) {
+            Sent::Done(instance) => Some(instance),
+            Sent::Gone => None,
+        }
+    }
+
+    /// Makes this start, which created `mutex`, the one instance. The pipe is
+    /// made only once the listener's thread waits for it, so that no start
+    /// can write to a pipe that nothing will read.
+    fn listen(
+        names: &Names,
+        mutex: Handle,
+        before_event: impl FnOnce() -> std::io::Result<()>,
+        before_spawn: impl FnOnce() -> std::io::Result<()>,
+    ) -> Instance {
+        let (expose, inner) = match start_listener(before_event, before_spawn) {
+            Ok(started) => started,
+            Err(error) => {
+                drop(mutex);
+                tracing::debug!("instance mutex released");
+                let reason = format!("the instance listener did not start ({error})");
+                log::error!("{reason}; running without a single instance");
+                return Instance::Alone(reason);
+            }
+        };
         let pipe = match create_pipe(&names.pipe) {
             Ok(pipe) => pipe,
             Err(reason) => {
@@ -1096,20 +1403,11 @@ mod windows {
         };
         // The listener's thread holds the mutex while it listens, which is
         // as long as this process runs unless the pipe fails, so that the
-        // installer's `AppMutex` sees the app.
-        let requests = match receive(pipe, mutex) {
-            Ok(requests) => requests,
-            Err(error) => {
-                tracing::debug!("instance mutex released");
-                let reason = format!("the instance listener did not start ({error})");
-                log::error!("{reason}; running without a single instance");
-                return Instance::Alone(reason);
-            }
-        };
+        // installer's `AppMutex` sees the app. It waits until this send or
+        // the sender's drop, so the send reaches it.
+        let _ = expose.send((pipe, mutex));
         tracing::debug!("listening");
-        Instance::Listening(InstanceListener {
-            inner: Listener { requests },
-        })
+        Instance::Listening(InstanceListener { inner })
     }
 
     pub(super) fn alone(reason: String) -> Instance {
@@ -1267,6 +1565,58 @@ mod windows {
         }
     }
 
+    /// One try to hand the request over before `deadline`: a missing or busy
+    /// pipe is left to the caller's next try, without a wait or a line in the
+    /// log, and no other failure to open it is. Once the pipe opens, what
+    /// comes of it is final, since a write that did not end may still be
+    /// delivered.
+    pub(super) fn retry(
+        names: &Names,
+        request: &Result<Vec<u8>, RequestError>,
+        deadline: Instant,
+    ) -> Option<Instance> {
+        let mutex = HSTRING::from(&names.mutex);
+        if Instant::now() >= deadline || !mutex_exists(&mutex) {
+            return None;
+        }
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => return Some(refused(error.to_string())),
+        };
+        let client = match open_pipe(&HSTRING::from(&names.pipe)) {
+            Ok(client) => client,
+            Err(error) if is(&error, ERROR_FILE_NOT_FOUND) || is(&error, ERROR_PIPE_BUSY) => {
+                return None;
+            }
+            Err(error) => {
+                return Some(refused(format!("the pipe cannot be opened ({error})")));
+            }
+        };
+        match hand_over(client, &mutex, request, deadline) {
+            Sent::Done(instance) => Some(instance),
+            Sent::Gone => None,
+        }
+    }
+
+    /// Opens the instance pipe for writing, once.
+    fn open_pipe(name: &HSTRING) -> ::windows::core::Result<Handle> {
+        // SAFETY: the name is a valid string, and the handle is closed when
+        // dropped. The server may only identify this process, never act as
+        // it.
+        unsafe {
+            CreateFileW(
+                name,
+                (FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        }
+        .map(Handle)
+    }
+
     /// Hands the request to the instance listening on `pipe` before
     /// `deadline`: opening the pipe, while it does not exist yet or is busy,
     /// checking its user, and writing.
@@ -1287,23 +1637,10 @@ mod windows {
             if Instant::now() >= deadline {
                 return Sent::Done(timed_out(busy.as_deref(), tries.count));
             }
-            // SAFETY: the name is a valid string, and the handle is closed
-            // when `client` drops. The server may only identify this
-            // process, never act as it.
-            let opened = unsafe {
-                CreateFileW(
-                    &name,
-                    (FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES).0,
-                    FILE_SHARE_NONE,
-                    None,
-                    OPEN_EXISTING,
-                    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_OVERLAPPED,
-                    None,
-                )
-            };
+            let opened = open_pipe(&name);
             let remaining = deadline.saturating_duration_since(Instant::now());
             match opened {
-                Ok(client) => break Handle(client),
+                Ok(client) => break client,
                 Err(error) if is(&error, ERROR_FILE_NOT_FOUND) => {
                     if !mutex_exists(mutex) {
                         return Sent::Gone;
@@ -1334,6 +1671,23 @@ mod windows {
         hand_over(client, mutex, request, deadline)
     }
 
+    /// Looks until the mutex is gone, which is `true`, or until no time
+    /// remains, which is `false`. No sleep is longer than what remains.
+    pub(super) fn wait_for_exit(
+        mut exists: impl FnMut() -> bool,
+        mut remaining: impl FnMut() -> Duration,
+        mut sleep: impl FnMut(Duration),
+    ) -> bool {
+        while exists() {
+            let left = remaining();
+            if left.is_zero() {
+                return false;
+            }
+            sleep(EXIT_POLL.min(left));
+        }
+        true
+    }
+
     /// Checks that the server of `client` runs as this user, lets it take
     /// the foreground, and writes the request, all before `deadline`. If the
     /// server cannot be looked up, or the write is refused at once, and the
@@ -1347,14 +1701,19 @@ mod windows {
         // An instance that disconnected may be exiting: the system closes
         // its handles in any order, so its mutex may outlive its pipe for a
         // moment, and is waited for until the deadline.
-        let ended = |reason: String, disconnected: bool| loop {
-            if !mutex_exists(mutex) {
-                return Sent::Gone;
+        let ended = |reason: String, disconnected: bool| {
+            let remaining = || {
+                if disconnected {
+                    deadline.saturating_duration_since(Instant::now())
+                } else {
+                    Duration::ZERO
+                }
+            };
+            if wait_for_exit(|| mutex_exists(mutex), remaining, std::thread::sleep) {
+                Sent::Gone
+            } else {
+                Sent::Done(refused(reason))
             }
-            if !disconnected || Instant::now() >= deadline {
-                return Sent::Done(refused(reason));
-            }
-            std::thread::sleep(EXIT_POLL);
         };
         let mut server = 0;
         // SAFETY: `client` is an open pipe, and `server` a valid place.
@@ -1430,12 +1789,7 @@ mod windows {
     /// message, and gives up at `deadline`, so that an instance that does
     /// not read never holds this start up.
     fn write(client: Handle, request: &[u8], deadline: Instant) -> Written {
-        let not_in_time = || {
-            format!(
-                "the running instance did not take the request within {} seconds",
-                SEND_TIMEOUT.as_secs()
-            )
-        };
+        let not_in_time = || "the running instance did not take the request in time".to_owned();
         // SAFETY: a manual-reset event without a name, closed when dropped.
         let event = match unsafe { CreateEventW(None, true, false, None) } {
             Ok(event) => Handle(event),
@@ -1550,10 +1904,6 @@ mod windows {
         _mutex: Handle,
     }
 
-    // SAFETY: these handles may be used from any thread, and only the
-    // listener's thread uses them.
-    unsafe impl Send for Listening {}
-
     /// Receives each message on the pipe on a thread of its own, and sends
     /// it on, each in the group `instance-receive`; the main thread then
     /// handles it in `instance-request`, as on Linux. A message larger than a
@@ -1561,24 +1911,43 @@ mod windows {
     /// The thread holds `mutex`, the instance's, for as long as it listens:
     /// if the pipe fails for good, it closes the mutex, so that later starts
     /// run on their own instead of waiting for it.
+    #[cfg(test)]
     pub(super) fn receive(
         pipe: Pipe,
         mutex: Handle,
     ) -> std::io::Result<UnboundedReceiver<Vec<u8>>> {
+        let (expose, listener) = start_listener(|| Ok(()), || Ok(()))?;
+        expose
+            .send((pipe, mutex))
+            .map_err(|_| std::io::Error::other("the listener's thread ended"))?;
+        Ok(listener.requests)
+    }
+
+    /// Starts the listener's thread, which receives on the pipe sent to it
+    /// with the instance mutex, and ends if the sender is dropped instead.
+    fn start_listener(
+        before_event: impl FnOnce() -> std::io::Result<()>,
+        before_spawn: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<(std::sync::mpsc::Sender<(Pipe, Handle)>, Listener)> {
+        before_event()?;
         // SAFETY: a manual-reset event without a name, closed when dropped.
         let event = unsafe { CreateEventW(None, true, false, None) }
             .map(Handle)
             .map_err(std::io::Error::other)?;
-        let listening = Listening {
-            pipe,
-            event,
-            _mutex: mutex,
-        };
+        let (expose, exposed) = std::sync::mpsc::channel();
         let (tx, rx) = futures::channel::mpsc::unbounded();
-        std::thread::Builder::new()
+        before_spawn()?;
+        let thread = std::thread::Builder::new()
             .name("instance-listener".into())
             .spawn(move || {
-                let listening = listening;
+                let Ok((pipe, mutex)) = exposed.recv() else {
+                    return;
+                };
+                let listening = Listening {
+                    pipe,
+                    event,
+                    _mutex: mutex,
+                };
                 let handle = (listening.pipe.0).0;
                 let event = &listening.event;
                 let stopped = |error: &dyn std::fmt::Display| {
@@ -1621,7 +1990,11 @@ mod windows {
                     }
                 }
             })?;
-        Ok(rx)
+        let listener = Listener {
+            requests: rx,
+            thread,
+        };
+        Ok((expose, listener))
     }
 
     /// Waits for the next start to connect. A start that connected, and

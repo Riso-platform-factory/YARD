@@ -67,6 +67,8 @@ struct Diagnostic {
 }
 
 struct Captured {
+    // Keep the unfiltered fields as well, including nested yard_paths calls.
+    raw: Vec<String>,
     next_id: u64,
     next_seq: u64,
     spans: BTreeMap<u64, &'static str>,
@@ -80,6 +82,7 @@ struct Captured {
 impl Captured {
     const fn new() -> Self {
         Self {
+            raw: Vec::new(),
             next_id: 1,
             next_seq: 1,
             spans: BTreeMap::new(),
@@ -111,16 +114,17 @@ static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_settings")
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
         let message = record.args().to_string();
         let mut captured = CAPTURED.lock().unwrap();
+        captured.raw.push(message.clone());
+        if !record.target().starts_with("yard_settings") {
+            return;
+        }
         let group = captured.current_settings_group();
         captured.diagnostics.push(Diagnostic {
             level: record.level(),
@@ -132,7 +136,7 @@ impl log::Log for Diagnostics {
     fn flush(&self) {}
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Fields {
     message: Option<String>,
     values: BTreeMap<&'static str, String>,
@@ -190,6 +194,7 @@ impl tracing::Subscriber for Trace {
         let metadata = attributes.metadata();
         let target = metadata.target();
         let mut captured = CAPTURED.lock().unwrap();
+        captured.raw.push(format!("{} {fields:?}", metadata.name()));
         let id = captured.next_id;
         captured.next_id += 1;
         if target.starts_with("yard_settings") {
@@ -208,18 +213,23 @@ impl tracing::Subscriber for Trace {
         tracing::span::Id::from_u64(id)
     }
 
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record(&self, _: &tracing::span::Id, record: &tracing::span::Record<'_>) {
+        let mut fields = Fields::default();
+        record.record(&mut fields);
+        CAPTURED.lock().unwrap().raw.push(format!("{fields:?}"));
+    }
 
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
         let metadata = event.metadata();
-        if !metadata.target().starts_with("yard_settings") {
-            return;
-        }
         let mut fields = Fields::default();
         event.record(&mut fields);
         let mut captured = CAPTURED.lock().unwrap();
+        captured.raw.push(format!("{fields:?}"));
+        if !metadata.target().starts_with("yard_settings") {
+            return;
+        }
         let seq = captured.next_sequence();
         let group = captured.current_settings_group();
         captured.events.push(Event {
@@ -659,6 +669,80 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
             fs::read_to_string(&sealed_path).unwrap(),
             r#"{"first": {"size": 7}}"#
         );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Give the target directory and basename independent markers.
+            // A path reduced to either component still discloses the target.
+            let folder = "private-target-directory";
+            let stem = "private-target-name";
+            let target = temp.path().join(folder).join(format!("{stem}.json"));
+            fs::create_dir(target.parent().unwrap()).unwrap();
+            fs::rename(&path, &target).unwrap();
+            symlink(&target, &path).unwrap();
+            let cursor = CAPTURED.lock().unwrap().raw.len();
+            cx.update(|cx| write::<First>(cx, "size", json!(13)));
+            assert!(path.is_symlink());
+            let updated: serde_json::Value =
+                serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+            assert_eq!(updated["first"]["size"], 13);
+            cx.update(|cx| yard_settings::reset::<First>(cx, "size"));
+            cx.read(|cx| assert_eq!(get::<First>(cx).size, First::default().size));
+            // A failed write through a resolvable link must also keep the
+            // target out of diagnostic messages.
+            fs::write(&target, b"{").unwrap();
+            let before_warning = CAPTURED.lock().unwrap().diagnostics.len();
+            cx.update(|cx| write::<First>(cx, "size", json!(15)));
+            let raw = {
+                let captured = CAPTURED.lock().unwrap();
+                assert_eq!(
+                    diagnostics_since(&captured, before_warning, 1)[0].level,
+                    log::Level::Warn
+                );
+                captured.raw[cursor..].to_vec()
+            };
+            assert!(
+                raw.iter().any(|line| line.starts_with("file-write ")),
+                "{raw:#?}"
+            );
+            for line in raw {
+                assert!(
+                    !line.contains(folder) && !line.contains(stem),
+                    "resolved target leaked in {line}"
+                );
+            }
+
+            let missing = "private-missing-target.json";
+            let secret = "private-setting-value";
+            fs::remove_file(&path).unwrap();
+            symlink(missing, &path).unwrap();
+            {
+                let captured = CAPTURED.lock().unwrap();
+                groups_cursor = captured.groups.len();
+                events_cursor = captured.events.len();
+                diagnostics_cursor = captured.diagnostics.len();
+            }
+            cx.update(|cx| {
+                write::<First>(cx, "greeting", json!(secret));
+                yard_settings::reset::<First>(cx, "greeting");
+            });
+            let captured = CAPTURED.lock().unwrap();
+            let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 2);
+            let groups = groups_since(&captured, groups_cursor, 2);
+            assert_write_group(&groups[0], &captured.entered_groups, "first", "greeting");
+            assert_eq!(groups[1].name, "settings-reset");
+            assert_eq!(groups[1].level, tracing::Level::INFO);
+            for (diagnostic, group) in diagnostics.iter().zip(groups) {
+                assert_eq!(diagnostic.level, log::Level::Warn);
+                assert_eq!(diagnostic.group, Some(group.id));
+            }
+            let events = &captured.events[events_cursor..];
+            let rendered = format!("{diagnostics:?} {groups:?} {events:?}");
+            for private in [missing, secret, temp.path().to_str().unwrap()] {
+                assert!(!rendered.contains(private), "{rendered}");
+            }
+        }
     });
 
     let captured = CAPTURED.lock().unwrap();

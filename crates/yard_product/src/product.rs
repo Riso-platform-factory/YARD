@@ -54,6 +54,11 @@ impl Product {
         format!("{}_HOME", self.environment_prefix())
     }
 
+    /// The environment variable that permits startup as root on Unix.
+    pub fn allow_root_variable(&self) -> String {
+        format!("{}_ALLOW_ROOT", self.environment_prefix())
+    }
+
     /// The environment variable controlling the product's lifecycle trace.
     pub fn lifecycle_variable(&self) -> String {
         format!("{}_LIFECYCLE", self.environment_prefix())

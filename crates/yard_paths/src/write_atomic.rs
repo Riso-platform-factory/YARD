@@ -19,6 +19,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let result = write_in_one_step(
         path,
         bytes,
+        None,
         || Ok(true),
         |path, error| {
             log::warn!(
@@ -42,9 +43,50 @@ pub fn write_atomic_if(
     bytes: &[u8],
     check: impl FnOnce() -> io::Result<bool>,
 ) -> io::Result<bool> {
-    let _span = tracing::info_span!("file-write", path = %path.display()).entered();
-    let result = write_in_one_step(path, bytes, check, |path, error| {
-        tracing::warn!(path = %path.display(), %error, "could not remove the temporary file");
+    checked_write(path, bytes, None, Some(path), check)
+}
+
+/// Like [`write_atomic_if`], preserving an existing file's Unix mode. A mode
+/// that changes before the rename skips the replacement, as a failed `check`
+/// does. The caller resolves any symbolic links before choosing the
+/// destination, so no line logged here names it.
+pub fn write_atomic_if_keeping_mode(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    let permissions = kept_permissions(path)?;
+    checked_write(path, bytes, permissions.clone(), None, || {
+        Ok(check()? && kept_permissions(path)? == permissions)
+    })
+}
+
+/// The mode a replacement of `path` keeps: none for a new file, or off Unix.
+fn kept_permissions(path: &Path) -> io::Result<Option<fs::Permissions>> {
+    #[cfg(unix)]
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(Some(metadata.permissions())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(None)
+    }
+}
+
+fn checked_write(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+    logged_path: Option<&Path>,
+    check: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    let logged_path = logged_path.map(|path| tracing::field::display(path.display()));
+    let _span = tracing::info_span!("file-write", path = logged_path).entered();
+    let result = write_in_one_step(path, bytes, permissions, check, |_, error| {
+        tracing::warn!(path = logged_path, %error, "could not remove the temporary file");
     });
     if let Ok(replaced) = result {
         if replaced {
@@ -59,6 +101,7 @@ pub fn write_atomic_if(
 fn write_in_one_step(
     path: &Path,
     bytes: &[u8],
+    permissions: Option<fs::Permissions>,
     check: impl FnOnce() -> io::Result<bool>,
     cleanup_failed: impl FnOnce(&Path, &io::Error),
 ) -> io::Result<bool> {
@@ -79,11 +122,20 @@ fn write_in_one_step(
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     // When this fails, there is no file of this call to remove.
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    if permissions.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Keep private bytes private even while the temporary file is visible.
+        options.mode(0o600);
+    }
+    let mut file = options.write(true).create_new(true).open(&temporary)?;
+    let written = file.write_all(bytes).and_then(|()| {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()
+    });
     // The handle is closed before the rename, so no handle of this write is
     // open when the file moves: on Windows an open handle can make the move
     // fail. `fs::rename` replaces an existing `path` on every platform, on

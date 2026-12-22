@@ -334,7 +334,8 @@ fn reset_outcome<T: Settings + Serialize>(cx: &mut App, field: &str) -> WriteOut
             write::publish_if_changed(cx, &path, content);
             WriteOutcome::Unchanged
         }
-        Err(reason) => {
+        Err(write::UpdateError::BrokenLink) => write::broken_link_refusal(),
+        Err(write::UpdateError::Refused(reason)) => {
             match reason {
                 UnknownSection | UnknownField | TypeMismatch | Managed => {
                     tracing::info!(?reason, "refused")
@@ -925,7 +926,8 @@ fn repair_for<T: Settings + Serialize>(cx: &mut App, field: Option<&str>) -> Wri
             write::publish(cx, &result.path, result.content);
             outcome
         }
-        Err(reason) => {
+        Err(write::UpdateError::BrokenLink) => write::broken_link_refusal(),
+        Err(write::UpdateError::Refused(reason)) => {
             tracing::info!(kind = "refused", "repair completed");
             WriteOutcome::Refused(reason)
         }

@@ -220,6 +220,12 @@ extern "C" fn at_exit() {
 /// knows where to write it, since the application's directories are worked out after
 /// this.
 pub fn start(product: Product) {
+    start_with_setup(product, || {});
+}
+
+/// Runs early process setup with both logs active, before spawning the
+/// lifecycle writer. Its channel queues the first records until then.
+pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
     PRODUCT
         .set(product)
         .unwrap_or_else(|_| panic!("{} logger initialized twice", product.name));
@@ -233,6 +239,7 @@ pub fn start(product: Product) {
         .ok()
         .filter(|filter| !filter.trim().is_empty());
     let mut invalid_filter = None;
+    let mut writer = None;
     if lifecycle_filter.is_some() || cfg!(debug_assertions) {
         let filter = lifecycle_filter.unwrap_or_else(|| "info".into());
         let filter = EnvFilter::try_new(&filter).unwrap_or_else(|error| {
@@ -241,10 +248,7 @@ pub fn start(product: Product) {
         });
         let (tx, rx) = mpsc::channel();
         let color = std::io::stderr().is_terminal();
-        std::thread::Builder::new()
-            .name(format!("{name}-lifecycle-writer"))
-            .spawn(move || writer::run(rx, color, name))
-            .expect("could not spawn lifecycle writer");
+        writer = Some((rx, color));
         let lifecycle = Arc::new(Lifecycle::new(tx, KNOWN_ERRORS));
         LIFECYCLE
             .set(lifecycle.clone())
@@ -278,6 +282,15 @@ pub fn start(product: Product) {
     log::set_max_level(log::LevelFilter::max());
     zlog::process_env(std::env::var(format!("{prefix}_LOG")).ok());
     zlog::filter::refresh_from_settings(&HashMap::default());
+    // The identification is the first line, before anything `setup` logs.
+    log::info!("{name} {app_version} ({identifier}) starting");
+    setup();
+    if let Some((rx, color)) = writer {
+        std::thread::Builder::new()
+            .name(format!("{name}-lifecycle-writer"))
+            .spawn(move || writer::run(rx, color, name))
+            .expect("could not spawn lifecycle writer");
+    }
 
     let start_thread = std::thread::current().id();
     let previous = std::panic::take_hook();
@@ -329,7 +342,6 @@ pub fn start(product: Product) {
         flush();
         previous(panic);
     }));
-    log::info!("{name} {app_version} ({identifier}) starting");
     if let Some(problem) = invalid_filter {
         log::warn!("invalid {lifecycle_variable} filter {problem}; using info");
     }

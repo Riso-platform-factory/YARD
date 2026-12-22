@@ -1,6 +1,8 @@
 //! Exclusive ownership of a profile for the lifetime of the process.
 use crate::Paths;
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Keeps the profile locked until dropped. The lock file is never removed.
 #[derive(Debug)]
@@ -12,23 +14,52 @@ pub struct ProfileLock {
 #[derive(Debug)]
 pub enum ProfileLockError {
     Held,
+    /// The running instance accepted the start during a retry.
+    Forwarded,
     Unavailable(String),
 }
 
 /// Takes the profile's exclusive, nonblocking lock before any profile writers run.
 pub fn take_profile_lock(paths: &Paths) -> Result<ProfileLock, ProfileLockError> {
+    take_profile_lock_waiting(paths, Duration::ZERO, || false)
+}
+
+/// Retries only a busy lock. Before each retry, give a starting instance
+/// the chance to accept the request and end the wait.
+pub fn take_profile_lock_waiting(
+    paths: &Paths,
+    wait: Duration,
+    mut forward: impl FnMut() -> bool,
+) -> Result<ProfileLock, ProfileLockError> {
     let _group = tracing::info_span!("profile-lock").entered();
-    let result = open_lock(paths).and_then(|file| match file.try_lock() {
-        Ok(()) => {
-            #[cfg(unix)]
-            tighten_mode(&file)?;
-            Ok(ProfileLock { _file: file })
+    let result = open_lock(paths).and_then(|file| {
+        let start = Instant::now();
+        let mut attempt = 0_u64;
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    tighten_mode(&file)?;
+                    return Ok(ProfileLock { _file: file });
+                }
+                Err(TryLockError::Error(error)) => return Err(unavailable(error)),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            let remaining = wait.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err(ProfileLockError::Held);
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(50)));
+            attempt += 1;
+            tracing::debug!(attempt, "retry");
+            if forward() {
+                return Err(ProfileLockError::Forwarded);
+            }
         }
-        Err(TryLockError::WouldBlock) => Err(ProfileLockError::Held),
-        Err(TryLockError::Error(error)) => Err(unavailable(error)),
     });
     match &result {
         Ok(_) => tracing::debug!("taken"),
+        Err(ProfileLockError::Forwarded) => tracing::debug!("forwarded"),
         Err(ProfileLockError::Held) => tracing::info!("held"),
         Err(ProfileLockError::Unavailable(reason)) => {
             log::warn!("profile lock unavailable: {reason}")
@@ -43,7 +74,7 @@ fn unavailable(error: std::io::Error) -> ProfileLockError {
 }
 
 fn open_lock(paths: &Paths) -> Result<File, ProfileLockError> {
-    fs::create_dir_all(paths.data_dir()).map_err(unavailable)?;
+    create_data_dir(paths.data_dir()).map_err(unavailable)?;
     let mut options = OpenOptions::new();
     options.create(true).truncate(false).write(true);
     #[cfg(unix)]
@@ -80,6 +111,21 @@ fn open_lock(paths: &Paths) -> Result<File, ProfileLockError> {
         }
     }
     Ok(file)
+}
+
+/// Creates the data folder. On Linux a new one is private whatever the umask:
+/// the single instance's socket goes under it, and this is its first writer.
+fn create_data_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if !dir.exists() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        return fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    fs::create_dir_all(dir)
 }
 
 #[cfg(unix)]

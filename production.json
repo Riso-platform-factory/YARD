@@ -29,14 +29,15 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "ca7c2d21203b4472",
+      "crates/yard_app/src/startup.rs": "1c71326ae2b4e5a9",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "b48673dad1234df7",
+      "crates/yard_app/src/startup/limits.rs": "90e127c0e259664a",
       "crates/yard_app/src/startup/managed_config.rs": "69f56a00334719a3",
       "crates/yard_app/src/startup/spellcheck.rs": "f9edf93323a7f9f9",
       "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
     },
-    "promoted": "2026-12-18"
+    "promoted": "2026-12-22"
   },
   "yard_app/window_creation": {
     "files": {
@@ -138,9 +139,9 @@
   },
   "yard_log/diagnostic_log": {
     "files": {
-      "crates/yard_log/src/diagnostic_log.rs": "cba1a1c950297333"
+      "crates/yard_log/src/diagnostic_log.rs": "4e5b413e6ea0e63c"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-22"
   },
   "yard_log/lifecycle_trace": {
     "files": {
@@ -202,9 +203,9 @@
   },
   "yard_paths/profile_lock": {
     "files": {
-      "crates/yard_paths/src/profile_lock.rs": "dd7312358e464d58"
+      "crates/yard_paths/src/profile_lock.rs": "1dd28e1d9e3aa714"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-22"
   },
   "yard_paths/session_file": {
     "files": {
@@ -244,15 +245,15 @@
   },
   "yard_paths/write_atomic": {
     "files": {
-      "crates/yard_paths/src/write_atomic.rs": "3894ab7c53e86380"
+      "crates/yard_paths/src/write_atomic.rs": "a4b17bb679b331bf"
     },
-    "promoted": "2026-11-28"
+    "promoted": "2026-12-22"
   },
   "yard_product/product": {
     "files": {
-      "crates/yard_product/src/product.rs": "1ce17873d6430532"
+      "crates/yard_product/src/product.rs": "0e25c90b918a27a6"
     },
-    "promoted": "2026-11-21"
+    "promoted": "2026-12-22"
   },
   "yard_settings/policy": {
     "files": {
@@ -272,9 +273,9 @@
   },
   "yard_settings/schema": {
     "files": {
-      "crates/yard_settings/src/schema.rs": "97b70b2d1aa63810"
+      "crates/yard_settings/src/schema.rs": "0bfcfde7ce04def8"
     },
-    "promoted": "2026-12-17"
+    "promoted": "2026-12-22"
   },
   "yard_settings/sections": {
     "files": {
@@ -284,9 +285,9 @@
   },
   "yard_settings/write": {
     "files": {
-      "crates/yard_settings/src/write.rs": "27247eebe1246df4"
+      "crates/yard_settings/src/write.rs": "bf64e6987f806bb8"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-22"
   },
   "yard_shell/autostart": {
     "files": {
@@ -424,9 +425,9 @@
   },
   "yard_shell/instance": {
     "files": {
-      "crates/yard_shell/src/instance.rs": "1ea02702cdaa81be"
+      "crates/yard_shell/src/instance.rs": "70084c7ec61d9ff8"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-22"
   },
   "yard_shell/menu_bar": {
     "files": {

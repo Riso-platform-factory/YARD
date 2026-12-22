@@ -41,6 +41,7 @@ fn refused_copy_panic_cannot_write_the_owners_logs() {
     let (writer, reader) = UnixStream::pair().unwrap();
     drop(reader);
     let stderr: OwnedFd = writer.into();
+    let start = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
         .env("YARD_HOME", &home.0)
         .env("YARD_LIFECYCLE", "trace")
@@ -54,6 +55,10 @@ fn refused_copy_panic_cannot_write_the_owners_logs() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
+            assert!(
+                start.elapsed() >= Duration::from_secs(2),
+                "refusal skipped the lock wait"
+            );
             assert_eq!(
                 status.code(),
                 Some(101),

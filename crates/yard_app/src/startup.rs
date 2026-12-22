@@ -12,6 +12,11 @@ pub use yard_shell::{
 
 mod dock_taskbar;
 mod global_shortcuts;
+#[cfg(unix)]
+mod limits;
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub use limits::{raise_open_file_limit, raise_open_file_limit_with, root_refusal, target_limit};
 pub(crate) mod managed_config;
 mod spellcheck;
 mod system_events;
@@ -260,13 +265,27 @@ fn run_application(
     prepare: fn(Product),
     assets: ApplicationAssets,
 ) {
+    #[cfg(unix)]
+    limits::refuse_root(app.product);
+    let (product, paths) = start_trace(app.product, || {
+        #[cfg(unix)]
+        limits::raise_open_file_limit();
+    });
     let catalogs = catalogs.to_vec();
-    let (product, paths) = start_trace(app.product);
     let app = Application { product, ..app };
     // A second start hands its arguments over and exits before it opens the
     // log files, which belong to the running instance.
     #[cfg(not(target_os = "macos"))]
-    let (instance, arguments) = one_instance(app, &paths);
+    let (found, arguments) = yard_shell::forward_instance(
+        &paths,
+        product.identifier,
+        std::env::args_os().skip(1),
+        app.url_scheme,
+    );
+    // Exits when the running instance took this start, or would not. Any
+    // other answer means this start runs without one instance.
+    #[cfg(not(target_os = "macos"))]
+    let runs_alone = found.map(|found| settle_instance(product, found)).is_some();
     #[cfg(target_os = "macos")]
     let arguments = yard_shell::classify_arguments(
         std::env::args_os().skip(1),
@@ -275,17 +294,43 @@ fn run_application(
     );
     // Statics are not dropped: ownership lasts through shutdown and log flushing.
     static PROFILE_LOCK: std::sync::OnceLock<yard_paths::ProfileLock> = std::sync::OnceLock::new();
-    match yard_paths::take_profile_lock(&paths) {
+    let wait = std::time::Duration::from_secs(2);
+    #[cfg(any(target_os = "linux", windows))]
+    let deadline = std::time::Instant::now() + wait;
+    let result = yard_paths::take_profile_lock_waiting(&paths, wait, || {
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let identifier = product.identifier;
+            match yard_shell::retry_instance(&paths, identifier, &arguments, None, deadline) {
+                // A refusal is final, as on the first look.
+                Some(yard_shell::Instance::Refused(reason)) => exit_refused(product, &reason),
+                answer => answer.is_some(),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            false
+        }
+    });
+    match result {
         Ok(lock) => {
             let _ = PROFILE_LOCK.set(lock);
         }
         Err(yard_paths::ProfileLockError::Unavailable(_)) => {}
-        Err(yard_paths::ProfileLockError::Held) => {
-            #[cfg(not(target_os = "macos"))]
-            drop(instance);
-            already_running(app);
-        }
+        Err(yard_paths::ProfileLockError::Forwarded) => yard_log::exit(0),
+        Err(yard_paths::ProfileLockError::Held) => already_running(app),
     }
+    // This start listens only now that the profile is its own: one that still
+    // waits for it, or is refused it, holds no request that it would lose.
+    #[cfg(not(target_os = "macos"))]
+    let instance = if runs_alone {
+        None
+    } else {
+        settle_instance(
+            product,
+            yard_shell::listen_instance(&paths, product.identifier, &arguments),
+        )
+    };
     yard_log::set_emergency_log_path(&paths.logs_dir().join(format!("{}.log", product.name)));
     prepare(product);
     open_log_files(&paths);
@@ -417,17 +462,17 @@ fn already_running(app: Application) -> ! {
 /// Starts both logs and opens their files in the product's logs directory,
 /// and returns the checked product with its directories.
 pub fn start_logs(product: Product) -> (Product, yard_paths::Paths) {
-    let (product, paths) = start_trace(product);
+    let (product, paths) = start_trace(product, || {});
     open_log_files(&paths);
     (product, paths)
 }
 
 /// Starts both logs, and returns the checked product with its directories.
-fn start_trace(product: Product) -> (Product, yard_paths::Paths) {
+fn start_trace(product: Product, setup: impl FnOnce()) -> (Product, yard_paths::Paths) {
     // The logs start from the build values as they are, since `start` needs
     // the product; the product is then checked once the trace listens, so
     // its `product` group shows in `app-startup`.
-    yard_log::start(product);
+    yard_log::start_with_setup(product, setup);
     let product = Product::new(product.name, product.version, product.identifier);
     let paths = yard_paths::Paths::from_env(&product);
     (product, paths)
@@ -439,30 +484,25 @@ fn open_log_files(paths: &yard_paths::Paths) {
     yard_log::open_files(paths.logs_dir());
 }
 
-/// Hands the command line's URLs and paths to the running instance and
-/// exits, or returns them with this start's listener, if it has one.
+/// Exits when another instance took this start, or would not, and otherwise
+/// returns this start's listener, if it has one.
 #[cfg(not(target_os = "macos"))]
-fn one_instance(
-    app: Application,
-    paths: &yard_paths::Paths,
-) -> (Option<yard_shell::InstanceListener>, OpenBatch) {
-    let product = app.product;
-    let (instance, arguments) = yard_shell::start_instance(
-        paths,
-        product.identifier,
-        std::env::args_os().skip(1),
-        app.url_scheme,
-    );
-    let listener = match instance {
+fn settle_instance(
+    product: Product,
+    instance: yard_shell::Instance,
+) -> Option<yard_shell::InstanceListener> {
+    match instance {
         yard_shell::Instance::Forwarded => yard_log::exit(0),
-        yard_shell::Instance::Refused(reason) => {
-            eprintln!("{} is already running: {reason}", product.name);
-            yard_log::exit(1)
-        }
+        yard_shell::Instance::Refused(reason) => exit_refused(product, &reason),
         yard_shell::Instance::Listening(listener) => Some(listener),
         yard_shell::Instance::Alone(_) => None,
-    };
-    (listener, arguments)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn exit_refused(product: Product, reason: &str) -> ! {
+    eprintln!("{} is already running: {reason}", product.name);
+    yard_log::exit(1)
 }
 
 /// Hands system URLs and file URLs to their respective startup routes.

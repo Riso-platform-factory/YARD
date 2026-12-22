@@ -1,6 +1,7 @@
 //! One test owns every captured callsite; no subscriber is installed globally.
 use std::sync::{Arc, Mutex};
-use yard_paths::{Paths, ProfileLockError, take_profile_lock};
+use std::time::Duration;
+use yard_paths::{Paths, ProfileLockError, take_profile_lock, take_profile_lock_waiting};
 
 type Lines = Arc<Mutex<Vec<String>>>;
 type Groups = Arc<Mutex<Vec<(u64, String)>>>;
@@ -91,12 +92,33 @@ fn profile_lock_logs_taken_held_and_unavailable_in_its_group_without_the_data_pa
             take_profile_lock(&paths),
             Err(ProfileLockError::Held)
         ));
-        drop(first);
+        let mut attempts = 0;
+        let before = trace.lines.lock().unwrap().len();
+        assert!(matches!(
+            take_profile_lock_waiting(&paths, Duration::from_millis(200), || {
+                attempts += 1;
+                false
+            }),
+            Err(ProfileLockError::Held)
+        ));
+        assert_retries(&trace, before, attempts, "INFO message=held");
+
+        let mut owner = Some(first);
+        let before = trace.lines.lock().unwrap().len();
+        let next = take_profile_lock_waiting(&paths, Duration::from_secs(2), || {
+            drop(owner.take());
+            false
+        })
+        .unwrap();
+        assert_retries(&trace, before, 1, "DEBUG message=taken");
+        drop(next);
         std::fs::remove_file(paths.data_dir().join("profile.lock")).unwrap();
         std::fs::create_dir(paths.data_dir().join("profile.lock")).unwrap();
         let before = trace.lines.lock().unwrap().len();
         assert!(matches!(
-            take_profile_lock(&paths),
+            take_profile_lock_waiting(&paths, Duration::from_secs(2), || panic!(
+                "unexpected retry"
+            )),
             Err(ProfileLockError::Unavailable(_))
         ));
         let lines = trace.lines.lock().unwrap();
@@ -114,7 +136,7 @@ fn profile_lock_logs_taken_held_and_unavailable_in_its_group_without_the_data_pa
             .iter()
             .filter(|line| line.as_str() == "profile-lock")
             .count(),
-        3,
+        5,
         "{lines:#?}"
     );
     assert!(
@@ -138,4 +160,22 @@ fn profile_lock_logs_taken_held_and_unavailable_in_its_group_without_the_data_pa
         !rendered.contains(&home.path().display().to_string()),
         "path leaked: {rendered}"
     );
+}
+
+fn assert_retries(trace: &Trace, before: usize, attempts: usize, last: &str) {
+    let lines = trace.lines.lock().unwrap();
+    let group = &lines[before..];
+    assert!(attempts > 0);
+    assert_eq!(group.len(), attempts + 2, "{group:#?}");
+    assert_eq!(group[0], "profile-lock");
+    for (attempt, line) in group.iter().enumerate().skip(1).take(attempts) {
+        assert!(line.starts_with("profile-lock: DEBUG "), "{line}");
+        let fields: Vec<_> = line.split_whitespace().collect();
+        assert!(fields.contains(&"message=retry"), "{line}");
+        assert!(
+            fields.contains(&format!("attempt={attempt}").as_str()),
+            "{line}"
+        );
+    }
+    assert_eq!(group[attempts + 1], format!("profile-lock: {last}"));
 }

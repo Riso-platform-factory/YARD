@@ -16,7 +16,9 @@ impl yard_settings::Settings for Sample {
     const KEY: &'static str = "sample";
 }
 
-type Replacement = Arc<Mutex<Option<(std::path::PathBuf, Vec<u8>)>>>;
+static SERIAL: Mutex<()> = Mutex::new(());
+
+type Replacement = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 #[derive(Clone, Default)]
 struct Retry {
     replacement: Replacement,
@@ -31,8 +33,8 @@ impl tracing::Subscriber for Retry {
             self.attempts.fetch_add(1, Ordering::Relaxed);
             // This span opens after the candidate bytes are prepared but before
             // write_atomic_if re-reads the original bytes for its replacement check.
-            if let Some((path, bytes)) = self.replacement.lock().unwrap().take() {
-                std::fs::write(path, bytes).unwrap();
+            if let Some(change) = self.replacement.lock().unwrap().take() {
+                change();
             }
         }
         tracing::span::Id::from_u64(1)
@@ -46,6 +48,9 @@ impl tracing::Subscriber for Retry {
 
 #[gpui::test]
 fn retry_of_field_repair_preserves_a_new_wrong_shaped_section(cx: &mut TestAppContext) {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = std::env::temp_dir().join(format!("round-four-retry-{}.json", std::process::id()));
     std::fs::write(&path, br#"{"sample":{"folders":42,"greeting":"keep"}}"#).unwrap();
     cx.update(|cx| {
@@ -55,7 +60,9 @@ fn retry_of_field_repair_preserves_a_new_wrong_shaped_section(cx: &mut TestAppCo
     });
     let fresh = br#"{"sample":42,"other":1}"#;
     let retry = Retry::default();
-    *retry.replacement.lock().unwrap() = Some((path.clone(), fresh.to_vec()));
+    let other = path.clone();
+    *retry.replacement.lock().unwrap() =
+        Some(Box::new(move || std::fs::write(other, fresh).unwrap()));
     let outcome = tracing::subscriber::with_default(retry.clone(), || {
         cx.update(|cx| yard_settings::repair_value(cx, "sample", Some("folders")))
     });
@@ -71,4 +78,52 @@ fn retry_of_field_repair_preserves_a_new_wrong_shaped_section(cx: &mut TestAppCo
         "retry must retain the original field authorization: {outcome:?}"
     );
     cx.read(|cx| assert_eq!(yard_settings::invalid_fields(cx, "sample"), vec!["sample"]));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_mode_only_change_before_rename_retries_the_linked_write(cx: &mut TestAppContext) {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = std::env::temp_dir().join(format!("yard-mode-retry-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let target = dir.join("target.json");
+    let settings = dir.join("settings.json");
+    fs::write(&target, br#"{"sample":{"greeting":"before"}}"#).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    symlink("target.json", &settings).unwrap();
+    cx.update(|cx| {
+        yard_settings::init(cx);
+        yard_settings::load(cx, settings.clone());
+        yard_settings::register_described::<Sample>(cx);
+    });
+
+    // Change only the mode once, after the writer sampled 0644.
+    let retry = Retry::default();
+    let other = target.clone();
+    *retry.replacement.lock().unwrap() = Some(Box::new(move || {
+        fs::set_permissions(other, fs::Permissions::from_mode(0o600)).unwrap();
+    }));
+    let outcome = tracing::subscriber::with_default(retry.clone(), || {
+        cx.update(|cx| {
+            yard_settings::write_value(cx, "sample", "greeting", serde_json::json!("after"))
+        })
+    });
+    let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+    let link = settings.is_symlink();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
+    assert!(link);
+    assert_eq!(value["sample"]["greeting"], "after");
+    assert!(
+        retry.replacement.lock().unwrap().is_none(),
+        "chmod did not run"
+    );
+    assert_eq!(mode, 0o600, "stale mode restored to {mode:o}");
+    assert_eq!(retry.attempts.load(Ordering::Relaxed), 2);
 }

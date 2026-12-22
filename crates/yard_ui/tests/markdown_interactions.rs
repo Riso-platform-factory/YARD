@@ -2,8 +2,6 @@
 //! rules, context menu, escape propagation, keyboard selection across
 //! separators, and drawing rules (findings 5–13 + verbatim code copy).
 
-#![cfg(feature = "dev")]
-
 #[path = "support/forced_colors.rs"]
 mod scene_support;
 

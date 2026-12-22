@@ -2,7 +2,6 @@
 //! Windows forced colors, copying the `SceneHarness` fixture from
 //! `forced_colors_components.rs`.
 
-#![cfg(feature = "dev")]
 #![cfg(feature = "test-support")]
 
 #[path = "support/forced_colors.rs"]

@@ -8,8 +8,6 @@
 // `tracing::subscriber::with_default` and a process-wide diagnostic logger,
 // matching `text_area_grow_logging.rs` and `text_completion_logging.rs`.
 
-#![cfg(feature = "dev")]
-
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, ParentElement, Pixels, Point,

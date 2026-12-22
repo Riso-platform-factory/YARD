@@ -13,9 +13,6 @@ default = ["dev"]
 test-support = ["dep:spellbook", "dep:encoding_rs", "dep:icu_normalizer"]
 # Compiles the parts that are not in production.
 dev = [
-    "dep:pulldown-cmark",
-    "dep:linkify",
-
     "yard_http/dev",
     "yard_i18n/dev",
     "yard_keymap/dev",
@@ -23,8 +20,8 @@ dev = [
 ]
 
 [dependencies]
-pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
-linkify = { version = "0.10", optional = true }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+linkify = { version = "0.10" }
 spellbook = { workspace = true, optional = true }
 encoding_rs = { workspace = true, optional = true }
 icu_normalizer = { workspace = true, optional = true }

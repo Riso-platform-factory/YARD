@@ -3,8 +3,6 @@
 //! wall-clock scaling (8x size -> < 16x time), so full background parses stay
 //! linear.
 
-#![cfg(feature = "dev")]
-
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, div, px,

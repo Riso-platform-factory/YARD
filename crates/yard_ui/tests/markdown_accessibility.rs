@@ -4,8 +4,6 @@
 //! referential integrity of every recorded TreeUpdate, and localized Copy code
 //! button labeling.
 
-#![cfg(feature = "dev")]
-
 use accesskit_consumer::{Tree, common_filter};
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,

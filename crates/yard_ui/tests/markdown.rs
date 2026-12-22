@@ -3,8 +3,6 @@
 //! work and tail states, cross-block selection and copy, context menu, links,
 //! code copy button, and UI design tokens/scaling).
 
-#![cfg(feature = "dev")]
-
 #[path = "support/forced_colors.rs"]
 mod scene_support;
 

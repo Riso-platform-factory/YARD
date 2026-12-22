@@ -2,8 +2,6 @@
 //! selection remapping across completing tail markup, and honest `blocks_laid_out`
 //! shaping counts (findings 1–3).
 
-#![cfg(feature = "dev")]
-
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, DevicePixels, Entity, FocusHandle, Focusable, Font,
     FontId, FontMetrics, FontRun, GlyphId, InteractiveElement, IntoElement, KeyUpEvent, Keystroke,

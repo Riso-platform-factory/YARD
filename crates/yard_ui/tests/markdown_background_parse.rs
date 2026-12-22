@@ -15,8 +15,6 @@
 //!
 //! Expected not to compile until `Markdown::parses_run(&self) -> usize` is added.
 
-#![cfg(feature = "dev")]
-
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, DevicePixels, Entity, FocusHandle,
     Focusable, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, InputEvent,

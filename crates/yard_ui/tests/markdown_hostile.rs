@@ -3,8 +3,6 @@
 //! with no content lost, unique ids on short table rows, 10 000-column table
 //! rows, 1 MB lines, NUL bytes, and case-insensitive bare URL schemes.
 
-#![cfg(feature = "dev")]
-
 use accesskit_consumer::Tree;
 use gpui::{
     AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,

@@ -19,11 +19,7 @@ mod client_decorations;
 mod colors;
 mod data_table;
 mod date_pickers;
-#[cfg(feature = "dev")]
-mod dev;
 mod divider;
-#[cfg(feature = "dev")]
-pub use dev::markdown::Markdown;
 pub mod drag_drop;
 mod dropdown;
 pub mod feedback;
@@ -32,6 +28,7 @@ mod icon_registry;
 pub mod image;
 mod key_hint;
 mod list;
+mod markdown;
 mod menu;
 mod modal;
 mod modal_layer;
@@ -97,6 +94,7 @@ pub use icon_registry::{
 pub use image::{Avatar, AvatarSize, Image, ImageSource};
 pub use key_hint::*;
 pub use list::*;
+pub use markdown::Markdown;
 pub use menu::*;
 pub use modal::*;
 pub use modal_layer::*;

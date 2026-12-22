@@ -2,7 +2,7 @@ use super::*;
 use std::sync::Arc;
 
 #[derive(PartialEq)]
-pub(in crate::dev::markdown) struct Signature {
+pub(in crate::markdown) struct Signature {
     source: usize,
     value: SharedString,
     heading: usize,
@@ -12,21 +12,21 @@ pub(in crate::dev::markdown) struct Signature {
     spans: Vec<(Range<usize>, crate::rich_text::SpanStyle)>,
     links: Vec<(Range<usize>, SharedString, SharedString)>,
 }
-pub(in crate::dev::markdown) struct SourceLeaf {
+pub(in crate::markdown) struct SourceLeaf {
     pub source: usize,
     pub unchanged: bool,
     pub start: usize,
     pub value: SharedString,
     pub source_map: Vec<(Range<usize>, Range<usize>)>,
 }
-pub(in crate::dev::markdown) struct Document {
+pub(in crate::markdown) struct Document {
     pub plain: String,
     pub source_leaves: Arc<Vec<SourceLeaf>>,
     pub blocks: Vec<ParsedBlock>,
     pub live_keys: std::collections::HashSet<u64>,
     pub signatures: Arc<HashMap<u64, Signature>>,
 }
-pub(in crate::dev::markdown) struct ParsedBlock {
+pub(in crate::markdown) struct ParsedBlock {
     key: u64,
     source: usize,
     range: Range<usize>,
@@ -49,7 +49,7 @@ struct ParsedLeaf {
     links: Vec<crate::rich_text::RichTextLink>,
     reuse: bool,
 }
-pub(in crate::dev::markdown) fn parse(
+pub(in crate::markdown) fn parse(
     source: &str,
     generation: u64,
     previous: &HashMap<u64, Signature>,
@@ -171,7 +171,7 @@ fn transfer(
     }
 }
 impl ParsedBlock {
-    pub(in crate::dev::markdown) fn bind(self, old: &HashMap<u64, Rc<Leaf>>) -> Block {
+    pub(in crate::markdown) fn bind(self, old: &HashMap<u64, Rc<Leaf>>) -> Block {
         let leaf = self.leaf.map(|leaf| {
             let old = old.get(&leaf.key).filter(|_| leaf.reuse);
             if let Some(old) = old

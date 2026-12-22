@@ -223,12 +223,10 @@ impl From<&Span> for SpanStyle {
 }
 
 impl RichText {
-    #[allow(dead_code, reason = "Used by the Markdown part in development")]
     pub(crate) fn into_markdown_parts(self) -> (Vec<Span>, String, bool) {
         (self.spans, self.text, self.trailing_cr)
     }
 
-    #[allow(dead_code, reason = "Used by the Markdown part in development")]
     pub(crate) fn from_markdown_parts(parts: (Vec<Span>, String, bool)) -> Self {
         Self {
             spans: parts.0,
@@ -321,7 +319,6 @@ impl RichText {
         self.span(Span::new(text))
     }
 
-    #[allow(dead_code, reason = "Used by the Markdown part in development")]
     pub(crate) fn span_verbatim(mut self, span: Span) -> Self {
         if span.text.is_empty() {
             return self;

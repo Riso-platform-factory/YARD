@@ -40,7 +40,7 @@ reply.update(cx, |reply, cx| reply.set_text(report, cx));
 - It takes the width its parent gives it and is as tall as its content. It does not scroll vertically: its parent scrolls it (a `CardScroll`, a `ScrollArea`, or a `VirtualList` row).
 - **The parser** is `pulldown-cmark` 0.13.6 or later (MIT), with CommonMark plus three options only: tables, strikethrough, and task lists. Bare `http://`, `https://` and `mailto:` URLs in text become links, found with `linkify` (MIT or Apache-2.0) outside code, outside links, and outside raw HTML, as Zed does. Schemes match without regard to case (`HTTPS://`).
 - **Raw HTML** is never rendered. An HTML block or inline HTML shows as its literal text, so `Vec<String>` or `<path>` in prose is never lost. HTML comments show too. A URL inside raw HTML is text, not a link. References (`&amp;`) in raw HTML and in autolinks (`<https://..>`) are shown as written, never decoded.
-- **Hostile input** never panics, hangs, or overflows the stack. Containers (quotes and lists) nest at most 32 levels deep in what is drawn and published: the 32nd container is whole (a list keeps its items, markers and tasks), and deeper content is drawn inside it, with nothing lost. A table row with fewer cells than the header gets empty cells. Mapping text back to its source is linear: an `&` is tried as an entity or character reference only when a `;` follows within the longest HTML5 reference, and everything between is a name (letters and digits) or a number (`#` and digits, `#x` and hex digits). Otherwise the `&` is plain text and maps to itself, so a line of a million `&` characters parses in linear time. A backslash escape is part of the character it escapes: `\&amp;` shows `&amp;` as written, never decoded, and each shown character maps to its own source, wherever the escape is (at a block's start, or after emphasis, code, a link, or a line break). A `\r` followed by `\n` is one line break, as `RichText` shows it, also when either comes from a reference (`&#13;&#10;`) or a hard line break follows `&#13;`; it maps to all of its source. A paragraph of many links parses in linear time too.
+- **Hostile input** never panics, hangs, or overflows the stack. Containers (quotes and lists) nest at most 32 levels deep in what is drawn and published: the 32nd container is whole (a list keeps its items, markers and tasks), and deeper content is drawn inside it, with nothing lost. A table row with fewer cells than the header gets empty cells. Mapping text back to its source is linear: an `&` is tried as an entity or character reference only when a `;` follows within the longest HTML5 reference, and everything between is a name (letters and digits) or a number (`#` and digits, `#x` and hex digits). Otherwise the `&` is plain text and maps to itself, so a line of a million `&` characters parses in linear time. A backslash escape is part of the character it escapes: `\&amp;` shows `&amp;` as written, never decoded, and each shown character maps to its own source, wherever the escape is (at a block's start, or after emphasis, code, a link, or a line break). A `\r` followed by `\n` is one line break, as `RichText` shows it, also when either comes from a reference (`&#13;&#10;`) or a hard line break follows `&#13;`; it maps to all of its source. A paragraph of many links parses in linear time too. Nesting costs linear time as well: 40,000 levels of `>` or of `- ` parse in time linear in the input, as `pulldown-cmark` alone does, never quadratic. A line break inside a code span shows as a space and maps to that line break (both characters of a CRLF, and the container prefixes of the next line, such as `> `); the backticks and the edge spaces the parser drops map to nothing, and a code span of 100,000 lines maps in linear time.
 
 ### 2. What it draws
 
@@ -55,7 +55,7 @@ Everything follows `ui-design-rules.md`: the type scale, the spacing steps, and 
 | Task list item | A read-only check mark drawn as `Checkbox` draws it, in the marker column, checked or not. It is not a tab stop and is not focusable |
 | Block quote, nested | A 2 px `border` bar on the left, 12 px inset, text in `text_muted` |
 | Code block, fenced or indented | The code font, unwrapped, on the `editor_background` surface with a 1 px `border_variant` edge and a 8 px inset. It scrolls horizontally inside itself, with YARD's horizontal scroll bar, which stays inside the block's frame while its thumb moves; a vertical wheel over it scrolls the page, not the block. A copy `IconButton` (`Copy`, with a tooltip and an accessible label) sits at its top right while the block is hovered or focused, and copies the block's code. It is always a tab stop, shows a focus ring when focused from the keyboard, and `enter` or `space` activates it. The language name, when given, is a small muted label in the block's top-left. No syntax colour (#88) |
-| Table | A grid with a header row in bold on `surface_background`, 1 px `border_variant` lines (one line between two cells, never two), each column aligned as its delimiter row says, and each column as wide as its content up to a bounded width, past which its cells wrap. A table wider than the view scrolls horizontally inside itself, with YARD's horizontal scroll bar, which stays inside the table's frame while its thumb moves, as for a code block |
+| Table | A grid with a header row in bold on `surface_background`, 1 px `border_variant` lines (one line between two cells, never two), each column aligned as its delimiter row says, and each column as wide as its content up to a bounded width, past which its cells wrap. A cell no wider than its column's natural width never wraps: the widest cell of a column stays on one line. A table wider than the view scrolls horizontally inside itself, with YARD's horizontal scroll bar, which stays inside the table's frame while its thumb moves, as for a code block |
 | Thematic break | A `Divider` |
 | Image | Its alt text, as a link to its URL when it has one. No image is fetched |
 | Hard line break | A new line in the same block |
@@ -63,9 +63,9 @@ Everything follows `ui-design-rules.md`: the type scale, the spacing steps, and 
 ### 3. Appending
 
 - `append(text, cx)` adds to the end of the source at once (`text()` has it), and the view parses the whole source again, as Zed does: **the result is always what `set_text` of the whole source gives**, the same blocks, the same text, the same links, whatever the chunks were and wherever they were split, even inside a character or a CRLF. Nothing is parsed piece by piece, so no rule about which earlier text an append can change is needed.
-- Blocks the new text did not change (the same source and the same kind) are not shaped or laid out again. A shaped block is shaped again when anything that styles its text changes: the width, the theme (including the accent, the code chip, and the appearance), the UI font, or the code font. They keep their layout, their selection, and their accessibility node ids.
+- Blocks the new text did not change (the same source and the same kind) are not shaped or laid out again. A shaped block is shaped again when anything that styles its text changes: the width, the theme (including the accent, the code chip, and the appearance), the UI font, or the code font. This holds under any parent: a column, a row (`h_flex`, as in a chat row with an avatar), or an absolutely placed parent of content width. A parent that measures the view at more than one width in a frame (its natural width, then its final width) gets the layouts it asked for without shaping again, so a frame where nothing changed shapes no block, and an append shapes only the blocks it changed. They keep their layout, their selection, and their accessibility node ids.
 - An append's parse runs in the background, never on the UI thread, and at most one runs at a time. An `append` while a parse runs starts none: when the parse ends, one more parse takes all the text appended meanwhile, however many chunks it came in. Until a parse ends, the view draws, selects, copies, and publishes to accessibility the last parse that ended. `set_text` and `new` parse at once, on the calling thread, and drop any parse that is running, so a parse of an older source never replaces a newer one.
-- On the UI thread, a finished parse is swapped in: the selection is placed again, and the blocks that changed are shaped. Matching old blocks to new ones, by their source and their kind, happens in the background with the parse. Swapping in may visit each block once, as drawing a frame does (Zed walks its whole parse on every frame); it never parses, and never shapes a block that did not change. A selection end in a block that did not change stays where it is without its text being segmented again. Every parse that ends is swapped in, also while the view is not drawn: what is drawn after several parses is always the last one, never a block of an older one.
+- On the UI thread, a finished parse is swapped in: the selection is placed again, and the blocks that changed are shaped. Matching old blocks to new ones, by their source and their kind, happens in the background with the parse. Swapping in may visit each block once, as drawing a frame does (Zed walks its whole parse on every frame); it never parses, and never shapes a block that did not change. A selection end in a block that did not change stays where it is without its text being segmented again, exactly, also inside a reference that shows several characters (`&fjlig;`): it keeps its offset in its block and moves only by the block's new start. Swapping in costs at most linear time in the number of blocks. Every parse that ends is swapped in, also while the view is not drawn: what is drawn after several parses is always the last one, never a block of an older one.
 - An unfinished tail shows as CommonMark parses it, with nothing guessed:
   - an open code fence is a code block that grows;
   - a table shows as a paragraph until its delimiter row is complete;
@@ -102,7 +102,7 @@ As in `rich-text`:
 - they open through `open_url`, with `external-open`'s checks, unless `.on_link(..)` handles them;
 - a drag past the threshold selects instead;
 - they have the hand cursor and a tooltip with the URL;
-- each visible link is a tab stop with a focus ring, and `enter` opens it;
+- each visible link is a tab stop with a focus ring, and `enter` opens it; a link that has focus keeps it while its block grows or changes around it (matched by its place among the block's links), as a growing code block's copy button does;
 - a link holding styled text, code, or a line break is still one link, one tab stop, and one `Link` node; an image inside a link keeps the link's URL;
 - a link or an image whose URL is empty (`[x]()`, or a reference defined as `<>`) is no link, and nothing inside it becomes one: no bare URL is found in its text, and an image inside it does not lend its URL;
 - an image is one link to its URL; a link inside its alt text is a link of its own, and the alt text after it is not part of that link;
@@ -121,7 +121,7 @@ A relative link or an anchor (`#heading`) goes to `.on_link(..)` when it is set.
   - `Table`, `Row`, `Cell` and `ColumnHeader` with their row and column indices and counts;
   - `CheckBox` (read-only) for a task;
   - `Splitter` for a break.
-- **Text.** The text of each block is published as `TextRun`s under its node, as `SelectableRichText` does. A screen reader can read the whole document as text, and the selection is the document's text selection both ways.
+- **Text.** The text of each block is published as `TextRun`s under its node, as `SelectableRichText` does. A screen reader can read the whole document as text, and the selection is the document's text selection both ways. The text reaches every adapter, Linux included: AccessKit's AT-SPI adapter exposes text only through a node that supports text ranges (a `Document`, a `Label`, or a text input, with its text runs) or as a node's name, so the document exposes its whole text as AT-SPI text and every block's words can be read there, without a screen reader on macOS or Windows reading a block twice. Nothing drawn changes.
 - **Links** are `Link` nodes with their URL.
 - **Copy buttons** are buttons named "Copy code", localized.
 - **Adapter gaps.** The pinned AccessKit adapters drop some of this: macOS has no heading level, and no adapter gives table navigation. YARD publishes the right roles and properties and records these gaps, as `data-table` and `rich-text` do. It does not patch AccessKit.
@@ -150,7 +150,7 @@ A relative link or an anchor (`#heading`) goes to `.on_link(..)` when it is set.
 | Case | What it shows |
 |---|---|
 | `1` | A sample document with every block of section 2: headings, nested lists, a task list, a nested quote, a code block wider than the card, a table with aligned columns, a link, a bare URL, inline HTML text, and an image's alt text |
-| `stream` | "Stream a reply" appends a long reply in small chunks on a timer, with an open code fence and a table arriving row by row. A status line shows the bytes received, the parses run, and the blocks laid out for the last parse |
+| `stream` | "Stream a reply" appends a long reply in small chunks on a timer, with an open code fence and a table arriving row by row. A status line shows the bytes received and the parses run by the current stream (counted from its start, so a second stream starts again from 0), and the blocks laid out for the last parse |
 | `large` | "Load 100 KB": a long report, to select all, copy, and scroll |
 
 The card follows the tour card template. The view sits in a bounded column, and the card scrolls. An unknown case logs a `WARN` and draws nothing. Closing the tab stops a stream that is running.
@@ -170,7 +170,9 @@ The sample document also has a refused link and a table wider than the card; the
   - `set_text` while a parse runs: the older parse never replaces the newer source;
   - blocks the append did not change are not laid out again (the shaping counter);
   - an open fence, a half table, and an open `**` at the end;
-  - the selection and the accessibility ids are kept.
+  - the selection and the accessibility ids are kept;
+  - under a row parent (`h_flex`) as under a column: a frame with no change shapes no block, and an append shapes only what it changed; a code font change shapes again;
+  - a focused link keeps its focus while its block grows.
 - **Selection:**
   - drag across every kind of block;
   - word, block, and all;
@@ -185,7 +187,8 @@ The sample document also has a refused link and a table wider than the card; the
   - the node tree for the sample document;
   - heading levels, list positions, table indices;
   - the text runs and the text selection both ways;
-  - no update refers to a missing node, also while appending.
+  - no update refers to a missing node, also while appending;
+  - the text as the Linux adapter exposes it (through `accesskit_consumer`, as the pinned `accesskit_atspi_common` reads it): the document's text, and each block's words.
 - **Logging,** in a file of its own, run 20 times: the groups and their fields; no text of the document or URL in any line.
 
 ## Stages

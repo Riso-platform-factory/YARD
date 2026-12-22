@@ -5415,8 +5415,76 @@ struct DuplicateRefCase {
     follow_up_link: Option<(&'static str, &'static str, ExpectedLinkSlice<'static>)>,
 }
 
+/// The roles of the document's blocks. A document with no text publishes one
+/// empty, childless `TextRun`, so that it has a text interface from its first
+/// tree (#209); that run alone is not a block. Any other run, and an empty run
+/// that holds children, is listed.
 fn top_level_roles(shape: &A11yShape) -> Vec<Role> {
-    shape.children.iter().map(|child| child.role).collect()
+    shape
+        .children
+        .iter()
+        .filter(|child| {
+            !(shape.role == Role::Document
+                && shape.children.len() == 1
+                && child.role == Role::TextRun
+                && child.value.as_deref() == Some("")
+                && child.children.is_empty())
+        })
+        .map(|child| child.role)
+        .collect()
+}
+
+fn bare_shape(role: Role, value: Option<&str>, children: Vec<A11yShape>) -> A11yShape {
+    A11yShape {
+        role,
+        label: None,
+        value: value.map(str::to_owned),
+        url: None,
+        level: None,
+        toggled: None,
+        read_only: false,
+        position_in_set: None,
+        size_of_set: None,
+        row_count: None,
+        column_count: None,
+        row_index: None,
+        column_index: None,
+        children,
+    }
+}
+
+#[test]
+fn top_level_roles_skips_only_the_sole_empty_childless_text_run_of_a_document() {
+    let run =
+        |value: &str, children: Vec<A11yShape>| bare_shape(Role::TextRun, Some(value), children);
+    let document = |children: Vec<A11yShape>| bare_shape(Role::Document, None, children);
+    let paragraph = || bare_shape(Role::Paragraph, None, vec![run("text", vec![])]);
+
+    assert_eq!(
+        top_level_roles(&document(vec![run("", vec![])])),
+        vec![],
+        "the empty document's one empty, childless run is not a block"
+    );
+    assert_eq!(
+        top_level_roles(&document(vec![run("", vec![paragraph()])])),
+        vec![Role::TextRun],
+        "an empty run that holds blocks is not the empty document's run: it must be listed"
+    );
+    assert_eq!(
+        top_level_roles(&document(vec![run("text", vec![])])),
+        vec![Role::TextRun],
+        "a run with text is listed"
+    );
+    assert_eq!(
+        top_level_roles(&document(vec![run("", vec![]), paragraph()])),
+        vec![Role::TextRun, Role::Paragraph],
+        "an empty run beside a block is listed"
+    );
+    assert_eq!(
+        top_level_roles(&bare_shape(Role::Paragraph, None, vec![run("", vec![])])),
+        vec![Role::TextRun],
+        "the exception is for a Document only"
+    );
 }
 
 fn collect_node_text(shape: &A11yShape, out: &mut String) {

@@ -314,6 +314,28 @@ fn tree_links(tree: &TreeUpdate) -> Vec<(usize, String, String)> {
         .collect()
 }
 
+fn linked_group_text(tree: &TreeUpdate) -> String {
+    let root = tree_root(tree);
+    assert_eq!(root.role(), Role::Group);
+    assert!(root.value().is_none(), "linked RichText Group has no value");
+    root.children()
+        .iter()
+        .map(|child| {
+            let node = &tree
+                .nodes
+                .iter()
+                .find(|(id, _)| id == child)
+                .expect("child node present")
+                .1;
+            match node.role() {
+                Role::Label => node.value().expect("text Label has a value"),
+                Role::Link => node.label().expect("Link has a label"),
+                role => panic!("unexpected linked RichText child {role:?}"),
+            }
+        })
+        .collect()
+}
+
 fn tree_height_px(visual: &mut VisualTestContext, tree: &TreeUpdate) -> Pixels {
     let scale = visual.update(|window, _| window.scale_factor());
     let rect = tree_root(tree)
@@ -870,9 +892,7 @@ fn truncate_tour_clamps_one_line_and_multiline_inside_link_and_code_with_plain_e
     // 2. Two/three-line clamp with cut inside the first link; trailing link past the cut is absent
     //    from both the accessibility tree and the tab sequence.
     let link_tree = rendered_tree(&mut visual, TRUNCATE_LINK_ID);
-    let link_text = tree_root(&link_tree)
-        .value()
-        .expect("multi-line link clamp exposes its clamped value");
+    let link_text = linked_group_text(&link_tree);
     let link_height = tree_height_px(&mut visual, &link_tree);
     assert!(
         link_text.ends_with('…'),
@@ -1075,9 +1095,14 @@ fn truncate_tour_clamps_one_line_and_multiline_inside_link_and_code_with_plain_e
     let mut narrow_visual = tour.visual();
     for id in [TRUNCATE_ONE_ID, TRUNCATE_LINK_ID, TRUNCATE_CODE_ID] {
         let tree = rendered_tree(&mut narrow_visual, id);
-        let text = tree_root(&tree)
-            .value()
-            .expect("clamped RichText value in narrow window");
+        let text = if tree_root(&tree).role() == Role::Group {
+            linked_group_text(&tree)
+        } else {
+            tree_root(&tree)
+                .value()
+                .expect("clamped RichText value in narrow window")
+                .to_owned()
+        };
         assert!(
             text.ends_with('…'),
             "`{id}` must remain truncated with an ellipsis at 360 px width; got {text:?}"

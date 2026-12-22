@@ -1347,7 +1347,14 @@ fn assert_multiline_title_bracket_lines_scale_linearly(
                 .map(|(_, node)| node)
                 .expect("validated tree must include Document node");
             assert!(
-                doc_node.children().is_empty(),
+                doc_node.children().is_empty()
+                    || (doc_node.children().len() == 1
+                        && validated.nodes.iter().any(|(id, node)| {
+                            *id == doc_node.children()[0]
+                                && node.role() == Role::TextRun
+                                && node.value() == Some("")
+                                && node.children().is_empty()
+                        })),
                 "{label} ({tag}): multiline title definition must publish no visible child blocks, got {:?}",
                 doc_node.children()
             );
@@ -1434,5 +1441,153 @@ fn hostile_many_bare_bracket_lines_in_multiline_title_scales_linearly(cx: &mut T
         "many `[` lines inside one multiline title",
         |n| format!("[r]: https://x.com \"\n{}\"", "[\n".repeat(n)),
         "https://x.com",
+    );
+}
+
+// =========================================================================
+// #206: quotes and lists nested 40,000 levels deep parse in linear time
+// =========================================================================
+
+const DEEP_NESTING_LEVELS: usize = 40_000;
+/// The deadline for `set_text` of a document nested 40,000 levels deep.
+///
+/// `pulldown-cmark` alone parses these documents in a few tens of
+/// milliseconds in a debug build (the test measures and prints it), and the
+/// view's own work on top of it must stay within a small multiple. Two seconds
+/// is over 50 times `pulldown-cmark` alone here and far under the 9.7 s (`>`)
+/// and 84.7 s (`- `) of the quadratic loop. On a slow machine the deadline
+/// grows with the measured `pulldown-cmark` time, so it stays relative.
+const DEEP_NESTING_DEADLINE: Duration = Duration::from_secs(2);
+const DEEP_NESTING_PARSER_FACTOR: u32 = 50;
+/// The watchdog of the child process: the fixture, `set_text`, and one draw.
+const DEEP_NESTING_CHILD_DEADLINE: Duration = Duration::from_secs(20);
+
+/// The time `pulldown-cmark` alone takes for `source`, with the view's options.
+fn pulldown_cmark_alone(source: &str) -> Duration {
+    use pulldown_cmark::{Options, Parser};
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let start = Instant::now();
+    let events = Parser::new_ext(source, options).into_offset_iter().count();
+    let elapsed = start.elapsed();
+    assert!(
+        events >= 2 * DEEP_NESTING_LEVELS,
+        "setup: the document must nest {DEEP_NESTING_LEVELS} containers, got {events} events"
+    );
+    elapsed
+}
+
+fn assert_deep_nesting_parses_within_deadline(
+    cx: &mut TestAppContext,
+    name: &str,
+    source: &str,
+    expected_plain: &str,
+) {
+    let parser_alone = pulldown_cmark_alone(source);
+    let deadline = DEEP_NESTING_DEADLINE.max(parser_alone * DEEP_NESTING_PARSER_FACTOR);
+
+    let mut fixture = HostileFixture::open_text(cx, 480., "");
+    let markdown = fixture.markdown.clone();
+    let elapsed = fixture.visual.update(|_, cx| {
+        markdown.update(cx, |md, cx| {
+            let start = Instant::now();
+            md.set_text(source, cx);
+            start.elapsed()
+        })
+    });
+    println!(
+        "{name}: set_text {elapsed:?}, pulldown-cmark alone {parser_alone:?}, deadline {deadline:?}"
+    );
+    assert!(
+        elapsed <= deadline,
+        "{name}: set_text of {DEEP_NESTING_LEVELS} nested levels took {elapsed:?}, over the deadline {deadline:?} \
+         (pulldown-cmark alone: {parser_alone:?})"
+    );
+
+    settle_scheduled(&mut fixture.visual);
+    assert_eq!(
+        fixture.plain_text(),
+        expected_plain,
+        "{name}: nothing is lost"
+    );
+    let snap = fixture.snapshot();
+    let (doc_id, doc) = validate_tree_update(&snap, name);
+    assert!(
+        max_container_depth(&doc, doc_id) <= 32,
+        "{name}: containers nest at most 32 levels deep in what is published"
+    );
+}
+
+#[gpui::test]
+fn hostile_40000_nested_blockquotes_set_text_within_deadline(cx: &mut TestAppContext) {
+    if run_isolated_with_deadline(
+        "hostile_40000_nested_blockquotes_set_text_within_deadline",
+        DEEP_NESTING_CHILD_DEADLINE,
+    ) {
+        return;
+    }
+    let source = format!("{}a", ">".repeat(DEEP_NESTING_LEVELS));
+    assert_deep_nesting_parses_within_deadline(cx, "40,000 nested quotes", &source, "a");
+}
+
+#[gpui::test]
+fn hostile_40000_nested_lists_set_text_within_deadline(cx: &mut TestAppContext) {
+    if run_isolated_with_deadline(
+        "hostile_40000_nested_lists_set_text_within_deadline",
+        DEEP_NESTING_CHILD_DEADLINE,
+    ) {
+        return;
+    }
+    // The word at the end keeps the line from being a thematic break.
+    let source = format!("{}a", "- ".repeat(DEEP_NESTING_LEVELS));
+    assert_deep_nesting_parses_within_deadline(cx, "40,000 nested lists", &source, "a");
+}
+
+// =========================================================================
+// #156 item 2: a code span of 100,000 lines maps in linear time
+// =========================================================================
+
+#[gpui::test]
+fn hostile_code_span_of_100000_lines_parses_as_fast_as_with_spaces(cx: &mut TestAppContext) {
+    if run_isolated_with_deadline(
+        "hostile_code_span_of_100000_lines_parses_as_fast_as_with_spaces",
+        Duration::from_secs(90),
+    ) {
+        return;
+    }
+    const LINES: usize = 100_000;
+    const TRIALS: usize = 3;
+    // The same span twice: with a line break after each `a`, and with a space.
+    // Both show the same text; only the mapping back to the source differs.
+    let with_breaks = format!("`{}b`", "a\n".repeat(LINES));
+    let with_spaces = format!("`{}b`", "a ".repeat(LINES));
+    let shown = format!("{}b", "a ".repeat(LINES));
+
+    let mut fixture = HostileFixture::open_text(cx, 480., "");
+    let markdown = fixture.markdown.clone();
+    let mut time_set_text = |source: &str| -> Duration {
+        fixture.visual.update(|_, cx| {
+            markdown.update(cx, |md, cx| {
+                let start = Instant::now();
+                md.set_text(source, cx);
+                let elapsed = start.elapsed();
+                assert!(md.plain_text() == shown, "both spans show `a a … b`");
+                elapsed
+            })
+        })
+    };
+    let mut breaks = Duration::MAX;
+    let mut spaces = Duration::MAX;
+    for _ in 0..TRIALS {
+        spaces = spaces.min(time_set_text(&with_spaces));
+        breaks = breaks.min(time_set_text(&with_breaks));
+    }
+    let limit = spaces.max(Duration::from_millis(5)) * 4;
+    println!("code span of {LINES} lines: {breaks:?} with line breaks, {spaces:?} with spaces");
+    assert!(
+        breaks <= limit,
+        "a code span of {LINES} lines must parse in linear time: {breaks:?} with line breaks \
+         against {spaces:?} with spaces (ratio {:.1}x, limit {limit:?})",
+        breaks.as_secs_f64() / spaces.as_secs_f64().max(1e-9),
     );
 }

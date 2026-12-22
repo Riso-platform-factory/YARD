@@ -9,7 +9,7 @@ use gpui::{
     div, point, px,
 };
 use std::{cell::RefCell, rc::Rc};
-use support::Fixture;
+use support::{Fixture, accessible_text};
 use yard_ui::{LabelSize, RichText, Span};
 
 fn find_node(update: &TreeUpdate, id: NodeId) -> &Node {
@@ -103,18 +103,44 @@ fn rich_text_with_links_is_a_group_with_link_children_carrying_name_url_and_acti
         let root = find_node(&update, root_id);
         assert_eq!(root.role(), Role::Group);
 
-        // The group must expose the plain text either on itself or via a Label child.
+        // The group holds the plain text in its children, in source order: a
+        // `Label` for each piece of text around the links, and the links. It
+        // has no name and no value of its own, which would repeat their words.
         let expected_text = "Read the upgrade guide or email support.";
-        let group_carries_text = root.value() == Some(expected_text)
-            || root.label() == Some(expected_text)
-            || root.children().iter().any(|id| {
-                let child = find_node(&update, *id);
-                child.role() == Role::Label && child.value() == Some(expected_text)
-            });
-        assert!(
-            group_carries_text,
-            "group must hold the rich text's plain text: {update:#?}"
+        assert_eq!(
+            root.label(),
+            None,
+            "the group must not be named with words its children hold"
         );
+        assert_eq!(
+            root.value(),
+            None,
+            "the group must not hold as its value the words its children hold"
+        );
+        let pieces: Vec<(Role, &str)> = root
+            .children()
+            .iter()
+            .map(|id| {
+                let child = find_node(&update, *id);
+                let text = match child.role() {
+                    Role::Label => child.value(),
+                    _ => child.label(),
+                };
+                (child.role(), text.unwrap_or_default())
+            })
+            .collect();
+        assert_eq!(
+            pieces,
+            vec![
+                (Role::Label, "Read the "),
+                (Role::Link, "upgrade guide"),
+                (Role::Label, " or email "),
+                (Role::Link, "support"),
+                (Role::Label, "."),
+            ],
+            "the group's children must hold its text in source order: {update:#?}"
+        );
+        assert_eq!(accessible_text(&update), expected_text);
 
         let link_nodes: Vec<&Node> = root
             .children()
@@ -539,8 +565,8 @@ fn height_clipped_to_one_row_plus_one_pixel_excludes_partial_second_row_link(
         let root = find_node(&tree, root_id);
         assert_eq!(root.role(), Role::Group);
         assert_eq!(
-            root.value(),
-            Some("First row"),
+            accessible_text(&tree),
+            "First row",
             "partial second row must be excluded from accessible text"
         );
         let links: Vec<(NodeId, &Node)> = tree
@@ -706,7 +732,7 @@ fn wrapped_link_in_one_row_plus_one_pixel_container_exposes_only_row_one_text_as
         "wrapped link must have a single tab stop on row 1 and none on partial row 2"
     );
 
-    // The wrapped link exposes only its row-1 text as its accessible name (and row 1 as value).
+    // The wrapped link exposes only its row-1 text as its accessible name (and the group holds row 1 only).
     fixture.visual.update(|window, cx| {
         let tree = RichText::rendered_a11y_tree("wrapped-row-clip", window, cx)
             .expect("clipped wrapped RichText with id still exposes its rendered accessibility tree");
@@ -714,9 +740,9 @@ fn wrapped_link_in_one_row_plus_one_pixel_container_exposes_only_row_one_text_as
         let root = find_node(&tree, root_id);
         assert_eq!(root.role(), Role::Group);
         assert_eq!(
-            root.value(),
-            Some("See firsthalf-"),
-            "root accessible value must contain only whole row 1"
+            accessible_text(&tree),
+            "See firsthalf-",
+            "the accessible text must contain only whole row 1"
         );
         let links: Vec<(NodeId, &Node)> = tree
             .nodes

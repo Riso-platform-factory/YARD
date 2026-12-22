@@ -62,7 +62,7 @@ RichText::new()
 
 ## Accessibility
 
-- Static rich text with an id is a `Label` with its plain text, or, when it has links, a group holding the text and a `Link` per visible link (name, URL, the click and focus actions).
+- Static rich text with an id is a `Label` with its plain text, or, when it has links, an unnamed group with no value holding, in source order, a `Label` for each run of visible text between links and a `Link` per visible link (name, URL, the click and focus actions). Every visible word reaches every adapter (Linux included, where AccessKit names a `Label` by its value) and is read once: no word is in both a group name and a link.
 - Selectable text is a read-only `Document` with text runs and the selection, as `TextArea` exposes them, and its `Link`s.
 - The pinned adapters do not pass everything (`TextArea` notes the same gaps); they are recorded and do not block the feature.
 

@@ -3,7 +3,11 @@ use gpui::{
     FontWeight, GlyphId, InteractiveElement, IntoElement, KeyBinding, KeyUpEvent, Keystroke,
     LineLayout, Modifiers, MouseButton, NoopTextSystem, ParentElement, Pixels, PlatformTextSystem,
     Point, Render, RenderGlyphParams, Result, ShapedGlyph, ShapedRun, Size, Styled, TestAppContext,
-    TextRenderingMode, VisualTestContext, Window, div, point, prelude::FluentBuilder, px, size,
+    TextRenderingMode, VisualTestContext, Window,
+    accesskit::{Node, NodeId, Role, TreeUpdate},
+    div, point,
+    prelude::FluentBuilder,
+    px, size,
 };
 use std::{
     borrow::Cow,
@@ -419,4 +423,36 @@ impl Fixture {
         let _ = std::fs::remove_file(&path);
         self.draw();
     }
+}
+
+/// The node `id` of a static `RichText` tree.
+pub fn a11y_node(update: &TreeUpdate, id: NodeId) -> &Node {
+    &update
+        .nodes
+        .iter()
+        .find(|(candidate, _)| *candidate == id)
+        .expect("the node is in the tree update")
+        .1
+}
+
+/// The text a static `RichText` exposes to accessibility, read from its tree.
+/// A `Label` root holds it as its value. A `Group` root holds it in its
+/// children, in order: the value of each `Label` and the name of each `Link`.
+pub fn accessible_text(update: &TreeUpdate) -> String {
+    let root = a11y_node(update, update.tree.as_ref().expect("tree root").root);
+    if root.role() == Role::Label {
+        return root.value().unwrap_or_default().to_owned();
+    }
+    root.children()
+        .iter()
+        .map(|id| {
+            let child = a11y_node(update, *id);
+            match child.role() {
+                Role::Label => child.value(),
+                Role::Link => child.label(),
+                role => panic!("a static RichText group holds labels and links, not {role:?}"),
+            }
+            .unwrap_or_default()
+        })
+        .collect()
 }

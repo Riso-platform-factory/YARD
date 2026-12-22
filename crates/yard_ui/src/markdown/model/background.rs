@@ -13,6 +13,7 @@ pub(in crate::markdown) struct Signature {
     links: Vec<(Range<usize>, SharedString, SharedString)>,
 }
 pub(in crate::markdown) struct SourceLeaf {
+    pub key: u64,
     pub source: usize,
     pub unchanged: bool,
     pub start: usize,
@@ -134,6 +135,7 @@ fn transfer(
         signatures.insert(leaf.key, signature);
         if !leaf.value.is_empty() {
             source_leaves.push(SourceLeaf {
+                key: leaf.key,
                 source: leaf.source,
                 unchanged: reuse,
                 start: leaf.start,
@@ -173,10 +175,15 @@ fn transfer(
 impl ParsedBlock {
     pub(in crate::markdown) fn bind(self, old: &HashMap<u64, Rc<Leaf>>) -> Block {
         let leaf = self.leaf.map(|leaf| {
+            let focus = old
+                .get(&leaf.key)
+                .map(|old| old.focus.take())
+                .unwrap_or_default();
             let old = old.get(&leaf.key).filter(|_| leaf.reuse);
             if let Some(old) = old
                 && old.start == leaf.start
             {
+                *old.focus.borrow_mut() = focus;
                 return old.clone();
             }
             Rc::new(Leaf {
@@ -203,7 +210,7 @@ impl ParsedBlock {
                 frame: RefCell::new(old.and_then(|old| old.frame.take())),
                 clip: Cell::new(old.and_then(|old| old.clip.get())),
                 runs: RefCell::new(old.map(|old| old.runs.take()).unwrap_or_default()),
-                focus: RefCell::new(old.map(|old| old.focus.take()).unwrap_or_default()),
+                focus: RefCell::new(focus),
                 align: Cell::new(old.map_or(TextAlign::Left, |old| old.align.get())),
                 source_map: leaf.source_map,
                 links: leaf.links,

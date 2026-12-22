@@ -184,7 +184,7 @@ impl Render for Markdown {
         let keys: Vec<_> = self.blocks.iter().map(|block| block.key).collect();
         let ids = self.ids.clone();
         let entity = cx.entity();
-        produce(root, move |_, node, _, cx| {
+        produce(root, move |root_id, node, _, cx| {
             node.set_read_only();
             node.add_action(Action::SetTextSelection);
             node.set_children(
@@ -193,6 +193,14 @@ impl Render for Markdown {
                     .collect::<Vec<_>>(),
             );
             let this = entity.read(cx);
+            if this.text_leaves.is_empty() {
+                let id = synthetic(root_id, "empty-text");
+                let mut run = Node::new(Role::TextRun);
+                run.set_value("");
+                run.set_character_lengths(Vec::<u8>::new());
+                node.push_child(id);
+                return vec![(id, run)];
+            }
             if let (Some(anchor), Some(focus)) = (
                 this.selection_position(this.selection.anchor()),
                 this.selection_position(this.selection.cursor()),
@@ -252,6 +260,7 @@ impl Markdown {
                             );
                         }
                     }
+                    let natural = width;
                     let width = (width + Space::S8.px(window, cx) * 2. + Space::S2.px(window, cx))
                         .min(Space::S48.px(window, cx) * 6.);
                     total += width;
@@ -261,10 +270,12 @@ impl Markdown {
                             cell_alignments.insert(cell.key, align[column]);
                             if let Some(leaf) = &cell.leaf {
                                 leaf.final_width.set(Some(
-                                    (width
-                                        - Space::S8.px(window, cx) * 2.
-                                        - Space::S2.px(window, cx))
-                                    .max(Pixels::ZERO),
+                                    natural.min(
+                                        (Space::S48.px(window, cx) * 6.
+                                            - Space::S8.px(window, cx) * 2.
+                                            - Space::S2.px(window, cx))
+                                        .max(Pixels::ZERO),
+                                    ),
                                 ));
                             }
                         }
@@ -801,6 +812,7 @@ struct TextElement {
     first_link: usize,
     count: Rc<Cell<usize>>,
 }
+type MeasuredTextLayout = Rc<RefCell<Option<Rc<Layout>>>>;
 impl IntoElement for TextElement {
     type Element = Self;
     fn into_element(self) -> Self {
@@ -842,14 +854,21 @@ impl TextElement {
             self.leaf.cache.borrow_mut().clear();
             *self.leaf.style.borrow_mut() = Some(style);
         }
-        if let Some(layout) = self
-            .leaf
-            .cache
-            .borrow()
-            .iter()
-            .find(|layout| layout.key == key)
-        {
-            return layout.clone();
+        let cached = self.leaf.cache.borrow().iter().position(|layout| {
+            let mut compatible = layout.key.clone();
+            compatible.width = key.width;
+            // A content-sized parent can grow when another leaf grows. An
+            // unwrapped layout that still fits has exactly the same rows.
+            layout.key == key
+                || (compatible == key
+                    && layout.row_count() == layout.line_count()
+                    && (0..layout.row_count()).all(|row| layout.row_width(row) <= width))
+        });
+        if let Some(index) = cached {
+            let mut cache = self.leaf.cache.borrow_mut();
+            let layout = cache.remove(index);
+            cache.push(layout.clone());
+            return layout;
         }
         self.count.set(self.count.get() + 1);
         let mut runs = self.leaf.content.runs(cx);
@@ -866,18 +885,19 @@ impl TextElement {
                 .expect("Markdown spans cover their text"),
         );
         let mut cache = self.leaf.cache.borrow_mut();
-        cache.retain(|old| {
-            self.leaf.final_width.get().is_some()
-                && old.key.width == Pixels::MAX
-                && width != Pixels::MAX
-        });
-
+        if cache.len() >= 4 {
+            let oldest = cache
+                .iter()
+                .position(|old| old.key.width != Pixels::MAX)
+                .unwrap_or(0);
+            cache.remove(oldest);
+        }
         cache.push(layout.clone());
         layout
     }
 }
 impl Element for TextElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = MeasuredTextLayout;
     type PrepaintState = (Rc<Layout>, AnyElement);
     fn id(&self) -> Option<ElementId> {
         Some("markdown-text".into())
@@ -891,13 +911,15 @@ impl Element for TextElement {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         _cx: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, Self::RequestLayoutState) {
         let leaf = self.leaf.clone();
         let entity = self.entity.clone();
         let muted = self.muted;
         let header = self.header;
         let align = self.align;
         let count = self.count.clone();
+        let measured = MeasuredTextLayout::default();
+        let last_measured = measured.clone();
         let mut style = Style::default();
         style.min_size.width = Pixels::ZERO.into();
         let layout = window.request_measured_layout(style, move |known, available, window, cx| {
@@ -917,6 +939,7 @@ impl Element for TextElement {
                 count: count.clone(),
             };
             let layout = this.shape(width, window, cx);
+            *last_measured.borrow_mut() = Some(layout.clone());
             let natural = (0..layout.row_count())
                 .map(|row| layout.row_width(row))
                 .fold(Pixels::ZERO, Pixels::max);
@@ -931,25 +954,20 @@ impl Element for TextElement {
                 layout.content_height(),
             )
         });
-        (layout, ())
+        (layout, measured)
     }
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        measured: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let layout = self
-            .leaf
-            .cache
+        let layout = measured
             .borrow()
-            .iter()
-            .rev()
-            .find(|layout| self.leaf.code || layout.key.width != Pixels::MAX)
-            .cloned()
+            .clone()
             .unwrap_or_else(|| self.shape(bounds.size.width, window, cx));
         self.leaf.align.set(match self.align {
             Alignment::Center => TextAlign::Center,
@@ -1045,7 +1063,7 @@ impl Element for TextElement {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        _: &mut Self::RequestLayoutState,
         (layout, overlay): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,

@@ -7,7 +7,7 @@ use gpui::{
     px, size,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-use support::{CodeAwareTextSystem, Fixture};
+use support::{CodeAwareTextSystem, Fixture, accessible_text};
 use unicode_segmentation::UnicodeSegmentation;
 use yard_ui::{LabelSize, RichText, RichTextLayout, Span, TextColor};
 
@@ -561,7 +561,11 @@ fn max_lines_clamps_on_width_when_wide_linked_glyph_overflows_one_row(cx: &mut T
                 .expect("root node")
                 .1;
             assert_eq!(two_root.role(), Role::Group);
-            assert_eq!(two_root.value(), Some("a\n…"));
+            assert_eq!(
+                accessible_text(&two_snapshot),
+                "a\n…",
+                "{kind}: the group's children hold the visible clamped text"
+            );
             let link_nodes: Vec<_> = two_snapshot
                 .nodes
                 .iter()

@@ -533,12 +533,18 @@ impl RichText {
         let layout = self.layout(width, window, cx);
         let root_id = NodeId(1);
         let mut root = Node::new(root_role(&layout));
-        root.set_value(layout.text.as_str());
+        if root.role() == Role::Label {
+            root.set_value(layout.text.as_str());
+        }
         let mut nodes = vec![];
-        for (index, link) in layout.links.iter().enumerate() {
+        let plan = if root.role() == Role::Group {
+            accessible_pieces(&layout.text, &layout.links, |_| true)
+        } else {
+            Vec::new()
+        };
+        for (index, piece) in plan.iter().enumerate() {
             let id = NodeId(index as u64 + 2);
-            let mut node = Node::new(Role::Link);
-            write_link_node(&mut node, &link.label, &link.url);
+            let node = piece.node(&layout.text, &layout.links);
             root.push_child(id);
             nodes.push((id, node));
         }
@@ -558,6 +564,56 @@ fn root_role(layout: &RichTextLayout) -> Role {
     } else {
         Role::Group
     }
+}
+
+enum AccessiblePiece {
+    Text(Range<usize>),
+    Link(usize, Range<usize>),
+}
+
+impl AccessiblePiece {
+    fn node(&self, text: &str, links: &[RichTextLink]) -> Node {
+        match self {
+            Self::Text(range) => {
+                let mut node = Node::new(Role::Label);
+                node.set_value(&text[range.clone()]);
+                node
+            }
+            Self::Link(index, range) => {
+                let mut node = Node::new(Role::Link);
+                write_link_node(&mut node, &text[range.clone()], &links[*index].url);
+                node
+            }
+        }
+    }
+}
+
+fn accessible_pieces(
+    text: &str,
+    links: &[RichTextLink],
+    visible: impl Fn(usize) -> bool,
+) -> Vec<AccessiblePiece> {
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    for (index, link) in links
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| visible(*index))
+    {
+        let end = link.range.end.min(text.len());
+        if link.range.start >= end {
+            continue;
+        }
+        if at < link.range.start {
+            pieces.push(AccessiblePiece::Text(at..link.range.start));
+        }
+        pieces.push(AccessiblePiece::Link(index, link.range.start..end));
+        at = end;
+    }
+    if at < text.len() {
+        pieces.push(AccessiblePiece::Text(at..text.len()));
+    }
+    pieces
 }
 
 fn write_link_node(node: &mut Node, label: &str, url: &str) {
@@ -867,25 +923,63 @@ impl Element for RichText {
         };
         let visible_end = visible_rows.last().map_or(0, |row| row.range.end);
         let value = &text.layout.text[..visible_end];
+        let plan = accessible_pieces(value, &text.layout.links, |index| {
+            !fragments[index].is_empty()
+        });
+        let root_value = (role == Role::Label).then_some(value);
         let mut overlay = div()
             .w(bounds.size.width)
             .h(bounds.size.height)
             .relative()
             .id(overlay_id.clone())
             .when(self.id.is_some(), |element| {
-                element.role(role).aria_value(value.to_owned())
+                element.role(role).when_some(root_value, |element, value| {
+                    element.aria_value(value.to_owned())
+                })
             });
 
         let mut rendered = (self.id.is_some() && cx.is_test()).then(|| {
             let id = window.with_global_id(overlay_id.clone(), |id, _| node_id(id));
-            RenderedA11y::new(id, role, Some(value), bounds, window)
+            RenderedA11y::new(id, role, root_value, bounds, window)
         });
-        for (index, (link, boxes)) in text.layout.links.iter().zip(fragments).enumerate() {
-            if boxes.is_empty() {
+        for (piece_index, piece) in plan.iter().enumerate() {
+            if let AccessiblePiece::Text(_) = piece {
+                if role != Role::Group {
+                    continue;
+                }
+                let fragment_id = ElementId::from(format!("text/{piece_index}"));
+                let node = piece.node(value, &text.layout.links);
+                if let Some(rendered) = &mut rendered {
+                    let id = window.with_id(overlay_id.clone(), |window| {
+                        window.with_global_id(fragment_id.clone(), |id, _| node_id(id))
+                    });
+                    let mut node = node.clone();
+                    set_node_bounds(&mut node, bounds, window);
+                    rendered.tree.nodes[0].1.push_child(id);
+                    rendered.tree.nodes.push((id, node));
+                }
+                overlay = overlay.child(div().id(fragment_id).absolute().size_full().when(
+                    self.id.is_some(),
+                    |element| {
+                        element
+                            .role(Role::Label)
+                            .a11y_synthetic_children(move |builder| {
+                                builder
+                                    .parent_node()
+                                    .set_value(node.value().unwrap_or_default());
+                            })
+                    },
+                ));
                 continue;
             }
-            let label = &value[link.range.start..link.range.end.min(visible_end)];
-            for (fragment, hitbox) in boxes.into_iter().enumerate() {
+            let AccessiblePiece::Link(index, range) = piece else {
+                unreachable!()
+            };
+            let index = *index;
+            let link = &text.layout.links[index];
+            let boxes = &fragments[index];
+            let label = &value[range.clone()];
+            for (fragment, hitbox) in boxes.iter().enumerate() {
                 // The first fragment owns the link's tab stop and accessibility node.
                 let focus = (fragment == 0).then(|| &focus[index]);
                 let selector = match &self.id {

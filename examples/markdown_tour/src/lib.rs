@@ -52,6 +52,7 @@ struct TourCard {
     status: String,
     last_laid_out: usize,
     last_parses: usize,
+    stream_start_parses: usize,
     metrics_shown: usize,
     stream: Option<Task<()>>,
     pending_metrics: Option<(usize, usize, usize)>,
@@ -84,6 +85,7 @@ impl TourCard {
             status: "Ready".to_owned(),
             last_laid_out: 0,
             last_parses,
+            stream_start_parses: last_parses,
             metrics_shown: 0,
             stream: None,
             pending_metrics: None,
@@ -92,6 +94,11 @@ impl TourCard {
     fn start(&mut self, cx: &mut Context<Self>) {
         let span = tracing::info_span!("markdown-tour-stream");
         span.in_scope(|| self.view.update(cx, |view, cx| view.set_text("", cx)));
+        self.stream_start_parses = self.view.read(cx).parses_run();
+        self.last_parses = self.stream_start_parses;
+        self.metrics_shown = self.stream_start_parses;
+        self.pending_metrics = None;
+        self.last_laid_out = self.view.read(cx).blocks_laid_out();
         self.status = "Bytes received: 0; parses run: 0; blocks laid out: 0".into();
         self.stream = Some(cx.spawn(async move |this, cx| {
             let stream_span = span.clone();
@@ -145,7 +152,7 @@ impl Render for TourCard {
                     this.metrics_shown = parses;
                     let view = this.view.read(cx);
                     let laid_out = view.blocks_laid_out().saturating_sub(before);
-                    let parses = view.parses_run();
+                    let parses = view.parses_run().saturating_sub(this.stream_start_parses);
                     this.last_laid_out = view.blocks_laid_out();
                     this.status = format!(
                         "Bytes received: {bytes}; parses run: {parses}; blocks laid out: {laid_out}"

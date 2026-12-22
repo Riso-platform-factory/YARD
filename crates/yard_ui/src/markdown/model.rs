@@ -154,6 +154,11 @@ impl Inline {
     }
 }
 
+enum Continuation {
+    Quote,
+    Indent(usize),
+}
+
 struct Pending {
     block: Block,
     text: RichText,
@@ -170,6 +175,9 @@ pub(super) fn parse(source: &str, generation: u64) -> Vec<Block> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut stack: Vec<Pending> = Vec::new();
+    let mut containers = 0;
+    let mut prefixes = Vec::new();
+    let mut quotes = 0;
     let mut roots = Vec::new();
     let mut inline = Inline::default();
     let parser = Parser::new_ext(source, options);
@@ -219,9 +227,7 @@ pub(super) fn parse(source: &str, generation: u64) -> Vec<Block> {
             if let Some(parent) = stack.last_mut() {
                 flush(parent);
             }
-            let quoted = stack
-                .iter()
-                .any(|pending| matches!(pending.block.kind, Kind::Quote));
+            let quoted = quotes > 0;
             let key = crate::a11y_producer::synthetic(
                 gpui::accesskit::NodeId(generation),
                 (
@@ -256,13 +262,18 @@ pub(super) fn parse(source: &str, generation: u64) -> Vec<Block> {
                     roots.push(block);
                 }
             } else {
-                let containers = stack
-                    .iter()
-                    .filter(|p| matches!(p.block.kind, Kind::Quote | Kind::List(_)))
-                    .count();
                 let flatten = (containers >= 32
                     && matches!(block.kind, Kind::Quote | Kind::List(_)))
                     || stack.last().is_some_and(|p| p.flatten) && matches!(block.kind, Kind::Item);
+                containers += usize::from(matches!(block.kind, Kind::Quote | Kind::List(_)));
+                quotes += usize::from(matches!(block.kind, Kind::Quote));
+                match block.kind {
+                    Kind::Quote => prefixes.push(Continuation::Quote),
+                    Kind::Item => {
+                        prefixes.push(Continuation::Indent(item_indent(&source[range.clone()])))
+                    }
+                    _ => {}
+                }
                 stack.push(Pending {
                     block,
                     text: RichText::new(),
@@ -310,6 +321,12 @@ pub(super) fn parse(source: &str, generation: u64) -> Vec<Block> {
                 | TagEnd::TableCell,
             ) => {
                 if let Some(mut pending) = stack.pop() {
+                    if matches!(pending.block.kind, Kind::Quote | Kind::Item) {
+                        prefixes.pop();
+                    }
+                    containers -=
+                        usize::from(matches!(pending.block.kind, Kind::Quote | Kind::List(_)));
+                    quotes -= usize::from(matches!(pending.block.kind, Kind::Quote));
                     flush(&mut pending);
                     if let Some(parent) = stack.last_mut() {
                         if pending.flatten {
@@ -429,7 +446,7 @@ pub(super) fn parse(source: &str, generation: u64) -> Vec<Block> {
             }
             Event::Code(text) => {
                 if let Some(pending) = stack.last_mut() {
-                    map_event(pending, &text, source, range.clone(), base, true, false);
+                    let text = map_code_span(pending, &text, source, range, &prefixes);
                     inline.push(&mut pending.text, &text, true, &mut pending.groups);
                 }
             }
@@ -462,6 +479,136 @@ pub(super) fn parse(source: &str, generation: u64) -> Vec<Block> {
         }
     }
     roots
+}
+
+/// Walk the parser's shown text and the delimited source together. Newlines
+/// consume one shown space (two in pulldown's CRLF output); continuation
+/// prefixes belong to that space, rather than the following character.
+fn map_code_span(
+    pending: &mut Pending,
+    text: &str,
+    source: &str,
+    range: Range<usize>,
+    prefixes: &[Continuation],
+) -> String {
+    let raw = &source[range.clone()];
+    let ticks = raw.bytes().take_while(|byte| *byte == b'`').count();
+    let body = &raw[ticks..raw.len().saturating_sub(ticks)];
+    let trimmed = body.starts_with([' ', '\r', '\n'])
+        && body.ends_with([' ', '\r', '\n'])
+        && text.chars().any(|ch| ch != ' ');
+    let mut at = ticks;
+    if trimmed {
+        at += if raw[at..].starts_with("\r\n") { 2 } else { 1 };
+        if body.starts_with(['\r', '\n']) {
+            at = code_prefix_end(raw, at, prefixes);
+        }
+    }
+    // Pulldown drops one edge space after replacing CR and LF separately.
+    // Drop the other half of an edge CRLF when normalizing it to one break.
+    let mut text = text;
+    if trimmed && body.starts_with("\r\n") {
+        text = text.strip_prefix(' ').unwrap_or(text);
+    }
+    if trimmed && body.ends_with("\r\n") {
+        text = text.strip_suffix(' ').unwrap_or(text);
+    }
+    let mut shown = text.chars().peekable();
+    let mut output = String::with_capacity(text.len());
+    let offset = pending.text.plain_text().len();
+    while let Some(ch) = shown.next() {
+        let start = at;
+        let rest = &raw[at..];
+        if ch == ' ' && rest.starts_with(['\r', '\n']) {
+            let crlf = rest.starts_with("\r\n");
+            at += if crlf { 2 } else { 1 };
+            if crlf && shown.peek() == Some(&' ') {
+                shown.next();
+            }
+            at = code_prefix_end(raw, at, prefixes);
+        } else {
+            // In table code, pulldown removes the backslash before a pipe;
+            // a NUL is shown as a replacement character. Consume source
+            // characters, whose UTF-8 lengths can differ from the shown one.
+            if ch == '|' && raw[at..].starts_with("\\|") {
+                at += 1;
+            }
+            at += raw[at..].chars().next().map_or(0, char::len_utf8);
+        }
+        let visible = offset + output.len();
+        output.push(ch);
+        pending.mapping.push((
+            visible..offset + output.len(),
+            range.start + start..range.start + at,
+        ));
+    }
+    pending.trailing_cr = false;
+    output
+}
+
+fn item_indent(raw: &str) -> usize {
+    let leading = raw
+        .bytes()
+        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .count();
+    let marker = leading
+        + raw[leading..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count()
+        + 1;
+    let mut columns = raw[..marker.min(raw.len())]
+        .bytes()
+        .fold(0, |column, byte| {
+            column + if byte == b'\t' { 4 - column % 4 } else { 1 }
+        });
+    let marker_columns = columns;
+    for byte in raw[marker.min(raw.len())..].bytes() {
+        match byte {
+            b' ' => columns += 1,
+            b'\t' => columns += 4 - columns % 4,
+            _ => break,
+        }
+        if columns - marker_columns > 4 {
+            return marker_columns + 1;
+        }
+    }
+    columns.max(marker_columns + 1)
+}
+
+/// Follow the container order, stopping at a missing lazy-continuation
+/// prefix. Content spaces are consumed only after these structural columns.
+fn code_prefix_end(raw: &str, mut at: usize, prefixes: &[Continuation]) -> usize {
+    for prefix in prefixes {
+        let saved = at;
+        let wanted = match prefix {
+            Continuation::Quote => 3,
+            Continuation::Indent(width) => *width,
+        };
+        let mut columns = 0;
+        while columns < wanted {
+            match raw.as_bytes().get(at) {
+                Some(b' ') => columns += 1,
+                Some(b'\t') => columns += 4 - columns % 4,
+                _ => break,
+            }
+            at += 1;
+        }
+        match prefix {
+            Continuation::Quote => {
+                if raw.as_bytes().get(at) != Some(&b'>') {
+                    return saved;
+                }
+                at += 1;
+                if matches!(raw.as_bytes().get(at), Some(b' ' | b'\t')) {
+                    at += 1;
+                }
+            }
+            Continuation::Indent(_) if columns < wanted => return saved,
+            _ => {}
+        }
+    }
+    at
 }
 
 fn map_event(

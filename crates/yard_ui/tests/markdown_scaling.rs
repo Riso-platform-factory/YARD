@@ -290,6 +290,17 @@ fn gen_flags(n: usize) -> String {
     out
 }
 
+/// `n` quotes nested in each other, then one word (#206).
+fn gen_deep_quote_nesting(n: usize) -> String {
+    format!("{}a", ">".repeat(n))
+}
+
+/// `n` lists nested in each other, then one word, which keeps the line from
+/// being a thematic break (#206).
+fn gen_deep_list_nesting(n: usize) -> String {
+    format!("{}a", "- ".repeat(n))
+}
+
 const GENERATORS: &[ScalingGenerator] = &[
     ScalingGenerator {
         name: "reference_definitions",
@@ -355,6 +366,16 @@ const GENERATORS: &[ScalingGenerator] = &[
         name: "flags",
         small_n: 200,
         build: gen_flags,
+    },
+    ScalingGenerator {
+        name: "deep_quote_nesting",
+        small_n: 2_000,
+        build: gen_deep_quote_nesting,
+    },
+    ScalingGenerator {
+        name: "deep_list_nesting",
+        small_n: 1_000,
+        build: gen_deep_list_nesting,
     },
 ];
 

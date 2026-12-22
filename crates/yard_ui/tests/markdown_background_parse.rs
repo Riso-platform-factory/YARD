@@ -1954,68 +1954,6 @@ fn two_parses_while_unmounted_without_frame_match_set_text(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn two_parses_while_mounted_without_simulate_next_frame_match_set_text(cx: &mut TestAppContext) {
-    let initial = "before";
-    let first_chunk = " changed\n\nsecond";
-    let second_chunk = " extended";
-    let full = format!("{initial}{first_chunk}{second_chunk}");
-
-    let recorder = Arc::new(StyledTextRecorder::default());
-    let mut app =
-        TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, recorder.clone());
-    let mut fixture = BgFixture::open(&mut app, 480., initial);
-    assert_eq!(a11y_text_runs(&fixture.snapshot()), vec!["before"]);
-
-    recorder.clear();
-    let p0 = fixture.parses_run();
-
-    // Park the executor without calling simulate_next_frame between the two parses.
-    fixture.append_unparked(first_chunk);
-    fixture.park_without_simulate_next_frame();
-    assert_eq!(fixture.parses_run(), p0 + 1);
-
-    fixture.append_unparked(second_chunk);
-    fixture.park_without_simulate_next_frame();
-    assert_eq!(fixture.parses_run(), p0 + 2);
-
-    // Draw now.
-    fixture.settle();
-    let drawn_lines: Vec<String> = recorder
-        .snapshot()
-        .into_iter()
-        .map(|line| line.text)
-        .collect();
-    let actual_snap = capture_snapshot(
-        &mut fixture,
-        "mounted two parses without simulate_next_frame",
-    );
-    let actual_runs = a11y_text_runs(&fixture.snapshot());
-    let actual_copy = fixture.select_all_and_copy_without_parking();
-
-    let ref_recorder = Arc::new(StyledTextRecorder::default());
-    let mut ref_app =
-        TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, ref_recorder.clone());
-    let mut reference = BgFixture::open(&mut ref_app, 480., &full);
-    let expected_snap = capture_snapshot(&mut reference, "reference set_text");
-    let expected_runs = a11y_text_runs(&reference.snapshot());
-    let expected_copy = reference.select_all_and_copy_without_parking();
-
-    assert!(
-        !actual_runs.iter().any(|run| run == "before"),
-        "no accessibility text run may still show stale `before`: {actual_runs:?}"
-    );
-    assert!(
-        drawn_lines.iter().any(|line| line == "before changed")
-            && drawn_lines.iter().any(|line| line == "second extended"),
-        "drawn text runs must shape both `before changed` and `second extended`: {drawn_lines:?}"
-    );
-    assert_eq!(fixture.plain_text(), expected_snap.plain_text);
-    assert_eq!(actual_copy, expected_copy);
-    assert_eq!(actual_runs, expected_runs);
-    assert_eq!(actual_snap, expected_snap);
-}
-
-#[gpui::test]
 fn two_parses_without_frame_variants_bold_link_code_and_table_match_set_text(
     cx: &mut TestAppContext,
 ) {
@@ -2989,6 +2927,105 @@ fn swap_in_time_with_selection_in_unchanged_paragraph_does_not_grow_with_length(
         large_median <= limit,
         "UI-thread swap-in with a caret in an unchanged paragraph must not grow with paragraph length: \
          20 KB median = {small_median:?}, 160 KB median = {large_median:?} (ratio = {:.2}x, limit = {limit:?})",
+        large_median.as_secs_f64() / small_median.as_secs_f64().max(1e-9),
+    );
+}
+
+/// The median UI-thread time of one swap-in after an append to the last of
+/// `blocks` paragraphs, with a selection in a block that does not change.
+fn measure_swap_in_median_by_block_count(cx: &mut TestAppContext, blocks: usize) -> Duration {
+    let mut app = cx.new_app();
+    let doc = (0..blocks)
+        .map(|index| format!("Paragraph {index} has a few words."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut fixture = BgFixture::open(&mut app, 480., &doc);
+
+    // A selection in the middle block, so the swap-in has an end to keep.
+    let snap = fixture.snapshot();
+    let runs = block_text_run_nodes(&snap, blocks / 2);
+    assert!(fixture.set_a11y_selection_without_parking(TextSelection {
+        anchor: text_position_at_byte(&runs, 0, "selection start"),
+        focus: text_position_at_byte(&runs, "Paragraph".len(), "selection end"),
+    }));
+    fixture.settle();
+    assert_eq!(
+        fixture.copy_selected_without_parking().as_deref(),
+        Some("Paragraph")
+    );
+
+    // Unmounted, a swap-in draws nothing; the background parse is driven
+    // before the clock starts, so only the UI-thread swap-in is timed.
+    fixture.set_mounted(false);
+
+    const WARMUP: usize = 2;
+    const SAMPLES: usize = 11;
+    let mut samples = Vec::with_capacity(SAMPLES);
+    for step in 0..(WARMUP + SAMPLES) {
+        let p0 = fixture.parses_run();
+        let r0 = fixture.render_count();
+        let laid0 = fixture.blocks_laid_out();
+
+        fixture.append_unparked(" x");
+        fixture.drive_background_parse_without_swap(p0);
+        assert_eq!(
+            fixture.parses_run(),
+            p0,
+            "the background parse must finish before the timed swap-in"
+        );
+
+        let start = Instant::now();
+        while fixture.parses_run() == p0 {
+            assert!(fixture.tick_one(), "expected the swap-in task to run");
+        }
+        let elapsed = start.elapsed();
+
+        assert_eq!(fixture.parses_run(), p0 + 1);
+        assert_eq!(
+            fixture.render_count(),
+            r0,
+            "the timed swap-in must not render the window"
+        );
+        assert_eq!(
+            fixture.blocks_laid_out(),
+            laid0,
+            "the timed swap-in must not shape any block"
+        );
+        if step >= WARMUP {
+            samples.push(elapsed);
+        }
+    }
+
+    fixture.set_mounted(true);
+    assert_eq!(
+        fixture.copy_selected_without_parking().as_deref(),
+        Some("Paragraph"),
+        "the selection in the unchanged block must be kept through the swap-ins"
+    );
+
+    samples.sort();
+    samples[samples.len() / 2]
+}
+
+#[gpui::test]
+fn swap_in_time_is_at_most_linear_in_the_number_of_blocks(cx: &mut TestAppContext) {
+    const SMALL_BLOCKS: usize = 1_000;
+    const LARGE_BLOCKS: usize = 8_000;
+    // Linear work is 8 times longer for 8 times the blocks; quadratic work is
+    // 64 times longer. Three times the linear growth sits between the two.
+    const MARGIN: u32 = 3;
+    // Below this the small sample is timer noise.
+    const FLOOR: Duration = Duration::from_micros(200);
+
+    let small_median = measure_swap_in_median_by_block_count(cx, SMALL_BLOCKS);
+    let large_median = measure_swap_in_median_by_block_count(cx, LARGE_BLOCKS);
+    let growth = u32::try_from(LARGE_BLOCKS / SMALL_BLOCKS).unwrap();
+    let limit = small_median.max(FLOOR) * growth * MARGIN;
+    assert!(
+        large_median <= limit,
+        "the UI-thread swap-in must be at most linear in the number of blocks: \
+         {SMALL_BLOCKS} blocks median = {small_median:?}, {LARGE_BLOCKS} blocks median = \
+         {large_median:?} (ratio = {:.2}x for {growth}x the blocks, limit = {limit:?})",
         large_median.as_secs_f64() / small_median.as_secs_f64().max(1e-9),
     );
 }

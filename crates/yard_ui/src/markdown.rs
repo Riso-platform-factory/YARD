@@ -196,12 +196,41 @@ impl Markdown {
                 }
                 let anchor = this.selection.anchor();
                 let cursor = this.selection.cursor();
-                let mapped_anchor = Some(this.source_position(anchor, anchor >= cursor));
-                let mapped_cursor = Some(this.source_position(cursor, cursor >= anchor));
                 let owner = source_leaf_at_offset(&this.source_leaves, anchor.min(cursor), false)
                     .map(|leaf| leaf.source);
+                let starts: HashMap<_, _> = parsed
+                    .source_leaves
+                    .iter()
+                    .filter(|leaf| leaf.unchanged)
+                    .map(|leaf| (leaf.key, leaf.start))
+                    .collect();
+                let preserved = |offset, end| {
+                    let leaf = source_leaf_at_offset(&this.source_leaves, offset, end)?;
+                    starts
+                        .get(&leaf.key)
+                        .map(|start| start + offset.saturating_sub(leaf.start))
+                };
+                let preserved = (
+                    preserved(anchor, anchor > cursor),
+                    preserved(cursor, cursor > anchor),
+                );
+                let mapped_anchor = preserved
+                    .0
+                    .is_none()
+                    .then(|| this.source_position(anchor, anchor >= cursor));
+                let mapped_cursor = preserved
+                    .1
+                    .is_none()
+                    .then(|| this.source_position(cursor, cursor >= anchor));
                 this.install(parsed, cx);
-                this.restore_selection(anchor, cursor, mapped_anchor, mapped_cursor, owner);
+                this.restore_selection(
+                    anchor,
+                    cursor,
+                    mapped_anchor,
+                    mapped_cursor,
+                    owner,
+                    preserved,
+                );
                 this.pending_parse.take();
                 if this.should_reparse {
                     let parent = this
@@ -221,6 +250,7 @@ impl Markdown {
         mapped_anchor: Option<usize>,
         mapped_cursor: Option<usize>,
         owner: Option<usize>,
+        preserved: (Option<usize>, Option<usize>),
     ) {
         let reversed = anchor > cursor;
         let collapsed = anchor == cursor;
@@ -230,6 +260,8 @@ impl Markdown {
         let mut cursor = mapped_cursor.map_or(cursor, |source| {
             self.visible_position(source, !reversed || collapsed, collapsed)
         });
+        anchor = preserved.0.unwrap_or(anchor);
+        cursor = preserved.1.unwrap_or(cursor);
         if collapsed
             && let Some(source) = mapped_anchor
             && source_leaf_at_offset(&self.source_leaves, anchor, false)

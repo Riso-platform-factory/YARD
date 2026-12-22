@@ -1724,3 +1724,114 @@ fn case_stream_status_line_changes_only_when_parse_lands(cx: &mut TestAppContext
         "selecting after stream ends must not change status line or reset blocks laid out to 0"
     );
 }
+
+/// What the status line showed during one stream, from its start to its end.
+struct StreamRun {
+    /// The status right after "Stream a reply" is pressed, before any chunk.
+    at_start: StreamMetrics,
+    /// The first status that shows received bytes.
+    first_chunk: StreamMetrics,
+    /// The status after the last chunk's parse.
+    at_end: StreamMetrics,
+}
+
+/// Presses "Stream a reply" and runs the stream to its end.
+fn run_one_stream(visual: &mut VisualTestContext, stream: &str) -> StreamRun {
+    click(visual, STREAM_START);
+    let lines = status_lines(visual);
+    let at_start = lines
+        .iter()
+        .find_map(|line| parse_stream_metrics(line))
+        .unwrap_or_else(|| panic!("{stream}: no stream status right after its start: {lines:?}"));
+
+    let mut first_chunk = None;
+    let mut last = at_start;
+    let mut stagnant_ticks = 0usize;
+    for _ in 0..400 {
+        visual.executor().advance_clock(Duration::from_millis(50));
+        settle_scheduled(visual);
+        let lines = status_lines(visual);
+        let metrics = lines
+            .iter()
+            .find_map(|line| parse_stream_metrics(line))
+            .unwrap_or_else(|| panic!("{stream}: the stream status vanished: {lines:?}"));
+        assert!(
+            metrics.parses >= last.parses,
+            "{stream}: `parses run` must not go backwards: {last:?} -> {metrics:?}"
+        );
+        if metrics.bytes > 0 && first_chunk.is_none() {
+            first_chunk = Some(metrics);
+        }
+        if metrics.bytes == last.bytes && metrics.parses == last.parses {
+            stagnant_ticks += 1;
+        } else {
+            stagnant_ticks = 0;
+        }
+        last = metrics;
+        if last.bytes >= 500 && stagnant_ticks >= 20 {
+            break;
+        }
+    }
+    assert!(
+        last.bytes >= 500 && stagnant_ticks >= 20,
+        "{stream}: setup: the stream must run to its end, last status {last:?}"
+    );
+    StreamRun {
+        at_start,
+        first_chunk: first_chunk
+            .unwrap_or_else(|| panic!("{stream}: setup: no status showed received bytes")),
+        at_end: last,
+    }
+}
+
+#[gpui::test]
+fn case_stream_status_counts_parses_from_the_start_of_each_stream(cx: &mut TestAppContext) {
+    if run_in_child(
+        "case_stream_status_counts_parses_from_the_start_of_each_stream",
+        "stream",
+    ) {
+        return;
+    }
+
+    let mut visual = open_markdown_tour(cx, size(px(1400.), px(1100.)));
+    let first = run_one_stream(&mut visual, "first stream");
+    let second = run_one_stream(&mut visual, "second stream");
+
+    let mut failures = Vec::new();
+    for (stream, run) in [("first stream", &first), ("second stream", &second)] {
+        // The parses of `new` and of the `set_text("")` that starts a stream
+        // are not parses of the stream.
+        if run.at_start.bytes != 0 || run.at_start.parses != 0 {
+            failures.push(format!(
+                "{stream}: the first status after start must be `Bytes received: 0; parses run: 0`, got {:?}",
+                run.at_start
+            ));
+        }
+        // One chunk has arrived, so exactly one parse of this stream has run.
+        if run.first_chunk.parses != 1 {
+            failures.push(format!(
+                "{stream}: the status of the first chunk must show `parses run: 1`, got {:?}",
+                run.first_chunk
+            ));
+        }
+    }
+    // The same chunks on the same timer: a second stream that counts from its
+    // own start ends at the first one's count, not at the sum of the two.
+    if second.at_end.bytes != first.at_end.bytes {
+        failures.push(format!(
+            "setup: both streams must deliver the same bytes: {:?} and {:?}",
+            first.at_end, second.at_end
+        ));
+    }
+    if second.at_end.parses != first.at_end.parses {
+        failures.push(format!(
+            "the second stream must end at the first stream's own count of parses ({}), got {}",
+            first.at_end.parses, second.at_end.parses
+        ));
+    }
+    assert!(
+        failures.is_empty(),
+        "the `stream` status must count the parses of the current stream only:\n{}",
+        failures.join("\n")
+    );
+}

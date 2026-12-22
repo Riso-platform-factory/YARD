@@ -4105,6 +4105,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39c29a617ce3df32c08497bdc1ab6e2376e0b17948ac166a2fbe5977c5954cd9"
 
 [[package]]
+name = "linkify"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1dfa36d52c581e9ec783a7ce2a5e0143da6237be5811a0b3153fedfdbe9f780"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "linktime-proc-macro"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4313,6 +4322,19 @@ dependencies = [
  "yard_shell",
  "yard_ui",
  "yard_update",
+]
+
+[[package]]
+name = "markdown_tour"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "log",
+ "tracing",
+ "tracing-core",
+ "yard_i18n",
+ "yard_shell",
+ "yard_ui",
 ]
 
 [[package]]
@@ -5665,6 +5687,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]
@@ -7931,6 +7964,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
+
+[[package]]
 name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9433,6 +9472,7 @@ dependencies = [
  "log_tour",
  "lopdf",
  "managed_config_tour",
+ "markdown_tour",
  "migrate_tour",
  "notification_tour",
  "printing_tour",
@@ -9751,11 +9791,13 @@ dependencies = [
  "icu_normalizer",
  "image",
  "krilla",
+ "linkify",
  "log",
  "lopdf",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "pulldown-cmark",
  "roxmltree 0.21.2",
  "rustybuzz",
  "schemars",

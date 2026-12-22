@@ -108,9 +108,9 @@ Done. `yard_ui/rich_text` and `yard_shell/rich_text` (the link opener) were writ
 
 ## Not in this slice
 
-- Markdown blocks (headings, lists, code blocks, tables, quotes), and any markup or HTML parsing.
+- Markdown blocks (headings, lists, code blocks, tables, quotes), and any markup or HTML parsing: done in [markdown](./markdown.md) (#86), `yard_ui::Markdown`.
 - Rich clipboard formats; copy is plain text.
 - Syntax highlighting.
-- Selection across separate blocks of text.
+- Selection across separate blocks of text: done for Markdown in [markdown](./markdown.md) (#86).
 - Images or controls inside text (#63 `images`).
 - Right-to-left selection (#40 `bidi-rtl`). Until then, a link on a row that is not left-to-right opens only from the keyboard or assistive technology, never by pointer, so a click never opens the wrong link.

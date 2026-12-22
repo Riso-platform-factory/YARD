@@ -1,4 +1,8 @@
 {
+  "action.open_markdown_tour": "Tours: Open Markdown",
+  "case.markdown_tour.1": "Inspect every Markdown block, links, selection and code copying.",
+  "case.markdown_tour.stream": "Stream a reply in small chunks and inspect incremental layout counts.",
+  "case.markdown_tour.large": "Load 100 KB, select all, copy and scroll the report.",
   "case.text_area_tour.complete": "Mention people and threads with suggestions while typing.",
   "case.text_area_tour.grow": "Write a growing message, send it, and resize unlimited notes.",
   "case.virtual_list_tour.controls": "Tab into the active message’s controls; choose an option, review, open evidence or pin. Remove or rebuild the active row after two seconds to check focus restoration.",

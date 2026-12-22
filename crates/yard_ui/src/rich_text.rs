@@ -22,7 +22,7 @@ use theme::ActiveTheme;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 type LinkOpener = Rc<dyn Fn(&str, &App) -> Result<(), String>>;
-type OnLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub(crate) type OnLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 const ELLIPSIS: &str = "…"; // ui-rules: punctuation for truncated text
 
 struct DefaultLinkOpener(LinkOpener);
@@ -33,7 +33,7 @@ pub fn set_link_opener(cx: &mut App, open: impl Fn(&str, &App) -> Result<(), Str
     cx.set_global(DefaultLinkOpener(Rc::new(open)));
 }
 
-fn activate(
+pub(crate) fn activate(
     url: &str,
     via: &'static str,
     handler: Option<&OnLink>,
@@ -223,6 +223,20 @@ impl From<&Span> for SpanStyle {
 }
 
 impl RichText {
+    #[allow(dead_code, reason = "Used by the Markdown part in development")]
+    pub(crate) fn into_markdown_parts(self) -> (Vec<Span>, String, bool) {
+        (self.spans, self.text, self.trailing_cr)
+    }
+
+    #[allow(dead_code, reason = "Used by the Markdown part in development")]
+    pub(crate) fn from_markdown_parts(parts: (Vec<Span>, String, bool)) -> Self {
+        Self {
+            spans: parts.0,
+            text: parts.1,
+            trailing_cr: parts.2,
+            ..Self::default()
+        }
+    }
     /// Uses the construction site for keyboard focus identity. Assign an
     /// explicit ID when creating multiple rich texts at the same call site.
     #[track_caller]
@@ -307,6 +321,17 @@ impl RichText {
         self.span(Span::new(text))
     }
 
+    #[allow(dead_code, reason = "Used by the Markdown part in development")]
+    pub(crate) fn span_verbatim(mut self, span: Span) -> Self {
+        if span.text.is_empty() {
+            return self;
+        }
+        self.trailing_cr = false;
+        self.text.push_str(&span.text);
+        self.spans.push(span);
+        self
+    }
+
     pub fn bold(self, text: impl Into<SharedString>) -> Self {
         self.span(Span::new(text).bold())
     }
@@ -342,7 +367,7 @@ impl RichText {
             .collect()
     }
 
-    fn links(&self, visible: usize) -> Vec<RichTextLink> {
+    pub(crate) fn links(&self, visible: usize) -> Vec<RichTextLink> {
         let mut start = 0;
         self.spans
             .iter()
@@ -989,7 +1014,7 @@ impl Element for RichText {
     }
 }
 
-fn moved_past(from: Point<Pixels>, to: Point<Pixels>, threshold: Pixels) -> bool {
+pub(crate) fn moved_past(from: Point<Pixels>, to: Point<Pixels>, threshold: Pixels) -> bool {
     let delta = to - from;
     delta.x.abs() > threshold || delta.y.abs() > threshold
 }
@@ -1045,7 +1070,7 @@ impl RichText {
     }
 }
 
-fn style_link(fragment: Stateful<Div>, url: &SharedString, cx: &App) -> Stateful<Div> {
+pub(crate) fn style_link(fragment: Stateful<Div>, url: &SharedString, cx: &App) -> Stateful<Div> {
     let underline = TextColor::Accent.hsla(cx);
     fragment
         .cursor(CursorStyle::PointingHand)
@@ -1057,5 +1082,5 @@ fn style_link(fragment: Stateful<Div>, url: &SharedString, cx: &App) -> Stateful
         ))
 }
 
-mod selectable;
+pub(crate) mod selectable;
 pub use selectable::SelectableRichText;

@@ -281,6 +281,13 @@ pub const EXPECTED: &[Expected] = &[
         ["locked", "invalid", "updates"]
     ),
     entry!(
+        "markdown_tour",
+        "text-and-input",
+        false,
+        "MARKDOWN_TOUR",
+        ["1", "stream", "large"]
+    ),
+    entry!(
         "migrate_tour",
         "data-and-files",
         true,

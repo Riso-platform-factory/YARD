@@ -500,6 +500,18 @@ static TOURS: &[Tour] = &[
         init: init_managed_config_tour,
     },
     Tour {
+        name: "markdown_tour",
+        doc_page: "development/markdown.md",
+        page_id: "tour:markdown_tour",
+        title: "Markdown",
+        description: "Read, select, copy, and stream Markdown documents.",
+        group: "text-and-input",
+        variable: "MARKDOWN_TOUR",
+        kind: TourKind::Page,
+        cases: &["1", "stream", "large"],
+        init: init_markdown_tour,
+    },
+    Tour {
         name: "migrate_tour",
         doc_page: "development/data-migrations.md",
         page_id: "tour:migrate_tour",
@@ -1179,4 +1191,9 @@ fn fresh_home() -> std::io::Result<PathBuf> {
 
 pub(super) fn case_description(cx: &gpui::App, tour: &str, case: &str) -> gpui::SharedString {
     yard_i18n::t(cx, &format!("tour_list.case.{tour}.{case}"))
+}
+
+fn init_markdown_tour(cx: &mut App, ext: &Extension) {
+    remember(cx, "markdown_tour", ext);
+    markdown_tour::init(cx, ext);
 }

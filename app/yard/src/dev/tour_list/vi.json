@@ -1,4 +1,8 @@
 {
+  "action.open_markdown_tour": "Tham quan: Mở Markdown",
+  "case.markdown_tour.1": "Xem các khối Markdown, liên kết, vùng chọn và sao chép mã.",
+  "case.markdown_tour.stream": "Nhận câu trả lời theo từng đoạn và xem số khối được bố trí lại.",
+  "case.markdown_tour.large": "Tải báo cáo 100 KB, chọn tất cả, sao chép và cuộn.",
   "case.text_area_tour.complete": "Nhắc đến người và chủ đề bằng gợi ý khi nhập.",
   "case.text_area_tour.grow": "Soạn tin nhắn tự tăng chiều cao, gửi và đổi chiều rộng ghi chú không giới hạn.",
   "case.virtual_list_tour.controls": "Dùng Tab để vào các điều khiển của tin nhắn hiện tại; chọn phương án, duyệt, mở bằng chứng hoặc ghim. Xóa hoặc dựng lại hàng sau hai giây để kiểm tra việc khôi phục tiêu điểm.",

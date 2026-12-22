@@ -1,0 +1,18 @@
+alt = "Markdown tour: Select and copy a report with headings, lists, code, and a table"
+caption = "Read a Markdown report and select text across its blocks."
+case = "1"
+
+[[step]]
+hold = 1500
+
+[[step]]
+click = "markdown-tour-view"
+hold = 1500
+
+[[step]]
+key = "cmd-a"
+hold = 1750
+
+[[step]]
+key = "cmd-c"
+hold = 1250

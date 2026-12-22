@@ -119,5 +119,6 @@
   - [List Row Controls](./development/list-row-controls.md)
   - [Text Area Grow](./development/text-area-grow.md)
   - [Text Completion](./development/text-completion.md)
+  - [Markdown](./development/markdown.md)
   - [Packaging](./development/packaging.md)
   - [Release System](./development/release-system.md)

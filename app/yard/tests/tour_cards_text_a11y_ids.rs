@@ -331,6 +331,12 @@ cases!(locale_formats_tour, "LOCALE_FORMATS_TOUR",
     settings => "settings",
 );
 
+cases!(markdown_tour, "MARKDOWN_TOUR",
+    initial => "1",
+    stream => "stream",
+    large => "large",
+);
+
 cases!(notification_tour, "NOTIFICATION_TOUR",
     simple => "simple",
     actions => "actions",
@@ -515,6 +521,7 @@ fn every_registered_tour_has_a_text_id_test() {
         "keys_tour",
         "layout_tour",
         "locale_formats_tour",
+        "markdown_tour",
         "notification_tour",
         "printing_tour",
         "rich_text_tour",

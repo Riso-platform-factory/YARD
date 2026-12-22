@@ -35,7 +35,7 @@ use std::{
 use theme::ActiveTheme;
 
 type ExtendMenu = Box<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
-type OnCopy = Rc<dyn Fn(&str, &mut App)>;
+pub(crate) type OnCopy = Rc<dyn Fn(&str, &mut App)>;
 
 struct Press {
     start: Point<Pixels>,
@@ -401,24 +401,14 @@ impl SelectableRichText {
             .filter(|_| self.focus.contains_focused(window, cx));
         let focus = self.focus.clone();
         let selection = self.selection();
-        let mut menu = Menu::new("rich-text-context-menu").action_disabled(
-            yard_i18n::t(cx, "yard_ui.copy"),
-            Box::new(CopySelectionFromMenu),
-            Some(focus.clone()),
+        let mut menu = selection_context_menu(
+            "rich-text-context-menu",
+            focus.clone(),
             selection.is_empty(),
-        );
-        if let Some(index) = link {
-            let url = self.links[index].url.clone();
-            let on_copy = self.on_copy.clone();
-            menu = menu.entry(yard_i18n::t(cx, "yard_ui.copy_link"), move |_, cx| {
-                copy_to_clipboard(&url, "link", "menu", on_copy.as_ref(), cx);
-            });
-        }
-        menu = menu.action_disabled(
-            yard_i18n::t(cx, "yard_ui.select_all"),
-            Box::new(SelectAll),
-            Some(focus.clone()),
             self.value.is_empty(),
+            link.map(|index| self.links[index].url.clone()),
+            self.on_copy.clone(),
+            cx,
         );
         for extend in &self.menu_extensions {
             menu = extend(menu, window, cx);
@@ -720,7 +710,36 @@ impl SelectableRichText {
 
 gpui::actions!(rich_text, [CopySelectionFromMenu]);
 
-fn copy_to_clipboard(
+/// The shared read-only text menu, including link copying and focus restoration.
+pub(crate) fn selection_context_menu(
+    id: impl Into<ElementId>,
+    focus: FocusHandle,
+    selection_empty: bool,
+    value_empty: bool,
+    link: Option<SharedString>,
+    on_copy: Option<OnCopy>,
+    cx: &App,
+) -> Menu {
+    let mut menu = Menu::new(id).action_disabled(
+        yard_i18n::t(cx, "yard_ui.copy"),
+        Box::new(CopySelectionFromMenu),
+        Some(focus.clone()),
+        selection_empty,
+    );
+    if let Some(url) = link {
+        menu = menu.entry(yard_i18n::t(cx, "yard_ui.copy_link"), move |_, cx| {
+            copy_to_clipboard(&url, "link", "menu", on_copy.as_ref(), cx);
+        });
+    }
+    menu.action_disabled(
+        yard_i18n::t(cx, "yard_ui.select_all"),
+        Box::new(SelectAll),
+        Some(focus),
+        value_empty,
+    )
+}
+
+pub(crate) fn copy_to_clipboard(
     text: &str,
     kind: &'static str,
     via: &'static str,

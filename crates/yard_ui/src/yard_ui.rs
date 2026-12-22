@@ -19,7 +19,11 @@ mod client_decorations;
 mod colors;
 mod data_table;
 mod date_pickers;
+#[cfg(feature = "dev")]
+mod dev;
 mod divider;
+#[cfg(feature = "dev")]
+pub use dev::markdown::Markdown;
 pub mod drag_drop;
 mod dropdown;
 pub mod feedback;

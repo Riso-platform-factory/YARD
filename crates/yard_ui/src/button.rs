@@ -393,7 +393,6 @@ impl ButtonControl {
         self
     }
 
-    #[allow(dead_code, reason = "Used by the dev range picker")]
     pub(crate) fn on_a11y_action(
         mut self,
         action: Action,
@@ -767,20 +766,14 @@ impl RenderOnce for IconButton {
             window,
             || (row_button_node(row_label.as_ref(), self.disabled), None),
         );
-        let button = forced_button(
-            button
-                .track_focus(&focus)
-                .when(crate::forced_colors_active(cx), |b| {
-                    b.style(ui::ButtonStyle::Subtle)
-                        .selected_style(ui::ButtonStyle::Subtle)
-                })
-                .render(window, cx)
-                .into_any_element(),
-            self.style,
-            self.disabled,
-            self.toggled,
-            cx,
-        );
+        let button = ButtonControl {
+            inner: button.track_focus(&focus),
+            disabled: self.disabled,
+            style: self.style,
+            selected: self.toggled,
+        }
+        .render(window, cx)
+        .into_any_element();
         let button = with_focus_ring(button, &focus, window, cx).debug_selector(|| {
             let id = self.icon.as_str();
             match IconName::from_id(id) {
@@ -792,24 +785,6 @@ impl RenderOnce for IconButton {
             .wrap(button.when_some(row_control, |element, wrap| wrap(element)))
             .into_any_element()
     }
-}
-
-pub(crate) fn forced_button(
-    mut element: gpui::AnyElement,
-    style: ButtonStyle,
-    disabled: bool,
-    selected: bool,
-    cx: &App,
-) -> gpui::AnyElement {
-    if !crate::forced_colors_active(cx) {
-        return element;
-    }
-    // The pinned Zed button renders this root; retain its handlers and accessibility.
-    let target = element
-        .downcast_mut::<gpui::Stateful<Div>>()
-        .expect("Zed button root");
-    style_forced_button(style, disabled, selected, cx)(target);
-    element
 }
 
 pub(crate) fn style_forced_button(

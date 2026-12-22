@@ -5,7 +5,7 @@ use gpui::{
 };
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
 };
 
@@ -15,6 +15,7 @@ type Prepare = Box<dyn FnMut(NodeId, &mut Node, &mut Window, &mut App) -> Nodes>
 struct Recording {
     enabled: bool,
     pending: Nodes,
+    pending_ids: HashSet<NodeId>,
     updates: Vec<TreeUpdate>,
     latest: Nodes,
     scheduled: bool,
@@ -53,6 +54,7 @@ fn finish(r: &mut Recording) {
             r.pending.clear();
         }
     }
+    r.pending_ids.clear();
     r.scheduled = false;
 }
 pub(crate) fn record(window: &Window, cx: &mut App, nodes: Nodes) {
@@ -67,12 +69,10 @@ pub(crate) fn record(window: &Window, cx: &mut App, nodes: Nodes) {
         .or_default();
     // Direct test draws do not deliver platform frame callbacks. Seeing the same
     // production element again also marks a new draw, without inventing nodes.
-    if nodes
-        .iter()
-        .any(|(id, _)| r.pending.iter().any(|(old, _)| old == id))
-    {
+    if nodes.iter().any(|(id, _)| r.pending_ids.contains(id)) {
         finish(r);
     }
+    r.pending_ids.extend(nodes.iter().map(|(id, _)| *id));
     r.pending.extend(nodes);
     let schedule = !r.scheduled;
     r.scheduled = true;

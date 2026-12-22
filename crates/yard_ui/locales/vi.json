@@ -43,6 +43,8 @@
   "redo": "Làm lại",
   "cut": "Cắt",
   "copy": "Sao chép",
+  "copy_code": "Sao chép mã",
+  "copy_code_menu": "Sao chép mã",
   "copy_link": "Sao chép liên kết",
   "paste": "Dán",
   "select_all": "Chọn tất cả",

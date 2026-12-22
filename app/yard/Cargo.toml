@@ -57,6 +57,7 @@ dev = [
     "dep:notification_tour",
     "dep:printing_tour",
     "dep:rich_text_tour",
+    "dep:markdown_tour",
     "dep:secrets_tour",
     "dep:settings_tour",
     "dep:spellcheck_tour",
@@ -133,6 +134,7 @@ layout_tour = { path = "../../examples/layout_tour", optional = true }
 locale_formats_tour = { path = "../../examples/locale_formats_tour", optional = true }
 notification_tour = { path = "../../examples/notification_tour", optional = true }
 printing_tour = { path = "../../examples/printing_tour", optional = true }
+markdown_tour = { path = "../../examples/markdown_tour", optional = true }
 rich_text_tour = { path = "../../examples/rich_text_tour", optional = true }
 secrets_tour = { path = "../../examples/secrets_tour", optional = true }
 settings_tour = { path = "../../examples/settings_tour", optional = true }

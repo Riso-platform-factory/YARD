@@ -238,6 +238,13 @@
     "ms": 5000
   },
   {
+    "tour": "markdown_tour",
+    "storyboard_sha256": "581e9a688249b54827c9931e7fb53266b5c09fbce9276f0410c1dc33910f0df2",
+    "bytes": 66095,
+    "frames": 3,
+    "ms": 6000
+  },
+  {
     "tour": "migrate_tour",
     "storyboard_sha256": "74f4af7fe6052bc7202c99454810213061dc17127452f270e5a5254fd58a745d",
     "bytes": 8524,

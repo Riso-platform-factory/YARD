@@ -37,6 +37,7 @@ gpui::actions!(
         OpenLocaleFormatsTour,
         OpenLogTour,
         OpenManagedConfigTour,
+        OpenMarkdownTour,
         OpenMigrateTour,
         OpenNotificationTour,
         OpenPrintingTour,
@@ -197,6 +198,10 @@ pub(super) fn register(cx: &mut App, extension: &Extension) {
     let owner = extension.clone();
     extension.on_action::<OpenManagedConfigTour>(cx, move |_, window, cx| {
         super::open(&owner, "managed_config_tour", "palette", window, cx)
+    });
+    let owner = extension.clone();
+    extension.on_action::<OpenMarkdownTour>(cx, move |_, window, cx| {
+        super::open(&owner, "markdown_tour", "palette", window, cx)
     });
     let owner = extension.clone();
     extension.on_action::<OpenMigrateTour>(cx, move |_, window, cx| {

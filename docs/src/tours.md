@@ -136,6 +136,13 @@ Feature page: [Keyboard layout](development/keyboard-layouts.md)
 
 Feature page: [Keys](key-bindings.md)
 
+### Markdown
+
+<p><img src="images/tours/markdown_tour.gif" alt="Markdown tour: Select and copy a report with headings, lists, code, and a table" width="960" /></p>
+<p><sub><code>cargo run -p yard dev</code>, tab <b>Markdown</b>: Read a Markdown report and select text across its blocks.</sub></p>
+
+Feature page: [Markdown](development/markdown.md)
+
 ### Rich text
 
 <p><img src="images/tours/rich_text_tour.gif" alt="Rich text tour: Focus the selectable rich text and select its contents" width="960" /></p>

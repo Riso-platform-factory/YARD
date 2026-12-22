@@ -35,6 +35,10 @@ fn catalog_covers_every_tour_and_only_tours_with_readme_cases() {
             expected.name
         );
         assert_eq!(actual.kind == TourKind::OwnWindow, expected.own_window);
+        if expected.name == "markdown_tour" {
+            assert_eq!(actual.title, "Markdown");
+            assert_eq!(actual.doc_page, "development/markdown.md");
+        }
         assert!(!actual.title.trim().is_empty());
         assert!(!actual.description.trim().is_empty());
         let _: yard_app::Init = actual.init;

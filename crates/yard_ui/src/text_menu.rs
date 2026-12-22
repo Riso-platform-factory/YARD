@@ -74,7 +74,7 @@ impl TextField {
     }
 }
 
-impl NumberFieldBuilder {
+impl NumberFieldBuilder<'_> {
     pub fn context_menu(self, enabled: bool) -> Self {
         self.0.menu.0.borrow_mut().enabled = enabled;
         self

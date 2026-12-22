@@ -757,9 +757,9 @@
   },
   "yard_ui/number_field": {
     "files": {
-      "crates/yard_ui/src/number_field.rs": "eb0320e4c686c4b4"
+      "crates/yard_ui/src/number_field.rs": "f0513b6c03db1a3b"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-22"
   },
   "yard_ui/popover": {
     "files": {
@@ -877,9 +877,9 @@
   },
   "yard_ui/text_menu": {
     "files": {
-      "crates/yard_ui/src/text_menu.rs": "6cdb2170fd5afb3f"
+      "crates/yard_ui/src/text_menu.rs": "85a9c0a4000d4b83"
     },
-    "promoted": "2026-12-11"
+    "promoted": "2026-12-22"
   },
   "yard_ui/theme_catalog": {
     "files": {

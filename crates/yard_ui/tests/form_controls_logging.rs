@@ -25,6 +25,9 @@ use yard_ui::{CheckState, Checkbox, NumberField, RadioGroup, Slider, Switch, Tex
 
 type Fields = BTreeMap<String, String>;
 
+/// The `valid` and `clamped` fields of one `number-field-commit` group.
+type Commit = (String, String);
+
 #[derive(Default)]
 struct Values(Fields);
 
@@ -227,6 +230,7 @@ fn form_changes_and_a11y_actions_are_grouped_and_disabled_actions_only_trace(
     drop(captured);
     assert_text_field_limit_logging(cx);
     assert_number_and_slider_logging(cx);
+    assert_number_step_and_commit_logging(cx);
 }
 
 fn assert_text_field_limit_logging(cx: &mut TestAppContext) {
@@ -460,5 +464,144 @@ fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
             })
             .count();
         assert_eq!(count, 1, "{id} should warn exactly once across redraws");
+    }
+}
+
+const NUMBER_FIELD_NAMES: [&str; 3] = ["number-field", "number_field", "number"];
+
+/// The `form-control-change` groups of a number field, each with a `DEBUG` line.
+fn number_changes(captured: &Captured) -> usize {
+    captured
+        .spans
+        .iter()
+        .filter(|(span_id, span)| {
+            span.name == "form-control-change"
+                && span
+                    .fields
+                    .get("control")
+                    .is_some_and(|control| NUMBER_FIELD_NAMES.contains(&control.trim_matches('"')))
+                && span
+                    .fields
+                    .get("id")
+                    .is_some_and(|id| !id.trim_matches('"').is_empty())
+                && captured
+                    .events
+                    .iter()
+                    .any(|event| event.parents.contains(span_id) && event.level == Level::DEBUG)
+        })
+        .count()
+}
+
+/// One entry per `number-field-commit` group: what its `DEBUG` line says, or
+/// two empty strings when the group has no id or no such line.
+fn number_commits(captured: &Captured) -> Vec<Commit> {
+    captured
+        .spans
+        .iter()
+        .filter(|(_, span)| span.name == "number-field-commit")
+        .map(|(span_id, span)| {
+            let named = span
+                .fields
+                .get("id")
+                .is_some_and(|id| !id.trim_matches('"').is_empty());
+            captured
+                .events
+                .iter()
+                .filter(|event| {
+                    named && event.parents.contains(span_id) && event.level == Level::DEBUG
+                })
+                .find_map(|event| {
+                    Some((
+                        event.fields.get("valid")?.clone(),
+                        event.fields.get("clamped")?.clone(),
+                    ))
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn assert_no_entered_number(captured: &Captured, secrets: &[&str], during: &str) {
+    for entry in captured.spans.values().chain(&captured.events) {
+        for (key, value) in &entry.fields {
+            for secret in secrets {
+                assert!(
+                    !key.contains(secret) && !value.contains(secret),
+                    "{during}: leak in field {key} of {}",
+                    entry.name
+                );
+            }
+        }
+    }
+}
+
+/// A step that starts from the text being typed, and `commit(cx)` called by a
+/// form: both are a user change (`form-control-change`), only `commit(cx)` is
+/// a commit (`number-field-commit` with `valid` and `clamped`), and neither
+/// logs the text or a number that comes from it.
+fn assert_number_step_and_commit_logging(cx: &mut TestAppContext) {
+    const TYPED: &str = "617.4291";
+    const STEPPED: &str = "618.4291";
+    const CLAMPED: &str = "98672.5413";
+    const INVALID: &str = "private-invalid-number";
+    const SECRETS: [&str; 4] = [TYPED, STEPPED, CLAMPED, INVALID];
+    let commit = |valid: &str, clamped: &str| -> Commit { (valid.to_owned(), clamped.to_owned()) };
+
+    // The field is at its maximum: only the typed number lets `up` change it.
+    let mut editor = number_fixture::open(cx, |window, cx| {
+        NumberField::new(window, cx)
+            .range(0., 999.)
+            .precision(4)
+            .value(999.)
+    });
+    number_fixture::focus(&mut editor);
+
+    let step = Trace::default();
+    tracing::subscriber::with_default(step.clone(), || {
+        number_fixture::type_text(&mut editor, TYPED);
+        editor.keys("up");
+    });
+    {
+        let captured = step.0.lock().unwrap();
+        assert_eq!(
+            number_changes(&captured),
+            1,
+            "a step from typed text is one user change, in one form-control-change group"
+        );
+        // A step is a change, not a commit, also when it starts from typed text.
+        assert_eq!(
+            number_commits(&captured),
+            Vec::<Commit>::new(),
+            "a step from typed text opens no number-field-commit group"
+        );
+        assert_no_entered_number(&captured, &SECRETS, "a step from typed text");
+    }
+    assert_eq!(editor.read(NumberField::value), 618.4291);
+
+    for (typed, returned, group, changes) in [
+        (TYPED, Some(617.4291), commit("true", "false"), 1),
+        (CLAMPED, Some(999.), commit("true", "true"), 1),
+        (INVALID, None, commit("false", "false"), 0),
+    ] {
+        let trace = Trace::default();
+        let got: Option<f64> = tracing::subscriber::with_default(trace.clone(), || {
+            number_fixture::type_text(&mut editor, typed);
+            editor.update(|field, _, cx| field.commit(cx))
+        });
+        assert_eq!(got, returned, "commit(cx) of a typed text");
+        let captured = trace.0.lock().unwrap();
+        assert_eq!(
+            number_commits(&captured),
+            [group],
+            "commit(cx) opens one number-field-commit group with valid and clamped \
+             (returned {returned:?})"
+        );
+        assert_eq!(
+            number_changes(&captured),
+            changes,
+            "commit(cx) logs a form-control-change only when the value changes \
+             (returned {returned:?})"
+        );
+        assert_no_entered_number(&captured, &SECRETS, "commit(cx)");
     }
 }

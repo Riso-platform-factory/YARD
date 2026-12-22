@@ -146,7 +146,10 @@ let size = cx.new(|cx| {
   - The range's ends are rounded inward to the precision (a maximum of 1.2 at precision 0 is 1), so every value the field can reach is one it can show, and a button is disabled exactly at an end. A range that holds no value at the precision (0.1–0.2 at precision 0) makes the field disabled.
 - **Typing is free.** Intermediate text (`""`, `"-"`, `"1."`) can be typed without the field fighting it.
   - **Committing:** on `enter` (also `Confirmed`) or when focus leaves, the text is parsed and clamped to the range. A valid number becomes the value; anything else reverts the text to the last value.
+  - **`commit(cx)`** commits the text being typed as `enter` does, without `Confirmed`, and returns the value: `Some(value)` when the text is a valid number (clamped and rounded) or unchanged, `None` when the text is not a number. Invalid text is left as typed and the value is unchanged, so a form can refuse to save and show the error. A form calls it before it reads `value()` from a button's click: a YARD button keeps the focus on mouse down, so clicking it does not commit the field.
+  - **`value()`** is the committed value, never the text being typed.
   - **Changed:** `Changed` is emitted when the value changes, never per keystroke.
+- **Stepping starts from the number being typed.** Keys, buttons, and accessibility `Increment` and `Decrement` step from the text being typed when it is a valid number (clamped and rounded), or else from the value. The result becomes the value and replaces the text, with one `Changed` when the value changes (13 typed over 14 committed, then `up`, gives 14 and no `Changed`). A step is a change, logged as `form-control-change`, not a commit: it opens no `number-field-commit` group. The buttons are disabled by the same number: at the maximum, typing 10 enables `+`. With 14 committed, typing 20 and pressing `up` gives 21.
 - **Number format:** parsing and formatting use the locale's decimal separator (for example `,` in Vietnamese), in the field and its accessible value, with an optional sign. No grouping, no exponent, no expression; in a `,` locale a typed `.` is refused.
 - **Keys** (in the `NumberField` context, through `yard_keymap`):
   - `up` and `down` step by `step`;
@@ -237,6 +240,8 @@ Values the user enters can be private, so no group logs a text, a number the use
   - clamping at the range, and the buttons disabled at its ends;
   - rounding to the precision;
   - commit on `enter` and blur, with valid, clamped, invalid, and empty text;
+  - stepping from typed text with a key, a button, and an accessibility action: one `Changed` with the typed number plus a step, and the buttons' disabled state following the typed number;
+  - `commit(cx)` from a button's click in a real form: type, click Save, read the typed number; invalid text gives `None`, keeps the text and the value;
   - the wheel ignored.
 - **Slider:**
   - snapping, including a range that is not a multiple of the step;

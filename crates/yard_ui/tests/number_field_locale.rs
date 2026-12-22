@@ -61,7 +61,13 @@ fn comma_locale_setvalue_accepts_text_and_numeric_accessibility_values(cx: &mut 
         );
     });
     assert_eq!(editor.read(NumberField::value), 2.75);
-    assert_eq!(editor.read(NumberField::a11y_node).value(), Some("2,75"));
+    assert_eq!(
+        editor
+            .entity
+            .read_with(&editor.view, |field, cx| field.a11y_node(cx))
+            .value(),
+        Some("2,75")
+    );
     editor.update(|field, window, cx| {
         field.a11y_action(
             Action::SetValue,
@@ -87,4 +93,60 @@ fn dot_locale_keeps_dot_and_rejects_grouping(cx: &mut TestAppContext) {
     type_text(&mut editor, "1,234.50");
     editor.keys("enter");
     assert_eq!(editor.read(NumberField::value), 2.75);
+}
+
+fn comma_field(cx: &mut TestAppContext) -> fixture::Number {
+    locale(cx, "vi");
+    let mut editor = open(cx, |window, cx| {
+        NumberField::new(window, cx)
+            .range(6., 72.)
+            .step(1.)
+            .precision(1)
+            .value(14.)
+    });
+    assert_eq!(text(&editor), "14,0");
+    focus(&mut editor);
+    editor
+}
+
+#[gpui::test]
+fn comma_locale_steps_from_a_number_typed_with_a_comma(cx: &mut TestAppContext) {
+    let mut editor = comma_field(cx);
+    type_text(&mut editor, "20,5");
+    assert_eq!(editor.read(NumberField::value), 14.);
+    editor.keys("up");
+    assert_eq!(
+        (
+            editor.read(NumberField::value),
+            text(&editor),
+            editor.events()
+        ),
+        (21.5, "21,5".to_owned(), vec![fixture::Event::Changed(21.5)]),
+        "14,0 committed, 20,5 typed, `up`: the step starts from the typed number"
+    );
+}
+
+/// A guard: this holds on the code before the change and must keep holding.
+#[gpui::test]
+fn comma_locale_steps_from_the_value_when_the_typed_text_has_a_dot(cx: &mut TestAppContext) {
+    let mut editor = comma_field(cx);
+    type_text(&mut editor, "20.5");
+    assert_eq!(text(&editor), "20.5");
+    assert_eq!(
+        editor
+            .entity
+            .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx))
+            .map(|node| node.is_disabled()),
+        [false, false]
+    );
+    editor.keys("up");
+    assert_eq!(
+        (
+            editor.read(NumberField::value),
+            text(&editor),
+            editor.events()
+        ),
+        (15., "15,0".to_owned(), vec![fixture::Event::Changed(15.)]),
+        "a typed `.` is refused in a `,` locale, so the step starts from the value 14,0"
+    );
 }

@@ -29,6 +29,12 @@ pub enum NumberFieldEvent {
     Confirmed(f64),
 }
 
+enum EditState {
+    Unchanged,
+    Valid { value: f64, clamped: bool },
+    Invalid,
+}
+
 /// An editable number with a single focus stop.
 pub struct NumberField {
     input: Entity<TextInput>,
@@ -38,7 +44,6 @@ pub struct NumberField {
     help: Option<SharedString>,
     error: Option<SharedString>,
     value: f64,
-    draft: String,
     decimal: SharedString,
     bounds: Option<(f64, f64)>,
     step: f64,
@@ -47,7 +52,6 @@ pub struct NumberField {
     disabled: bool,
     empty_range: bool,
     read_only: bool,
-    initialized: bool,
     id: gpui::EntityId,
     button_names: [SharedString; 2],
     _subscriptions: [Subscription; 3],
@@ -67,7 +71,7 @@ impl NumberField {
         clippy::new_ret_no_self,
         reason = "the builder sets the initial value through value(n)"
     )]
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> NumberFieldBuilder {
+    pub fn new<'a>(window: &mut Window, cx: &'a mut Context<Self>) -> NumberFieldBuilder<'a> {
         let menu = crate::text_input::context_menu::Options::default();
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -77,19 +81,16 @@ impl NumberField {
         });
         let focus = input.focus_handle(cx);
         let subscriptions = [
-            cx.subscribe(
-                &input,
-                |field, input, event: &TextInputEvent, cx| match event {
-                    TextInputEvent::Changed => input.read(cx).text().clone_into(&mut field.draft),
-                    TextInputEvent::Confirmed => field.commit(true, cx),
-                },
-            ),
+            cx.subscribe(&input, |field, _, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Changed => cx.notify(),
+                TextInputEvent::Confirmed => field.commit_editor(true, cx),
+            }),
             cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
             cx.on_blur(&focus, window, |field, window, cx| {
                 field.editor_blurred(window, cx);
             }),
         ];
-        NumberFieldBuilder(Self {
+        let field = Self {
             input,
             menu,
             focus,
@@ -97,7 +98,6 @@ impl NumberField {
             help: None,
             error: None,
             value: 0.,
-            draft: "0".into(),
             decimal: yard_i18n::decimal_separator(cx),
             bounds: None,
             step: 1.,
@@ -106,7 +106,6 @@ impl NumberField {
             disabled: false,
             empty_range: false,
             read_only: false,
-            initialized: false,
             id: cx.entity_id(),
             button_names: [
                 yard_i18n::t(cx, "yard_ui.decrement"),
@@ -114,7 +113,8 @@ impl NumberField {
             ],
             _subscriptions: subscriptions,
             menu_focus: Vec::new(),
-        })
+        };
+        NumberFieldBuilder(field, cx)
     }
 
     fn editor_blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -135,7 +135,7 @@ impl NumberField {
     }
 
     fn commit_on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit(false, cx);
+        self.commit_editor(false, cx);
         // Notify after the focus-transition draw so observers see the commit.
         let entity = cx.weak_entity();
         window.on_next_frame(move |_, cx| {
@@ -217,7 +217,6 @@ impl NumberField {
 
     fn write_value(&mut self, cx: &mut Context<Self>) {
         let text = self.formatted();
-        self.draft.clone_from(&text);
         self.input.update(cx, |input, cx| {
             if input.text() != text {
                 input.set_text(text, cx);
@@ -238,20 +237,46 @@ impl NumberField {
         }
     }
 
-    fn commit(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+    fn edit_state(&self, cx: &App) -> EditState {
+        let text = self.input.read(cx).text();
+        if text == self.formatted() {
+            EditState::Unchanged
+        } else if let Some(value) = parse_locale(text, &self.decimal) {
+            EditState::Valid {
+                value: self.normalized(value),
+                clamped: self.clamp(value) != value,
+            }
+        } else {
+            EditState::Invalid
+        }
+    }
+
+    /// Commits valid text without confirming the field. Invalid text is kept
+    /// as typed and returns `None`; `value()` remains the last committed value.
+    pub fn commit(&mut self, cx: &mut Context<Self>) -> Option<f64> {
+        if !self.editable() {
+            return Some(self.value());
+        }
+        let state = self.edit_state(cx);
+        let _span = tracing::info_span!("number-field-commit", id = ?self.id).entered();
+        tracing::debug!(
+            valid = !matches!(state, EditState::Invalid),
+            clamped = matches!(state, EditState::Valid { clamped: true, .. }),
+            "committed number field"
+        );
+        match state {
+            EditState::Unchanged => {}
+            EditState::Valid { value, .. } => self.change(value, cx),
+            EditState::Invalid => return None,
+        }
+        Some(self.value())
+    }
+
+    fn commit_editor(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         if !self.editable() {
             return;
         }
-        let parsed = parse_locale(self.input.read(cx).text(), &self.decimal);
-        let _span = tracing::info_span!("number-field-commit", id = ?self.id).entered();
-        tracing::debug!(
-            valid = parsed.is_some(),
-            clamped = parsed.is_some_and(|value| self.clamp(value) != value),
-            "committed number field"
-        );
-        if let Some(value) = parsed {
-            self.change(value, cx);
-        } else {
+        if self.commit(cx).is_none() {
             self.write_value(cx);
         }
         if confirmed {
@@ -259,22 +284,28 @@ impl NumberField {
         }
     }
 
-    fn step_disabled(&self, increase: bool) -> bool {
+    fn step_disabled(&self, increase: bool, cx: &App) -> bool {
+        let value = match self.edit_state(cx) {
+            EditState::Valid { value, .. } => value,
+            _ => self.value(),
+        };
         !self.editable()
-            || self.bounds.is_some_and(|(min, max)| {
-                if increase {
-                    self.value() >= max
-                } else {
-                    self.value() <= min
-                }
-            })
+            || self.bounds.is_some_and(
+                |(min, max)| {
+                    if increase { value >= max } else { value <= min }
+                },
+            )
     }
 
     fn move_by(&mut self, delta: f64, cx: &mut Context<Self>) {
-        if self.step_disabled(delta.is_sign_positive()) {
+        if !self.editable() {
             return;
         }
-        let next = (self.value() + delta).clamp(-f64::MAX, f64::MAX);
+        let value = match self.edit_state(cx) {
+            EditState::Valid { value, .. } => value,
+            _ => self.value(),
+        };
+        let next = (value + delta).clamp(-f64::MAX, f64::MAX);
         self.change(next, cx);
     }
 
@@ -292,16 +323,12 @@ impl NumberField {
     }
 
     #[doc(hidden)]
-    pub fn a11y_node(&self) -> Node {
+    pub fn a11y_node(&self, cx: &App) -> Node {
         let mut node = Node::new(Role::SpinButton);
         if let Some(label) = &self.label {
             node.set_label(label.to_string());
         }
-        node.set_value(if self.initialized {
-            self.draft.clone()
-        } else {
-            self.formatted()
-        });
+        node.set_value(self.input.read(cx).text());
         if let Some(description) = self.description() {
             node.set_description(description.to_string());
         }
@@ -326,17 +353,17 @@ impl NumberField {
     }
 
     #[doc(hidden)]
-    pub fn a11y_button_nodes(&self) -> [Node; 2] {
+    pub fn a11y_button_nodes(&self, cx: &App) -> [Node; 2] {
         [false, true].map(|increase| {
             let mut node = Node::new(Role::Button);
-            self.write_button_a11y(increase, &mut node);
+            self.write_button_a11y(increase, &mut node, cx);
             node
         })
     }
 
-    fn write_button_a11y(&self, increase: bool, node: &mut Node) {
+    fn write_button_a11y(&self, increase: bool, node: &mut Node, cx: &App) {
         node.set_label(self.button_names[usize::from(increase)].to_string());
-        if self.step_disabled(increase) {
+        if self.step_disabled(increase, cx) {
             node.set_disabled();
         } else {
             node.add_action(Action::Click);
@@ -395,7 +422,7 @@ impl NumberField {
         } else {
             "number-field-decrement"
         };
-        let disabled = self.step_disabled(increase);
+        let disabled = self.step_disabled(increase, cx);
         let delta = if increase { self.step } else { -self.step };
         let label = self.button_names[usize::from(increase)].clone();
         let colors = cx.theme().colors();
@@ -467,19 +494,6 @@ impl Render for NumberField {
             self.decimal = decimal;
             self.write_value(cx);
         }
-        if !self.initialized {
-            self.initialized = true;
-            self.write_value(cx);
-            let description = self.description();
-            self.input.update(cx, |input, cx| {
-                if let Some(label) = &self.label {
-                    input.set_label(label.clone(), cx);
-                }
-                input.set_disabled(self.disabled, cx);
-                input.set_read_only(self.read_only, cx);
-                input.set_field_accessibility(description, self.error.is_some(), cx);
-            });
-        }
         self.button_names = [
             yard_i18n::t(cx, "yard_ui.decrement"),
             yard_i18n::t(cx, "yard_ui.increment"),
@@ -531,9 +545,9 @@ impl Render for NumberField {
 }
 
 /// Configures a NumberField before it is rendered.
-pub struct NumberFieldBuilder(pub(crate) NumberField);
+pub struct NumberFieldBuilder<'a>(pub(crate) NumberField, &'a mut App);
 
-impl NumberFieldBuilder {
+impl NumberFieldBuilder<'_> {
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.0.label = Some(label.into());
         self
@@ -602,6 +616,17 @@ impl NumberFieldBuilder {
             self.0.disabled |= self.0.empty_range;
         }
         self.0.value = self.0.normalized(self.0.value);
+        let text = self.0.formatted();
+        let description = self.0.description();
+        self.0.input.update(self.1, |input, cx| {
+            input.set_text(text, cx);
+            if let Some(label) = &self.0.label {
+                input.set_label(label.clone(), cx);
+            }
+            input.set_disabled(self.0.disabled, cx);
+            input.set_read_only(self.0.read_only, cx);
+            input.set_field_accessibility(description, self.0.error.is_some(), cx);
+        });
         self.0
     }
 }

@@ -409,7 +409,7 @@ fn number_field_steppers_show_localized_tooltips_including_when_disabled_at_boun
             visual.simulate_mouse_move(away, None, Modifiers::default());
             app.draw(&mut cx);
 
-            let [dec_node, inc_node] = visual.read(|cx| field.read(cx).a11y_button_nodes());
+            let [dec_node, inc_node] = visual.read(|cx| field.read(cx).a11y_button_nodes(cx));
             assert_eq!(
                 dec_node.label(),
                 Some(expected_dec),

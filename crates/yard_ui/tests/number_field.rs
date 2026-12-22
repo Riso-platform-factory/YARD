@@ -78,14 +78,18 @@ fn step_keys_and_buttons_round_and_clamp_and_only_input_is_a_tab_stop(cx: &mut T
     editor.update(|field, _, cx| field.set_value(-99., cx));
     editor.draw();
     assert_eq!(editor.read(NumberField::value), 0.);
-    assert!(editor.read(|field| field.a11y_button_nodes()[0].is_disabled()));
+    assert!(editor.entity.read_with(&editor.view, |field, cx| {
+        field.a11y_button_nodes(cx)[0].is_disabled()
+    }));
     let events = editor.events();
     click(&mut editor, "number-field-decrement");
     assert_eq!(editor.events(), events);
     editor.update(|field, _, cx| field.set_value(99., cx));
     editor.draw();
     assert_eq!(editor.read(NumberField::value), 2.);
-    assert!(editor.read(|field| field.a11y_button_nodes()[1].is_disabled()));
+    assert!(editor.entity.read_with(&editor.view, |field, cx| {
+        field.a11y_button_nodes(cx)[1].is_disabled()
+    }));
     let events = editor.events();
     click(&mut editor, "number-field-increment");
     assert_eq!(editor.events(), events);
@@ -193,7 +197,9 @@ fn spinbutton_metadata_and_actions_follow_value_error_and_modes(cx: &mut TestApp
             .value(12.)
     });
     editor.update(|field, _, cx| field.set_error(Some("Check size".into()), cx));
-    let node = editor.read(NumberField::a11y_node);
+    let node = editor
+        .entity
+        .read_with(&editor.view, |field, cx| field.a11y_node(cx));
     assert_eq!(node.role(), Role::SpinButton);
     assert_eq!(node.label(), Some("Size"));
     assert_eq!(node.description(), Some("Check size. In points"));
@@ -220,7 +226,9 @@ fn spinbutton_metadata_and_actions_follow_value_error_and_modes(cx: &mut TestApp
     }
     editor.update(|field, _, cx| field.set_read_only(true, cx));
     editor.draw();
-    let read_only = editor.read(NumberField::a11y_node);
+    let read_only = editor
+        .entity
+        .read_with(&editor.view, |field, cx| field.a11y_node(cx));
     assert!(read_only.is_read_only());
     assert!(!read_only.supports_action(Action::SetValue));
     let events = editor.events();
@@ -243,7 +251,12 @@ fn spinbutton_metadata_and_actions_follow_value_error_and_modes(cx: &mut TestApp
         field.set_disabled(true, cx);
     });
     editor.draw();
-    assert!(editor.read(NumberField::a11y_node).is_disabled());
+    assert!(
+        editor
+            .entity
+            .read_with(&editor.view, |field, cx| field.a11y_node(cx))
+            .is_disabled()
+    );
     editor
         .view
         .update(|window, cx| editor.before.focus(window, cx));
@@ -281,7 +294,9 @@ fn stepper_button_names_follow_locale_catalogs(cx: &mut TestAppContext) {
         editor
             .view
             .read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), locale));
-        let [decrement, increment] = editor.read(NumberField::a11y_button_nodes);
+        let [decrement, increment] = editor
+            .entity
+            .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx));
         assert_eq!(decrement.label(), messages["decrement"].as_str());
         assert_eq!(increment.label(), messages["increment"].as_str());
     }
@@ -307,7 +322,9 @@ fn integer_field_uses_the_displayable_maximum_for_every_input_path(cx: &mut Test
     editor.update(|field, window, cx| field.a11y_action(Action::Increment, None, window, cx));
     assert_eq!(editor.read(NumberField::value), 1.);
     assert!(editor.events().is_empty());
-    assert!(editor.read(|field| field.a11y_button_nodes()[1].is_disabled()));
+    assert!(editor.entity.read_with(&editor.view, |field, cx| {
+        field.a11y_button_nodes(cx)[1].is_disabled()
+    }));
 
     // Start each write below the end so the resulting value depends on the clamp.
     editor.update(|field, _, cx| field.set_value(0., cx));
@@ -328,7 +345,9 @@ fn integer_field_uses_the_displayable_maximum_for_every_input_path(cx: &mut Test
     editor.keys("enter");
     assert_eq!(editor.read(NumberField::value), 1.);
     assert_eq!(text(&editor), "1");
-    let node = editor.read(NumberField::a11y_node);
+    let node = editor
+        .entity
+        .read_with(&editor.view, |field, cx| field.a11y_node(cx));
     assert_eq!(node.min_numeric_value(), Some(0.));
     assert_eq!(node.max_numeric_value(), Some(1.));
 }
@@ -351,14 +370,18 @@ fn fractional_field_rounds_both_endpoints_inward(cx: &mut TestAppContext) {
         }
         assert_eq!(editor.read(NumberField::value), expected, "{key}");
         assert_eq!(text(&editor), rendered);
-        let buttons = editor.read(NumberField::a11y_button_nodes);
+        let buttons = editor
+            .entity
+            .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx));
         assert!(buttons[disabled_button].is_disabled());
         assert!(!buttons[1 - disabled_button].is_disabled());
         let events = editor.events();
         editor.keys(key);
         assert_eq!(editor.events(), events, "stepping beyond {rendered}");
     }
-    let node = editor.read(NumberField::a11y_node);
+    let node = editor
+        .entity
+        .read_with(&editor.view, |field, cx| field.a11y_node(cx));
     assert_eq!(node.min_numeric_value(), Some(0.1));
     assert_eq!(node.max_numeric_value(), Some(0.9));
 }

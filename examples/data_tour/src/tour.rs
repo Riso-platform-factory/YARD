@@ -94,6 +94,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
 }
 
 struct Note {
+    id: i64,
     text: String,
     done: bool,
 }
@@ -171,12 +172,13 @@ impl Action {
             .update(|cx| {
                 ext.read_data(cx, |db: &Db| {
                     let mut query =
-                        db.prepare(r#"SELECT text, done FROM "data_tour.notes" ORDER BY id"#)?;
+                        db.prepare(r#"SELECT id, text, done FROM "data_tour.notes" ORDER BY id"#)?;
                     query
                         .query_map([], |row| {
                             Ok(Note {
-                                text: row.get(0)?,
-                                done: row.get(1)?,
+                                id: row.get(0)?,
+                                text: row.get(1)?,
+                                done: row.get(2)?,
                             })
                         })?
                         .collect::<rusqlite::Result<Vec<_>>>()
@@ -313,6 +315,7 @@ impl Render for Card {
                             .children(self.notes.iter().map(|note| {
                                 let done = if note.done { "done" } else { "not done" };
                                 Label::new(format!("{} ({done})", note.text))
+                                    .id(("data-tour-note", note.id))
                             })),
                     ),
             ))

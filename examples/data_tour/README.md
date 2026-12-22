@@ -15,7 +15,7 @@ export YARD_LIFECYCLE=info,data_tour=trace,yard_data=trace
 
 ## Keep notes across restarts
 
-1. Start with a fresh home using `DATA_TOUR=on cargo run dev`. The card shows `ok` and an empty list. Click **Add note** twice, waiting for each request to finish, then click **Mark done**. The card shows `Note 1 (done)` followed by `Note 2 (not done)`. Click **Mark done** twice more to finish the second note and then check the empty update, which leaves both notes done and the status at `ok`.
+1. Start with a fresh home using `DATA_TOUR=on cargo run dev`. The card shows `ok` and an empty list. Click **Add note** twice, waiting for each request to finish, then click **Mark done**. The card shows `Note 1 (done)` followed by `Note 2 (not done)`. Click **Mark done** twice more to finish the second note and then check the empty update, which leaves both notes done and the status at `ok`. With a screen reader, both notes are read in list order, and **Mark done** changes the first note's name in place.
 2. Check the trace for `data-open` in WAL mode, one `data-migrate` group for each extension, and the `data-tour-load`, `data-tour-add`, and `data-tour-done` groups with their DEBUG steps. The extra **Mark done** logs `no unfinished notes` at INFO. At TRACE, look for the card rendering and the database's `data-request` spans. The requests produce no diagnostic warning or error.
 3. Quit and run `DATA_TOUR=on cargo run dev` again. The same notes and done states return in ID order with status `ok`. The trace shows the load again without rerunning the migrations. Quit before the next case.
 

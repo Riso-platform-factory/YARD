@@ -19,6 +19,12 @@ gpui::actions!(palette_test, [Banquet, Bequest, Quest, Quiet]);
 /// `command-run` group, and of the bridged diagnostic log.
 const PROBE: &str = "palette_logging_probe";
 
+/// YARD#142: a query no log line may hold. It has capitals, accents and `_`,
+/// so the text as typed, its lowercase, and its folded form all differ. Its
+/// words, `banquet` and `test`, find `palette test: banquet` alone, a command
+/// this test never runs, so no line names it for another reason.
+const PRIVATE_QUERY: &str = "BÀNQUÉT_tést";
+
 #[derive(Default)]
 struct Captured {
     spans: BTreeMap<u64, String>,
@@ -200,7 +206,7 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
     log::set_max_level(log::LevelFilter::Trace);
     cx.update(yard_ui::init);
     let trace = Trace::default();
-    let expected = tracing::subscriber::with_default(trace.clone(), || {
+    let (expected, typed_from) = tracing::subscriber::with_default(trace.clone(), || {
         cx.update(|cx| {
             // The startup binds the default keys in `app-init`, before extensions run.
             let _group = tracing::info_span!("app-init").entered();
@@ -248,7 +254,17 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
         draw(window, cx);
         visual.run_until_parked();
         // Back on the card, these are the commands the palette listed.
-        expected_commands(&mut visual)
+        let expected = expected_commands(&mut visual);
+        // The private query is typed into a second palette, then dismissed.
+        let typed_from = trace.0.lock().unwrap().lines.len();
+        visual.simulate_keystrokes(TOGGLE_KEY);
+        draw(window, cx);
+        visual.simulate_input(PRIVATE_QUERY);
+        draw(window, cx);
+        visual.simulate_keystrokes("escape");
+        draw(window, cx);
+        visual.run_until_parked();
+        (expected, typed_from)
     });
     let captured = trace.0.lock().unwrap();
     assert!(captured.entered.is_empty());
@@ -257,11 +273,13 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
         .values()
         .map(|span| span.replace('"', ""))
         .collect();
-    let lines: Vec<String> = captured
+    let all_lines: Vec<String> = captured
         .lines
         .iter()
         .map(|line| line.replace('"', ""))
         .collect();
+    // The lines before the private query was typed, and the lines from then on.
+    let (lines, typed_lines) = all_lines.split_at(typed_from);
     for name in [
         "palette_test::Banquet",
         "palette_test::Bequest",
@@ -364,5 +382,56 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
             .count(),
         0,
         "nothing at ERROR in {lines:#?}"
+    );
+    // YARD#142: the private query is matched with its accents, case and `_`
+    // folded, one `commands matched` line per keystroke, and the last one
+    // counts the one command it finds.
+    let typed_matched: Vec<&String> = typed_lines
+        .iter()
+        .filter(|line| {
+            event_of(line).starts_with("TRACE") && event_of(line).contains("commands matched")
+        })
+        .collect();
+    assert_eq!(
+        typed_matched.len(),
+        PRIVATE_QUERY.chars().count(),
+        "one `commands matched` line per keystroke of the private query in {typed_lines:#?}"
+    );
+    let last = typed_matched.last().expect("a last `commands matched`");
+    assert!(
+        event_of(last).contains(&format!("query_length={}", PRIVATE_QUERY.len()))
+            && event_of(last).contains("count=1"),
+        "the whole private query finds `palette test: banquet` alone: {last}"
+    );
+    // The query text is never logged: not as typed, not in lowercase, and not
+    // folded, whole or word by word. Lengths and counts are all a line holds.
+    let folded = yard_i18n::search_key(PRIVATE_QUERY);
+    assert_eq!(folded, "banquet_test");
+    let forbidden = [
+        PRIVATE_QUERY.to_owned(),
+        PRIVATE_QUERY.to_lowercase(),
+        String::from("BÀNQUÉT"),
+        String::from("bànquét"),
+        String::from("tést"),
+        folded.clone(),
+        folded.replace('_', " "),
+        String::from("banquet"),
+    ];
+    for text in all_lines.iter().chain(&spans) {
+        for secret in &forbidden {
+            assert!(
+                !text.contains(secret.as_str()),
+                "the query text {secret:?} is logged in {text:?}"
+            );
+        }
+    }
+    assert_eq!(
+        typed_lines
+            .iter()
+            .filter(|line| event_of(line).starts_with("ERROR")
+                || event_of(line).starts_with("WARN"))
+            .count(),
+        0,
+        "nothing at ERROR or WARN while the private query is typed in {typed_lines:#?}"
     );
 }

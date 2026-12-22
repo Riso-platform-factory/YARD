@@ -1,10 +1,10 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "5ee7c2462e0ffb8f",
-      "extensions/command_palette/src/palette/matching.rs": "0dcb0101b9b3eb6d"
+      "extensions/command_palette/src/palette.rs": "68197ccff7b3aa2b",
+      "extensions/command_palette/src/palette/matching.rs": "8ac258c89d72a0c0"
     },
-    "promoted": "2026-12-18"
+    "promoted": "2026-12-22"
   },
   "settings_editor/editor": {
     "files": {
@@ -68,12 +68,13 @@
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "45cff27c8ad3f3bc",
-      "crates/yard_http/src/client/proxy.rs": "bf63c6b3c832fd33",
+      "crates/yard_http/src/client.rs": "4f4917dc9c046efd",
+      "crates/yard_http/src/client/proxy.rs": "6d2a2e5564217573",
+      "crates/yard_http/src/client/proxy_linux.rs": "583fad6f9e9912ed",
       "crates/yard_http/src/client/proxy_macos.rs": "2897a6cbe7b9614d",
       "crates/yard_http/src/client/proxy_windows.rs": "ece330904781c047"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-22"
   },
   "yard_http/streams": {
     "files": {

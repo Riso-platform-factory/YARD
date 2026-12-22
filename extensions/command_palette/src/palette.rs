@@ -10,7 +10,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
     Window, div, rems,
 };
-use matching::rank_candidates;
+use matching::{SearchKeys, rank_commands};
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use yard_i18n::t;
 use yard_shell::Extension;
@@ -86,17 +86,20 @@ fn collect_commands(window: &Window, cx: &App) -> Vec<CommandEntry> {
         let readable = command_label(name, cx);
         commands.push(CommandEntry { action, readable });
     }
-    sort_commands(&mut commands);
     commands
 }
 
-fn sort_commands(commands: &mut [CommandEntry]) {
+fn sort_and_index(commands: &mut [CommandEntry]) -> Vec<SearchKeys> {
     commands.sort_by(|left, right| {
         left.readable
             .as_ref()
             .cmp(right.readable.as_ref())
             .then_with(|| left.action.name().cmp(right.action.name()))
     });
+    commands
+        .iter()
+        .map(|command| SearchKeys::new(&command.readable, command.action.name()))
+        .collect()
 }
 
 fn command_label(name: &str, cx: &App) -> SharedString {
@@ -186,6 +189,7 @@ struct CommandPalette {
     previous_focus: Option<FocusHandle>,
     input: Entity<TextInput>,
     commands: Vec<CommandEntry>,
+    search_keys: Vec<SearchKeys>,
     matches: Vec<usize>,
     selected: usize,
     accessible_listbox: yard_ui::ListBoxState,
@@ -200,7 +204,8 @@ struct CommandPalette {
 impl CommandPalette {
     fn new(ext: Extension, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let previous_focus = window.focused(cx);
-        let commands = collect_commands(window, cx);
+        let mut commands = collect_commands(window, cx);
+        let search_keys = sort_and_index(&mut commands);
         tracing::debug!(count = commands.len(), "commands listed");
         let matches: Vec<usize> = (0..commands.len()).collect();
         let label = t(cx, "command_palette.command");
@@ -230,6 +235,7 @@ impl CommandPalette {
             previous_focus,
             input,
             commands,
+            search_keys,
             matches,
             selected: 0,
             accessible_listbox: yard_ui::ListBoxState::default(),
@@ -252,7 +258,7 @@ impl CommandPalette {
         for command in &mut self.commands {
             command.readable = command_label(command.action.name(), cx);
         }
-        sort_commands(&mut self.commands);
+        self.search_keys = sort_and_index(&mut self.commands);
         let query = self.input.read(cx).text().to_owned();
         self.update_matches(&query, cx);
     }
@@ -263,7 +269,7 @@ impl CommandPalette {
             .iter()
             .map(|entry| entry.readable.as_ref())
             .collect();
-        self.matches = rank_candidates(query, &names);
+        self.matches = rank_commands(query, &self.search_keys, &names);
         self.selected = 0;
         self.scroll_handle
             .scroll_to_item(0, ScrollStrategy::Nearest);

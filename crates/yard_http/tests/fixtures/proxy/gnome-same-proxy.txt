@@ -1,0 +1,9 @@
+org.gnome.system.proxy mode 'manual'
+org.gnome.system.proxy use-same-proxy true
+org.gnome.system.proxy ignore-hosts ['localhost', '*.intranet.example', 'intranet.example']
+org.gnome.system.proxy.http host 'a.example'
+org.gnome.system.proxy.http port 8080
+org.gnome.system.proxy.https host 'b.example'
+org.gnome.system.proxy.https port 8443
+org.gnome.system.proxy.socks host ''
+org.gnome.system.proxy.socks port 0

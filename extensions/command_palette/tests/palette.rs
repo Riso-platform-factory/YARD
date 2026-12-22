@@ -616,3 +616,232 @@ fn show_background_jobs_is_searchable_in_vietnamese(cx: &mut TestAppContext) {
     assert!(!has_modal(&mut visual));
     assert!(visual.debug_bounds("background-jobs-heading").is_some());
 }
+
+// YARD#142: the search ignores case, accents, word order and spacing, takes
+// `_` and `::` as spaces, and searches both the label in the current language
+// and the readable English action name.
+
+/// The labels of the palette's rows, in the order shown.
+fn shown_commands(
+    window: gpui::WindowHandle<yard_shell::Shell>,
+    cx: &mut TestAppContext,
+    visual: &mut VisualTestContext,
+) -> Vec<String> {
+    visual.update(yard_ui::debug_enable_production_a11y);
+    draw(window, cx);
+    let tree = visual
+        .update(|window, cx| command_palette::palette_input_a11y_nodes(window, cx))
+        .expect("open palette accessibility tree");
+    let mut options: Vec<(usize, String)> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == gpui::Role::ListBoxOption)
+        .map(|(_, node)| {
+            (
+                node.position_in_set().expect("row position in the list"),
+                node.label().expect("row label").to_owned(),
+            )
+        })
+        .collect();
+    options.sort();
+    options.into_iter().map(|(_, label)| label).collect()
+}
+
+#[gpui::test]
+fn a_trailing_space_a_keymap_name_and_any_word_order_find_the_command(cx: &mut TestAppContext) {
+    let runs = Runs::default();
+    let window = open_cards_app(cx, runs.clone());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    click(&mut visual, "CARD-a");
+    draw(window, cx);
+    // `quiet` is in one command's name only. Every spelling finds that command.
+    let queries = [
+        "quiet",
+        "quiet ",
+        "  quiet  ",
+        "palette test quiet",
+        "quiet  palette",
+        "QUIET Test",
+        "palette_test::Quiet",
+        "palette_test::quiet",
+        "Palette_Test::QUIET",
+    ];
+    for (ran_before, query) in queries.into_iter().enumerate() {
+        visual.simulate_keystrokes(TOGGLE_KEY);
+        draw(window, cx);
+        visual.simulate_input(query);
+        draw(window, cx);
+        assert_eq!(
+            shown_commands(window, cx, &mut visual),
+            ["palette test: quiet"],
+            "{query:?} finds `palette test: quiet` alone"
+        );
+        visual.simulate_keystrokes("enter");
+        draw(window, cx);
+        assert!(
+            !has_modal(&mut visual),
+            "`enter` ran the match of {query:?}"
+        );
+        let ran = recorded(&runs);
+        assert_eq!(ran.len(), ran_before + 1, "{query:?} ran one command");
+        assert_eq!(
+            ran.last(),
+            Some(&("quiet", Some(String::from("a")))),
+            "{query:?} ran `palette_test::Quiet` on the focused card"
+        );
+    }
+    // `quest` is also inside `bequest`: the keymap name finds both, and the
+    // match at a word start stays first.
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    draw(window, cx);
+    visual.simulate_input("palette_test::Quest");
+    draw(window, cx);
+    assert_eq!(
+        shown_commands(window, cx, &mut visual),
+        ["palette test: quest", "palette test: bequest"],
+        "`palette_test::Quest` finds `quest` first, then `bequest`"
+    );
+    visual.simulate_keystrokes("escape");
+    draw(window, cx);
+    // A word that no name holds empties the list, whatever the other words match.
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    draw(window, cx);
+    visual.simulate_input("quiet zzz");
+    draw(window, cx);
+    assert_eq!(rows(&mut visual), 0, "`quiet zzz`: every word must match");
+    assert!(has_modal(&mut visual));
+}
+
+/// The Vietnamese label of `yard::CloseWindow`, the contract's example.
+#[cfg(feature = "dev")]
+const CLOSE_WINDOW_VI: &str = "yard: đóng cửa sổ";
+/// The Vietnamese label of `yard::ShowBackgroundJobs`.
+#[cfg(feature = "dev")]
+const BACKGROUND_JOBS_VI: &str = "yard: hiện tác vụ nền";
+
+/// Switches the application's language while it runs, through its settings file.
+#[cfg(feature = "dev")]
+fn write_locale_setting(app: &yard_test::TestApp, cx: &mut TestAppContext, locale: &str) {
+    let json = format!("{{\"language\": {{\"locale\": \"{locale}\"}}}}\n");
+    std::fs::write(app.paths().settings_file(), json).expect("write settings.json");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_ref(), locale));
+}
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn vietnamese_names_are_found_without_accents_and_by_english_name(cx: &mut TestAppContext) {
+    let app = yard_test::TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .boot(cx);
+    cx.update(|cx| {
+        yard_i18n::set_system_locale_for_tests(cx, Some("vi"));
+        yard_shell::install_background_jobs_status(cx);
+        assert_eq!(yard_i18n::locale(cx).as_ref(), "vi");
+    });
+    let mut visual = app.visual(cx);
+    for (query, label) in [
+        // The label as written: found before this change too.
+        ("đóng cửa sổ", CLOSE_WINDOW_VI),
+        // Without accents, in any case and word order.
+        ("dong cua so", CLOSE_WINDOW_VI),
+        ("DONG CUA SO", CLOSE_WINDOW_VI),
+        ("so cua dong", CLOSE_WINDOW_VI),
+        ("dong cua so ", CLOSE_WINDOW_VI),
+        // By the readable English action name, and as a keymap writes it.
+        ("close window", CLOSE_WINDOW_VI),
+        ("yard: close window", CLOSE_WINDOW_VI),
+        ("yard::CloseWindow", CLOSE_WINDOW_VI),
+        ("close_window", CLOSE_WINDOW_VI),
+        ("hien tac vu nen", BACKGROUND_JOBS_VI),
+        ("show background jobs", BACKGROUND_JOBS_VI),
+        ("yard::ShowBackgroundJobs", BACKGROUND_JOBS_VI),
+    ] {
+        visual.simulate_keystrokes(TOGGLE_KEY);
+        app.draw(cx);
+        assert!(has_modal(&mut visual), "the palette opens for {query:?}");
+        visual.simulate_input(query);
+        app.draw(cx);
+        assert_eq!(
+            shown_commands(app.window(), cx, &mut visual),
+            [label],
+            "in Vietnamese, {query:?} finds `{label}` alone"
+        );
+        visual.simulate_keystrokes("escape");
+        app.draw(cx);
+        assert!(!has_modal(&mut visual));
+    }
+    // The match runs: the unaccented query opens the background jobs.
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(cx);
+    visual.simulate_input("hien tac vu nen");
+    app.draw(cx);
+    visual.simulate_keystrokes("enter");
+    app.draw(cx);
+    assert!(!has_modal(&mut visual));
+    assert!(visual.debug_bounds("background-jobs-heading").is_some());
+}
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn changing_the_language_reindexes_both_names(cx: &mut TestAppContext) {
+    let app = yard_test::TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .boot(cx);
+    cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_ref(), "en"));
+    let mut visual = app.visual(cx);
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(cx);
+    assert!(has_modal(&mut visual));
+    visual.simulate_input("close window");
+    app.draw(cx);
+    assert_eq!(
+        shown_commands(app.window(), cx, &mut visual),
+        ["yard: close window"],
+        "in English, `close window` finds the command by its label"
+    );
+    // The query stays typed while the language changes: the row is still
+    // found, now through its English action name, and shows its new label.
+    write_locale_setting(&app, cx, "vi");
+    app.draw(cx);
+    assert!(has_modal(&mut visual), "the palette stays open");
+    assert_eq!(
+        shown_commands(app.window(), cx, &mut visual),
+        [CLOSE_WINDOW_VI],
+        "in Vietnamese, the typed `close window` still finds the command, by its English name"
+    );
+    visual.simulate_keystrokes("escape");
+    app.draw(cx);
+
+    // The other way: a Vietnamese query matches the Vietnamese label only.
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(cx);
+    visual.simulate_input("dong cua so");
+    app.draw(cx);
+    assert_eq!(
+        shown_commands(app.window(), cx, &mut visual),
+        [CLOSE_WINDOW_VI],
+        "in Vietnamese, `dong cua so` finds the command by its label"
+    );
+    write_locale_setting(&app, cx, "en");
+    app.draw(cx);
+    assert!(has_modal(&mut visual), "the palette stays open");
+    assert_eq!(
+        rows(&mut visual),
+        0,
+        "back in English no name holds `dong cua so`: the Vietnamese label is not kept"
+    );
+    // Deleting the query lists the commands again, with English labels.
+    for _ in 0.."dong cua so".len() {
+        visual.simulate_keystrokes("backspace");
+    }
+    app.draw(cx);
+    let all = shown_commands(app.window(), cx, &mut visual);
+    assert!(
+        all.iter().any(|label| label == "yard: close window")
+            && !all.iter().any(|label| label == CLOSE_WINDOW_VI),
+        "the English labels are back: {all:?}"
+    );
+}

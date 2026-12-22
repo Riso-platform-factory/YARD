@@ -1,9 +1,13 @@
 mod proxy;
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+#[doc(hidden)]
+pub use proxy::gsettings_program_for_tests;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use proxy::{
-    WindowsIeConfig, WindowsProxyAnswer, proxy_routes_for_tests, try_proxy_routes_for_tests,
-    windows_autoproxy_options_for_tests, windows_proxy_decision_for_tests,
+    GsettingsRun, KdeFile, WindowsIeConfig, WindowsProxyAnswer, desktop_source_for_tests,
+    proxy_routes_for_tests, try_proxy_routes_for_tests, windows_autoproxy_options_for_tests,
+    windows_proxy_decision_for_tests,
 };
 
 use anyhow::{Result, anyhow, bail};

@@ -1,3 +1,5 @@
+use yard_i18n::search_key;
+
 /// Turns a GPUI action name such as `yard::ToggleZoom` into its readable
 /// palette label, such as `yard: toggle zoom`.
 pub fn humanize_action_name(name: &str) -> String {
@@ -36,7 +38,7 @@ fn split_camel_words(piece: &str) -> String {
 }
 
 /// Rank of a subsequence match: smaller is better.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct MatchRank {
     /// How many matched query characters did NOT land at a word start.
     non_word_starts: usize,
@@ -47,14 +49,14 @@ pub(super) struct MatchRank {
     gaps: usize,
 }
 
-struct LoweredCandidate {
+struct Candidate {
     chars: Vec<char>,
     word_starts: Vec<bool>,
 }
 
-impl LoweredCandidate {
+impl Candidate {
     fn new(text: &str) -> Self {
-        let chars: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+        let chars: Vec<char> = text.chars().collect();
         let word_starts = chars
             .iter()
             .enumerate()
@@ -66,83 +68,135 @@ impl LoweredCandidate {
     }
 }
 
-/// Matches `query` as a case-insensitive subsequence of `candidate` and
-/// returns its best [`MatchRank`], or `None` when `query` is not a subsequence.
-pub(super) fn match_query(query: &str, candidate: &str) -> Option<MatchRank> {
-    let query_chars: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    if query_chars.is_empty() {
-        return Some(MatchRank {
-            non_word_starts: 0,
-            first_inside_word: false,
-            gaps: 0,
-        });
-    }
-    let lowered = LoweredCandidate::new(candidate);
-    let m = query_chars.len();
-    let n = lowered.chars.len();
-    if m > n {
-        return None;
-    }
-
-    let mut prev: Vec<Option<MatchRank>> = lowered
-        .chars
-        .iter()
-        .zip(&lowered.word_starts)
-        .map(|(&ch, &word_start)| {
-            (ch == query_chars[0]).then_some(MatchRank {
-                non_word_starts: usize::from(!word_start),
-                first_inside_word: !word_start,
-                gaps: 0,
-            })
-        })
-        .collect();
-
-    for (qi, &qch) in query_chars.iter().enumerate().skip(1) {
-        let mut curr = vec![None; n];
-        for (j, slot) in curr.iter_mut().enumerate().skip(qi) {
-            if lowered.chars[j] != qch {
-                continue;
-            }
-            let penalty = usize::from(!lowered.word_starts[j]);
-            let mut best: Option<MatchRank> = None;
-            for (prev_j, prev_rank) in prev[..j].iter().enumerate() {
-                let Some(rank) = prev_rank else {
-                    continue;
-                };
-                let candidate_rank = MatchRank {
-                    non_word_starts: rank.non_word_starts + penalty,
-                    first_inside_word: rank.first_inside_word,
-                    gaps: rank.gaps + (j - prev_j - 1),
-                };
-                if best.is_none_or(|current| candidate_rank < current) {
-                    best = Some(candidate_rank);
-                }
-            }
-            *slot = best;
-        }
-        prev = curr;
-    }
-
-    prev.into_iter().flatten().min()
+pub(super) fn query_words(query: &str) -> Vec<String> {
+    search_key(&query.replace("::", " ").replace('_', " "))
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
 }
 
-/// Returns the indices of `names` that match `query`, ordered by rank and then
-/// by name.
-pub(super) fn rank_candidates<S: AsRef<str>>(query: &str, names: &[S]) -> Vec<usize> {
-    if query.is_empty() {
-        let mut indices: Vec<usize> = (0..names.len()).collect();
-        indices.sort_by(|&a, &b| names[a].as_ref().cmp(names[b].as_ref()));
-        return indices;
+fn query_chars(query: &str) -> Vec<Vec<char>> {
+    query_words(query)
+        .iter()
+        .map(|word| word.chars().collect())
+        .collect()
+}
+
+pub(super) struct SearchKeys {
+    label: Candidate,
+    english: Option<Candidate>,
+}
+
+impl SearchKeys {
+    pub(super) fn new(label: &str, action_name: &str) -> Self {
+        let label = search_key(label);
+        let english = search_key(&humanize_action_name(action_name));
+        Self {
+            label: Candidate::new(&label),
+            english: (english != label).then(|| Candidate::new(&english)),
+        }
     }
-    let mut matched: Vec<(MatchRank, usize)> = names
+
+    fn rank(&self, words: &[Vec<char>]) -> Option<MatchRank> {
+        std::iter::once(&self.label)
+            .chain(&self.english)
+            .filter_map(|candidate| candidate.match_words(words))
+            .min()
+    }
+}
+
+impl Candidate {
+    fn match_words(&self, words: &[Vec<char>]) -> Option<MatchRank> {
+        let mut rank = MatchRank::default();
+        for (index, word) in words.iter().enumerate() {
+            let part = self.match_word(word)?;
+            if index == 0 {
+                rank.first_inside_word = part.first_inside_word;
+            }
+            rank.non_word_starts += part.non_word_starts;
+            rank.gaps += part.gaps;
+        }
+        Some(rank)
+    }
+
+    /// Best subsequence rank for a single nonempty, folded word.
+    fn match_word(&self, query_chars: &[char]) -> Option<MatchRank> {
+        let m = query_chars.len();
+        let n = self.chars.len();
+        if m > n {
+            return None;
+        }
+
+        let mut prev: Vec<Option<MatchRank>> = self
+            .chars
+            .iter()
+            .zip(&self.word_starts)
+            .map(|(&ch, &word_start)| {
+                (ch == query_chars[0]).then_some(MatchRank {
+                    non_word_starts: usize::from(!word_start),
+                    first_inside_word: !word_start,
+                    gaps: 0,
+                })
+            })
+            .collect();
+
+        for (qi, &qch) in query_chars.iter().enumerate().skip(1) {
+            let mut curr = vec![None; n];
+            for (j, slot) in curr.iter_mut().enumerate().skip(qi) {
+                if self.chars[j] != qch {
+                    continue;
+                }
+                let penalty = usize::from(!self.word_starts[j]);
+                let mut best: Option<MatchRank> = None;
+                for (prev_j, prev_rank) in prev[..j].iter().enumerate() {
+                    let Some(rank) = prev_rank else {
+                        continue;
+                    };
+                    let candidate_rank = MatchRank {
+                        non_word_starts: rank.non_word_starts + penalty,
+                        first_inside_word: rank.first_inside_word,
+                        gaps: rank.gaps + (j - prev_j - 1),
+                    };
+                    if best.is_none_or(|current| candidate_rank < current) {
+                        best = Some(candidate_rank);
+                    }
+                }
+                *slot = best;
+            }
+            prev = curr;
+        }
+
+        prev.into_iter().flatten().min()
+    }
+}
+
+/// Each word must match the same name. A command appears only once, at
+/// the better rank of its localized label and its English action name.
+pub(super) fn rank_commands(query: &str, keys: &[SearchKeys], labels: &[&str]) -> Vec<usize> {
+    let words = query_chars(query);
+    let mut matched: Vec<_> = keys
         .iter()
         .enumerate()
-        .filter_map(|(index, name)| match_query(query, name.as_ref()).map(|rank| (rank, index)))
+        .filter_map(|(index, key)| key.rank(&words).map(|rank| (rank, index)))
         .collect();
-    matched.sort_by(|(rank_a, index_a), (rank_b, index_b)| {
-        rank_a
-            .cmp(rank_b)
-            .then_with(|| names[*index_a].as_ref().cmp(names[*index_b].as_ref()))
-    });
+    matched.sort_by_key(|&(rank, index)| (rank, labels[index]));
     matched.into_iter().map(|(_, index)| index).collect()
+}
+
+#[cfg(test)]
+pub(super) fn match_query(query: &str, candidate: &str) -> Option<MatchRank> {
+    let words = query_chars(query);
+    Candidate::new(&search_key(candidate)).match_words(&words)
+}
+
+#[cfg(test)]
+pub(super) fn rank_candidates(query: &str, names: &[&str]) -> Vec<usize> {
+    let keys: Vec<_> = names
+        .iter()
+        .map(|name| SearchKeys {
+            label: Candidate::new(&search_key(name)),
+            english: None,
+        })
+        .collect();
+    rank_commands(query, &keys, names)
 }

@@ -9567,6 +9567,7 @@ dependencies = [
  "http_client_tls",
  "log",
  "reqwest_client",
+ "rustix",
  "rustls",
  "schemars",
  "serde",

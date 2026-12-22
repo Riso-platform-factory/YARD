@@ -2,6 +2,10 @@ use super::{Url, bypass_proxy, parse_proxy};
 use std::collections::HashMap;
 
 fn normalize(value: &str) -> Option<String> {
+    normalized_url(value).map(|url| url.as_str().trim_end_matches('/').to_owned())
+}
+
+fn normalized_url(value: &str) -> Option<Url> {
     let value = value.trim();
     let mut url = Url::parse(value)
         .ok()
@@ -20,7 +24,7 @@ fn normalize(value: &str) -> Option<String> {
     ) {
         return None;
     }
-    Some(url.as_str().trim_end_matches('/').to_owned())
+    Some(url)
 }
 
 pub(super) fn routes(
@@ -124,13 +128,8 @@ fn desktop_routes(kind: &str, text: &str, url: &Url) -> Option<Result<Vec<String
             values.insert(format!("{schema}.{key}"), value.to_owned());
         }
     } else if kind == "kde" {
-        let mut active = false;
-        for line in text.lines().map(str::trim) {
-            if line.starts_with('[') {
-                active = line == "[Proxy Settings]";
-            } else if active && let Some((key, value)) = line.split_once('=') {
-                values.insert(key.to_owned(), value.trim().to_owned());
-            }
+        if let Err(error) = kde_settings(text, &mut values) {
+            return Some(Err(error));
         }
     } else {
         return None;
@@ -139,7 +138,7 @@ fn desktop_routes(kind: &str, text: &str, url: &Url) -> Option<Result<Vec<String
     let mode = if kind == "gnome" {
         get("org.gnome.system.proxy.mode")
     } else {
-        get("ProxyType")
+        values.get("ProxyType").map(String::as_str).unwrap_or("0")
     };
     if matches!(mode, "auto" | "2" | "3") {
         return Some(Err(failure(if mode == "3" {
@@ -166,34 +165,128 @@ fn desktop_routes(kind: &str, text: &str, url: &Url) -> Option<Result<Vec<String
     if bypass_proxy(url, &exclusions) {
         return Some(Ok(vec!["DIRECT".into()]));
     }
+    // Select before validating. A broken higher-priority proxy must never
+    // fall through to a lower-priority proxy or to a direct connection.
     let proxy = if kind == "gnome" {
-        let protocol = if get("org.gnome.system.proxy.use-same-proxy") == "true" {
-            "http"
+        let protocols = if url.scheme() == "https" {
+            &["https", "http", "socks"][..]
         } else {
-            url.scheme()
+            &["http", "socks"][..]
         };
-        let gnome = |protocol: &str, scheme: &str| {
-            let host_key = format!("org.gnome.system.proxy.{protocol}.host");
-            let port_key = format!("org.gnome.system.proxy.{protocol}.port");
-            let host = get(&host_key);
-            let port = get(&port_key);
-            (!host.is_empty() && port != "0" && !port.is_empty())
-                .then(|| normalize(&format!("{scheme}://{host}:{port}")))
-                .flatten()
-        };
-        gnome(protocol, "http").or_else(|| gnome("socks", "socks5h"))
-    } else {
-        let key = format!("{}Proxy", url.scheme());
-        let kde = |value: &str| normalize(&value.replace(' ', ":"));
-        kde(get(&key)).or_else(|| kde(get("socksProxy")))
-    };
-    Some(proxy.map(|proxy| vec![proxy]).ok_or_else(|| {
-        failure(if kind == "gnome" {
-            "invalid GNOME manual proxy host or port"
-        } else {
-            "invalid KDE manual proxy host or port"
+        protocols.iter().find_map(|&protocol| {
+            let host = get(&format!("org.gnome.system.proxy.{protocol}.host"));
+            if host.is_empty() {
+                return None;
+            }
+            let port = get(&format!("org.gnome.system.proxy.{protocol}.port"));
+            let scheme = if protocol == "socks" {
+                "socks5h"
+            } else {
+                "http"
+            };
+            Some(
+                gnome_proxy(scheme, host, port)
+                    .ok_or_else(|| failure("invalid GNOME manual proxy host or port")),
+            )
         })
-    }))
+    } else {
+        [get(&format!("{}Proxy", url.scheme())), get("socksProxy")]
+            .into_iter()
+            .find(|value| !value.is_empty())
+            .map(|value| {
+                kde_proxy(value).ok_or_else(|| failure("invalid KDE manual proxy host or port"))
+            })
+    };
+    Some(match proxy {
+        None => Ok(vec!["DIRECT".into()]),
+        Some(result) => result.map(|url| vec![url.as_str().trim_end_matches('/').to_owned()]),
+    })
+}
+
+const KDE_UNREADABLE: &str = "kioslaverc could not be read";
+
+fn kde_settings(text: &str, values: &mut HashMap<String, String>) -> Result<(), String> {
+    let mut active = false;
+    for line in text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim_start)
+    {
+        if line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            let section = line.trim_end().trim_end_matches("[$i]");
+            if section.starts_with("[Proxy Settings][$") {
+                return Err(failure(KDE_UNREADABLE));
+            }
+            active = section == "[Proxy Settings]";
+        } else if active {
+            let mut fields = line.splitn(2, '=');
+            let raw_key = fields.next().unwrap_or_default().trim();
+            // Locale and option suffixes can appear in either order. Only
+            // immutable markers may follow a proxy key, even on another scheme.
+            let key = raw_key.split('[').next().unwrap_or_default().trim_end();
+            if raw_key.trim_end_matches("[$i]") != key
+                && (key.ends_with("Proxy")
+                    || matches!(
+                        key,
+                        "ProxyType" | "NoProxyFor" | "Proxy Config Script" | "ReversedException"
+                    ))
+            {
+                return Err(failure(KDE_UNREADABLE));
+            }
+            if let Some(value) = fields.next() {
+                // Preserve the port separator and any trailing junk for validation.
+                let value = if key.ends_with("Proxy") {
+                    value.trim_start()
+                } else {
+                    value.trim()
+                };
+                values.insert(key.to_owned(), value.to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn kde_proxy(value: &str) -> Option<Url> {
+    let (address, port) = match value.split_once(' ') {
+        Some((address, port)) => (address, Some(port)),
+        None => (value, None),
+    };
+    // Check the original authority before URL parsing can discard tabs,
+    // canonicalize a path or hide an explicit default port.
+    let (_, authority) = address.split_once("://")?;
+    if address.contains(char::is_whitespace)
+        || address.contains(char::is_control)
+        || authority.contains(['/', '\\', '?', '#'])
+        || authority.ends_with(':')
+    {
+        return None;
+    }
+    let mut url = normalized_url(address)?;
+    if let Some(port) = port {
+        let host = authority.rsplit('@').next()?;
+        // A bracketed IPv6 literal can contain colons of its own.
+        let inline_port = host.contains(':') && !host.ends_with(']');
+        if inline_port || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let port = port.parse::<std::num::NonZeroU16>().ok()?;
+        url.set_port(Some(port.get())).ok()?;
+    }
+    (url.port() != Some(0)).then_some(url)
+}
+
+fn gnome_proxy(scheme: &str, host: &str, port: &str) -> Option<Url> {
+    let port = port.parse::<std::num::NonZeroU16>().ok()?;
+    // The host is a separate setting. Do not let URL syntax turn part of
+    // it into credentials, a path or a query that swallows the port.
+    if host.contains(['/', '\\', '@', '?', '#']) || host.contains(char::is_whitespace) {
+        return None;
+    }
+    normalized_url(&format!("{scheme}://{host}:{port}"))
 }
 
 pub(super) fn next_route<'a>(routes: &'a [String], cursor: &mut usize) -> Option<&'a str> {
@@ -259,67 +352,18 @@ impl Resolver {
     }
 }
 
+#[cfg(any(target_os = "linux", feature = "test-support"))]
+#[path = "proxy_linux.rs"]
+mod linux;
 #[cfg(target_os = "linux")]
-fn desktop_settings() -> Result<Option<(&'static str, String)>, String> {
-    let kde = std::env::var("XDG_CURRENT_DESKTOP")
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .contains("kde");
-    let read_kde = || {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
-            })?;
-        std::fs::read_to_string(base.join("kioslaverc"))
-            .ok()
-            .map(|text| ("kde", text))
-    };
-    if kde && let Some(settings) = read_kde() {
-        return Ok(Some(settings));
-    }
-    let output = (|| {
-        let mut child = std::process::Command::new("gsettings")
-            .args(["list-recursively", "org.gnome.system.proxy"])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
-        let deadline = std::time::Instant::now() + super::CONNECT_TIMEOUT;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => return child.wait_with_output().ok(),
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(10))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-            }
-        }
-    })();
-    if let Some(output) = output.filter(|output| output.status.success()) {
-        return Ok(Some((
-            "gnome",
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-        )));
-    }
-    if let Some(settings) = read_kde() {
-        return Ok(Some(settings));
-    }
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if kde || desktop.contains("gnome") {
-        Err(failure(
-            "Linux desktop proxy settings unavailable or timed out",
-        ))
-    } else {
-        Ok(None)
-    }
-}
+use linux::desktop_settings;
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+#[doc(hidden)]
+pub use linux::gsettings_program_for_tests;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use linux::{GsettingsRun, KdeFile, desktop_source_for_tests};
+
 #[cfg(not(target_os = "linux"))]
 fn desktop_settings() -> Result<Option<(&'static str, String)>, String> {
     Ok(None)

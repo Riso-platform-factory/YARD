@@ -378,8 +378,10 @@ fn set_props_tells_the_view_the_merged_props(cx: &mut TestAppContext) {
     let (host, guest, _created, told, shown) = setup(&mut app);
     let _window = open_and_draw(&mut app, &shown);
     assert!(told.borrow().is_empty());
+    // In its own update: a view is told when the update ends, with the node's
+    // latest props, so each props value to see is set in an update of its own.
+    app.update(|cx| host.set_props(cx, "alpha", json!({"tint": "warning", "count": 3})));
     app.update(|cx| {
-        host.set_props(cx, "alpha", json!({"tint": "warning", "count": 3}));
         // Props stay with the node when it is moved, hidden, or shown.
         guest.move_node(cx, "alpha", "root", "children", 0);
         guest.set_hidden(cx, "alpha", true);

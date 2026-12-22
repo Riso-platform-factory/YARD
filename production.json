@@ -8,12 +8,12 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "7d6a41340f91dfdf",
-      "extensions/settings_editor/src/editor/fields.rs": "265a937135509392",
+      "extensions/settings_editor/src/editor.rs": "f2a4e16fba85556d",
+      "extensions/settings_editor/src/editor/fields.rs": "31b44e2aedc43db0",
       "extensions/settings_editor/src/editor/labels.rs": "b3b1a2f72315cea7",
       "extensions/settings_editor/src/editor/structured.rs": "5615c16229bc2195"
     },
-    "promoted": "2026-12-18"
+    "promoted": "2026-12-22"
   },
   "yard/menus": {
     "files": {
@@ -486,13 +486,13 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "1acca8bc55eb8a9d",
+      "crates/yard_shell/src/shell.rs": "87a66a0a5f81bee2",
       "crates/yard_shell/src/shell/debug.rs": "98c86de9ae28c733",
       "crates/yard_shell/src/shell/items.rs": "69b5540727bd410b",
       "crates/yard_shell/src/shell/pages.rs": "4078f5db5602d36d",
       "crates/yard_shell/src/shell/side_bars.rs": "a20d94982b3cd5c1"
     },
-    "promoted": "2026-12-20"
+    "promoted": "2026-12-22"
   },
   "yard_shell/spellcheck": {
     "files": {

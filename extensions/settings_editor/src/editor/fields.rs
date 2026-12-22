@@ -30,9 +30,13 @@ pub(super) fn field_control(root: &Value, schema: &Value) -> FieldControl {
     FieldControl { kind, nullable }
 }
 
-fn classify<'a>(root: &'a Value, mut schema: &'a Value, nullable: &mut bool) -> Option<FieldKind> {
+fn resolve<'a>(
+    root: &'a Value,
+    mut schema: &'a Value,
+    nullable: &mut bool,
+    bound_schemas: &mut Vec<&'a Value>,
+) -> Option<&'a Value> {
     let mut visited = HashSet::new();
-    let mut bound_schemas = Vec::new();
     loop {
         if let Some(reference) = schema.get("$ref") {
             let reference = reference.as_str()?;
@@ -47,7 +51,13 @@ fn classify<'a>(root: &'a Value, mut schema: &'a Value, nullable: &mut bool) -> 
             };
             bound_schemas.push(schema);
             schema = only;
-        } else if let Some(any_of) = schema.get("anyOf") {
+        } else if let Some(any_of) = schema.get("anyOf").or_else(|| {
+            schema.get("oneOf").filter(|branches| {
+                branches.as_array().is_some_and(|branches| {
+                    branches.len() == 2 && branches.iter().any(|branch| branch["type"] == "null")
+                })
+            })
+        }) {
             let [first, second] = any_of.as_array()?.as_slice() else {
                 return None;
             };
@@ -61,8 +71,52 @@ fn classify<'a>(root: &'a Value, mut schema: &'a Value, nullable: &mut bool) -> 
             break;
         }
     }
-    if schema.get("oneOf").is_some() {
+    Some(schema)
+}
+
+fn string_branch<'a>(root: &'a Value, schema: &'a Value) -> Option<(&'a Value, Vec<String>)> {
+    let mut nullable = false;
+    let schema = resolve(root, schema, &mut nullable, &mut Vec::new())?;
+    if nullable || schema["type"] != "string" {
         return None;
+    }
+    let values = if let Some(value) = schema.get("const") {
+        vec![value.as_str()?.to_owned()]
+    } else {
+        schema["enum"]
+            .as_array()?
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?
+    };
+    Some((schema, values))
+}
+
+pub(super) fn choice_description(root: &Value, schema: &Value, value: &Value) -> Option<String> {
+    let value = value.as_str()?;
+    let schema = resolve(root, schema, &mut false, &mut Vec::new())?;
+    for branch in schema["oneOf"].as_array()? {
+        let (schema, values) = string_branch(root, branch)?;
+        if values.iter().any(|option| option == value) {
+            return schema["description"].as_str().map(str::to_owned);
+        }
+    }
+    None
+}
+
+fn classify(root: &Value, schema: &Value, nullable: &mut bool) -> Option<FieldKind> {
+    let mut bound_schemas = Vec::new();
+    let schema = resolve(root, schema, nullable, &mut bound_schemas)?;
+    if let Some(branches) = schema.get("oneOf") {
+        let branches = branches.as_array()?;
+        if branches.is_empty() {
+            return None;
+        }
+        let mut values = Vec::new();
+        for branch in branches {
+            values.extend(string_branch(root, branch)?.1);
+        }
+        return Some(FieldKind::Choice(values));
     }
     let schema_type = &schema["type"];
     let name = if let Some(name) = schema_type.as_str() {

@@ -541,6 +541,9 @@ impl SettingsEditor {
         let modified =
             yard_settings::saved_section(cx, key).is_some_and(|saved| saved.get(name).is_some());
         let FieldControl { mut kind, nullable } = field_control(&section.schema, schema);
+        let variant_description = matches!(&kind, FieldKind::Choice(_))
+            .then(|| fields::choice_description(&section.schema, schema, value))
+            .flatten();
         let language_choice = (key, name) == ("language", "locale") && kind == FieldKind::Text;
         let appearance = match (key, name) {
             ("theme", "dark") => Some(yard_ui::ThemeAppearance::Dark),
@@ -800,7 +803,12 @@ impl SettingsEditor {
                     })
                     .children(reset),
             )
-            .children(field_help(key, name, schema, cx).map(Label::caption));
+            .children(field_help(key, name, schema, cx).map(Label::caption))
+            .children(variant_description.map(|description| {
+                Label::caption(description)
+                    .id(format!("choice-description:{key}.{name}"))
+                    .color(TextColor::Muted)
+            }));
         let content = if !multiline && !compact {
             h_flex()
                 .w_full()

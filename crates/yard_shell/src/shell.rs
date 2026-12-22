@@ -4678,6 +4678,47 @@ fn set_hidden(
     });
 }
 
+// Keep one delivery per applied change, but read its props only after the
+// listener releases its entity. Preserve both its window and tracing parent.
+fn defer_props(node: &NodeId, cx: &mut App, span: tracing::Span) {
+    let state = window_state(cx);
+    let Some(teller) = state.borrow().tellers.get(node).cloned() else {
+        return;
+    };
+    let state = Rc::downgrade(&state);
+    let node = node.clone();
+    let owner = selected_window(cx);
+    cx.defer(move |cx| {
+        let _span = span.enter();
+        if owner.is_some_and(|id| !cx.global::<Registry>().windows.contains_key(&id)) {
+            return;
+        }
+        let _scope = owner.map(|id| quiet_owner_scope(id, cx));
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let props = {
+            let state = state.borrow();
+            if !state
+                .tellers
+                .get(&node)
+                .is_some_and(|current| Rc::ptr_eq(current, &teller))
+            {
+                return;
+            }
+            if let Some(copy) = state.copies.get(&node) {
+                Some(copy.props.clone())
+            } else {
+                let tree = state.tree.borrow();
+                node_of(tree.current(), &node).map(|node| node.props.clone())
+            }
+        };
+        if let Some(props) = props {
+            teller(&props, cx);
+        }
+    });
+}
+
 fn run_op(
     extension: &str,
     window: Option<&mut Window>,
@@ -4687,7 +4728,8 @@ fn run_op(
     build: impl FnOnce(String, NodeId) -> Result<Operation, String>,
 ) {
     let _window_scope = selected_scope(cx);
-    let _group = tracing::info_span!("layout-op", op, node, extension).entered();
+    let props_span = tracing::info_span!("layout-op", op, node, extension);
+    let _group = props_span.enter();
     if no_window(cx) {
         tracing::info!("no window");
         return;
@@ -4783,20 +4825,7 @@ fn run_op(
             }
         }
         Applied::PropsSet => {
-            let tell = {
-                let state_handle = window_state(cx);
-                let layout_state = state_handle.borrow();
-                let teller = layout_state.tellers.get(&target_node).cloned();
-                let props = teller.as_ref().and_then(|_| {
-                    let tree_handle = layout_state.tree.clone();
-                    let layers = tree_handle.borrow();
-                    node_of(layers.current(), &target_node).map(|node| node.props.clone())
-                });
-                teller.zip(props)
-            };
-            if let Some((teller, props)) = tell {
-                teller(&props, cx);
-            }
+            defer_props(&target_node, cx, props_span.clone());
         }
         Applied::Moved => {
             let state_handle = window_state(cx);
@@ -5206,12 +5235,9 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
                     .copies
                     .insert(node.id.clone(), node.clone());
                 let _ = create_view(&node, None, window, cx);
-                let teller = previous
-                    .as_ref()
-                    .filter(|old| old.props != node.props)
-                    .and_then(|_| window_state(cx).borrow().tellers.get(&node.id).cloned());
-                if let Some(teller) = teller {
-                    teller(&node.props, cx);
+                let changed = previous.as_ref().is_some_and(|old| old.props != node.props);
+                if changed {
+                    defer_props(&node.id, cx, tracing::Span::current());
                 }
                 children.push(node.id);
             }
@@ -6677,8 +6703,8 @@ impl Extension {
     pub fn show_layout(&self, window: &mut Window, cx: &mut App, name: &str) {
         let _window_scope = window_scope(window, cx);
         let from = shown_layout(cx, window);
-        let _group =
-            tracing::info_span!("layout-switch", from = from.as_str(), to = name).entered();
+        let props_span = tracing::info_span!("layout-switch", from = from.as_str(), to = name);
+        let _group = props_span.enter();
         if no_window(cx) {
             tracing::info!("no window");
             return;
@@ -6830,17 +6856,11 @@ impl Extension {
                 .filter(|node| {
                     before.contains_key(&node.id) && before_props.get(&node.id) != Some(&node.props)
                 })
-                .filter_map(|node| {
-                    layout_state
-                        .tellers
-                        .get(&node.id)
-                        .cloned()
-                        .map(|teller| (teller, node.props))
-                })
+                .map(|node| node.id)
                 .collect::<Vec<_>>()
         };
-        for (teller, props) in to_tell {
-            teller(&props, cx);
+        for node in to_tell {
+            defer_props(&node, cx, props_span.clone());
         }
         sync_items(window, cx, false);
         reconcile_containers(cx);
@@ -7121,7 +7141,8 @@ impl Extension {
     /// Drops runtime operations and reconciles the default tree and view state.
     pub fn reset_layout(&self, window: &mut Window, cx: &mut App) {
         let _window_scope = window_scope(window, cx);
-        let _group = tracing::info_span!("layout-reset", extension = self.name.as_str()).entered();
+        let props_span = tracing::info_span!("layout-reset", extension = self.name.as_str());
+        let _group = props_span.enter();
         if no_window(cx) {
             tracing::info!("no window");
             return;
@@ -7204,7 +7225,7 @@ impl Extension {
         if let Some(root) = root {
             let _ = create_view(&root, None, window, cx);
         }
-        let to_tell: Vec<(Teller, Props)> = {
+        let to_tell: Vec<NodeId> = {
             let state_handle = window_state(cx);
             let layout_state = state_handle.borrow();
             let tree_handle = layout_state.tree.clone();
@@ -7219,17 +7240,11 @@ impl Extension {
                 .filter(|node| {
                     kept.contains(&node.id) && before_props.get(&node.id) != Some(&node.props)
                 })
-                .filter_map(|node| {
-                    layout_state
-                        .tellers
-                        .get(&node.id)
-                        .cloned()
-                        .map(|teller| (teller, node.props.clone()))
-                })
+                .map(|node| node.id)
                 .collect()
         };
-        for (teller, props) in to_tell {
-            teller(&props, cx);
+        for node in to_tell {
+            defer_props(&node, cx, props_span.clone());
         }
         sync_items(window, cx, false);
         let (splits, tabs, zoom_cleared) = {
@@ -7247,7 +7262,7 @@ impl Extension {
             )
         };
         for split in splits {
-            // The shares stay as read from the props, which the tellers updated.
+            // Deferred props delivery restores the reset shares and sizes.
             let _ = split.update(cx, |split, cx| {
                 split.shown_nodes.clear();
                 split.shown_shares = Rc::new(RefCell::new(Vec::new()));

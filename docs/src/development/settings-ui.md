@@ -85,6 +85,7 @@ ext.register_editable_settings::<MySettings>(cx);
   |---|---|---|
   | `boolean` | a switch (`yard_ui::Switch`, new) | on toggle |
   | `string` with `enum` | a dropdown (`yard_ui::Dropdown`, new) | on choice |
+  | `oneOf` whose every branch is a string `const` or a string `enum` (what schemars writes for an enum with a doc comment on a variant) | a dropdown of every branch's values in order; the chosen value's `description` (the variant's doc comment) is a muted line under the field's help | on choice |
   | `integer` or `number`, with its `minimum` and `maximum` | a `TextInput` | on Enter or leaving it; refused when it does not parse or is out of range |
   | `string` | a `TextInput` | on Enter or leaving it |
   | anything else (objects, arrays, unions) | "Edit in settings.json", which opens the file with `ext.open_path` | — |
@@ -92,7 +93,7 @@ ext.register_editable_settings::<MySettings>(cx);
   More rules for numbers and schemas:
   - An integer is parsed exactly as an integer, never through a float, and checked against the schema's bounds and the bounds its `format` implies (`uint32` is 0 to 4294967295, and so on). A decimal point or an exponent is refused for an integer.
   - A `float` number must be finite and within `f32`'s range.
-  - Before choosing a control, the editor resolves local `$ref`s (`#/definitions/…`, with a guard against cycles) and an `allOf` of one schema. A `$ref` fragment is percent-decoded before its JSON Pointer escapes (`~1`, `~0`) are read. The bounds on an `allOf` wrapper and on its target both apply.
+  - Before choosing a control, the editor resolves local `$ref`s (`#/definitions/…`, with a guard against cycles) and an `allOf` of one schema. A `$ref` fragment is percent-decoded before its JSON Pointer escapes (`~1`, `~0`) are read. The bounds on an `allOf` wrapper and on its target both apply. An `anyOf` (or `oneOf`) of one schema and `null` (an `Option`) is read as that schema; `null` is not offered as a choice.
   - A nullable field (`Option<T>`: a type list with `null`, or `anyOf` with a `null` branch) gets the control of `T`. Clearing a nullable text or number field resets it, so the default (`null`) applies. A nullable choice offers **Use default**, which resets it. Its name always differs from the choice's values: if a value is itself named "Use default", the reset option is named "Use default setting". A nullable text field set to an empty string can still be cleared: submitting it empty resets it.
 
   A refused value shows a short message under the field and writes nothing. So does a write that `write_value` refuses, for any control: the editor never shows a value that was not saved.

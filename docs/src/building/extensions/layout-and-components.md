@@ -67,7 +67,7 @@ ext.register_with_props::<CardProps, Card>(
 
 - Props passed to `place*_with_props`, `add_with_props`, or `set_props` must serialize as a JSON object (otherwise an `ERROR` is logged and nothing changes).
 - Props are read field-by-field starting from `P::default()`: valid fields are retained even if another field fails decoding. An invalid field falls back to its default with a `WARN`; an unknown key logs a `WARN` and is ignored.
-- In `set_props`, passing `null` for a key removes that override so its default applies again. After an applied `set_props`, the shell calls `PropsView::set_props` and notifies the existing view instead of recreating it.
+- In `set_props`, passing `null` for a key removes that override so its default applies again. After an applied `set_props`, the shell calls `PropsView::set_props` and notifies the existing view instead of recreating it. It does so after the current update ends, with the node's latest props, so a component may call `set_props` on its own node from its own `cx.listener`: its view gets each applied change once, and a node removed before then gets nothing. Showing and resetting a layout deliver props the same way.
 - Components that host child nodes read their children through `Slots::nodes(slot)` and `Slots::views(slot)`.
 
 ## Component Capabilities

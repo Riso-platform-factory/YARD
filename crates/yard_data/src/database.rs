@@ -234,6 +234,8 @@ impl Database {
                     let mut database = DatabaseThread {
                         file,
                         connection: None,
+                        next_open: None,
+                        open_logged: false,
                         schema_cache,
                         pending_migrations: HashMap::new(),
                         refusals: HashMap::new(),
@@ -256,6 +258,8 @@ impl Database {
                 let mut database = DatabaseThread {
                     file,
                     connection: None,
+                    next_open: None,
+                    open_logged: false,
                     schema_cache,
                     pending_migrations: HashMap::new(),
                     refusals: HashMap::new(),
@@ -540,6 +544,8 @@ struct DatabaseThread {
     file: PathBuf,
     read_only: bool,
     connection: Option<Result<Connection, ()>>,
+    next_open: Option<Instant>,
+    open_logged: bool,
     schema_cache: SchemaCache,
     pending_migrations: HashMap<String, MigrationSteps>,
     refusals: HashMap<String, MigrationRefusal>,
@@ -573,12 +579,46 @@ impl DatabaseThread {
             })
     }
 
+    fn fail_connection(&mut self, permanent: bool) {
+        if !self.open_logged {
+            log::error!("could not use database {}", database_file_name(&self.file));
+            tracing::error!("could not use database");
+            self.open_logged = true;
+        }
+        if permanent {
+            self.connection = Some(Err(()));
+            self.next_open = None;
+        } else {
+            self.connection = None;
+            self.next_open = Some(Instant::now() + Duration::from_secs(1));
+        }
+    }
+
     fn run<T>(
         &mut self,
         extension: &str,
         steps: Option<MigrationSteps>,
         run: impl FnOnce(&mut Connection, &str, &mut SchemaCache) -> Result<T, DataError>,
     ) -> Result<T, DataError> {
+        let result = self.run_connection(extension, steps, run);
+        if result.as_ref().is_err_and(permanent_connection_error) {
+            self.fail_connection(true);
+            tracing::info!("request refused because the database is unavailable");
+            return Err(DataError::Unavailable);
+        }
+        result
+    }
+
+    fn run_connection<T>(
+        &mut self,
+        extension: &str,
+        steps: Option<MigrationSteps>,
+        run: impl FnOnce(&mut Connection, &str, &mut SchemaCache) -> Result<T, DataError>,
+    ) -> Result<T, DataError> {
+        if matches!(self.connection, Some(Err(()))) {
+            tracing::info!("request refused because the database is unavailable");
+            return Err(DataError::Unavailable);
+        }
         if let Some(&refusal) = self.refusals.get(extension) {
             tracing::info!(reason = %DataError::from(refusal), "extension's migration was refused");
             return Err(refusal.into());
@@ -588,21 +628,19 @@ impl DatabaseThread {
             self.pending_migrations.insert(extension.to_owned(), steps);
         }
         if self.connection.is_none() {
-            let opened = if self.read_only {
-                Connection::open_with_flags(&self.file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                    .and_then(|connection| {
-                        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-                        connection.busy_timeout(BUSY_TIMEOUT)?;
-                        Ok(connection)
-                    })
-                    .map_err(sql_error)
-            } else {
-                open(&self.file)
-            };
-            match opened {
-                Ok(connection) => self.connection = Some(Ok(connection)),
+            if self.next_open.is_some_and(|next| Instant::now() < next) {
+                tracing::info!("request refused because the database is unavailable");
+                return Err(DataError::Unavailable);
+            }
+            match open(&self.file, self.read_only) {
+                Ok(connection) => {
+                    self.connection = Some(Ok(connection));
+                    self.next_open = None;
+                }
                 Err(DataError::Busy) => return Err(DataError::Busy),
-                Err(_) => self.connection = Some(Err(())),
+                Err(error) => {
+                    self.fail_connection(permanent_connection_error(&error));
+                }
             }
         }
         let Some(Ok(connection)) = &mut self.connection else {
@@ -637,22 +675,40 @@ impl DatabaseThread {
     }
 }
 
-fn open(file: &Path) -> Result<Connection, DataError> {
-    let _span = tracing::info_span!("data-open", file = %file.display()).entered();
-    if let Some(parent) = file
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        && let Err(error) = std::fs::create_dir_all(parent)
+fn database_file_name(file: &Path) -> String {
+    file.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn permanent_connection_error(error: &DataError) -> bool {
+    matches!(error, DataError::Sql(error) if matches!(error.sqlite_error_code(), Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)))
+}
+
+fn open(file: &Path, read_only: bool) -> Result<Connection, DataError> {
+    let _span = (!read_only)
+        .then(|| tracing::info_span!("data-open", file = %database_file_name(file)).entered());
+    if !read_only
+        && let Some(parent) = file
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        && std::fs::create_dir_all(parent).is_err()
     {
-        log::error!("could not open {}: {error}", file.display());
-        tracing::error!(%error, "could not create the database directory");
         return Err(DataError::Unavailable);
     }
     let setup = || {
-        let connection = Connection::open(file)?;
+        let connection = if read_only {
+            Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        } else {
+            Connection::open(file)?
+        };
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
         connection.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
+        if read_only {
+            return Ok(connection);
+        }
         let journal_mode: String =
             connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if journal_mode != "wal" {
@@ -677,12 +733,7 @@ fn open(file: &Path) -> Result<Connection, DataError> {
     match setup() {
         Ok(connection) => Ok(connection),
         Err(error) if is_busy(&error) => Err(sql_error(error)),
-        Err(error) => {
-            let reason = sqlite_message(&error);
-            log::error!("could not open {}: {reason}", file.display());
-            tracing::error!(reason, "could not open database");
-            Err(DataError::Unavailable)
-        }
+        Err(error) => Err(DataError::Sql(error)),
     }
 }
 
@@ -697,7 +748,9 @@ fn migrate(
         loop {
             // Hold the writer lock from the ledger check to recording each step so
             // two processes cannot both apply the same migration.
-            let transaction = connection
+            let keys = ForeignKeysOff::new(connection).map_err(sql_error)?;
+            let transaction = keys
+                .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
             let recorded = recorded_steps(&transaction, extension).map_err(sql_error)?;
@@ -715,17 +768,27 @@ fn migrate(
                     recorded: from,
                 });
             }
-            if let Some(step) = recorded.iter().zip(steps).enumerate().position(
-                |(index, ((recorded_index, sql), declared))| {
-                    *recorded_index != index as i64 || sql != declared
-                },
-            ) {
-                log::error!(
-                    "{extension} migration step {} differs from its recorded step",
-                    step + 1
-                );
-                tracing::error!(step = step + 1, "migration differs from the recorded step");
-                return Err(DataError::Migration);
+            for (index, ((recorded_index, sql), declared)) in recorded.iter().zip(steps).enumerate()
+            {
+                let old = sql_tokens(sql);
+                let new = sql_tokens(declared);
+                let difference = old
+                    .iter()
+                    .zip(&new)
+                    .position(|(a, b)| a != b)
+                    .or_else(|| (old.len() != new.len()).then_some(old.len().min(new.len())));
+                if *recorded_index != index as i64 || difference.is_some() {
+                    let step = index + 1;
+                    let token = difference.unwrap_or(0);
+                    log::error!("{extension} migration step {step} differs at token {token}");
+                    tracing::error!(
+                        extension,
+                        step,
+                        token,
+                        "migration differs from the recorded step"
+                    );
+                    return Err(DataError::Migration);
+                }
             }
             let Some(sql) = steps.get(from) else {
                 return Ok(());
@@ -738,6 +801,11 @@ fn migrate(
             tracing::debug!(step, "running migration step");
             let result = run_extension(&transaction, extension, access, cache, |db| db.execute_batch(sql))
                 .and_then(|()| {
+                    if has_foreign_key_violation(&transaction, extension).map_err(DataError::Sql)? {
+                        log::error!("{extension} migration step {step} leaves an orphan");
+                        tracing::error!(extension, step, "migration leaves an orphan");
+                        return Err(DataError::Migration);
+                    }
                     transaction
                         .execute(
                             r#"INSERT INTO "yard.migrations" (extension, step, sql) VALUES (?1, ?2, ?3)"#,
@@ -747,7 +815,9 @@ fn migrate(
                     transaction.commit().map_err(DataError::Sql)
                 });
             if let Err(error) = result {
-                if matches!(error, DataError::Busy) {
+                if permanent_connection_error(&error)
+                    || matches!(error, DataError::Migration | DataError::Busy)
+                {
                     return Err(error);
                 }
                 if let DataError::Sql(error) = &error
@@ -765,6 +835,224 @@ fn migrate(
             }
         }
     })
+}
+
+struct ForeignKeysOff<'a> {
+    connection: &'a mut Connection,
+}
+
+impl<'a> ForeignKeysOff<'a> {
+    fn new(connection: &'a mut Connection) -> rusqlite::Result<Self> {
+        connection.execute_batch("PRAGMA foreign_keys = OFF")?;
+        Ok(Self { connection })
+    }
+}
+
+impl Drop for ForeignKeysOff<'_> {
+    fn drop(&mut self) {
+        // The transaction was declared after this guard, so rollback (including
+        // unwinding) finishes before this connection-wide setting is restored.
+        if self
+            .connection
+            .execute_batch("PRAGMA foreign_keys = ON")
+            .is_err()
+        {
+            log::error!("could not restore database foreign keys");
+            tracing::error!("could not restore database foreign keys");
+        }
+    }
+}
+
+fn has_foreign_key_violation(connection: &Connection, extension: &str) -> rusqlite::Result<bool> {
+    for table in schema_objects(connection)?
+        .iter()
+        .filter(|object| object.kind == "table" && !object.unowned_by(extension))
+    {
+        let sql = format!(
+            "PRAGMA {}.foreign_key_check({})",
+            quote_identifier(&table.database),
+            quote_identifier(&table.name)
+        );
+        if connection.prepare(&sql)?.query([])?.next()?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Preserve lexical boundaries and spelling; skip only trivia outside quotes.
+fn sql_tokens(sql: &str) -> Vec<&str> {
+    let bytes = sql.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"--") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i..].starts_with(b"/*") {
+            i += 2;
+            while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let start = i;
+        let mut ch = bytes[i];
+        i += 1;
+        // A blob prefix is part of its literal, not an identifier followed by
+        // a string (which inserting whitespace could turn into an alias).
+        if matches!(ch, b'x' | b'X') && bytes.get(i) == Some(&b'\'') {
+            ch = b'\'';
+            i += 1;
+        }
+        if ch == b'?' {
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        } else if matches!(ch, b':' | b'@' | b'$' | b'#') {
+            let mut has_name = false;
+            while i < bytes.len() {
+                let byte = bytes[i];
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 128 {
+                    has_name = true;
+                    i += 1;
+                } else if bytes[i..].starts_with(b"::") {
+                    i += 2;
+                } else if byte == b'(' && has_name {
+                    i += 1;
+                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b')' {
+                        i += 1;
+                    }
+                    if bytes.get(i) == Some(&b')') {
+                        i += 1;
+                    }
+                    break;
+                } else {
+                    break;
+                }
+            }
+        } else if matches!(ch, b'\'' | b'"' | b'`' | b'[') {
+            let end = if ch == b'[' { b']' } else { ch };
+            while i < bytes.len() {
+                if bytes[i] == end {
+                    i += 1;
+                    if ch != b'[' && bytes.get(i) == Some(&end) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        } else if ch.is_ascii_digit()
+            || (ch == b'.' && bytes.get(i).is_some_and(u8::is_ascii_digit))
+        {
+            if ch == b'0' && matches!(bytes.get(i), Some(b'x' | b'X')) {
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
+                    i += 1;
+                }
+            } else {
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if ch != b'.' && bytes.get(i) == Some(&b'.') {
+                    i += 1;
+                    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                }
+                if matches!(bytes.get(i), Some(b'e' | b'E')) {
+                    i += 1;
+                    if matches!(bytes.get(i), Some(b'+' | b'-')) {
+                        i += 1;
+                    }
+                    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                }
+            }
+        } else if ch.is_ascii_alphabetic() || ch == b'_' || ch >= 128 {
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric()
+                    || matches!(bytes[i], b'_' | b'$')
+                    || bytes[i] >= 128)
+            {
+                i += 1;
+            }
+        } else if i < bytes.len()
+            && matches!(
+                &bytes[start..=i],
+                b"<=" | b">=" | b"!=" | b"==" | b"<>" | b"||" | b"<<" | b">>" | b"->"
+            )
+        {
+            i += 1;
+            if &bytes[start..i] == b"->" && bytes.get(i) == Some(&b'>') {
+                i += 1;
+            }
+        }
+        tokens.push(&sql[start..i]);
+    }
+    tokens
+}
+
+#[cfg(test)]
+mod migration_guard_tests {
+    use super::*;
+
+    #[test]
+    fn literal_boundaries_are_not_formatting() {
+        assert_ne!(sql_tokens("SELECT X'1234'"), sql_tokens("SELECT X '1234'"));
+        assert_ne!(sql_tokens("SELECT 0xAA_BB"), sql_tokens("SELECT 0xAA _BB"));
+        assert_eq!(
+            sql_tokens("SELECT /* trivia */ X'1234', 0xAA_BB"),
+            sql_tokens("SELECT X'1234',0xAA_BB")
+        );
+    }
+
+    #[test]
+    fn unwinding_rolls_back_before_restoring_foreign_keys() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON")
+            .unwrap();
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            let guard = ForeignKeysOff::new(&mut connection).unwrap();
+            let transaction = guard.connection.transaction().unwrap();
+            transaction
+                .execute_batch("CREATE TABLE rolled_back (id)")
+                .unwrap();
+            panic!("exercise migration guard unwinding");
+        }));
+        assert!(panic.is_err());
+        assert!(connection.is_autocommit());
+        assert_eq!(
+            connection
+                .query_row("PRAGMA foreign_keys", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE name = 'rolled_back'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
 }
 
 fn recorded_steps(

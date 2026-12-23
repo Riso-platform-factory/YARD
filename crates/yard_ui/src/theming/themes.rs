@@ -24,7 +24,22 @@ fn color(value: &Value) -> Option<Hsla> {
     Rgba::try_from(value.as_str()?).ok().map(Into::into)
 }
 
-fn theme(content: &Value) -> Option<Theme> {
+/// Derive from named colors before filling in the appearance or base theme.
+pub(crate) fn derive_colors(colors: &mut ThemeColorsRefinement, player: &PlayerColors) {
+    theme::apply_theme_color_defaults(colors, player);
+    colors.pane_group_border = colors.pane_group_border.or(colors.border);
+    if let Some(panel) = colors.panel_background {
+        let opaque = Hsla { a: 1., ..panel };
+        colors.panel_overlay_background.get_or_insert(opaque);
+        if let Some(hover) = colors.element_hover {
+            colors
+                .panel_overlay_hover
+                .get_or_insert_with(|| opaque.blend(hover));
+        }
+    }
+}
+
+fn theme(content: &Value, file: &Path, warnings: &mut Warnings) -> Option<Theme> {
     let name = content["name"].as_str()?;
     let light = content["appearance"] == "light";
     let style = content["style"].as_object()?;
@@ -75,13 +90,24 @@ fn theme(content: &Value) -> Option<Theme> {
 
     let mut colors_refinement: ThemeColorsRefinement =
         serde_json::from_value(Value::Object(colors)).ok()?;
-    theme::apply_theme_color_defaults(&mut colors_refinement, &player);
+    derive_colors(&mut colors_refinement, &player);
     let mut theme_colors = if light {
         ThemeColors::light()
     } else {
         ThemeColors::dark()
     };
     theme_colors.refine(&colors_refinement);
+
+    let mut accents = Vec::new();
+    if let Some(listed) = style.get("accents").and_then(Value::as_array) {
+        for (index, value) in listed.iter().enumerate() {
+            if let Some(accent) = color(value) {
+                accents.push(accent);
+            } else {
+                warnings.invalid_color(file, "accents", &index.to_string());
+            }
+        }
+    }
 
     let syntax = style
         .get("syntax")
@@ -119,7 +145,9 @@ fn theme(content: &Value) -> Option<Theme> {
         styles: ThemeStyles {
             system: SystemColors::default(),
             window_background_appearance: Default::default(),
-            accents: if light {
+            accents: if !accents.is_empty() {
+                AccentColors(accents.into())
+            } else if light {
                 AccentColors::light()
             } else {
                 AccentColors::dark()
@@ -137,7 +165,7 @@ pub(crate) fn family(entries: &[Value], file: &Path, warnings: &mut Warnings) ->
     entries
         .iter()
         .filter_map(|entry| {
-            let Some(theme) = theme(entry) else {
+            let Some(theme) = theme(entry, file, warnings) else {
                 warnings.warn(file, "invalid entry in Zed theme family");
                 return None;
             };

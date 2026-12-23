@@ -847,29 +847,39 @@ fn init_app(
         if let Some(saved) = yard_shell::kept_session_window(cx) {
             tracing::debug!("restoring last window");
             if open_session_window(cx, app, &saved, Some(reopen_paths.window_file())).is_err() {
-                let window = open_window(cx, app, None, None);
+                let window = match try_open_window(cx, app, None, None) {
+                    Ok(window) => window,
+                    Err(error) => return report_open_failure(cx, error),
+                };
                 let _ = window.update(cx, |_, window, cx| {
                     yard_shell::track_window_bounds(window, cx, reopen_paths.window_file());
                 });
             }
         } else {
             tracing::debug!("opening default window");
-            open_new_window(cx, app, &reopen_paths, WindowDefaults::DEFAULT, None)
-                .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name));
+            open_default_window(cx, app, &reopen_paths);
         }
     });
     let paths = paths.clone();
     yard_shell::set_window_opener(cx, move |cx| {
-        open_new_window(
-            cx,
-            startup_window_defaults(app),
-            &paths,
-            WindowDefaults::DEFAULT,
-            None,
-        )
-        .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name));
+        open_default_window(cx, startup_window_defaults(app), &paths);
     });
     updater
+}
+
+fn open_default_window(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
+    if let Err(error) = open_new_window(cx, app, paths, WindowDefaults::DEFAULT, None) {
+        report_open_failure(cx, error);
+    }
+}
+
+fn report_open_failure(cx: &mut App, error: WindowOpenError) {
+    let reason = match error {
+        WindowOpenError::InvalidSize { .. } => "invalid_size",
+        WindowOpenError::Platform => "platform",
+    };
+    log::error!("a new window could not be opened ({reason})");
+    yard_shell::show_window_open_error(cx);
 }
 
 pub(crate) fn open_new_window(

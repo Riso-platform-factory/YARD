@@ -75,7 +75,10 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
         log::set_logger(&Diagnostics).unwrap();
         log::set_max_level(log::LevelFilter::Trace);
     });
-    let guard = LOCK.lock().unwrap();
+    // A failing test must not fail every later one with a poisoned lock.
+    let guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     RECORDS.lock().unwrap().clear();
     guard
 }
@@ -124,6 +127,8 @@ struct Captured {
     spans: BTreeMap<u64, String>,
     entered: Vec<u64>,
     lines: Vec<String>,
+    // `trace` events of the shell, kept apart from `lines`.
+    traces: Vec<String>,
     span_stacks: Vec<Vec<String>>,
 }
 
@@ -178,14 +183,16 @@ impl tracing::Subscriber for Trace {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
         let target = event.metadata().target();
-        if (!target.starts_with("yard_shell") && !target.starts_with("yard_paths"))
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
+        if !target.starts_with("yard_shell") && !target.starts_with("yard_paths") {
             return;
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
         let mut captured = self.0.lock().unwrap();
+        if *event.metadata().level() == tracing::Level::TRACE {
+            captured.traces.push(fields.0);
+            return;
+        }
         let group = captured
             .entered
             .last()
@@ -860,5 +867,235 @@ fn quitting_saves_every_open_window_once(cx: &mut TestAppContext) {
         );
         assert!(warnings().is_empty(), "{:?}", warnings());
         assert!(errors().is_empty(), "{:?}", errors());
+    });
+}
+
+// ---------------------------------------------------------------------------
+// YARD#196 item 1: a window's bounds are recorded only while the window is
+// active, or when none are recorded yet (docs/src/windows.md).
+// ---------------------------------------------------------------------------
+
+struct TwoWindows {
+    _temp: TempDir,
+    app: TestAppContext,
+    host: shell::Extension,
+    file: PathBuf,
+    first: gpui::WindowHandle<shell::Shell>,
+    second: gpui::WindowHandle<shell::Shell>,
+}
+
+const OPENING_SIZE: (f32, f32) = (700., 500.);
+
+fn sized(width: f32, height: f32) -> gpui::Size<gpui::Pixels> {
+    gpui::size(px(width), px(height))
+}
+
+fn window_rect(x: f32, y: f32) -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds::new(
+        gpui::point(px(x), px(y)),
+        sized(OPENING_SIZE.0, OPENING_SIZE.1),
+    )
+}
+
+// Two tracked windows, saved: the first is active, the second is not.
+fn two_windows(cx: &mut TestAppContext) -> TwoWindows {
+    let temp = TempDir::new();
+    let file = temp.path().join("session.json");
+    let mut app = cx.new_app();
+    layout_files(&mut app, temp.path());
+    let host = extension(&mut app);
+    app.update(|cx| track_session(cx, file.clone()));
+    let first = open_at(&mut app, window_rect(40., 40.));
+    let second = open_at(&mut app, window_rect(80., 80.));
+    activate(first, &mut app);
+    settle(&mut app);
+    assert!(is_active(first, &mut app));
+    assert!(!is_active(second, &mut app));
+    TwoWindows {
+        _temp: temp,
+        app,
+        host,
+        file,
+        first,
+        second,
+    }
+}
+
+fn is_active(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> bool {
+    window
+        .update(app, |_, window, _| window.is_window_active())
+        .unwrap()
+}
+
+fn resize(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext, width: f32) {
+    app.simulate_window_resize(window.into(), sized(width, width - 200.));
+}
+
+// The saved state and size of the window at `index` of the session file.
+fn saved_state_and_size(file: &Path, index: usize) -> (String, f64, f64) {
+    let bounds = session_windows(file)[index]["bounds"].clone();
+    (
+        bounds["state"].as_str().unwrap().to_owned(),
+        bounds["width"].as_f64().unwrap(),
+        bounds["height"].as_f64().unwrap(),
+    )
+}
+
+fn windowed(width: f64, height: f64) -> (String, f64, f64) {
+    ("windowed".to_owned(), width, height)
+}
+
+fn toggle_fullscreen(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
+    window
+        .update(app, |_, window, cx| {
+            window.dispatch_action(Box::new(shell::ToggleFullScreen), cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+fn an_inactive_windows_resize_is_not_saved(cx: &mut TestAppContext) {
+    captured(cx, |cx, trace| {
+        let mut windows = two_windows(cx);
+        let traces = trace.0.lock().unwrap().traces.len();
+
+        resize(windows.second, &mut windows.app, 900.);
+        settle(&mut windows.app);
+
+        assert_eq!(saved_state_and_size(&windows.file, 1), windowed(700., 500.));
+        let traces = trace.0.lock().unwrap().traces[traces..].to_vec();
+        assert!(
+            traces
+                .iter()
+                .any(|line| line.contains("window bounds changed") && line.contains("active=false")),
+            "the ignored change is not traced: {traces:?}"
+        );
+        assert!(warnings().is_empty(), "{:?}", warnings());
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+}
+
+// A save that another change causes writes every window: it must not read an
+// inactive window's live bounds either.
+#[gpui::test]
+fn an_inactive_windows_size_stays_through_a_layout_save(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let mut windows = two_windows(cx);
+        resize(windows.second, &mut windows.app, 900.);
+        settle(&mut windows.app);
+        fs::remove_file(&windows.file).ok();
+
+        let host = windows.host.clone();
+        windows.app.update(|cx| host.set_hidden(cx, "a", true));
+        settle(&mut windows.app);
+
+        assert!(!is_active(windows.second, &mut windows.app));
+        assert!(windows.file.exists(), "the layout change did not save");
+        assert_eq!(saved_state_and_size(&windows.file, 1), windowed(700., 500.));
+        assert_eq!(saved_state_and_size(&windows.file, 0), windowed(700., 500.));
+    });
+}
+
+#[gpui::test]
+fn quitting_saves_the_active_size_and_keeps_an_inactive_windows_recorded_size(
+    cx: &mut TestAppContext,
+) {
+    captured(cx, |cx, _| {
+        let mut windows = two_windows(cx);
+        resize(windows.second, &mut windows.app, 900.);
+        resize(windows.first, &mut windows.app, 860.);
+
+        windows.app.quit();
+
+        assert_eq!(saved_state_and_size(&windows.file, 0), windowed(860., 660.));
+        assert_eq!(saved_state_and_size(&windows.file, 1), windowed(700., 500.));
+        assert!(warnings().is_empty(), "{:?}", warnings());
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+}
+
+// Guard: with nothing recorded yet, an inactive window is still recorded.
+#[gpui::test]
+fn a_window_that_was_never_active_has_its_opening_size_saved(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let temp = TempDir::new();
+        let file = temp.path().join("session.json");
+        let mut app = cx.new_app();
+        layout_files(&mut app, temp.path());
+        let _host = extension(&mut app);
+        app.update(|cx| track_session(cx, file.clone()));
+        let first = open_at(&mut app, window_rect(40., 40.));
+        activate(first, &mut app);
+        let second = app.update(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(window_rect(80., 80.))),
+                    focus: false,
+                    ..Default::default()
+                },
+                shell::new_shell,
+            )
+            .unwrap()
+        });
+        settle(&mut app);
+
+        assert!(!is_active(second, &mut app));
+        assert_eq!(saved_state_and_size(&file, 1), windowed(700., 500.));
+    });
+}
+
+// Guard: ignoring is about the window's state at the change, not for good.
+#[gpui::test]
+fn a_window_activated_again_has_its_next_resize_saved(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let mut windows = two_windows(cx);
+        resize(windows.second, &mut windows.app, 900.);
+        settle(&mut windows.app);
+
+        activate(windows.second, &mut windows.app);
+        resize(windows.second, &mut windows.app, 960.);
+        settle(&mut windows.app);
+
+        assert_eq!(saved_state_and_size(&windows.file, 1), windowed(960., 760.));
+    });
+}
+
+// Guard: after a full-screen request the shell reports the change itself, and
+// that report is recorded even while the window is inactive.
+#[gpui::test]
+fn a_full_screen_change_while_inactive_is_saved(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let mut windows = two_windows(cx);
+        assert!(!is_active(windows.second, &mut windows.app));
+
+        toggle_fullscreen(windows.second, &mut windows.app);
+        settle(&mut windows.app);
+        assert!(!is_active(windows.second, &mut windows.app));
+        assert_eq!(saved_state_and_size(&windows.file, 1).0, "fullscreen");
+
+        toggle_fullscreen(windows.second, &mut windows.app);
+        settle(&mut windows.app);
+        assert!(!is_active(windows.second, &mut windows.app));
+        assert_eq!(saved_state_and_size(&windows.file, 1), windowed(700., 500.));
+        assert!(warnings().is_empty(), "{:?}", warnings());
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+}
+
+// The shell's own report lets one change in, not the ones that follow it.
+#[gpui::test]
+fn a_resize_after_an_inactive_full_screen_exit_is_not_saved(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let mut windows = two_windows(cx);
+        toggle_fullscreen(windows.second, &mut windows.app);
+        toggle_fullscreen(windows.second, &mut windows.app);
+        settle(&mut windows.app);
+        assert!(!is_active(windows.second, &mut windows.app));
+
+        resize(windows.second, &mut windows.app, 900.);
+        settle(&mut windows.app);
+
+        assert_eq!(saved_state_and_size(&windows.file, 1), windowed(700., 500.));
     });
 }

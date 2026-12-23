@@ -38,7 +38,7 @@ Without a section, the mode is now `system`: the theme follows macOS. Start `THE
 
 | Action | What to look for |
 |---|---|
-| Start with macOS in dark mode | `One Dark`. `theme-apply{mode=system, theme=One Dark}`, then, when the window opens, `appearance-change{appearance=dark}` with `unchanged`. |
+| Start with macOS in dark mode | `One Dark`. `theme-apply{mode=system, theme=One Dark}`, opening the window logs no `appearance-change`, as the appearance is the same. |
 | Start with macOS in light mode | `One Light`. |
 | Switch macOS between light and dark in System Settings, Appearance, while it runs | Within a moment the card follows. `appearance-change` with `theme-apply` and `applied` inside it. |
 | Write `{"theme": {"mode": "light"}}`, then switch macOS | The card stays `One Light`. `mode is not system`. |

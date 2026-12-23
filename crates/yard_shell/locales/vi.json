@@ -23,6 +23,7 @@
   "saved_files_warning": "Một số tệp đã lưu thuộc phiên bản mới hơn hoặc không đọc được. Chúng được giữ nguyên.",
   "show_data_folder": "Mở thư mục",
   "window": "Cửa sổ",
+  "window_open_failed": "Không thể mở cửa sổ mới.",
   "window_bars.title_bar": "Thanh tiêu đề",
   "window_bars.activity_bar": "Thanh hoạt động",
   "window_bars.status_bar": "Thanh trạng thái",

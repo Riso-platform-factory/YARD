@@ -168,7 +168,8 @@ fn run_restore(root: &mut TestAppContext, refuse_all: bool) {
         // observable without depending on filesystem timestamp resolution.
         let preserved = backup.with_file_name("original-session-preserved.bak");
         fs::rename(&backup, &preserved).unwrap();
-        cx.simulate_window_resize(windows[0], dimensions(677., 477.));
+        // The last window is the active one, whose bounds are recorded.
+        cx.simulate_window_resize(*windows.last().unwrap(), dimensions(677., 477.));
         settle(&mut cx);
         let next: Value = serde_json::from_slice(&fs::read(&session_file).unwrap()).unwrap();
         assert_ne!(saved, next, "a second session save actually ran");

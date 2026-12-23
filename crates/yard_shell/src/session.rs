@@ -270,8 +270,7 @@ struct SessionState {
     failed_backup: Arc<Mutex<Option<Vec<u8>>>>,
     /// Every open shell window, in the order it opened.
     windows: Vec<AnyWindowHandle>,
-    /// Each open window's bounds and screen UUID at its last change, for
-    /// the record of the last window after it closes.
+    /// Last recorded bounds and screen UUID, retained across inactive resizes.
     bounds: BTreeMap<WindowId, (WindowBounds, Option<String>)>,
     /// The last closed window, retained for reopening and session saves.
     kept: Option<KeptWindow>,
@@ -350,14 +349,16 @@ pub(super) fn window_opened(window: &Window, cx: &mut App) {
 }
 
 /// A shell window's bounds changed.
-pub(super) fn bounds_changed(window: &Window, cx: &App) {
-    let placement = placement(window, cx);
+pub(super) fn bounds_changed(window: &Window, cx: &App, fullscreen_confirmed: bool) {
     if let Some(session) = cx.try_global::<Session>() {
-        session
-            .0
-            .borrow_mut()
-            .bounds
-            .insert(window.window_handle().window_id(), placement);
+        let id = window.window_handle().window_id();
+        let active = window.is_window_active();
+        if !active && !fullscreen_confirmed && session.0.borrow().bounds.contains_key(&id) {
+            tracing::trace!(active, "window bounds changed");
+            return;
+        }
+        let placement = placement(window, cx);
+        session.0.borrow_mut().bounds.insert(id, placement);
     }
     queue_save(cx);
 }
@@ -510,7 +511,15 @@ fn write(cx: &mut App) -> Option<Task<()>> {
     for handle in handles {
         let id = handle.window_id();
         let window = handle.update(cx, |_, window, cx| {
-            let (bounds, display) = placement(window, cx);
+            // Use the last recorded placement even on a layout save. At quit
+            // the active window may still have a resize notification pending.
+            let (bounds, display) = {
+                let state = cx.global::<Session>().0.borrow();
+                match state.bounds.get(&id) {
+                    Some(saved) if !state.quitting || !window.is_window_active() => saved.clone(),
+                    _ => placement(window, cx),
+                }
+            };
             super::shell::session_layers(cx, id)
                 .map(|(layout, layers)| {
                     saved_window(

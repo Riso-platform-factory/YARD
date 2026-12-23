@@ -32,7 +32,7 @@ YARD's theme engine controls colors, the UI font, and spacing density across eve
 
 ## System Appearance and Choosing a Theme
 
-- When `mode` is `"system"`, YARD selects the theme named by `dark` or `light` to match the operating system's appearance and switches automatically whenever the OS appearance changes.
+- When `mode` is `"system"`, YARD selects the theme named by `dark` or `light` to match the operating system's appearance. It reads the appearance when a window opens and switches whenever the OS appearance changes, also when it changed while no window was open.
 - When `mode` is `"dark"` or `"light"`, YARD always uses the corresponding theme regardless of OS appearance.
 - If a configured theme name is not registered, YARD logs a `WARN` and keeps the currently active theme.
 - When a UI picker chooses a theme via `yard_ui::choose_theme`:
@@ -41,15 +41,15 @@ YARD's theme engine controls colors, the UI font, and spacing density across eve
 
 ## Bundled and User Themes
 
-YARD bundles Zed's **One Dark** and **One Light** themes.
+YARD bundles Zed's **One Dark** and **One Light** themes and VS Code's default themes. An application's extensions can ship more.
 
-To add custom themes, place `.json` files in Zed's theme family format directly inside `<config>/themes/` (see [Product Config](./building/product-config.md#application-directories)). Each file is a JSON object with `name`, `author`, and a `themes` array, where each entry has `name`, `appearance` (`"light"` or `"dark"`), and `style`.
+To add your own, put theme files directly inside `<config>/themes/` (see [Product Config](./building/product-config.md#application-directories)). A file is a Zed theme family (a JSON object with `name`, `author`, and a `themes` array, where each entry has `name`, `appearance` (`"light"` or `"dark"`), and `style`) or a VS Code color theme (`.json` or `.jsonc`).
 
-- Only `.json` files directly inside `<config>/themes/` are scanned (subdirectories and non-`.json` files are ignored). A missing `themes/` directory is normal.
-- User theme files are loaded once at startup in sorted filename order.
-- A user theme with the same name as a bundled theme replaces it; when two user files define the same theme name, the later file in sorted order wins.
-- Each unreadable or invalid theme file logs a `WARN` and is skipped without affecting other theme files.
-- Restart the application to pick up newly added or edited user theme files.
+- Only files directly inside `<config>/themes/` are scanned. A missing `themes/` directory is normal.
+- Themes load when the application starts, and the folder is watched while it runs: add, change, or remove a file and the theme list and the active theme follow, without a restart.
+- For the same name, a file in your folder wins over an extension's theme, which wins over a built-in one. When two of your files define the same name, the later file in sorted order wins.
+- An unreadable or invalid file logs a `WARN` and is skipped without affecting the others.
+- A theme need not name every color: see [Colors and Themes](./building/colors-and-themes.md#shipping-a-theme).
 
 ## UI Font
 
@@ -72,9 +72,11 @@ YARD bundles **IBM Plex Sans** (Regular, Italic, SemiBold, and SemiBoldItalic) a
 
 | Group | Fields | When |
 |---|---|---|
-| `themes-load` | `path` | Loading user theme files from `<config>/themes/` at startup |
+| `theme-load` | `source`, `path`, `count` | Loading user theme files from `<config>/themes/` |
+| `themes-watch` | `path` | Watching the themes folder |
+| `themes-reconcile` | `added`, `changed`, `removed` | Applying a changed themes folder |
 | `theme-apply` | `mode`, `theme` | Applying the active theme on startup or change |
-| `appearance-change` | `appearance` | Responding to an operating system light/dark appearance change |
+| `appearance-change` | `appearance` | Responding to an operating system light/dark appearance change, or to a different appearance found when a window opens |
 | `ui-font-apply` | `family`, `size` | Applying UI font family and size |
 | `density-apply` | `density` | Applying UI density |
 | `theme-choose` | `name` | Selecting a theme via `yard_ui::choose_theme` |

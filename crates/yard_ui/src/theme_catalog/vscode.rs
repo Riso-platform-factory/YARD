@@ -1,11 +1,11 @@
-use gpui::{Hsla, SharedString};
+use gpui::{Hsla, Refineable, SharedString};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
-use theme::{Appearance, Theme, ThemeColors};
+use theme::{Appearance, Theme, ThemeColorsRefinement};
 
 use super::{Format, ThemeEntry, Warnings, YardColors, overlay_yard_colors};
 use crate::colors::parse_hex;
@@ -15,7 +15,7 @@ const MAX_INCLUDE_DEPTH: usize = 8;
 struct Mapping {
     primary: &'static str,
     fallback: Option<&'static str>,
-    set: fn(&mut ThemeColors, Hsla),
+    set: fn(&mut ThemeColorsRefinement, Hsla),
 }
 
 macro_rules! workbench_colors {
@@ -23,7 +23,7 @@ macro_rules! workbench_colors {
         const MAPPINGS: &[Mapping] = &[$(Mapping {
             primary: $primary,
             fallback: [$( $fallback )?].first().copied(),
-            set: |colors, value| colors.$field = value,
+            set: |colors, value| colors.$field = Some(value),
         }),+];
     };
 }
@@ -122,15 +122,18 @@ impl WorkbenchTheme {
         let mut theme = base.clone();
         theme.id = format!("vscode:{name}");
         theme.name = SharedString::from(name.to_owned());
+        let mut colors = ThemeColorsRefinement::default();
         for mapping in MAPPINGS {
             let value = self
                 .colors
                 .get(mapping.primary)
                 .or_else(|| self.colors.get(mapping.fallback?));
             if let Some(&color) = value {
-                (mapping.set)(&mut theme.styles.colors, color);
+                (mapping.set)(&mut colors, color);
             }
         }
+        crate::theming::themes::derive_colors(&mut colors, &theme.styles.player);
+        theme.styles.colors.refine(&colors);
         for &(source, token) in PART_COLORS {
             if let Some(&color) = self.colors.get(source) {
                 self.yard_colors.entry(token.to_owned()).or_insert(color);

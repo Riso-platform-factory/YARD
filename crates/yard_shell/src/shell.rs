@@ -1687,6 +1687,7 @@ struct WindowState {
     own_title: Option<SharedString>,
     placement: Rc<WindowPlacement>,
     fullscreen_transition: Option<FullscreenTransition>,
+    fullscreen_confirmed: bool,
     pending_states: WindowStates,
     state_errors: RefCell<BTreeSet<NodeId>>,
     main: bool,
@@ -2038,6 +2039,7 @@ impl WindowState {
             own_title: None,
             placement: Rc::default(),
             fullscreen_transition: None,
+            fullscreen_confirmed: false,
             pending_states: WindowStates::new(),
             state_errors: RefCell::new(BTreeSet::new()),
             main: false,
@@ -8621,8 +8623,9 @@ fn create_shell(
             toast_layer,
             last_focused: None,
             _item_subscriptions: item_subscriptions,
-            _session_bounds: cx.observe_window_bounds(window, |_, window, cx| {
-                super::session::bounds_changed(window, cx);
+            _session_bounds: cx.observe_window_bounds(window, |shell: &mut Shell, window, cx| {
+                let confirmed = std::mem::take(&mut shell.state.borrow_mut().fullscreen_confirmed);
+                super::session::bounds_changed(window, cx, confirmed);
             }),
             _release: cx.on_release(move |shell: &mut Shell, cx| {
                 let _group = tracing::info_span!("window-close", window = id.as_u64()).entered();
@@ -9760,6 +9763,8 @@ fn finish_fullscreen_transition(window: &mut Window, cx: &mut App, timed_out: bo
     };
     let pending = state.fullscreen_transition.take().unwrap();
     state.placement.fullscreen_target.set(None);
+    // Only the notification below may record an inactive window's new state.
+    state.fullscreen_confirmed = result != "unconfirmed";
     drop(state);
     pending.group.in_scope(|| {
         // A fullscreen state change can occur without a resize notification.
@@ -10111,9 +10116,7 @@ impl Render for Shell {
             .grid_cols(1)
             .grid_rows(1)
             .font(yard_ui::ui_font(cx))
-            .when(yard_ui::forced_colors_active(cx), |root| {
-                root.text_color(yard_ui::color("text", cx).unwrap())
-            })
+            .text_color(yard_ui::palette(cx).text)
             .on_drop::<DraggedNode>(|dragged, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 refresh_after_drop(cx);
@@ -10505,6 +10508,18 @@ fn new_window(cx: &mut App) {
         log::warn!("no window opener registered");
     } else {
         tracing::warn!("no window opener registered");
+    }
+}
+
+/// Shows a failed New Window request in the active window, if one is open.
+pub fn show_window_open_error(cx: &mut App) {
+    if let Some(active) = cx.active_window() {
+        let _ = active.update(cx, |_, window, cx| {
+            let toast = yard_ui::Toast::localized(yard_ui::ToastKind::Error, |cx| {
+                yard_i18n::t(cx, "yard_shell.window_open_failed")
+            });
+            Extension::shell().show_toast(toast, window, cx);
+        });
     }
 }
 

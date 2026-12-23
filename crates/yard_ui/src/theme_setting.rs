@@ -167,16 +167,15 @@ pub fn follow_appearance(window: &mut Window, _cx: &mut App) {
     window
         .observe_window_appearance(|window, cx| {
             let appearance = Appearance::from(window.appearance());
+            if SystemAppearance::global(cx).0 == appearance {
+                return;
+            }
             let light_or_dark = match appearance {
                 Appearance::Light => "light",
                 Appearance::Dark => "dark",
             };
             let _group =
                 tracing::info_span!("appearance-change", appearance = %light_or_dark).entered();
-            if SystemAppearance::global(cx).0 == appearance {
-                tracing::debug!("unchanged");
-                return;
-            }
             SystemAppearance::global_mut(cx).0 = appearance;
             if matches!(yard_settings::get::<ThemeSettings>(cx).mode, Mode::System) {
                 let fallback_by_appearance = cx.global::<Catalog>().extension_registration_closed;

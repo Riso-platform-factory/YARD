@@ -23,6 +23,7 @@
   "saved_files_warning": "Some saved files are from a newer version or could not be read. They were left untouched.",
   "show_data_folder": "Show folder",
   "window": "Window",
+  "window_open_failed": "Could not open a new window.",
   "window_bars.title_bar": "Title Bar",
   "window_bars.activity_bar": "Activity Bar",
   "window_bars.status_bar": "Status Bar",

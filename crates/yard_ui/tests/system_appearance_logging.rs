@@ -624,20 +624,15 @@ fn system_appearance_opens_groups_and_logs_every_contract_line(cx: &mut TestAppC
             diagnostics_cursor = captured.diagnostics.len();
         }
 
-        // 3. The same appearance is reported again: `unchanged` inside
-        //    appearance-change{appearance=light}, and nothing else.
+        // 3. A window opens and finds the same appearance: nothing is logged,
+        //    neither a group nor a line.
         window(cx);
         cx.read(|cx| assert_eq!(active_theme(cx), "One Light"));
         {
             let captured = CAPTURED.lock().unwrap();
-            let change = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_change_group(change, &captured.entered_groups, "light");
-            let events = events_since(&captured, events_cursor, 1);
-            assert_debug_event(events[0], change.id, "unchanged", &[]);
+            groups_since(&captured, groups_cursor, 0);
+            events_since(&captured, events_cursor, 0);
             diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
         }
 
         // 4. The mode becomes dark and One Dark applies, then a window's report

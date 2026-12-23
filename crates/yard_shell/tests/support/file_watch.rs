@@ -124,6 +124,7 @@ impl ManualWatchClock {
     }
 
     /// Waits until an active polled timer matches `predicate` on its requested duration.
+    #[track_caller]
     pub fn wait_for_polled_sleep_matching(
         &self,
         timeout: Duration,
@@ -735,6 +736,7 @@ impl FileWatchBackend for FakeWatchBackend {
 }
 
 /// Pumps the GPUI test app until `condition` returns `true` or `timeout` expires.
+#[track_caller]
 pub fn wait_until(
     app: &mut TestAppContext,
     timeout: Duration,

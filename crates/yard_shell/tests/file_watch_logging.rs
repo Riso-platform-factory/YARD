@@ -326,6 +326,14 @@ fn assert_trace_batch_counts(
     );
 }
 
+#[track_caller]
+fn advance_batch_window(clock: &ManualWatchClock) {
+    // The five-second native check may still be armed while the worker schedules this batch.
+    let window = Duration::from_millis(100);
+    clock.wait_for_polled_sleep_matching(WAIT, |duration| duration == window);
+    clock.advance(window);
+}
+
 #[gpui::test(iterations = 20)]
 async fn file_watch_groups_batch_counts_refusals_and_privacy(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -383,15 +391,13 @@ async fn file_watch_groups_batch_counts_refusals_and_privacy(cx: &mut TestAppCon
 
     // Changed batch.
     backend.emit(RawWatchEvent::Changed(watched_file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
-    clock.advance(Duration::from_millis(100));
+    advance_batch_window(&clock);
     wait_until(&mut app, WAIT, || native_batches.borrow().len() == 1);
 
     // Removed batch.
     backend.set_probe(&watched_file, FileWatchProbe::Missing);
     backend.emit(RawWatchEvent::Removed(watched_file.clone()));
-    clock.wait_for_polled_sleep(WAIT);
-    clock.advance(Duration::from_millis(100));
+    advance_batch_window(&clock);
     wait_until(&mut app, WAIT, || native_batches.borrow().len() == 2);
 
     // Renamed batch (also check redacted Debug on FileWatchEvent::Renamed).
@@ -400,8 +406,7 @@ async fn file_watch_groups_batch_counts_refusals_and_privacy(cx: &mut TestAppCon
         from: watched_file.clone(),
         to: renamed_file.clone(),
     });
-    clock.wait_for_polled_sleep(WAIT);
-    clock.advance(Duration::from_millis(100));
+    advance_batch_window(&clock);
     wait_until(&mut app, WAIT, || native_batches.borrow().len() == 3);
     debug_outputs.push(format!("{:?}", native_batches.borrow()[2]));
 
@@ -409,8 +414,7 @@ async fn file_watch_groups_batch_counts_refusals_and_privacy(cx: &mut TestAppCon
     backend.emit(RawWatchEvent::Rescan {
         folder: Some(folder.clone()),
     });
-    clock.wait_for_polled_sleep(WAIT);
-    clock.advance(Duration::from_millis(100));
+    advance_batch_window(&clock);
     wait_until(&mut app, WAIT, || native_batches.borrow().len() == 4);
 
     drop(native_sub);
@@ -460,8 +464,7 @@ async fn file_watch_groups_batch_counts_refusals_and_privacy(cx: &mut TestAppCon
 
     backend.set_probe(&gone_file, FileWatchProbe::FolderMissing);
     backend.emit(RawWatchEvent::Removed(gone_folder.clone()));
-    clock.wait_for_polled_sleep(WAIT);
-    clock.advance(Duration::from_millis(100));
+    advance_batch_window(&clock);
     wait_until(&mut app, WAIT, || gone_batches.borrow().len() == 1);
     backend.wait_for_unwatch_count(&gone_folder, 1, WAIT);
     drop(gone_sub);
@@ -489,10 +492,11 @@ async fn file_watch_groups_batch_counts_refusals_and_privacy(cx: &mut TestAppCon
             .unwrap()
     });
     backend.wait_for_probe_count(&poll_file, 1, WAIT);
-    clock.wait_for_polled_sleep(WAIT);
+    let poll_interval = Duration::from_secs(1);
+    clock.wait_for_polled_sleep_matching(WAIT, |duration| duration == poll_interval);
 
     backend.set_probe(&poll_file, present(99, 5));
-    clock.advance(Duration::from_secs(1));
+    clock.advance(poll_interval);
     wait_until(&mut app, WAIT, || poll_batches.borrow().len() == 1);
     drop(poll_sub);
 

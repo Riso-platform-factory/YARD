@@ -97,6 +97,7 @@ impl TimeConstraints {
 }
 
 /// A controlled, localized segmented time field. Edits propose a minute-precision civil time.
+/// Enter or leaving the segments commits a valid draft. Escape discards it.
 #[derive(IntoElement)]
 pub struct TimePicker {
     id: ElementId,
@@ -206,10 +207,7 @@ impl State {
         let field_focus = cx.focus_handle();
         #[cfg(any(test, feature = "test-support"))]
         let registry = PickerRegistry::register(id.clone(), window, cx);
-        let weak = cx.weak_entity();
-        let blur = window.on_focus_out(&field_focus, cx, move |_, window, cx| {
-            let _ = weak.update(cx, |state, _| state.edit.cancel(window));
-        });
+        let blur = cx.on_focus_out(&field_focus, window, Self::commit_on_blur);
         Self {
             id,
             props,

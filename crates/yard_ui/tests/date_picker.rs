@@ -597,7 +597,7 @@ fn years_1_and_9999_clamp_cleanly_at_calendar_extremes(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn segments_step_type_refuse_impossible_dates_and_cancel_draft_on_escape_or_blur(
+fn segments_step_type_refuse_impossible_dates_cancel_on_escape_and_commit_on_blur(
     cx: &mut TestAppContext,
 ) {
     let mut fixture = Fixture::open(
@@ -632,27 +632,324 @@ fn segments_step_type_refuse_impossible_dates_and_cancel_draft_on_escape_or_blur
         "impossible date refusal must show an inline message"
     );
 
-    // Escape cancels the invalid draft and restores the committed value.
+    // Escape cancels the invalid draft and restores the committed value; leaving afterwards commits nothing.
     fixture.key("escape");
     assert_eq!(fixture.value(), Some(ymd(2024, 2, 29)));
     assert!(fixture.changes().is_empty());
-
-    // Blur cancels an uncommitted segment draft without emitting a change.
-    fixture.click("segment/day");
-    fixture.type_text("15");
     fixture.click_raw("outside");
     assert!(
         fixture.changes().is_empty(),
-        "blurring an uncommitted segment draft must discard it without emitting"
+        "leaving the field after Escape must commit nothing"
     );
+
+    // Blur commits a valid uncommitted segment draft once like Enter.
+    fixture.click("segment/day");
+    fixture.type_text("15");
+    assert!(
+        fixture.changes().is_empty(),
+        "typing alone must stay in draft until Enter or blur"
+    );
+    fixture.click_raw("outside");
+    assert_eq!(
+        fixture.changes(),
+        vec![Some(ymd(2024, 2, 15))],
+        "blurring a valid segment draft must commit it once"
+    );
+    assert_eq!(fixture.value(), Some(ymd(2024, 2, 15)));
     let tree = fixture.a11y_snapshot();
     let day_spin = spin_buttons(&tree)
         .into_iter()
-        .find(|(_, node)| node.numeric_value() == Some(29.));
+        .find(|(_, node)| node.numeric_value() == Some(15.));
     assert!(
         day_spin.is_some(),
-        "discarded segment draft must show committed day 29"
+        "committed segment draft must show day 15"
     );
+}
+
+#[gpui::test]
+fn tab_out_of_date_segments_commits_valid_draft_once(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        PickerConfig {
+            value: Some(ymd(2024, 2, 27)),
+            constraints: DateConstraints::new()
+                .min(ymd(2024, 2, 1))
+                .max(ymd(2024, 3, 31)),
+            ..PickerConfig::default()
+        },
+    );
+
+    fixture.click("segment/day");
+    let day_focus = fixture.focused().expect("day segment focus");
+    fixture.type_text("15");
+    assert!(
+        fixture.changes().is_empty(),
+        "typing alone must stay in draft until leaving the segments"
+    );
+
+    fixture.key("tab");
+    assert_ne!(
+        fixture.focused(),
+        Some(day_focus),
+        "Tab must move focus out of the segments"
+    );
+    assert_eq!(
+        fixture.changes(),
+        vec![Some(ymd(2024, 2, 15))],
+        "Tab out of date segments must commit a valid draft once"
+    );
+    assert_eq!(fixture.value(), Some(ymd(2024, 2, 15)));
+
+    let after = fixture.after.clone();
+    for _ in 0..4 {
+        if fixture.is_focused(&after) {
+            break;
+        }
+        fixture.key("tab");
+    }
+    assert!(
+        fixture.is_focused(&after),
+        "subsequent Tabs must reach the next control after the picker"
+    );
+    assert_eq!(
+        fixture.changes(),
+        vec![Some(ymd(2024, 2, 15))],
+        "continuing to Tab after leaving segments must not emit a duplicate change"
+    );
+}
+
+#[gpui::test]
+fn invalid_date_draft_on_blur_keeps_focus_outside_and_shows_reason(cx: &mut TestAppContext) {
+    // 1. Impossible date (Feb 30) refused on blur keeps focus on the outside control.
+    {
+        let mut app = cx.new_app();
+        let mut fixture = Fixture::open(
+            &mut app,
+            PickerConfig {
+                value: Some(ymd(2024, 2, 28)),
+                constraints: DateConstraints::new()
+                    .min(ymd(2024, 2, 1))
+                    .max(ymd(2024, 3, 31)),
+                ..PickerConfig::default()
+            },
+        );
+        let (day_label, impossible_msg) = fixture.visual.read(|cx| {
+            (
+                yard_i18n::t(cx, "yard_ui.date_picker_day"),
+                yard_i18n::t(cx, "yard_ui.date_picker_impossible"),
+            )
+        });
+        let outside = fixture.outside.clone();
+        let err_selector = fixture.selector("error");
+
+        fixture.click("segment/day");
+        fixture.type_text("30");
+        fixture.click_raw("outside");
+
+        assert!(
+            fixture.changes().is_empty(),
+            "impossible date Feb 30 on blur must be refused without on_change"
+        );
+        assert_eq!(fixture.value(), Some(ymd(2024, 2, 28)));
+        assert!(
+            fixture.is_focused(&outside),
+            "refusing an invalid draft on blur must keep focus on the outside control"
+        );
+        assert!(
+            fixture.try_bounds(&err_selector).is_some(),
+            "refusing an invalid draft on blur must show the inline error"
+        );
+        let tree = fixture.a11y_snapshot();
+        let (_, day_node) = spin_buttons(&tree)
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(day_label.as_str()))
+            .expect("day spin button");
+        assert_eq!(day_node.invalid(), Some(Invalid::True));
+        assert!(
+            day_node
+                .description()
+                .is_some_and(|desc| desc.contains(impossible_msg.as_str())),
+            "day segment description must carry the impossible-date reason, got {:?}",
+            day_node.description()
+        );
+    }
+
+    // 2. Out-of-bounds date refused on blur keeps focus on the outside control.
+    {
+        let mut app = cx.new_app();
+        let mut fixture = Fixture::open(
+            &mut app,
+            PickerConfig {
+                value: Some(ymd(2024, 2, 20)),
+                constraints: DateConstraints::new()
+                    .min(ymd(2024, 2, 10))
+                    .max(ymd(2024, 2, 28)),
+                ..PickerConfig::default()
+            },
+        );
+        let (day_label, bounds_msg) = fixture.visual.read(|cx| {
+            (
+                yard_i18n::t(cx, "yard_ui.date_picker_day"),
+                yard_i18n::t(cx, "yard_ui.date_picker_bounds"),
+            )
+        });
+        let outside = fixture.outside.clone();
+        let err_selector = fixture.selector("error");
+
+        fixture.click("segment/day");
+        fixture.type_text("05");
+        fixture.click_raw("outside");
+
+        assert!(
+            fixture.changes().is_empty(),
+            "out-of-bounds date on blur must be refused without on_change"
+        );
+        assert_eq!(fixture.value(), Some(ymd(2024, 2, 20)));
+        assert!(
+            fixture.is_focused(&outside),
+            "refusing an out-of-bounds draft on blur must keep focus on the outside control"
+        );
+        assert!(
+            fixture.try_bounds(&err_selector).is_some(),
+            "refusing an out-of-bounds draft on blur must show the inline error"
+        );
+        let tree = fixture.a11y_snapshot();
+        let (_, day_node) = spin_buttons(&tree)
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(day_label.as_str()))
+            .expect("day spin button");
+        assert_eq!(day_node.invalid(), Some(Invalid::True));
+        assert!(
+            day_node
+                .description()
+                .is_some_and(|desc| desc.contains(bounds_msg.as_str())),
+            "day segment description must carry the bounds reason, got {:?}",
+            day_node.description()
+        );
+    }
+}
+
+#[gpui::test]
+fn moving_between_date_segments_commits_nothing(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        PickerConfig {
+            value: Some(ymd(2024, 2, 28)),
+            ..PickerConfig::default()
+        },
+    );
+    let day_label = fixture
+        .visual
+        .read(|cx| yard_i18n::t(cx, "yard_ui.date_picker_day"));
+
+    fixture.click("segment/day");
+    fixture.type_text("15");
+    fixture.key("left");
+    assert!(
+        fixture.changes().is_empty(),
+        "Left to another segment in the same field must commit nothing"
+    );
+    fixture.key("right");
+    assert!(
+        fixture.changes().is_empty(),
+        "Right to another segment in the same field must commit nothing"
+    );
+    fixture.click("segment/year");
+    assert!(
+        fixture.changes().is_empty(),
+        "clicking another segment in the same field must commit nothing"
+    );
+    assert_eq!(fixture.value(), Some(ymd(2024, 2, 28)));
+    let tree = fixture.a11y_snapshot();
+    let (_, day_node) = spin_buttons(&tree)
+        .into_iter()
+        .find(|(_, node)| node.label() == Some(day_label.as_str()))
+        .expect("day spin button");
+    assert_eq!(
+        day_node.numeric_value(),
+        Some(15.),
+        "draft must remain uncommitted while moving between segments"
+    );
+
+    fixture.key("escape");
+    assert!(fixture.changes().is_empty());
+    let tree = fixture.a11y_snapshot();
+    let (_, day_node) = spin_buttons(&tree)
+        .into_iter()
+        .find(|(_, node)| node.label() == Some(day_label.as_str()))
+        .expect("day spin button");
+    assert_eq!(day_node.numeric_value(), Some(28.));
+}
+
+#[gpui::test]
+fn opening_calendar_discards_date_draft_and_escape_commits_nothing(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        PickerConfig {
+            value: Some(ymd(2024, 2, 28)),
+            ..PickerConfig::default()
+        },
+    );
+    let day_label = fixture
+        .visual
+        .read(|cx| yard_i18n::t(cx, "yard_ui.date_picker_day"));
+
+    fixture.click("segment/day");
+    fixture.type_text("15");
+    assert!(fixture.changes().is_empty());
+
+    fixture.open_calendar();
+    assert!(
+        fixture.changes().is_empty(),
+        "opening the calendar must discard the draft and commit nothing"
+    );
+    assert_eq!(fixture.value(), Some(ymd(2024, 2, 28)));
+
+    fixture.key("escape");
+    assert!(!fixture.calendar_is_open());
+    assert!(
+        fixture.changes().is_empty(),
+        "closing the calendar with Escape must commit nothing"
+    );
+    let tree = fixture.a11y_snapshot();
+    let (_, day_node) = spin_buttons(&tree)
+        .into_iter()
+        .find(|(_, node)| node.label() == Some(day_label.as_str()))
+        .expect("day spin button");
+    assert_eq!(
+        day_node.numeric_value(),
+        Some(28.),
+        "opening the calendar must discard the uncommitted day draft"
+    );
+
+    fixture.click_raw("outside");
+    assert!(
+        fixture.changes().is_empty(),
+        "leaving the field after closing the calendar must commit nothing"
+    );
+}
+
+#[gpui::test]
+fn clear_with_open_date_draft_emits_single_none(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        PickerConfig {
+            value: Some(ymd(2024, 2, 28)),
+            ..PickerConfig::default()
+        },
+    );
+
+    fixture.click("segment/day");
+    fixture.type_text("15");
+    assert!(fixture.changes().is_empty());
+
+    fixture.click("clear");
+    assert_eq!(
+        fixture.changes(),
+        vec![None],
+        "clicking Clear with an open draft must emit exactly one change to None"
+    );
+    assert_eq!(fixture.value(), None);
 }
 
 #[gpui::test]

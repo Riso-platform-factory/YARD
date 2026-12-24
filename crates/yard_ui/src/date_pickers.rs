@@ -42,6 +42,7 @@ use theme::ActiveTheme;
 use yard_i18n::{DateField, DateFieldPart, DateLength, WeekInfo};
 
 /// A segmented date field. The application supplies the current value and receives proposed changes.
+/// Enter or leaving the segments commits a valid draft. Escape or opening the calendar discards it.
 #[derive(IntoElement)]
 pub struct DatePicker {
     id: ElementId,
@@ -131,10 +132,7 @@ impl State {
         let trigger_focus = cx.focus_handle();
         #[cfg(any(test, feature = "test-support"))]
         let registry = PickerRegistry::register(id.clone(), window, cx);
-        let weak = cx.weak_entity();
-        let blur = window.on_focus_out(&field_focus, cx, move |_, window, cx| {
-            let _ = weak.update(cx, |state, cx| state.cancel_edit(window, cx));
-        });
+        let blur = cx.on_focus_out(&field_focus, window, Self::commit_on_blur);
         Self {
             id,
             props,
@@ -541,6 +539,12 @@ impl PopoverTrigger for Trigger {
             }))
             .when(!disabled, |button| {
                 button
+                    // Keep focus in the segments until opening the calendar discards the draft.
+                    .when(matches!(self, Self::Date(_)), |button| {
+                        button.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.prevent_default()
+                        })
+                    })
                     .hover(|style| style.bg(colors.ghost_element_hover))
                     .active(|style| style.bg(colors.ghost_element_active))
                     .on_click({

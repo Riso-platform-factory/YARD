@@ -632,3 +632,79 @@ fn clock_edge_refusals_log_picker_refuse_without_committing_or_leaking(cx: &mut 
         }
     }
 }
+
+#[gpui::test]
+fn leaving_time_field_with_valid_draft_logs_picker_commit_via_blur_and_leaks_no_data(
+    cx: &mut TestAppContext,
+) {
+    let _guard = lock_logging();
+
+    const PLANTED_ID: &str = "planted-blur-time-id-62418";
+    const PLANTED_LABEL: &str = "Planted Secret Blur Time Label";
+    const PLANTED_HELP: &str = "Planted Secret Blur Time Help";
+
+    let initial = hm(14, 37);
+    let chosen = hm(14, 28);
+    let forbidden = [
+        PLANTED_ID,
+        PLANTED_LABEL,
+        PLANTED_HELP,
+        "14:37",
+        "2:37",
+        "14:28",
+        "2:28",
+    ];
+
+    let mut fixture = Fixture::open(
+        cx,
+        TimePickerConfig {
+            id: PLANTED_ID.into(),
+            label: PLANTED_LABEL.into(),
+            help: Some(PLANTED_HELP.into()),
+            value: Some(initial),
+            ..TimePickerConfig::default()
+        },
+    );
+
+    fixture.click("segment/minute");
+    fixture.type_text("28");
+    let ((), commit_capture) = capture_step(|| {
+        fixture.click_raw("outside");
+    });
+
+    assert_eq!(fixture.changes(), vec![Some(chosen)]);
+    assert_eq!(fixture.value(), Some(chosen));
+    assert!(
+        commit_capture
+            .events
+            .iter()
+            .all(|e| e.level != Level::ERROR),
+        "unexpected ERROR trace event: {:?}",
+        commit_capture.events
+    );
+    assert!(
+        commit_capture
+            .diagnostics
+            .iter()
+            .all(|d| d.level != log::Level::Error),
+        "unexpected ERROR diagnostic log: {:?}",
+        commit_capture.diagnostics
+    );
+    assert!(
+        commit_capture.has_group_with_debug(
+            "picker-commit",
+            &[("kind", "time"), ("via", "blur")],
+            None,
+        ),
+        "leaving time field with a valid draft must emit picker-commit{{kind=\"time\", via=\"blur\"}} at DEBUG: {:?}",
+        commit_capture.all_rendered_lines()
+    );
+    for line in commit_capture.all_rendered_lines() {
+        for secret in forbidden {
+            assert!(
+                !line.contains(secret),
+                "planted sensitive token {secret:?} leaked into log/trace line: {line}"
+            );
+        }
+    }
+}

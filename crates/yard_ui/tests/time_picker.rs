@@ -106,16 +106,29 @@ fn segments_step_navigate_type_commit_and_cancel_in_12h_and_24h_clocks(cx: &mut 
         let tree = fixture.a11y_snapshot();
         assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(10.));
 
-        // Blur (clicking outside) cancels an uncommitted draft without emitting on_change.
-        fixture.click("segment/minute");
-        fixture.type_text("45");
+        // Leaving after Escape still commits nothing.
         fixture.click_raw("outside");
         assert!(
             fixture.changes().is_empty(),
-            "blurring an uncommitted draft must discard it without emitting"
+            "leaving the field after Escape must commit nothing"
         );
+
+        // Blur (clicking outside) commits a valid uncommitted draft once like Enter.
+        fixture.click("segment/minute");
+        fixture.type_text("45");
+        assert!(
+            fixture.changes().is_empty(),
+            "typing alone must stay in draft until Enter or blur"
+        );
+        fixture.click_raw("outside");
+        assert_eq!(
+            fixture.changes(),
+            vec![Some(hm(22, 45))],
+            "blurring a valid uncommitted draft must commit it once"
+        );
+        assert_eq!(fixture.value(), Some(hm(22, 45)));
         let tree = fixture.a11y_snapshot();
-        assert_eq!(spin_buttons(&tree)[1].1.numeric_value(), Some(14.));
+        assert_eq!(spin_buttons(&tree)[1].1.numeric_value(), Some(45.));
     }
 
     // 2. Vietnamese (24-hour): hour and minute only, no AM/PM segment.
@@ -1486,4 +1499,263 @@ fn single_digit_partial_entry_displays_and_commits_valid_hour_and_minute() {
         fixture.key("enter");
         assert_eq!(fixture.changes(), vec![Some(hm(8, 5))]);
     }
+}
+
+#[gpui::test]
+fn tab_out_of_time_segments_commits_valid_draft_once(cx: &mut TestAppContext) {
+    // 1. Populated 12-hour picker (en): Tab out of a segment commits once.
+    {
+        let mut app = cx.new_app();
+        let mut fixture = Fixture::open(
+            &mut app,
+            TimePickerConfig {
+                value: Some(hm(9, 15)),
+                ..TimePickerConfig::default()
+            },
+        );
+
+        fixture.click("segment/minute");
+        let minute_focus = fixture.focused().expect("minute segment focus");
+        fixture.type_text("45");
+        assert!(
+            fixture.changes().is_empty(),
+            "typing alone must stay in draft until leaving the segments"
+        );
+
+        fixture.key("tab");
+        assert_ne!(
+            fixture.focused(),
+            Some(minute_focus),
+            "Tab must move focus out of the time segments"
+        );
+        assert_eq!(
+            fixture.changes(),
+            vec![Some(hm(9, 45))],
+            "Tab out of time segments must commit a valid draft once"
+        );
+        assert_eq!(fixture.value(), Some(hm(9, 45)));
+    }
+
+    // 2. Empty 24-hour picker (vi): Tab goes straight to the next control and commits once.
+    {
+        let mut app = cx.new_app();
+        let mut fixture = Fixture::open(
+            &mut app,
+            TimePickerConfig {
+                value: None,
+                ..TimePickerConfig::default()
+            },
+        );
+        fixture.set_locale("vi");
+        let after = fixture.after.clone();
+
+        fixture.click("segment/hour");
+        fixture.type_text("14");
+        fixture.key("right");
+        fixture.type_text("20");
+        assert!(fixture.changes().is_empty());
+
+        fixture.key("tab");
+        assert!(
+            fixture.is_focused(&after),
+            "Tab from an empty time picker must land on the next control"
+        );
+        assert_eq!(
+            fixture.changes(),
+            vec![Some(hm(14, 20))],
+            "Tab to the next control must commit a valid draft once"
+        );
+        assert_eq!(fixture.value(), Some(hm(14, 20)));
+    }
+}
+
+#[gpui::test]
+fn refused_time_step_then_blur_commits_nothing(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        TimePickerConfig {
+            value: Some(hm(23, 59)),
+            ..TimePickerConfig::default()
+        },
+    );
+    fixture.set_locale("vi");
+    let outside = fixture.outside.clone();
+    let err_sel = fixture.selector("error");
+
+    fixture.click("segment/minute");
+    fixture.key("up");
+    assert!(
+        fixture.changes().is_empty(),
+        "step past minute 59 must be refused without on_change"
+    );
+    assert!(fixture.try_bounds(&err_sel).is_some());
+
+    fixture.click_raw("outside");
+    assert!(
+        fixture.changes().is_empty(),
+        "leaving after a refused step past a segment's end must commit nothing"
+    );
+    assert_eq!(fixture.value(), Some(hm(23, 59)));
+    assert!(
+        fixture.is_focused(&outside),
+        "leaving after a refused step must keep focus on the outside control"
+    );
+}
+
+#[gpui::test]
+fn english_period_changed_by_key_commits_on_blur(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        TimePickerConfig {
+            value: Some(hm(9, 15)), // 9:15 AM
+            ..TimePickerConfig::default()
+        },
+    );
+
+    // AM -> PM by key stays a draft until leaving via click outside.
+    fixture.click("segment/hour");
+    fixture.key("right");
+    fixture.key("right");
+    fixture.key("down");
+    assert!(
+        fixture.changes().is_empty(),
+        "changing AM/PM with keys must remain a draft until leaving or Enter"
+    );
+
+    fixture.click_raw("outside");
+    assert_eq!(
+        fixture.changes(),
+        vec![Some(hm(21, 15))],
+        "leaving after changing AM/PM with keys must commit the new time"
+    );
+    assert_eq!(fixture.value(), Some(hm(21, 15)));
+
+    // PM -> AM by key commits when tabbing out.
+    fixture.clear_changes();
+    fixture.click("segment/hour");
+    fixture.key("right");
+    fixture.key("right");
+    fixture.key("up");
+    assert!(fixture.changes().is_empty());
+
+    fixture.key("tab");
+    assert_eq!(
+        fixture.changes(),
+        vec![Some(hm(9, 15))],
+        "tabbing out after changing AM/PM with keys must commit the new time"
+    );
+    assert_eq!(fixture.value(), Some(hm(9, 15)));
+}
+
+#[gpui::test]
+fn invalid_time_draft_on_blur_keeps_focus_outside_and_shows_reason(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        TimePickerConfig {
+            value: Some(hm(10, 0)),
+            constraints: TimeConstraints::new().min(hm(9, 0)).max(hm(17, 30)),
+            ..TimePickerConfig::default()
+        },
+    );
+    fixture.set_locale("vi");
+    let (hour_label, bounds_msg) = fixture.visual.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_ui.time_picker_hour"),
+            yard_i18n::t(cx, "yard_ui.time_picker_bounds"),
+        )
+    });
+    let outside = fixture.outside.clone();
+    let err_sel = fixture.selector("error");
+
+    fixture.click("segment/hour");
+    fixture.type_text("18");
+    fixture.click_raw("outside");
+
+    assert!(
+        fixture.changes().is_empty(),
+        "out-of-bounds time draft on blur must be refused without on_change"
+    );
+    assert_eq!(fixture.value(), Some(hm(10, 0)));
+    assert!(
+        fixture.is_focused(&outside),
+        "refusing an invalid time draft on blur must keep focus on the outside control"
+    );
+    assert!(
+        fixture.try_bounds(&err_sel).is_some(),
+        "refusing an invalid time draft on blur must show the inline error"
+    );
+    let tree = fixture.a11y_snapshot();
+    let (_, hour_node) = spin_buttons(&tree)
+        .into_iter()
+        .find(|(_, node)| node.label() == Some(hour_label.as_str()))
+        .expect("hour spin button");
+    assert_eq!(hour_node.invalid(), Some(Invalid::True));
+    assert!(
+        hour_node
+            .description()
+            .is_some_and(|desc| desc.contains(bounds_msg.as_str())),
+        "hour segment description must carry the bounds reason, got {:?}",
+        hour_node.description()
+    );
+}
+
+#[gpui::test]
+fn moving_between_time_segments_commits_nothing(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        TimePickerConfig {
+            value: Some(hm(10, 15)),
+            ..TimePickerConfig::default()
+        },
+    );
+    fixture.set_locale("vi");
+
+    fixture.click("segment/hour");
+    fixture.type_text("11");
+    fixture.key("right");
+    assert!(
+        fixture.changes().is_empty(),
+        "Right to another time segment must commit nothing"
+    );
+    fixture.key("left");
+    assert!(
+        fixture.changes().is_empty(),
+        "Left to another time segment must commit nothing"
+    );
+    fixture.click("segment/minute");
+    assert!(
+        fixture.changes().is_empty(),
+        "clicking another time segment must commit nothing"
+    );
+    assert_eq!(fixture.value(), Some(hm(10, 15)));
+    let tree = fixture.a11y_snapshot();
+    assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(11.));
+
+    fixture.key("escape");
+    assert!(fixture.changes().is_empty());
+    let tree = fixture.a11y_snapshot();
+    assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(10.));
+}
+
+#[gpui::test]
+fn clear_with_open_time_draft_emits_single_none(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        TimePickerConfig {
+            value: Some(hm(9, 15)),
+            ..TimePickerConfig::default()
+        },
+    );
+
+    fixture.click("segment/minute");
+    fixture.type_text("45");
+    assert!(fixture.changes().is_empty());
+
+    fixture.click("clear");
+    assert_eq!(
+        fixture.changes(),
+        vec![None],
+        "clicking Clear with an open time draft must emit exactly one change to None"
+    );
+    assert_eq!(fixture.value(), None);
 }

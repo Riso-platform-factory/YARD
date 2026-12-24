@@ -6,8 +6,8 @@ use super::{
 };
 use crate::{Label, Space, TextColor, h_flex};
 use gpui::{
-    App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    App, Context, Entity, FocusHandle, FocusOutEvent, InteractiveElement, IntoElement, Keystroke,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, ActionData, Node, Role},
     prelude::FluentBuilder,
 };
@@ -282,7 +282,8 @@ pub(super) trait Segmented: Sized + 'static {
                         Refusal::Impossible
                     };
                     feedback::record_refusal(Self::KIND, reason);
-                    self.refuse_edit(segment, EditRefusal::Step(reason), window, cx);
+                    self.refuse_edit(segment, EditRefusal::Step(reason), window);
+                    self.segment_focus(segment).focus(window, cx);
                     return false;
                 }
             }
@@ -339,6 +340,21 @@ pub(super) trait Segmented: Sized + 'static {
         window.refresh();
     }
 
+    fn commit_on_blur(
+        &mut self,
+        event: FocusOutEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let segment = self
+            .ordered_segments()
+            .find(|&segment| self.segment_focus(segment) == &event.blurred)
+            .or_else(|| self.ordered_segments().next());
+        if let Some(segment) = segment {
+            self.commit_draft(segment, "blur", window, cx);
+        }
+    }
+
     fn commit_draft(
         &mut self,
         segment: Segment,
@@ -352,6 +368,9 @@ pub(super) trait Segmented: Sized + 'static {
             .as_ref()
             .is_some_and(|edit| matches!(edit.refusal, EditRefusal::Step(_)))
         {
+            if via == "blur" {
+                self.editor_mut().cancel(window);
+            }
             return;
         }
         if let Some(draft) = &editor.draft {
@@ -372,7 +391,10 @@ pub(super) trait Segmented: Sized + 'static {
                 Ok(candidate) => EditRefusal::Candidate(candidate),
                 Err(reason) => EditRefusal::Invalid(reason),
             };
-            self.refuse_edit(segment, refusal, window, cx);
+            self.refuse_edit(segment, refusal, window);
+            if via != "blur" {
+                self.segment_focus(segment).focus(window, cx);
+            }
         }
     }
 
@@ -381,10 +403,8 @@ pub(super) trait Segmented: Sized + 'static {
         segment: Segment,
         refusal: EditRefusal<Self::Value>,
         window: &mut Window,
-        cx: &mut Context<Self>,
     ) {
         self.editor_mut().refused = Some(RefusedEdit { refusal, segment });
-        self.segment_focus(segment).focus(window, cx);
         window.refresh();
     }
 

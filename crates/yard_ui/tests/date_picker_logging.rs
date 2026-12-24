@@ -542,3 +542,82 @@ fn date_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_no_text
     check_tooltip_hover(&mut fixture, &weekend_sel, &weekend_tip, "weekend-day");
     check_tooltip_hover(&mut fixture, &today_sel, &today_tip, "today");
 }
+
+#[gpui::test]
+fn leaving_date_field_with_valid_draft_logs_picker_commit_via_blur_and_leaks_no_data(
+    cx: &mut TestAppContext,
+) {
+    let _guard = lock_logging();
+
+    const PLANTED_ID: &str = "planted-blur-date-id-51904";
+    const PLANTED_LABEL: &str = "Planted Secret Blur Date Label";
+    const PLANTED_HELP: &str = "Planted Secret Blur Date Help";
+
+    let initial = ymd(2037, 11, 19);
+    let chosen = ymd(2037, 11, 23);
+    let forbidden = [
+        PLANTED_ID,
+        PLANTED_LABEL,
+        PLANTED_HELP,
+        "2037",
+        "2037-11-19",
+        "2037-11-23",
+        "November",
+        "Tháng 11",
+        "نوامبر",
+        "۲۰۳۷",
+    ];
+
+    let mut fixture = Fixture::open(
+        cx,
+        PickerConfig {
+            id: PLANTED_ID.into(),
+            label: PLANTED_LABEL.into(),
+            help: Some(PLANTED_HELP.into()),
+            value: Some(initial),
+            ..PickerConfig::default()
+        },
+    );
+
+    fixture.click("segment/day");
+    fixture.type_text("23");
+    let ((), commit_capture) = capture_step(|| {
+        fixture.click_raw("outside");
+    });
+
+    assert_eq!(fixture.changes(), vec![Some(chosen)]);
+    assert_eq!(fixture.value(), Some(chosen));
+    assert!(
+        commit_capture
+            .events
+            .iter()
+            .all(|e| e.level != Level::ERROR),
+        "unexpected ERROR trace event: {:?}",
+        commit_capture.events
+    );
+    assert!(
+        commit_capture
+            .diagnostics
+            .iter()
+            .all(|d| d.level != log::Level::Error),
+        "unexpected ERROR diagnostic log: {:?}",
+        commit_capture.diagnostics
+    );
+    assert!(
+        commit_capture.has_group_with_debug(
+            "picker-commit",
+            &[("kind", "date"), ("via", "blur")],
+            None,
+        ),
+        "leaving date field with a valid draft must emit picker-commit{{kind=\"date\", via=\"blur\"}} at DEBUG: {:?}",
+        commit_capture.all_rendered_lines()
+    );
+    for line in commit_capture.all_rendered_lines() {
+        for secret in forbidden {
+            assert!(
+                !line.contains(secret),
+                "planted sensitive token {secret:?} leaked into log/trace line: {line}"
+            );
+        }
+    }
+}

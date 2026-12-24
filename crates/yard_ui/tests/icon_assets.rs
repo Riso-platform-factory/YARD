@@ -81,8 +81,12 @@ fn cargo_home() -> PathBuf {
 
 fn find_zed_icons_dir(cargo_home: &Path, commit: &str) -> Result<PathBuf, String> {
     let short = &commit[..7];
-    let checkouts = cargo_home.join("git/checkouts");
-    let pattern = checkouts.join(format!("zed-*/{short}/assets/icons"));
+    let checkouts = cargo_home.join("git").join("checkouts");
+    let pattern = checkouts
+        .join("zed-*")
+        .join(short)
+        .join("assets")
+        .join("icons");
 
     let entries = fs::read_dir(&checkouts).map_err(|err| {
         format!(
@@ -107,7 +111,7 @@ fn find_zed_icons_dir(cargo_home: &Path, commit: &str) -> Result<PathBuf, String
 
     let mut checked = Vec::new();
     for zed_dir in zed_dirs {
-        let candidate = zed_dir.join(short).join("assets/icons");
+        let candidate = zed_dir.join(short).join("assets").join("icons");
         if candidate.is_dir() {
             return Ok(candidate);
         }
@@ -214,7 +218,7 @@ fn lockfile_checkout_lookup_and_crlf_diagnostics_report_clearly() {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     )));
-    let expected_checkouts = temp_home.0.join("git/checkouts");
+    let expected_checkouts = temp_home.0.join("git").join("checkouts");
     let missing_err =
         find_zed_icons_dir(&temp_home.0, "ddb90e5e89d346f21847281727e1644b8bb2cc37").unwrap_err();
     assert!(
@@ -223,11 +227,19 @@ fn lockfile_checkout_lookup_and_crlf_diagnostics_report_clearly() {
         "missing checkout error must say where it looked: {missing_err}"
     );
 
-    let wrong_rev = expected_checkouts.join("zed-a70e2ad075855582/0000000/assets/icons");
+    let wrong_rev = expected_checkouts
+        .join("zed-a70e2ad075855582")
+        .join("0000000")
+        .join("assets")
+        .join("icons");
     fs::create_dir_all(&wrong_rev).unwrap();
     let wrong_rev_err =
         find_zed_icons_dir(&temp_home.0, "ddb90e5e89d346f21847281727e1644b8bb2cc37").unwrap_err();
-    let expected_candidate = expected_checkouts.join("zed-a70e2ad075855582/ddb90e5/assets/icons");
+    let expected_candidate = expected_checkouts
+        .join("zed-a70e2ad075855582")
+        .join("ddb90e5")
+        .join("assets")
+        .join("icons");
     assert!(
         wrong_rev_err.contains(&expected_candidate.display().to_string()),
         "wrong-revision error must name the checked candidate path: {wrong_rev_err}"

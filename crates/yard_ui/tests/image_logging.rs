@@ -7,7 +7,7 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     fmt::Debug,
-    fs::{self, File, FileTimes},
+    fs::{self, FileTimes, OpenOptions},
     io::Write,
     sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::SystemTime,
@@ -385,7 +385,11 @@ fn bundled_svg_refuses_external_raster_without_reading_or_logging_href() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("private-raster-reference-be43.png");
     fs::write(&path, PNG).unwrap();
-    let file = File::open(&path).unwrap();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
     let reset_access_time = || {
         file.set_times(FileTimes::new().set_accessed(SystemTime::UNIX_EPOCH))
             .unwrap();

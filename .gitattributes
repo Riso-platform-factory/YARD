@@ -1,2 +1,5 @@
 crates/yard_ui/assets/icons/*.svg -text
 crates/yard_ui/assets/lucide/* text eol=lf
+crates/yard_ui/assets/fonts/lilex/OFL.txt -text
+crates/yard_ui/tests/fixtures/print_layout_golden.txt text eol=lf
+crates/yard_ui/tests/fixtures/print_paragraph_geometry.txt text eol=lf

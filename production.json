@@ -29,7 +29,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "1ba0c1374d3f0760",
+      "crates/yard_app/src/startup.rs": "eecfcd0352f99185",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "b48673dad1234df7",
       "crates/yard_app/src/startup/limits.rs": "90e127c0e259664a",
@@ -107,15 +107,15 @@
   },
   "yard_keymap/keymap_reload": {
     "files": {
-      "crates/yard_keymap/src/keymap_reload.rs": "be3ab61647e55091",
+      "crates/yard_keymap/src/keymap_reload.rs": "6667e796b82ac7b5",
       "crates/yard_keymap/src/keymap_reload/bindings.rs": "6bc125aa35767b9a",
       "crates/yard_keymap/src/keymap_reload/layout.rs": "ab86473c75a3f305"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-24"
   },
   "yard_keymap/user_keymap": {
     "files": {
-      "crates/yard_keymap/src/user_keymap.rs": "fdffb284763aa53b"
+      "crates/yard_keymap/src/user_keymap.rs": "b6e8d5370e5e2de0"
     },
     "promoted": "2026-12-24"
   },
@@ -435,6 +435,12 @@
     },
     "promoted": "2026-12-22"
   },
+  "yard_shell/keymap_notice": {
+    "files": {
+      "crates/yard_shell/src/keymap_notice.rs": "89648a52c06a09f8"
+    },
+    "promoted": "2026-12-24"
+  },
   "yard_shell/menu_bar": {
     "files": {
       "crates/yard_shell/src/menu_bar.rs": "8ad99b54814d574f"
@@ -506,7 +512,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "232df4be6721fc11",
+      "crates/yard_shell/src/shell.rs": "b5e92ba39482240e",
       "crates/yard_shell/src/shell/debug.rs": "e535fdadfb0b7254",
       "crates/yard_shell/src/shell/items.rs": "69b5540727bd410b",
       "crates/yard_shell/src/shell/pages.rs": "4078f5db5602d36d",
@@ -947,9 +953,9 @@
   },
   "yard_ui/toast_layer": {
     "files": {
-      "crates/yard_ui/src/toast_layer.rs": "cad69e168cfaaa50"
+      "crates/yard_ui/src/toast_layer.rs": "7eb359c85ff89601"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-24"
   },
   "yard_ui/toolbar": {
     "files": {

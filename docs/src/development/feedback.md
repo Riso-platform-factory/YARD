@@ -30,7 +30,8 @@ The research behind this contract is kept by the lead. Its sources:
 - Each window has a queue: one toast is visible, the others wait in order. `show_toast` adds to the queue; a toast that is shown gets its full time (10 seconds) from its first frame on screen, so work that blocks the window before it is drawn takes nothing from it.
 - **Pausing:** the time stops while the pointer is over the toast (also while a button is held down over it), while focus is inside it, and while the window is not active; it resumes when none of these holds, with at least 800 ms left.
 - **Leaving:** a timeout, the close button, a middle-click, its action, `escape` while it has focus, or the application hiding it each remove the visible toast and show the next one at once. Each removal happens once, whatever arrives late.
-- **Capacity:** at most 20 toasts wait; when another comes, the oldest waiting one is dropped with an `info`. No deduplication.
+- **Capacity:** at most 20 toasts wait; when another comes, the oldest waiting one is dropped with an `info`. A toast with a key replaces the visible or waiting toast with the same key; toasts without one are never merged.
+- **Keys:** `Toast::key(id)` gives a toast a key. A keyed toast takes the place of a visible or waiting toast with the same key: a waiting one keeps its place in the queue, and a visible one is replaced at once with its full time. `ToastLayer::hide_key(id)` removes only that toast, visible or waiting, and does nothing when there is none. Toasts without a key behave as before.
 - **Keyboard:** a **Focus Toast** command in the command palette (no default shortcut) moves focus to the toast's action, or its close button, and does nothing while a modal is open; `tab` moves between them; when the toast leaves while it has focus, focus returns to where it was.
 - **Accessibility:** each toast is announced once, when it is shown (information politely, warnings and errors urgently, as today); showing a toast never moves focus.
 - **Compatibility:** the toast API keeps its signatures; `Replaced` is no longer emitted for ordinary toasts.
@@ -75,6 +76,5 @@ Done. `yard_ui/feedback` (progress, spinner, callout, badge, empty state) was wr
 ## Not in this slice
 
 - More than one visible toast, a notification center or history, and system notifications.
-- Deduplicating toasts by key.
 - Badge caps other than `99+`, and placing a badge over another element.
 - A task manager for progress, and illustrations for empty states.

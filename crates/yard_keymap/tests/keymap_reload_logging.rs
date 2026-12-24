@@ -675,53 +675,25 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
             diagnostics_cursor = captured.diagnostics.len();
         }
 
-        // A file that is not valid JSON: `defaults bound`, then its `WARN`. As
-        // `user-keymap` leaves it, whether such a file still ends in `user
-        // keys bound` is for the implementation to say; if it logs one, it
-        // must be complete.
+        // A file that is not valid JSON: nothing changes. Inside
+        // `keymap-reload`, it logs one `WARN` naming the file and one `debug`
+        // line `kept the last shortcuts`, with no `defaults bound` and no
+        // `bindings rebuilt`.
         fs::write(&path, "not json").unwrap();
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         {
             let captured = CAPTURED.lock().unwrap();
             let reload = reload_since(&captured, groups_cursor, &path, watch_id);
-            let events: Vec<&Event> = captured.events[events_cursor..]
-                .iter()
-                .filter(|event| event.level != tracing::Level::TRACE)
-                .collect();
-            assert!(
-                events.len() == 2 || events.len() == 3,
-                "expected `defaults bound`, optional `user keys bound`, and `bindings rebuilt`, got {events:#?}"
-            );
-            assert_debug_event(events[0], reload, "defaults bound", &[("count", "2")]);
-            if events.len() == 3 {
-                let summary = events[1];
-                assert!(
-                    is_inside(&captured, summary.group, reload),
-                    "event outside `keymap-reload`: {summary:#?}"
-                );
-                assert_eq!(summary.level, tracing::Level::DEBUG);
-                assert_eq!(summary.message.as_deref(), Some("user keys bound"));
-                assert_eq!(
-                    summary
-                        .fields
-                        .keys()
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .as_slice(),
-                    ["count", "skipped"].as_slice(),
-                    "unexpected fields in {summary:#?}"
-                );
-                assert_eq!(summary.fields["count"], "0");
-            }
-            assert_debug_event(
-                events[events.len() - 1],
-                reload,
-                "bindings rebuilt",
-                &[("count", "2"), ("foreign", "0"), ("changed", "true")],
-            );
+            let events = events_since(&captured, events_cursor, 1);
+            assert_debug_event(events[0], reload, "kept the last shortcuts", &[]);
             let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 1);
             assert_warn_inside(&captured, &diagnostics[0], reload, "keymap.json:");
+            assert!(
+                !diagnostics[0].message.contains(&path.display().to_string()),
+                "WARN must not include the full path: {:?}",
+                diagnostics[0].message
+            );
             groups_cursor = captured.groups.len();
             events_cursor = captured.events.len();
             diagnostics_cursor = captured.diagnostics.len();

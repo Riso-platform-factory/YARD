@@ -102,7 +102,8 @@ An `unbind` map removes default bindings: `{ "unbind": { "cmd-q": "yard::Quit" }
 - Bindings are loaded in order: shell defaults, the UI kit's, extension defaults, bindings installed directly through GPUI, then `keymap.json`. At the same context depth, later bindings win, so user bindings override defaults.
 - A more specific (deeper) key context takes precedence over a broader context such as `Shell`.
 - A missing `keymap.json` is normal and uses defaults only.
-- If the file is not valid JSON or not a JSON array, YARD logs a `WARN` and keeps the defaults. If an individual section, context predicate, keystroke, or action name is invalid, YARD logs a `WARN` and skips that entry while still loading the remaining valid bindings. A key a section does not know (anything other than `context`, `use_key_equivalents`, `unbind`, and `bindings`) is a `WARN`, and the rest of the section loads.
+- If the file cannot be read, is not valid JSON, or is not a JSON array, YARD logs a `WARN` and keeps the shortcuts it last loaded from the file; at startup only the defaults are bound. If an individual section, context predicate, keystroke, or action name is invalid, YARD logs a `WARN` and skips that entry while still loading the remaining valid bindings. A key a section does not know (anything other than `context`, `use_key_equivalents`, `unbind`, and `bindings`) is a `WARN`, and the rest of the section loads.
+- **Mistakes are shown.** One warning toast says that the file could not be read, or how many entries were skipped and why the first one was. It changes with the next reload, and closes when the file is right. Every mistake is in the diagnostic log.
 
 ## Keyboard Layouts
 
@@ -126,7 +127,7 @@ See [keyboard-layouts](./development/keyboard-layouts.md) for every rule.
 
 ## Live Reload
 
-YARD checks `keymap.json` once every second while the application runs. When the file changes (or is created or deleted), YARD clears all active key bindings, re-applies the saved shell and extension defaults, and reloads `keymap.json`.
+YARD checks `keymap.json` once every second while the application runs. When the file changes (or is created or deleted), YARD reads it first. When the file can be used, YARD clears all active key bindings, re-applies the saved shell and extension defaults, and binds the file's shortcuts. When it cannot, nothing changes. A deleted file can be used: it has no shortcuts.
 
 ## Reference
 

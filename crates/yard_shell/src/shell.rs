@@ -8394,7 +8394,7 @@ pub struct Shell {
     handle: FocusHandle,
     root: Option<AnyView>,
     modal_layer: Entity<yard_ui::ModalLayer>,
-    toast_layer: Entity<yard_ui::ToastLayer>,
+    pub(super) toast_layer: Entity<yard_ui::ToastLayer>,
     last_focused: Option<NodeId>,
     _drag_escape: Subscription,
     _focus_lost: Subscription,

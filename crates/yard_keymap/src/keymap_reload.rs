@@ -3,7 +3,7 @@ pub use bindings::*;
 mod layout;
 pub use layout::*;
 
-use crate::load_user_keymap;
+use crate::read_user_keymap;
 use gpui::App;
 use std::{path::PathBuf, time::Duration};
 use tracing::Instrument;
@@ -25,12 +25,20 @@ pub fn watch_user_keymap(cx: &mut App, path: PathBuf) {
                     cx.update(|cx| {
                         let _group =
                             tracing::info_span!("keymap-reload", path = %path.display()).entered();
+                        let keymap = match read_user_keymap(cx, &path) {
+                            Ok(keymap) => keymap,
+                            Err(error) => {
+                                error.report(cx);
+                                tracing::debug!("kept the last shortcuts");
+                                return;
+                            }
+                        };
                         let cleared = bindings::clear_keeping_foreign(cx);
                         let defaults = bindings::bind_defaults(cx, None);
                         tracing::debug!(count = defaults, "defaults bound");
                         let foreign = cleared.foreign.len();
                         cx.bind_keys(cleared.foreign);
-                        load_user_keymap(cx, &path);
+                        keymap.bind(cx);
                         bindings::finish_rebuild(cx, cleared.before, foreign);
                     });
                 }

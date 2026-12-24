@@ -61,6 +61,7 @@ impl ToastKind {
 
 /// What a toast shows.
 pub struct Toast {
+    key: Option<SharedString>,
     kind: ToastKind,
     text: LocalizedText,
     action: Option<(LocalizedText, Handler)>,
@@ -74,11 +75,19 @@ impl Toast {
     /// Creates a toast whose message is resolved whenever the toast is drawn.
     pub fn localized(kind: ToastKind, text: impl Fn(&App) -> SharedString + 'static) -> Self {
         Self {
+            key: None,
             kind,
             text: Box::new(text),
             action: None,
         }
     }
+
+    /// Replaces a visible or waiting toast with the same key in this window.
+    pub fn key(mut self, id: impl Into<SharedString>) -> Self {
+        self.key = Some(id.into());
+        self
+    }
+
     /// Sets the toast's one button, replacing any previous button.
     pub fn action(
         self,
@@ -231,6 +240,22 @@ impl ToastLayer {
     }
 
     pub fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
+        if let Some(key) = toast.key.as_deref() {
+            if self.active_key() == Some(key) {
+                // Dismissal cancels the old timer and promotes the replacement immediately.
+                self.waiting.push_front(toast);
+                self.hide_toast(ToastHideReason::Replaced, cx);
+                return;
+            }
+            if let Some(waiting) = self
+                .waiting
+                .iter_mut()
+                .find(|t| t.key.as_deref() == Some(key))
+            {
+                *waiting = toast;
+                return;
+            }
+        }
         if self.has_active_toast() {
             let waiting = (self.waiting.len() + 1).min(MAX_WAITING_TOASTS);
             let _group =
@@ -269,6 +294,24 @@ impl ToastLayer {
 
     pub fn hide_toast(&mut self, reason: ToastHideReason, cx: &mut Context<Self>) {
         self.dismiss(self.id, reason.as_str(), cx);
+    }
+
+    fn active_key(&self) -> Option<&str> {
+        self.active_toast.as_ref()?.toast.key.as_deref()
+    }
+
+    /// Removes only the toast with this key, whether visible or waiting.
+    pub fn hide_key(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.active_key() == Some(id) {
+            self.hide_toast(ToastHideReason::HideToast, cx);
+        } else if let Some(index) = self
+            .waiting
+            .iter()
+            .position(|t| t.key.as_deref() == Some(id))
+        {
+            self.waiting.remove(index);
+            cx.notify();
+        }
     }
 
     fn dismiss(&mut self, id: usize, reason: &'static str, cx: &mut Context<Self>) {

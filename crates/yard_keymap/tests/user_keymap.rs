@@ -8,8 +8,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_keymap::{
-    BindingSource, BindingSpec, binding_specs, load_user_keymap, rebuild_bindings_with_mapper,
-    register_bindings,
+    BindingSource, BindingSpec, KeymapProblems, binding_specs, keymap_problems, load_user_keymap,
+    rebuild_bindings_with_mapper, register_bindings,
 };
 
 struct TempDir(PathBuf);
@@ -643,4 +643,135 @@ fn unbind_follows_use_key_equivalents_on_a_mapped_layout(cx: &mut TestAppContext
         live_pings,
         vec![(Some("Exact".to_string()), vec!["ö".to_string()])]
     );
+}
+
+#[gpui::test]
+fn problems_name_the_section_the_keys_and_the_reason(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+
+    // A file that is not valid JSON reports a file-level problem.
+    let not_json = temp.path().join("not_json.json");
+    fs::write(&not_json, "not json").unwrap();
+    assert_eq!(cx.update(|cx| load_user_keymap(cx, &not_json)), 0);
+    let problems: KeymapProblems = cx.read(keymap_problems);
+    assert!(
+        problems.file.as_deref().is_some_and(|r| !r.is_empty()),
+        "expected file-level problem for invalid JSON, got {problems:?}"
+    );
+    assert!(problems.entries.is_empty());
+
+    // A file that is not a JSON array reports a file-level problem.
+    let not_array = temp.path().join("not_array.json");
+    fs::write(&not_array, r#"{"bindings": {}}"#).unwrap();
+    assert_eq!(cx.update(|cx| load_user_keymap(cx, &not_array)), 0);
+    let problems: KeymapProblems = cx.read(keymap_problems);
+    assert!(
+        problems
+            .file
+            .as_deref()
+            .is_some_and(|r| r.contains("array")),
+        "expected array problem, got {problems:?}"
+    );
+    assert!(problems.entries.is_empty());
+
+    // Per-entry mistakes record the section number, keys (if any), and reason.
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[
+            "not an object",
+            {"context": "Shell &&", "bindings": {"ctrl-z": "keymap_test::Pong"}},
+            {
+                "context": "Shell",
+                "unknown_option": true,
+                "unbind": {"ctrl-a": null},
+                "bindings": {
+                    "cmd-+-x": "keymap_test::Ping",
+                    "ctrl-x": "keymap_test::Nope",
+                    "ctrl-p": "keymap_test::Pong"
+                }
+            }
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(cx.update(|cx| load_user_keymap(cx, &path)), 1);
+
+    let problems: KeymapProblems = cx.read(keymap_problems);
+    assert_eq!(problems.file, None);
+    assert_eq!(problems.entries.len(), 6, "got {:#?}", problems.entries);
+
+    let find = |section: usize, keys: Option<&str>, needle: &str| {
+        problems.entries.iter().any(|entry| {
+            entry.section == section
+                && entry.keys.as_deref() == keys
+                && entry.reason.contains(needle)
+        })
+    };
+    assert!(
+        find(0, None, "not a JSON object"),
+        "missing section 0 error in {:#?}",
+        problems.entries
+    );
+    assert!(
+        problems
+            .entries
+            .iter()
+            .any(|entry| entry.section == 1 && entry.keys.is_none() && !entry.reason.is_empty()),
+        "missing section 1 context error in {:#?}",
+        problems.entries
+    );
+    assert!(
+        find(2, None, "unknown_option"),
+        "missing section 2 unknown key error in {:#?}",
+        problems.entries
+    );
+    assert!(
+        find(2, Some("ctrl-a"), "cannot unbind null"),
+        "missing section 2 unbind null error in {:#?}",
+        problems.entries
+    );
+    assert!(
+        problems.entries.iter().any(|entry| {
+            entry.section == 2
+                && entry.keys.as_deref() == Some("cmd-+-x")
+                && !entry.reason.is_empty()
+        }),
+        "missing section 2 bad keystroke error in {:#?}",
+        problems.entries
+    );
+    assert!(
+        find(2, Some("ctrl-x"), "Nope"),
+        "missing section 2 unknown action error in {:#?}",
+        problems.entries
+    );
+}
+
+#[gpui::test]
+fn a_right_file_clears_the_problems(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+
+    fs::write(&path, r#"["not an object"]"#).unwrap();
+    assert_eq!(cx.update(|cx| load_user_keymap(cx, &path)), 0);
+    assert!(!cx.read(keymap_problems).entries.is_empty());
+
+    fs::write(
+        &path,
+        r#"[{"context": "Shell", "bindings": {"ctrl-a": "keymap_test::Ping"}}]"#,
+    )
+    .unwrap();
+    assert_eq!(cx.update(|cx| load_user_keymap(cx, &path)), 1);
+    let problems: KeymapProblems = cx.read(keymap_problems);
+    assert_eq!(problems.file, None);
+    assert!(problems.entries.is_empty());
+
+    fs::write(&path, "not json").unwrap();
+    assert_eq!(cx.update(|cx| load_user_keymap(cx, &path)), 0);
+    assert!(cx.read(keymap_problems).file.is_some());
+
+    fs::remove_file(&path).unwrap();
+    assert_eq!(cx.update(|cx| load_user_keymap(cx, &path)), 0);
+    let problems: KeymapProblems = cx.read(keymap_problems);
+    assert_eq!(problems.file, None);
+    assert!(problems.entries.is_empty());
 }

@@ -829,6 +829,7 @@ fn init_app(
     }
     yard_shell::extensions_loaded(cx);
     yard_keymap::load_user_keymap(cx, &paths.keymap_file());
+    yard_shell::install_keymap_notice(cx, paths.keymap_file());
     yard_keymap::watch_user_keymap(cx, paths.keymap_file());
     let product = app.product;
     install_menus(cx, &product, menus);

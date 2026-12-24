@@ -1,9 +1,53 @@
 //! Loads the user's keymap file in Zed's format after the default bindings.
 
 use crate::{BindingSource, BindingSpec, bind_user_specs, keep_user_bindings};
-use gpui::{Action, App, KeyBindingContextPredicate, Keystroke, NoAction, Unbind};
+use gpui::{Action, App, Global, KeyBindingContextPredicate, Keystroke, NoAction, Unbind};
 use serde_json::{Map, Value};
 use std::{fs, io, path::Path, rc::Rc};
+
+/// The problems reported by the last attempt to load the user's shortcuts.
+#[derive(Clone, Debug, Default)]
+pub struct KeymapProblems {
+    pub file: Option<String>,
+    pub entries: Vec<KeymapProblem>,
+}
+
+impl Global for KeymapProblems {}
+
+/// A skipped entry, with the zero-based section number used in the log.
+#[derive(Clone, Debug)]
+pub struct KeymapProblem {
+    pub section: usize,
+    pub keys: Option<String>,
+    pub reason: String,
+}
+
+/// Returns no problems before the first load or after a successful correction.
+pub fn keymap_problems(cx: &App) -> KeymapProblems {
+    cx.try_global::<KeymapProblems>()
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub(crate) struct KeymapFileError(String);
+
+impl KeymapFileError {
+    pub(crate) fn report(self, cx: &mut App) {
+        log::warn!("keymap.json: {}", self.0);
+        cx.set_global(KeymapProblems {
+            file: Some(self.0),
+            entries: Vec::new(),
+        });
+    }
+}
+
+pub(crate) enum UserKeymap {
+    Missing,
+    Parsed {
+        specs: Vec<BindingSpec>,
+        problems: Vec<KeymapProblem>,
+    },
+}
 
 fn parse_context(
     section: &Map<String, Value>,
@@ -65,38 +109,46 @@ fn build_action(value: &Value, unbind: bool, cx: &App) -> Result<Box<dyn Action>
 /// bindings were bound.
 pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
     let _group = tracing::info_span!("keymap-load", path = %path.display()).entered();
-    keep_user_bindings(cx, Vec::new());
+    match read_user_keymap(cx, path) {
+        Ok(keymap) => keymap.bind(cx),
+        Err(error) => {
+            error.report(cx);
+            0
+        }
+    }
+}
+
+/// Reads and validates the file without changing any live or kept bindings.
+pub(crate) fn read_user_keymap(cx: &App, path: &Path) -> Result<UserKeymap, KeymapFileError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            tracing::debug!("no keymap file");
-            return 0;
-        }
-        Err(error) => {
-            log::warn!("keymap.json: {error}");
-            return 0;
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(UserKeymap::Missing),
+        Err(error) => return Err(KeymapFileError(error.to_string())),
     };
     let sections = match serde_json::from_slice::<Value>(&bytes) {
         Ok(Value::Array(sections)) => sections,
-        Ok(_) => {
-            log::warn!("keymap.json: the file is not a JSON array");
-            return 0;
-        }
-        Err(error) => {
-            log::warn!("keymap.json: {error}");
-            return 0;
-        }
+        Ok(_) => return Err(KeymapFileError("the file is not a JSON array".into())),
+        Err(error) => return Err(KeymapFileError(error.to_string())),
     };
 
     let mut specs = Vec::new();
-    let mut skipped = 0usize;
+    let mut problems = Vec::new();
     let os = cx.platform_info().os;
 
     for (index, section) in sections.into_iter().enumerate() {
+        let mut problem = |keys: Option<&str>, reason: String| {
+            match keys {
+                Some(keys) => log::warn!("keymap.json: {keys}: {reason}"),
+                None => log::warn!("keymap.json: section {index}: {reason}"),
+            }
+            problems.push(KeymapProblem {
+                section: index,
+                keys: keys.map(str::to_owned),
+                reason,
+            });
+        };
         let Value::Object(section) = section else {
-            skipped += 1;
-            log::warn!("keymap.json: section {index}: the section is not a JSON object");
+            problem(None, "the section is not a JSON object".into());
             continue;
         };
         for key in section.keys() {
@@ -104,22 +156,20 @@ pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
                 key.as_str(),
                 "context" | "use_key_equivalents" | "unbind" | "bindings"
             ) {
-                log::warn!("keymap.json: section {index}: unknown key {key:?}");
+                problem(None, format!("unknown key {key:?}"));
             }
         }
         let context = match parse_context(&section) {
             Ok((_, context)) => (!context.is_empty()).then(|| context.to_owned()),
             Err(reason) => {
-                skipped += 1;
-                log::warn!("keymap.json: section {index}: {reason}");
+                problem(None, reason);
                 continue;
             }
         };
         let use_key_equivalents = match parse_use_key_equivalents(&section) {
             Ok(use_key_equivalents) => use_key_equivalents,
             Err(reason) => {
-                skipped += 1;
-                log::warn!("keymap.json: section {index}: {reason}");
+                problem(None, reason);
                 continue;
             }
         };
@@ -127,23 +177,20 @@ pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
             let entries = match section.get(field) {
                 Some(Value::Object(entries)) => entries,
                 Some(_) => {
-                    skipped += 1;
-                    log::warn!("keymap.json: section {index}: {field} is not a JSON object");
+                    problem(None, format!("{field} is not a JSON object"));
                     continue;
                 }
                 None => continue,
             };
             for (keys, value) in entries {
                 if keys.trim().is_empty() {
-                    skipped += 1;
-                    log::warn!("keymap.json: {keys}: empty keystrokes");
+                    problem(Some(keys), "empty keystrokes".into());
                     continue;
                 }
                 let action = match build_action(value, field == "unbind", cx) {
                     Ok(action) => action,
                     Err(reason) => {
-                        skipped += 1;
-                        log::warn!("keymap.json: {keys}: {reason}");
+                        problem(Some(keys), reason);
                         continue;
                     }
                 };
@@ -154,8 +201,7 @@ pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
                     .split_whitespace()
                     .find_map(|source| Keystroke::parse_with_os(source, os).err())
                 {
-                    skipped += 1;
-                    log::warn!("keymap.json: {keys}: {error}");
+                    problem(Some(keys), error.to_string());
                     continue;
                 }
                 specs.push(BindingSpec {
@@ -170,18 +216,34 @@ pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
         }
     }
 
-    let bound = bind_user_specs(cx, &specs);
-    let count = bound.iter().filter(|bound| **bound).count();
-    skipped += bound.len() - count;
-    for (spec, _) in specs.iter().zip(&bound).filter(|(_, bound)| **bound) {
-        tracing::debug!(
-            keys = spec.keystrokes.as_str(),
-            action = spec.action_name,
-            context = spec.context.as_deref().unwrap_or(""),
-            "bound"
-        );
+    Ok(UserKeymap::Parsed { specs, problems })
+}
+
+impl UserKeymap {
+    pub(crate) fn bind(self, cx: &mut App) -> usize {
+        let Self::Parsed { specs, problems } = self else {
+            keep_user_bindings(cx, Vec::new());
+            cx.set_global(KeymapProblems::default());
+            tracing::debug!("no keymap file");
+            return 0;
+        };
+        let bound = bind_user_specs(cx, &specs);
+        let count = bound.iter().filter(|bound| **bound).count();
+        let skipped = problems.len() + bound.len() - count;
+        for (spec, _) in specs.iter().zip(&bound).filter(|(_, bound)| **bound) {
+            tracing::debug!(
+                keys = spec.keystrokes.as_str(),
+                action = spec.action_name,
+                context = spec.context.as_deref().unwrap_or(""),
+                "bound"
+            );
+        }
+        keep_user_bindings(cx, specs);
+        cx.set_global(KeymapProblems {
+            file: None,
+            entries: problems,
+        });
+        tracing::debug!(count, skipped, "user keys bound");
+        count
     }
-    keep_user_bindings(cx, specs);
-    tracing::debug!(count, skipped, "user keys bound");
-    count
 }

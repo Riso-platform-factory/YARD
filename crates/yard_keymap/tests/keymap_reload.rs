@@ -8,7 +8,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_keymap::{
-    BindingSource, BindingSpec, load_user_keymap, register_bindings, watch_user_keymap,
+    BindingSource, BindingSpec, layout_changed_with, load_user_keymap, register_bindings,
+    watch_keyboard_layout, watch_user_keymap,
 };
 
 /// A default binding of the shell, kept by the keymap so that a reload builds
@@ -256,9 +257,7 @@ fn a_binding_the_file_loses_runs_nothing_and_the_default_keys_still_work(cx: &mu
 }
 
 #[gpui::test]
-fn a_file_that_is_not_valid_json_leaves_the_defaults_until_a_good_edit_binds_again(
-    cx: &mut TestAppContext,
-) {
+fn a_broken_edit_keeps_the_last_good_shortcuts_until_a_good_edit(cx: &mut TestAppContext) {
     let temp = TempDir::new();
     let path = temp.path().join("keymap.json");
     fs::write(
@@ -279,15 +278,15 @@ fn a_file_that_is_not_valid_json_leaves_the_defaults_until_a_good_edit_binds_aga
     visual.simulate_keystrokes("cmd-shift-z");
     assert_eq!(counts.pongs.get(), 1);
 
-    // A broken edit leaves the defaults alone.
+    // A broken edit keeps the last shortcuts loaded from the file.
     fs::write(&path, "not json").unwrap();
     a_second_passes(&executor, visual);
     visual.simulate_keystrokes("cmd-shift-z");
-    assert_eq!(counts.pongs.get(), 1);
+    assert_eq!(counts.pongs.get(), 2);
     visual.simulate_keystrokes("ctrl-a");
     assert_eq!(counts.pings.get(), 1);
 
-    // A good edit binds the user's keys again.
+    // A good edit replaces the kept shortcuts.
     fs::write(
         &path,
         r#"[{"context": "Shell", "bindings": {"cmd-shift-z": "keymap_test::Ping"}}]"#,
@@ -296,6 +295,136 @@ fn a_file_that_is_not_valid_json_leaves_the_defaults_until_a_good_edit_binds_aga
     a_second_passes(&executor, visual);
     visual.simulate_keystrokes("cmd-shift-z");
     assert_eq!(counts.pings.get(), 2);
+    assert_eq!(counts.pongs.get(), 2);
+}
+
+#[gpui::test]
+fn a_file_that_becomes_a_json_object_keeps_the_last_good_shortcuts(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context": "Shell", "bindings": {"cmd-shift-z": "keymap_test::Pong", "ctrl-a": "keymap_test::Pong"}}]"#,
+    )
+    .unwrap();
+
+    let counts = Counts::new();
+    let executor = cx.executor();
+    let (visual, bound) = watch_user_keys(
+        cx,
+        &counts,
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
+        &path,
+    );
+    assert_eq!(bound, 2);
+    visual.simulate_keystrokes("cmd-shift-z");
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pongs.get(), 2);
+    assert_eq!(counts.pings.get(), 0);
+
+    // Valid JSON that is not an array keeps the last good shortcuts.
+    fs::write(
+        &path,
+        r#"{"context": "Shell", "bindings": {"cmd-alt-q": "keymap_test::Ping"}}"#,
+    )
+    .unwrap();
+    a_second_passes(&executor, visual);
+    visual.simulate_keystrokes("cmd-shift-z");
+    visual.simulate_keystrokes("ctrl-a");
+    visual.simulate_keystrokes("cmd-alt-q");
+    assert_eq!(counts.pongs.get(), 4);
+    assert_eq!(counts.pings.get(), 0);
+
+    // A valid empty array clears the user shortcuts and restores defaults.
+    fs::write(&path, "[]").unwrap();
+    a_second_passes(&executor, visual);
+    visual.simulate_keystrokes("cmd-shift-z");
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pongs.get(), 4);
+    assert_eq!(counts.pings.get(), 1);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_file_that_cannot_be_read_keeps_the_last_good_shortcuts(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context": "Shell", "bindings": {"cmd-shift-z": "keymap_test::Pong"}}]"#,
+    )
+    .unwrap();
+
+    let counts = Counts::new();
+    let executor = cx.executor();
+    let (visual, bound) = watch_user_keys(
+        cx,
+        &counts,
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
+        &path,
+    );
+    assert_eq!(bound, 1);
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pongs.get(), 1);
+
+    let _restore = RestoreMode(path.clone());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root ignores mode 0o000; skip when the OS still allows reading.
+    if fs::read(&path).is_ok() {
+        return;
+    }
+
+    a_second_passes(&executor, visual);
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pongs.get(), 2);
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pings.get(), 1);
+}
+
+#[gpui::test]
+fn a_layout_change_while_the_file_is_broken_keeps_the_last_good_shortcuts(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context": "Shell", "bindings": {"cmd-shift-z": "keymap_test::Pong"}}]"#,
+    )
+    .unwrap();
+
+    let counts = Counts::new();
+    let executor = cx.executor();
+    let (visual, bound) = watch_user_keys(
+        cx,
+        &counts,
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
+        &path,
+    );
+    visual.update(|_, cx| watch_keyboard_layout(cx));
+    assert_eq!(bound, 1);
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pongs.get(), 1);
+
+    fs::write(&path, "not json").unwrap();
+    a_second_passes(&executor, visual);
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pongs.get(), 2);
+
+    visual.update(|_, cx| {
+        layout_changed_with(cx, "test-layout-2", "Test Layout 2", Some(&[('a', 'q')]));
+    });
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pongs.get(), 3);
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pings.get(), 1);
 }
 
 #[gpui::test]

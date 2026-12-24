@@ -28,7 +28,6 @@ struct StateFile {
     path: PathBuf,
     pending: VecDeque<WindowStates>,
     windows: Vec<gpui::AnyWindowHandle>,
-    closing: Option<gpui::WindowId>,
     last_closed: RefCell<Option<WindowStates>>,
     saves: SaveQueue,
 }
@@ -56,7 +55,6 @@ pub fn set_state_file(cx: &mut App, file: PathBuf) {
         path: file,
         pending,
         windows: Vec::new(),
-        closing: None,
         last_closed: RefCell::default(),
         saves,
     });
@@ -143,36 +141,36 @@ pub(super) fn state_window_opened(
 }
 
 pub(super) fn close_session_window(cx: &mut App, id: gpui::WindowId) {
-    if cx.try_global::<StateFile>().is_some() {
-        let state_file = cx.global_mut::<StateFile>();
-        if !state_file.saves.quitting() {
-            state_file.windows.retain(|window| window.window_id() != id);
-            state_file.closing = Some(id);
-        }
-        super::session::window_closed(cx, id);
-        let file = cx.global_mut::<StateFile>();
-        file.closing = None;
-        if file.last_closed.get_mut().is_some() {
-            file.saves.cancel();
-        } else {
-            state_changed(cx);
-        }
-    } else {
-        super::session::window_closed(cx, id);
-    }
-}
-
-pub(super) fn capture_kept_window(cx: &App, id: gpui::WindowId, state: &Rc<RefCell<WindowState>>) {
-    let Some(state_file) = cx
+    let Some(quitting) = cx
         .try_global::<StateFile>()
-        .filter(|file| file.closing == Some(id))
+        .map(|state_file| state_file.saves.quitting())
     else {
+        super::session::window_closed(cx, id);
         return;
     };
-    // The view is going away, but another window can open before quit.
-    // Keep its state without opening a save group until there is a write.
-    let saved = StateCapture::prepare(cx, id, state.clone()).read(cx);
-    *state_file.last_closed.borrow_mut() = Some(saved);
+    if !quitting {
+        cx.global_mut::<StateFile>()
+            .windows
+            .retain(|window| window.window_id() != id);
+    }
+    let kept = super::session::window_closed(cx, id);
+    let saved = (kept && !quitting)
+        .then(|| session_window_state(cx, id))
+        .flatten()
+        .map(|state| {
+            // The view is going away, but another window can open before quit.
+            // Keep its state without opening a save group until there is a write.
+            StateCapture::prepare(cx, id, state).read(cx)
+        });
+    let file = cx.global_mut::<StateFile>();
+    if let Some(saved) = saved {
+        *file.last_closed.get_mut() = Some(saved);
+    }
+    if file.last_closed.get_mut().is_some() {
+        file.saves.cancel();
+    } else {
+        state_changed(cx);
+    }
 }
 
 fn capture_state(cx: &mut App, reason: SaveReason) -> Option<Write> {

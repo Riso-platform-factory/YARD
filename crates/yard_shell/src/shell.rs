@@ -2,8 +2,8 @@
 
 use super::extension_store::{extension_store, store_changed, valid_store_key};
 use super::node_state::{
-    capture_kept_window, close_session_window, register_shell_states, restore_view_state,
-    state_changed, state_window_opened,
+    close_session_window, register_shell_states, restore_view_state, state_changed,
+    state_window_opened,
 };
 use super::session::SessionWindow;
 use super::window_bounds::WindowPlacement;
@@ -9152,8 +9152,6 @@ pub(super) fn session_layers(
         layers.insert(layout.clone(), state.saved_user_layer());
         (state.unavailable_layout.clone().unwrap_or(layout), layers)
     };
-    // During the close callback the session asks for layers only if it is keeping this window.
-    capture_kept_window(cx, id, &state_handle);
     Some((layout, layers))
 }
 

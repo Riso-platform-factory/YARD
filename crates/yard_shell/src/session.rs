@@ -344,20 +344,21 @@ pub(super) fn bounds_changed(window: &Window, cx: &App, fullscreen_confirmed: bo
 }
 
 /// A shell window closed during the run: the session keeps the last one.
-pub(super) fn window_closed(cx: &mut App, id: WindowId) {
+pub(super) fn window_closed(cx: &mut App, id: WindowId) -> bool {
     let placement = {
         let Some(session) = cx.try_global::<Session>() else {
-            return;
+            return false;
         };
         let mut state = session.0.borrow_mut();
         if state.quitting() {
-            return;
+            return false;
         }
         let last = state.windows.iter().all(|window| window.window_id() == id);
         state.windows.retain(|window| window.window_id() != id);
         let placement = state.bounds.remove(&id);
         placement.filter(|_| last)
     };
+    let mut kept = false;
     if let Some((bounds, display)) = placement
         && let Some((layout, layers)) = super::shell::session_layers(cx, id)
     {
@@ -371,8 +372,10 @@ pub(super) fn window_closed(cx: &mut App, id: WindowId) {
             pages: pages::stored(cx, id),
             selected_page: pages::selected(cx, id),
         });
+        kept = true;
     }
     queue_save(cx);
+    kept
 }
 
 /// Returns the window kept after the last close, if there is one.

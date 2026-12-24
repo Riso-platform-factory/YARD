@@ -615,7 +615,7 @@ fn tabs_and_visibility_contract(cx: &mut TestAppContext, trace: &Trace) {
     assert_eq!(
         selected,
         [&String::from(
-            "none: DEBUG message=tab selected tabs=tabs tab=c"
+            "tab-click id=c: DEBUG message=tab selected tabs=tabs tab=c"
         )]
     );
 }

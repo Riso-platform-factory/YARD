@@ -28,7 +28,7 @@ fn sort(selected: Option<usize>, update: impl Fn(usize, &mut Window, &mut App) +
 }
 ```
 
-- A short list of choices; the callback receives the chosen index. With no selection it shows "Select" (localized). Without a callback or options it is disabled.
+- A short list of choices; the callback receives the chosen index. With no selection it shows "Select" (localized). Without a callback or options, or with `.disabled(true)`, it is drawn disabled, is marked `Disabled` on its node, and offers no Expand or Collapse action.
 - In the list: arrows, `home`, `end`, `space` or `enter` to choose, `escape` or `tab` to close; focus returns to the trigger. It closes when the language changes.
 - No search, multiple selection, or disabled options; for long lists, use a list view.
 

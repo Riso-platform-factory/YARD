@@ -249,10 +249,10 @@ fn tabs_keep_their_views_and_log_only_selection_changes(cx: &mut TestAppContext)
     assert_eq!(
         selected,
         [
-            "none: DEBUG message=tab selected tabs=root tab=b",
-            "none: DEBUG message=tab selected tabs=root tab=c",
-            "none: DEBUG message=tab selected tabs=root tab=a",
-            "none: DEBUG message=tab selected tabs=right tab=c",
+            "tab-click id=b: DEBUG message=tab selected tabs=root tab=b",
+            "tab-click id=c: DEBUG message=tab selected tabs=root tab=c",
+            "tab-click id=a: DEBUG message=tab selected tabs=root tab=a",
+            "tab-click id=c: DEBUG message=tab selected tabs=right tab=c",
         ]
     );
 }

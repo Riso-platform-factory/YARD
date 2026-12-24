@@ -703,3 +703,114 @@ fn open_menu_paints_the_product_check_only_for_a_selected_option_without_warning
         "rendering the open menu with bundled assets must log no missing-asset warning, got: {checked_diagnostics:#?}"
     );
 }
+
+// --- YARD#165 Item 3: disabled dropdown accessibility ---
+
+struct DropdownA11yHost {
+    label: gpui::SharedString,
+    options: Vec<gpui::SharedString>,
+    with_on_select: bool,
+}
+
+impl gpui::Render for DropdownA11yHost {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let dropdown = Dropdown::new("sort", self.label.clone(), self.options.clone(), None);
+        let dropdown = if self.with_on_select {
+            dropdown.on_select(|_, _, _| {})
+        } else {
+            dropdown
+        };
+        div().size_full().child(dropdown)
+    }
+}
+
+fn dropdown_a11y_node(
+    cx: &mut TestAppContext,
+    label: &'static str,
+    options: Vec<gpui::SharedString>,
+    with_on_select: bool,
+) -> gpui::accesskit::Node {
+    use gpui::accesskit::Role;
+    use yard_ui::{debug_enable_production_a11y, debug_production_a11y_snapshot};
+
+    cx.update(yard_ui::init);
+    let window = cx.open_window(size(px(400.), px(200.)), move |_, _| DropdownA11yHost {
+        label: label.into(),
+        options,
+        with_on_select,
+    });
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        window.activate_window();
+        debug_enable_production_a11y(window, cx);
+    });
+    step_frames(&mut visual, 2);
+    let snapshot = visual.update(|window, cx| debug_production_a11y_snapshot(window, cx));
+    snapshot
+        .nodes
+        .into_iter()
+        .find_map(|(_, node)| {
+            (node.role() == Role::ComboBox && node.label() == Some(label)).then_some(node)
+        })
+        .unwrap_or_else(|| panic!("missing Role::ComboBox node labeled {label:?}"))
+}
+
+#[gpui::test]
+fn a_dropdown_without_options_is_marked_disabled_and_has_no_expand_or_collapse(
+    cx: &mut TestAppContext,
+) {
+    use gpui::accesskit::Action;
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let node = dropdown_a11y_node(cx, "Empty sort", Vec::new(), true);
+    assert!(
+        node.is_disabled(),
+        "a dropdown without options must be marked Disabled on its node"
+    );
+    assert!(
+        !node.supports_action(Action::Expand),
+        "a dropdown without options must not advertise Action::Expand"
+    );
+    assert!(
+        !node.supports_action(Action::Collapse),
+        "a dropdown without options must not advertise Action::Collapse"
+    );
+}
+
+#[gpui::test]
+fn a_dropdown_without_on_select_is_marked_disabled_and_has_no_expand_or_collapse(
+    cx: &mut TestAppContext,
+) {
+    use gpui::accesskit::Action;
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let node = dropdown_a11y_node(cx, "No handler sort", vec!["Name".into()], false);
+    assert!(
+        node.is_disabled(),
+        "a dropdown without on_select must be marked Disabled on its node"
+    );
+    assert!(
+        !node.supports_action(Action::Expand),
+        "a dropdown without on_select must not advertise Action::Expand"
+    );
+    assert!(
+        !node.supports_action(Action::Collapse),
+        "a dropdown without on_select must not advertise Action::Collapse"
+    );
+}
+
+#[gpui::test]
+fn an_enabled_dropdown_still_offers_expand(cx: &mut TestAppContext) {
+    use gpui::accesskit::Action;
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let node = dropdown_a11y_node(cx, "Enabled sort", vec!["Name".into(), "Date".into()], true);
+    assert!(
+        !node.is_disabled(),
+        "an enabled dropdown must not be marked Disabled"
+    );
+    assert!(
+        node.supports_action(Action::Expand),
+        "an enabled dropdown must still advertise Action::Expand"
+    );
+}

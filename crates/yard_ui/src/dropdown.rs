@@ -6,7 +6,7 @@ use crate::{
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, ElementId, Entity, FocusHandle, Global, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, Role, SharedString, Styled, Window, div,
+    ParentElement, RenderOnce, Role, SharedString, Styled, Window, accesskit::Action, div,
 };
 use std::{cell::Cell, rc::Rc};
 use ui::{ButtonCommon, Clickable, Disableable};
@@ -41,6 +41,7 @@ pub struct Dropdown {
     options: Vec<SharedString>,
     selected: Option<usize>,
     on_select: Option<OnSelect>,
+    disabled: bool,
     dismiss_on_theme_list_change: bool,
     initially_open: bool,
     description: Option<SharedString>,
@@ -61,12 +62,19 @@ impl Dropdown {
             options,
             selected,
             on_select: None,
+            disabled: false,
             dismiss_on_theme_list_change: false,
             initially_open: false,
             description: None,
             invalid: false,
             focus: None,
         }
+    }
+
+    /// Disables the trigger even when it has options and a selection handler.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
@@ -154,7 +162,7 @@ impl RenderOnce for Dropdown {
             .selected
             .and_then(|index| self.options.get(index))
             .cloned();
-        let enabled = !self.options.is_empty() && self.on_select.is_some();
+        let enabled = !self.disabled && !self.options.is_empty() && self.on_select.is_some();
         let (focus, toolbar) = crate::toolbar::toolbar_control(
             self.focus
                 .clone()
@@ -221,24 +229,23 @@ impl RenderOnce for Dropdown {
             .child(content)
             .track_focus(&focus)
             .disabled(!enabled)
-            .on_click({
-                let open = open.clone();
-                move |_, window, cx| {
-                    if !expanded {
-                        open(window, cx);
-                    }
-                }
-            })
-            .on_a11y_action(gpui::accesskit::Action::Expand, move |_, window, cx| {
-                open(window, cx)
-            })
-            .on_a11y_action(gpui::accesskit::Action::Collapse, {
+            .when(enabled, |trigger| {
                 let focus = focus.clone();
-                move |_, window, cx| {
-                    if Menu::dismiss_dropdown(&focus, window, cx, "collapse") {
-                        focus.focus(window, cx);
-                    }
-                }
+                trigger
+                    .on_click({
+                        let open = open.clone();
+                        move |_, window, cx| {
+                            if !expanded {
+                                open(window, cx);
+                            }
+                        }
+                    })
+                    .on_a11y_action(Action::Expand, move |_, window, cx| open(window, cx))
+                    .on_a11y_action(Action::Collapse, move |_, window, cx| {
+                        if Menu::dismiss_dropdown(&focus, window, cx, "collapse") {
+                            focus.focus(window, cx);
+                        }
+                    })
             });
         let mut trigger = trigger.render(window, cx).into_element();
         if crate::forced_colors_active(cx) {
@@ -250,6 +257,11 @@ impl RenderOnce for Dropdown {
             );
         }
         let trigger = crate::a11y_producer::produce(trigger, move |_, node, _, _| {
+            if !enabled {
+                node.set_disabled();
+                node.remove_action(Action::Expand);
+                node.remove_action(Action::Collapse);
+            }
             if invalid {
                 node.set_invalid(gpui::accesskit::Invalid::True);
             }

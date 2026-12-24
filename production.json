@@ -667,9 +667,9 @@
   },
   "yard_ui/dropdown": {
     "files": {
-      "crates/yard_ui/src/dropdown.rs": "67bd04d471a8bc6e"
+      "crates/yard_ui/src/dropdown.rs": "b6ab9bb65163dc68"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-24"
   },
   "yard_ui/feedback": {
     "files": {
@@ -759,9 +759,9 @@
   },
   "yard_ui/number_field": {
     "files": {
-      "crates/yard_ui/src/number_field.rs": "f0513b6c03db1a3b"
+      "crates/yard_ui/src/number_field.rs": "a8ea12e591708f70"
     },
-    "promoted": "2026-12-22"
+    "promoted": "2026-12-24"
   },
   "yard_ui/popover": {
     "files": {
@@ -839,9 +839,9 @@
   },
   "yard_ui/tabs": {
     "files": {
-      "crates/yard_ui/src/tabs.rs": "d761e36f53d124db"
+      "crates/yard_ui/src/tabs.rs": "5f183c5c2a0e8d80"
     },
-    "promoted": "2026-12-17"
+    "promoted": "2026-12-24"
   },
   "yard_ui/text": {
     "files": {

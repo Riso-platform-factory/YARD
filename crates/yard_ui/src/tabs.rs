@@ -225,7 +225,7 @@ impl Tab {
             |(_, close)| close.to_string(),
         );
         let tab_selector = self.selectors.map(|(tab, _)| tab);
-        let tab = ui::Tab::new(self.id)
+        let tab = ui::Tab::new(self.id.clone())
             .role(Role::Tab)
             .aria_label(self.label.clone())
             .aria_selected(self.selected)
@@ -266,7 +266,17 @@ impl Tab {
             tab
         };
         let mut tab = match self.on_click {
-            Some(on_click) => tab.on_click(move |_, window, cx| on_click(window, cx)),
+            Some(on_click) => {
+                let click = move |window: &mut Window, cx: &mut App| {
+                    let _group = tracing::debug_span!("tab-click", id = %self.id).entered();
+                    on_click(window, cx);
+                };
+                let mouse_click = click.clone();
+                tab.on_click(move |_, window, cx| mouse_click(window, cx))
+                    .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+                        click(window, cx)
+                    })
+            }
             None => tab,
         };
         if let Some(on_close) = self.on_close {

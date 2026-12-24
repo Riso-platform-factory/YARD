@@ -155,7 +155,7 @@ let size = cx.new(|cx| {
   - `up` and `down` step by `step`;
   - `pageup` and `pagedown` step by `large_step`;
   - every other key is the text input's. `home` and `end` stay caret movement, as WinUI and GTK do.
-- **The buttons:** `−` and `+`, mouse only and not tab stops, as HTML, WinUI, and GTK have them.
+- **The buttons:** `−` and `+`, mouse and accessibility `Click` only, and not tab stops, as HTML, WinUI, and GTK have them. Each handles the accessibility `Click` itself, so it works also when the field is partly scrolled out of view.
   - Each is disabled at its end of the range.
   - The `−` is drawn as geometry, and the `+` is the bundled `Plus` icon.
 - **The wheel** does not change the value, so scrolling a form never edits it.

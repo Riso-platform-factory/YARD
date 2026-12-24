@@ -424,6 +424,18 @@ impl NumberField {
         };
         let disabled = self.step_disabled(increase, cx);
         let delta = if increase { self.step } else { -self.step };
+        let step = cx.listener(move |field, _: &(), _, cx| {
+            if disabled || field.step_disabled(increase, cx) {
+                tracing::trace!(
+                    control = "number_field",
+                    action = "click",
+                    reason = "disabled",
+                    "form control action refused"
+                );
+                return;
+            }
+            field.move_by(delta, cx);
+        });
         let label = self.button_names[usize::from(increase)].clone();
         let colors = cx.theme().colors();
         let icon = if increase {
@@ -440,6 +452,7 @@ impl NumberField {
             .id(id)
             .debug_selector(move || id.into())
             .role(Role::Button)
+            .on_a11y_action(Action::Click, move |_, window, cx| step(&(), window, cx))
             .aria_label(label.clone())
             .tooltip(Tooltip::text(label))
             .size(Space::S20.rems(cx) + rems(0.125))
@@ -451,7 +464,11 @@ impl NumberField {
             // corrected upstream AT-SPI mapping unblocks it.
             // https://github.com/Riso-platform-factory/YARD/issues/27
             .when(disabled, |button| {
-                button.a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
+                button.a11y_synthetic_children(|builder| {
+                    let node = builder.parent_node();
+                    node.set_disabled();
+                    node.remove_action(Action::Click);
+                })
             })
             .when(!disabled, |button| {
                 button

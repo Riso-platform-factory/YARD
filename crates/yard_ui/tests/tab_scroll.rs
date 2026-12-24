@@ -145,3 +145,88 @@ fn a_bar_without_track_scroll_lays_its_tabs_out_as_today(cx: &mut TestAppContext
         "tabs that do not fit are cut off at the bar's end: {last:?}"
     );
 }
+
+// --- YARD#165 Item 4: tab accessibility ---
+
+struct A11yBar;
+
+impl gpui::Render for A11yBar {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let bar = TabBar::new("a11y-bar").tabs(vec![
+            Tab::new("plain", "Plain"),
+            Tab::new("clickable", "Clickable").on_click(|_, _| {}),
+            Tab::new("closable", "Notes")
+                .on_click(|_, _| {})
+                .on_close(|_, _| {}),
+        ]);
+        v_flex().size_full().items_start().child(bar)
+    }
+}
+
+fn open_a11y_snapshot(cx: &mut TestAppContext) -> gpui::accesskit::TreeUpdate {
+    use yard_ui::{debug_enable_production_a11y, debug_production_a11y_snapshot};
+
+    cx.update(yard_ui::init);
+    let window = cx.open_window(size(px(640.), px(240.)), |_, _| A11yBar);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        window.activate_window();
+        debug_enable_production_a11y(window, cx);
+    });
+    for _ in 0..2 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    visual.update(|window, cx| debug_production_a11y_snapshot(window, cx))
+}
+
+fn find_a11y_node<'a>(
+    update: &'a gpui::accesskit::TreeUpdate,
+    role: gpui::accesskit::Role,
+    label: &str,
+) -> &'a gpui::accesskit::Node {
+    update
+        .nodes
+        .iter()
+        .find_map(|(_, node)| (node.role() == role && node.label() == Some(label)).then_some(node))
+        .unwrap_or_else(|| {
+            let found: Vec<(gpui::accesskit::Role, Option<&str>)> = update
+                .nodes
+                .iter()
+                .map(|(_, node)| (node.role(), node.label()))
+                .collect();
+            panic!("missing ({role:?}, {label:?}) in {found:?}")
+        })
+}
+
+#[gpui::test]
+fn a_tab_without_a_click_handler_offers_no_click(cx: &mut TestAppContext) {
+    use gpui::accesskit::{Action, Role};
+
+    let snapshot = open_a11y_snapshot(cx);
+    let plain = find_a11y_node(&snapshot, Role::Tab, "Plain");
+    let clickable = find_a11y_node(&snapshot, Role::Tab, "Clickable");
+    assert!(
+        !plain.supports_action(Action::Click),
+        "a tab without on_click must not advertise Action::Click"
+    );
+    assert!(
+        clickable.supports_action(Action::Click),
+        "a tab with on_click must advertise Action::Click"
+    );
+}
+
+#[gpui::test]
+fn a_tab_close_button_offers_its_own_click_action(cx: &mut TestAppContext) {
+    use gpui::accesskit::{Action, Role};
+
+    let snapshot = open_a11y_snapshot(cx);
+    let close = find_a11y_node(&snapshot, Role::Button, "Close Notes");
+    assert!(
+        close.supports_action(Action::Click),
+        "a tab's close button must keep its own Action::Click"
+    );
+}

@@ -97,6 +97,7 @@ The user picks one in `settings.json`, or in the settings editor's Theme section
 | Group | Level | Fields | Emitted when |
 |---|---|---|---|
 | `button-click` | `DEBUG` | `id` | A `Button` or `IconButton` click handler runs |
+| `tab-click` | `DEBUG` | `id` | A `Tab`'s click handler runs, from the mouse or the accessibility `Click`; what the handler logs, such as the shell's `tab selected`, is inside it |
 | `icon-register` | `INFO` | `extension`, `name` | An extension registers an icon |
 | `product-icon-theme-register` | `INFO` | `extension`, `theme`, `count` | An extension registers a product icon theme |
 | `product-icon-themes-finish` | `INFO` | — | Every theme's ids are checked, after every extension's `init` |

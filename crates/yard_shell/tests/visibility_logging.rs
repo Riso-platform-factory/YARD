@@ -411,6 +411,7 @@ fn tabs_contract(cx: &mut TestAppContext, trace: &Trace) {
     assert!(
         selected
             .iter()
-            .all(|line| line.as_str() == "none: DEBUG message=tab selected tabs=root tab=c")
+            .all(|line| line.as_str()
+                == "tab-click id=c: DEBUG message=tab selected tabs=root tab=c")
     );
 }

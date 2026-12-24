@@ -54,6 +54,7 @@ Each change below is to a production part, as `close-guard` did. It is shown in 
   - `TabBar` has the role `TabList`.
   - Each `Tab` has the role `Tab`, its label as its name, `selected`, and its position and count in the bar. The position is given to GPUI zero-based, since AccessKit's adapters add one; a screen reader says "1 of 2". The count is set where the adapters read it ([YARD#24](https://github.com/Riso-platform-factory/YARD/issues/24)).
   - The close button is named "Close <label>".
+  - A tab handles the accessibility `Click` itself, as a button does, so a tab scrolled out of view of its strip can still be activated. A tab without a click handler offers no `Click`.
 - **`yard_ui/list`:**
   - `List` has the role `List` when it is given an id with `.id(..)`. Without one it is a plain container, and its items are still in the tree. This keeps two lists drawn from one call site from colliding. A list without an id adds no id scope, so its rows share the enclosing one: a view that draws two lists with the same row ids gives the lists, or their parents, ids.
   - `ListItem` forwards Zed's `aria_role`, `aria_label`, and `aria_selected`. A list of choices uses `ListBoxOption`.

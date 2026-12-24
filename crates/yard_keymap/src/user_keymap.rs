@@ -1,7 +1,7 @@
 //! Loads the user's keymap file in Zed's format after the default bindings.
 
 use crate::{BindingSource, BindingSpec, bind_user_specs, keep_user_bindings};
-use gpui::{Action, App, KeyBindingContextPredicate, Keystroke, NoAction};
+use gpui::{Action, App, KeyBindingContextPredicate, Keystroke, NoAction, Unbind};
 use serde_json::{Map, Value};
 use std::{fs, io, path::Path, rc::Rc};
 
@@ -28,20 +28,36 @@ fn parse_use_key_equivalents(section: &Map<String, Value>) -> Result<bool, Strin
     }
 }
 
-fn build_action(value: &Value, cx: &App) -> Result<Box<dyn Action>, String> {
-    match value {
-        Value::Null => Ok(Box::new(NoAction)),
-        Value::String(name) => cx
-            .build_action(name, None)
-            .map_err(|error| error.to_string()),
+fn build_action(value: &Value, unbind: bool, cx: &App) -> Result<Box<dyn Action>, String> {
+    let (name, input) = match value {
+        Value::Null if !unbind => return Ok(Box::new(NoAction)),
+        Value::Null => return Err("cannot unbind null".into()),
+        Value::String(name) => (name.as_str(), None),
         Value::Array(items) => match items.as_slice() {
-            [Value::String(name), input] => cx
-                .build_action(name, Some(input.clone()))
-                .map_err(|error| error.to_string()),
-            _ => Err("expected an action name or `[name, input]`".into()),
+            [Value::String(name), input] => (name.as_str(), Some(input)),
+            _ => return Err("expected an action name or `[name, input]`".into()),
         },
-        _ => Err("expected `null`, an action name, or `[name, input]`".into()),
+        _ if unbind => return Err("expected an action name or `[name, input]`".into()),
+        _ => return Err("expected `null`, an action name, or `[name, input]`".into()),
+    };
+    if unbind {
+        // Match the registered name even for actions that require input.
+        // The input is irrelevant to an Unbind and need not deserialize.
+        let name = cx
+            .deprecated_actions_to_preferred_actions()
+            .get(name)
+            .copied()
+            .unwrap_or(name);
+        if name == Unbind::name_for_type() {
+            return Err(format!("cannot unbind {name}"));
+        }
+        if !cx.all_action_names().contains(&name) {
+            return Err(format!("unknown action {name:?}"));
+        }
+        return Ok(Box::new(Unbind(name.to_owned().into())));
     }
+    cx.build_action(name, input.cloned())
+        .map_err(|error| error.to_string())
 }
 
 /// Reads `path` and binds its keys after the defaults, and keeps them for the
@@ -83,6 +99,14 @@ pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
             log::warn!("keymap.json: section {index}: the section is not a JSON object");
             continue;
         };
+        for key in section.keys() {
+            if !matches!(
+                key.as_str(),
+                "context" | "use_key_equivalents" | "unbind" | "bindings"
+            ) {
+                log::warn!("keymap.json: section {index}: unknown key {key:?}");
+            }
+        }
         let context = match parse_context(&section) {
             Ok((_, context)) => (!context.is_empty()).then(|| context.to_owned()),
             Err(reason) => {
@@ -99,48 +123,50 @@ pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
                 continue;
             }
         };
-        let entries = match section.get("bindings") {
-            Some(Value::Object(entries)) => entries,
-            Some(_) => {
-                skipped += 1;
-                log::warn!("keymap.json: section {index}: bindings is not a JSON object");
-                continue;
-            }
-            None => continue,
-        };
-        for (keys, value) in entries {
-            if keys.trim().is_empty() {
-                skipped += 1;
-                log::warn!("keymap.json: {keys}: empty keystrokes");
-                continue;
-            }
-            let action = match build_action(value, cx) {
-                Ok(action) => action,
-                Err(reason) => {
+        for field in ["unbind", "bindings"] {
+            let entries = match section.get(field) {
+                Some(Value::Object(entries)) => entries,
+                Some(_) => {
                     skipped += 1;
-                    log::warn!("keymap.json: {keys}: {reason}");
+                    log::warn!("keymap.json: section {index}: {field} is not a JSON object");
                     continue;
                 }
+                None => continue,
             };
-            // Keystrokes that cannot be read are an error in the file. Ones
-            // that read but cannot be built are refused when they are built,
-            // the same way at startup, on a reload, and on a layout change.
-            if let Some(error) = keys
-                .split_whitespace()
-                .find_map(|source| Keystroke::parse_with_os(source, os).err())
-            {
-                skipped += 1;
-                log::warn!("keymap.json: {keys}: {error}");
-                continue;
+            for (keys, value) in entries {
+                if keys.trim().is_empty() {
+                    skipped += 1;
+                    log::warn!("keymap.json: {keys}: empty keystrokes");
+                    continue;
+                }
+                let action = match build_action(value, field == "unbind", cx) {
+                    Ok(action) => action,
+                    Err(reason) => {
+                        skipped += 1;
+                        log::warn!("keymap.json: {keys}: {reason}");
+                        continue;
+                    }
+                };
+                // Keystrokes that cannot be read are an error in the file. Ones
+                // that read but cannot be built are refused when they are built,
+                // the same way at startup, on a reload, and on a layout change.
+                if let Some(error) = keys
+                    .split_whitespace()
+                    .find_map(|source| Keystroke::parse_with_os(source, os).err())
+                {
+                    skipped += 1;
+                    log::warn!("keymap.json: {keys}: {error}");
+                    continue;
+                }
+                specs.push(BindingSpec {
+                    keystrokes: keys.clone(),
+                    action_name: action.name(),
+                    action,
+                    context: context.clone(),
+                    use_key_equivalents,
+                    source: BindingSource::User,
+                });
             }
-            specs.push(BindingSpec {
-                keystrokes: keys.clone(),
-                action_name: action.name(),
-                action,
-                context: context.clone(),
-                use_key_equivalents,
-                source: BindingSource::User,
-            });
         }
     }
 

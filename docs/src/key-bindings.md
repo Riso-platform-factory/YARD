@@ -69,7 +69,7 @@ Expected refusals inside `layout-action` log at `INFO` without changing focus or
 
 ## User Keymap File
 
-Custom bindings live in `keymap.json` inside the application's config directory (see [Product Config](./building/product-config.md#application-directories)). The file uses Zed's keymap format: a JSON array of objects, each with an optional `context` predicate and a `bindings` map.
+Custom bindings live in `keymap.json` inside the application's config directory (see [Product Config](./building/product-config.md#application-directories)). The file uses Zed's keymap format: a JSON array of objects, each with an optional `context` predicate, an optional `unbind` map, and a `bindings` map.
 
 ```json
 [
@@ -95,12 +95,14 @@ Binding values take three forms:
 - `["namespace::ActionName", <input>]`: bind the keystroke to an action with JSON input passed directly to GPUI (`App::build_action`), which may be any JSON value (not only an object). For targeted removal, `["zed::Unbind", "<action>"]` removes the default binding of that specific action for those keystrokes.
 - `null`: bind GPUI's `NoAction`, disabling the entire keystroke in that context.
 
+An `unbind` map removes default bindings: `{ "unbind": { "cmd-q": "yard::Quit" } }` does the same as `["zed::Unbind", "yard::Quit"]` in `bindings`. It is read before the `bindings` of its section, and its values are action names (or an action name with its input, of which only the name counts), never `null` and never `zed::Unbind`. To remove a default shortcut on a keyboard that is not US, add `"use_key_equivalents": true` to the section.
+
 ### Precedence and Validation
 
 - Bindings are loaded in order: shell defaults, the UI kit's, extension defaults, bindings installed directly through GPUI, then `keymap.json`. At the same context depth, later bindings win, so user bindings override defaults.
 - A more specific (deeper) key context takes precedence over a broader context such as `Shell`.
 - A missing `keymap.json` is normal and uses defaults only.
-- If the file is not valid JSON or not a JSON array, YARD logs a `WARN` and keeps the defaults. If an individual section, context predicate, keystroke, or action name is invalid, YARD logs a `WARN` and skips that entry while still loading the remaining valid bindings.
+- If the file is not valid JSON or not a JSON array, YARD logs a `WARN` and keeps the defaults. If an individual section, context predicate, keystroke, or action name is invalid, YARD logs a `WARN` and skips that entry while still loading the remaining valid bindings. A key a section does not know (anything other than `context`, `use_key_equivalents`, `unbind`, and `bindings`) is a `WARN`, and the rest of the section loads.
 
 ## Keyboard Layouts
 

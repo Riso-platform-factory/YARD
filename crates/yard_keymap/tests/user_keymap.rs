@@ -7,7 +7,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
-use yard_keymap::load_user_keymap;
+use yard_keymap::{
+    BindingSource, BindingSpec, binding_specs, load_user_keymap, rebuild_bindings_with_mapper,
+    register_bindings,
+};
 
 struct TempDir(PathBuf);
 
@@ -346,4 +349,298 @@ fn no_file_binds_nothing_and_returns_zero(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("ctrl-a");
     assert_eq!(counts.pings.get(), 1);
     assert_eq!(counts.pongs.get(), 0);
+}
+
+#[gpui::test]
+fn an_unbind_block_removes_the_default_binding(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context": "Shell", "unbind": {"ctrl-a": "keymap_test::Ping"}}]"#,
+    )
+    .unwrap();
+
+    let counts = Counts::new();
+    let (visual, bound) = load_user_keys(
+        cx,
+        &counts,
+        vec![
+            gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell")),
+            gpui::KeyBinding::new("ctrl-b", Pong, Some("Shell")),
+        ],
+        &path,
+    );
+    assert_eq!(bound, 1);
+    let ping_bindings = visual.update(|_, cx| {
+        cx.key_bindings()
+            .borrow()
+            .bindings_for_action(&Ping)
+            .count()
+    });
+    assert_eq!(ping_bindings, 0);
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pings.get(), 0);
+    // Other default bindings remain untouched.
+    visual.simulate_keystrokes("ctrl-b");
+    assert_eq!(counts.pongs.get(), 1);
+}
+
+#[gpui::test]
+fn unbind_loads_before_bindings_of_the_same_section(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    // Place `bindings` before `unbind` in the JSON text so order comes from
+    // reading `unbind` first, not from the object's key order.
+    fs::write(
+        &path,
+        r#"[{
+            "context": "Shell",
+            "bindings": {
+                "ctrl-a": "keymap_test::Ping",
+                "ctrl-b": "keymap_test::Pong"
+            },
+            "unbind": {
+                "ctrl-a": "keymap_test::Ping",
+                "ctrl-b": "keymap_test::Ping"
+            }
+        }]"#,
+    )
+    .unwrap();
+
+    let counts = Counts::new();
+    let (visual, bound) = load_user_keys(
+        cx,
+        &counts,
+        vec![
+            gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell")),
+            gpui::KeyBinding::new("ctrl-b", Ping, Some("Shell")),
+        ],
+        &path,
+    );
+    assert_eq!(bound, 4);
+    let (ping_bindings, pong_bindings) = visual.update(|_, cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        (
+            keymap.bindings_for_action(&Ping).count(),
+            keymap.bindings_for_action(&Pong).count(),
+        )
+    });
+    // `ctrl-a` was unbound then rebound to `Ping`; `ctrl-b` was unbound from
+    // `Ping` and bound to `Pong`.
+    assert_eq!((ping_bindings, pong_bindings), (1, 1));
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pings.get(), 1);
+    visual.simulate_keystrokes("ctrl-b");
+    assert_eq!(counts.pings.get(), 1);
+    assert_eq!(counts.pongs.get(), 1);
+}
+
+#[gpui::test]
+fn an_unbind_entry_with_input_removes_by_action_name(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{
+            "context": "Shell",
+            "unbind": {
+                "ctrl-i": ["keymap_test::WithInput", {"value": "other", "times": 99}]
+            }
+        }]"#,
+    )
+    .unwrap();
+
+    let default_action = WithInput {
+        value: "default".to_string(),
+        times: 1,
+    };
+    let counts = Counts::new();
+    let (visual, bound) = load_user_keys(
+        cx,
+        &counts,
+        vec![
+            gpui::KeyBinding::new("ctrl-i", default_action.clone(), Some("Shell")),
+            gpui::KeyBinding::new("ctrl-b", Pong, Some("Shell")),
+        ],
+        &path,
+    );
+    assert_eq!(bound, 1);
+    let remaining = visual.update(|_, cx| {
+        cx.key_bindings()
+            .borrow()
+            .bindings_for_action(&default_action)
+            .count()
+    });
+    assert_eq!(remaining, 0);
+    visual.simulate_keystrokes("ctrl-i");
+    assert!(counts.inputs.borrow().is_empty());
+    visual.simulate_keystrokes("ctrl-b");
+    assert_eq!(counts.pongs.get(), 1);
+}
+
+#[gpui::test]
+fn unbind_refuses_null_and_unbind_itself_and_loads_the_rest(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{
+            "context": "Shell",
+            "unbind": {
+                "ctrl-a": null,
+                "ctrl-b": ["zed::Unbind", "keymap_test::Pong"],
+                "ctrl-c": "zed::Unbind",
+                "ctrl-d": "keymap_test::Ping"
+            },
+            "bindings": {
+                "ctrl-e": "keymap_test::Pong"
+            }
+        }]"#,
+    )
+    .unwrap();
+
+    let counts = Counts::new();
+    let (visual, bound) = load_user_keys(
+        cx,
+        &counts,
+        vec![
+            gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell")),
+            gpui::KeyBinding::new("ctrl-b", Pong, Some("Shell")),
+            gpui::KeyBinding::new("ctrl-c", Pong, Some("Shell")),
+            gpui::KeyBinding::new("ctrl-d", Ping, Some("Shell")),
+        ],
+        &path,
+    );
+    // Only the valid unbind (`ctrl-c` is invalid) and `bindings` entry load:
+    // `ctrl-d` unbind + `ctrl-e` binding.
+    assert_eq!(bound, 2);
+
+    // Refused `unbind` entries neither disable nor remove their defaults.
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pings.get(), 1);
+    visual.simulate_keystrokes("ctrl-b");
+    assert_eq!(counts.pongs.get(), 1);
+    visual.simulate_keystrokes("ctrl-c");
+    assert_eq!(counts.pongs.get(), 2);
+
+    // Valid `unbind` and `bindings` entries in the same section still load.
+    visual.simulate_keystrokes("ctrl-d");
+    assert_eq!(counts.pings.get(), 1);
+    visual.simulate_keystrokes("ctrl-e");
+    assert_eq!(counts.pongs.get(), 3);
+}
+
+#[gpui::test]
+fn an_unknown_key_leaves_the_sections_bindings_loaded(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{
+            "context": "Shell",
+            "unknown_option": true,
+            "bindings": {"ctrl-a": "keymap_test::Pong"}
+        }]"#,
+    )
+    .unwrap();
+
+    let counts = Counts::new();
+    let (visual, bound) = load_user_keys(
+        cx,
+        &counts,
+        vec![gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell"))],
+        &path,
+    );
+    assert_eq!(bound, 1);
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pongs.get(), 1);
+    assert_eq!(counts.pings.get(), 0);
+}
+
+fn map_bracket(keystroke: gpui::Keystroke, use_key_equivalents: bool) -> gpui::KeybindingKeystroke {
+    let mut binding = gpui::KeybindingKeystroke::from_keystroke(keystroke);
+    if use_key_equivalents && binding.key() == "[" {
+        binding.set_key("ö".into());
+    }
+    binding
+}
+
+#[gpui::test]
+fn unbind_follows_use_key_equivalents_on_a_mapped_layout(cx: &mut TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[
+            {"context": "Mapped", "use_key_equivalents": true, "unbind": {"ctrl-[": "keymap_test::Ping"}},
+            {"context": "Exact", "unbind": {"ctrl-[": "keymap_test::Ping"}}
+        ]"#,
+    )
+    .unwrap();
+
+    let bound = cx.update(|cx| {
+        register_bindings(
+            cx,
+            vec![
+                BindingSpec::new(
+                    "ctrl-[",
+                    Box::new(Ping),
+                    Some("Mapped"),
+                    BindingSource::Shell,
+                ),
+                BindingSpec::new(
+                    "ctrl-[",
+                    Box::new(Ping),
+                    Some("Exact"),
+                    BindingSource::Shell,
+                ),
+            ],
+        );
+        load_user_keymap(cx, &path)
+    });
+    assert_eq!(bound, 2);
+
+    type UserPolicies = Vec<(Option<String>, bool)>;
+    let user_policies: UserPolicies = cx.read(|cx| {
+        binding_specs(cx)
+            .into_iter()
+            .filter(|spec| spec.source == BindingSource::User)
+            .map(|spec| (spec.context, spec.use_key_equivalents))
+            .collect()
+    });
+    assert_eq!(
+        user_policies,
+        vec![
+            (Some("Mapped".to_string()), true),
+            (Some("Exact".to_string()), false),
+        ]
+    );
+
+    cx.update(|cx| rebuild_bindings_with_mapper(cx, &map_bracket));
+
+    type LiveBindings = Vec<(Option<String>, Vec<String>)>;
+    let live_pings: LiveBindings = cx.read(|cx| {
+        cx.key_bindings()
+            .borrow()
+            .bindings_for_action(&Ping)
+            .map(|binding| {
+                (
+                    binding.predicate().map(|predicate| predicate.to_string()),
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(|key| key.key().to_owned())
+                        .collect(),
+                )
+            })
+            .collect()
+    });
+    // Both defaults map `ctrl-[` to `ctrl-ö`. Only the `Mapped` unbind also
+    // maps to `ctrl-ö`, so only `Exact` keeps its live `Ping` binding.
+    assert_eq!(
+        live_pings,
+        vec![(Some("Exact".to_string()), vec!["ö".to_string()])]
+    );
 }

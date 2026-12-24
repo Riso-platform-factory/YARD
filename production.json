@@ -115,9 +115,9 @@
   },
   "yard_keymap/user_keymap": {
     "files": {
-      "crates/yard_keymap/src/user_keymap.rs": "cbfccd0542099e02"
+      "crates/yard_keymap/src/user_keymap.rs": "fdffb284763aa53b"
     },
-    "promoted": "2026-12-02"
+    "promoted": "2026-12-24"
   },
   "yard_layout/layers": {
     "files": {

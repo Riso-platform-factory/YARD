@@ -485,6 +485,168 @@ fn load_user_keymap_logs_every_contract_line(cx: &mut TestAppContext) {
             events_cursor = captured.events.len();
             diagnostics_cursor = captured.diagnostics.len();
         }
+
+        // A right file using `context`, `use_key_equivalents`, `unbind`, and
+        // `bindings`: no WARN, both entries bound and logged.
+        let right = temp.path().join("right.json");
+        fs::write(
+            &right,
+            r#"[{
+                "context": "Shell",
+                "use_key_equivalents": true,
+                "unbind": {"ctrl-a": "keymap_test::Ping"},
+                "bindings": {"ctrl-b": "keymap_test::Pong"}
+            }]"#,
+        )
+        .unwrap();
+        assert_eq!(cx.update(|cx| load_user_keymap(cx, &right)), 2);
+        {
+            let captured = CAPTURED.lock().unwrap();
+            let groups = groups_since(&captured, groups_cursor, 1);
+            let group = groups[0].id;
+            assert_load_group(&groups[0], &captured.entered_groups, &right);
+            let events = events_since(&captured, events_cursor, 3);
+            let bound_lines = &events[..2];
+            for (keys, action) in [("ctrl-a", "zed::Unbind"), ("ctrl-b", "keymap_test::Pong")] {
+                let matching = bound_lines
+                    .iter()
+                    .filter(|event| {
+                        event.group == Some(group)
+                            && event.level == tracing::Level::DEBUG
+                            && event.message.as_deref() == Some("bound")
+                            && event.fields
+                                == BTreeMap::from([
+                                    ("keys", keys.to_owned()),
+                                    ("action", action.to_owned()),
+                                    ("context", "Shell".to_owned()),
+                                ])
+                    })
+                    .count();
+                assert_eq!(
+                    matching, 1,
+                    "one `bound` line with keys={keys} action={action} context=\"Shell\" in {bound_lines:#?}"
+                );
+            }
+            assert_debug_event(
+                events[2],
+                group,
+                "user keys bound",
+                &[("count", "2"), ("skipped", "0")],
+            );
+            diagnostics_since(&captured, diagnostics_cursor, 0);
+            groups_cursor = captured.groups.len();
+            events_cursor = captured.events.len();
+            diagnostics_cursor = captured.diagnostics.len();
+        }
+
+        // An unknown key in a section: one WARN naming the section and the
+        // key, and the section's bindings still load.
+        let unknown_key = temp.path().join("unknown_key.json");
+        fs::write(
+            &unknown_key,
+            r#"[{
+                "context": "Shell",
+                "unknown_field": true,
+                "bindings": {"ctrl-b": "keymap_test::Pong"}
+            }]"#,
+        )
+        .unwrap();
+        assert_eq!(cx.update(|cx| load_user_keymap(cx, &unknown_key)), 1);
+        {
+            let captured = CAPTURED.lock().unwrap();
+            let groups = groups_since(&captured, groups_cursor, 1);
+            let group = groups[0].id;
+            assert_load_group(&groups[0], &captured.entered_groups, &unknown_key);
+            let events = events_since(&captured, events_cursor, 2);
+            assert_debug_event(
+                events[0],
+                group,
+                "bound",
+                &[
+                    ("keys", "ctrl-b"),
+                    ("action", "keymap_test::Pong"),
+                    ("context", "Shell"),
+                ],
+            );
+            let summary = events[1];
+            assert_eq!(summary.group, Some(group));
+            assert_eq!(summary.level, tracing::Level::DEBUG);
+            assert_eq!(summary.message.as_deref(), Some("user keys bound"));
+            assert_eq!(
+                summary
+                    .fields
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                ["count", "skipped"].as_slice()
+            );
+            assert_eq!(summary.fields["count"], "1");
+            let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 1);
+            assert_warn(&diagnostics[0], group, "keymap.json: section 0: ");
+            assert!(
+                diagnostics[0].message.contains("unknown_field"),
+                "expected unknown key name in {:?}",
+                diagnostics[0].message
+            );
+            assert!(
+                diagnostics[0].seq < summary.seq,
+                "a WARN was logged after `user keys bound`"
+            );
+            groups_cursor = captured.groups.len();
+            events_cursor = captured.events.len();
+            diagnostics_cursor = captured.diagnostics.len();
+        }
+
+        // Bad `unbind` values (`null`, `["zed::Unbind", ...]`, `"zed::Unbind"`):
+        // one WARN per bad entry, and the valid entry still loads.
+        let bad_unbind = temp.path().join("bad_unbind.json");
+        fs::write(
+            &bad_unbind,
+            r#"[{
+                "context": "Shell",
+                "unbind": {
+                    "ctrl-a": null,
+                    "ctrl-b": ["zed::Unbind", "keymap_test::Ping"],
+                    "ctrl-c": "zed::Unbind",
+                    "ctrl-d": "keymap_test::Ping"
+                }
+            }]"#,
+        )
+        .unwrap();
+        assert_eq!(cx.update(|cx| load_user_keymap(cx, &bad_unbind)), 1);
+        {
+            let captured = CAPTURED.lock().unwrap();
+            let groups = groups_since(&captured, groups_cursor, 1);
+            let group = groups[0].id;
+            assert_load_group(&groups[0], &captured.entered_groups, &bad_unbind);
+            let events = events_since(&captured, events_cursor, 2);
+            assert_debug_event(
+                events[0],
+                group,
+                "bound",
+                &[
+                    ("keys", "ctrl-d"),
+                    ("action", "zed::Unbind"),
+                    ("context", "Shell"),
+                ],
+            );
+            let summary = events[1];
+            assert_debug_event(
+                summary,
+                group,
+                "user keys bound",
+                &[("count", "1"), ("skipped", "3")],
+            );
+            let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 3);
+            for (diagnostic, key) in diagnostics.iter().zip(["ctrl-a", "ctrl-b", "ctrl-c"]) {
+                assert_warn(diagnostic, group, &format!("keymap.json: {key}: "));
+                assert!(
+                    diagnostic.seq < summary.seq,
+                    "a WARN was logged after `user keys bound`"
+                );
+            }
+        }
     });
 
     let captured = CAPTURED.lock().unwrap();

@@ -475,7 +475,14 @@ fn drag_listener(
             let moving = state.clone();
             let changes = slider.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                if !phase.capture() || event.pressed_button != Some(MouseButton::Left) {
+                if !phase.capture() {
+                    return;
+                }
+                if event.pressed_button != Some(MouseButton::Left) {
+                    if let Some(value) = moving.drag_value.take() {
+                        tracing::debug!(id = %changes.id, "slider drag ended without a release");
+                        changes.finish(value, window, cx);
+                    }
                     return;
                 }
                 let Some(last) = moving.drag_value.get() else {

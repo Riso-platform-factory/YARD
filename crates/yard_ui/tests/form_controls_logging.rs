@@ -231,6 +231,7 @@ fn form_changes_and_a11y_actions_are_grouped_and_disabled_actions_only_trace(
     assert_text_field_limit_logging(cx);
     assert_number_and_slider_logging(cx);
     assert_number_step_and_commit_logging(cx);
+    assert_lost_slider_drag_logging(cx);
 }
 
 fn assert_text_field_limit_logging(cx: &mut TestAppContext) {
@@ -604,4 +605,66 @@ fn assert_number_step_and_commit_logging(cx: &mut TestAppContext) {
         );
         assert_no_entered_number(&captured, &SECRETS, "commit(cx)");
     }
+}
+
+fn assert_lost_slider_drag_logging(cx: &mut TestAppContext) {
+    let mut form = Form::open(cx, || {
+        div()
+            .w(px(300.))
+            .child(
+                Slider::new("lost-drag-logging", "Volume", 25.)
+                    .on_change(|_, _, _| {})
+                    .on_change_end(|_, _, _| {}),
+            )
+            .into_any_element()
+    });
+    let track = form.bounds("slider-track");
+    let target = point(track.left() + track.size.width * 0.7, track.center().y);
+    form.visual
+        .simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
+    form.draw();
+    form.visual
+        .simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+    form.draw();
+
+    let lost = Trace::default();
+    tracing::subscriber::with_default(lost.clone(), || {
+        form.visual
+            .simulate_mouse_move(track.center(), None, Modifiers::default());
+        form.visual.simulate_mouse_move(
+            point(track.left(), track.center().y),
+            None,
+            Modifiers::default(),
+        );
+        form.visual
+            .simulate_mouse_up(track.center(), MouseButton::Left, Modifiers::default());
+    });
+    let captured = lost.0.lock().unwrap();
+    let ended: Vec<_> = captured
+        .events
+        .iter()
+        .filter(|event| {
+            event.target.starts_with("yard_ui")
+                && event.level == Level::DEBUG
+                && event
+                    .fields
+                    .get("message")
+                    .is_some_and(|message| message.contains("slider drag ended without a release"))
+        })
+        .collect();
+    assert_eq!(
+        ended.len(),
+        1,
+        "expected one DEBUG 'slider drag ended without a release' event, got {:?}",
+        captured.events
+    );
+    let warnings: Vec<_> = captured
+        .events
+        .iter()
+        .filter(|event| event.target.starts_with("yard_ui") && event.level <= Level::WARN)
+        .collect();
+    assert!(
+        warnings.is_empty(),
+        "expected no WARN or ERROR events when a slider drag ends without a release, got {warnings:?}"
+    );
 }

@@ -574,7 +574,14 @@ impl TextInput {
 
     /// Updates the name announced by assistive technology without changing the input value.
     pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.label = Some(label.into());
+        self.set_field_label(Some(label.into()), cx);
+    }
+
+    pub(crate) fn set_field_label(&mut self, label: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.label == label {
+            return;
+        }
+        self.label = label;
         cx.notify();
     }
 

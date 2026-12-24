@@ -292,8 +292,35 @@ impl TextField {
         &self.input
     }
 
+    pub fn set_label(&mut self, label: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.label == label {
+            return;
+        }
+        self.label = label.clone();
+        self.input
+            .update(cx, |input, cx| input.set_field_label(label, cx));
+        tracing::trace!(id = ?cx.entity_id(), "text field label set");
+        cx.notify();
+    }
+
+    pub fn set_help(&mut self, help: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.help == help {
+            return;
+        }
+        self.help = help;
+        tracing::trace!(id = ?cx.entity_id(), "text field help set");
+        self.update_description(cx);
+    }
+
     pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.error == error {
+            return;
+        }
         self.error = error;
+        self.update_description(cx);
+    }
+
+    fn update_description(&self, cx: &mut Context<Self>) {
         let description = self.description();
         self.input.update(cx, |input, cx| {
             input.set_field_accessibility(description, self.error.is_some(), cx);
@@ -302,6 +329,9 @@ impl TextField {
     }
 
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled == disabled {
+            return;
+        }
         self.disabled = disabled;
         self.input
             .update(cx, |input, cx| input.set_disabled(disabled, cx));

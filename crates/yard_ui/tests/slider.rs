@@ -524,3 +524,98 @@ fn accessibility_steps_from_the_displayed_tick_when_the_caller_value_is_off_grid
     let expected = [8., 4.].map(|value| vec![Event::Change(value), Event::End(value)]);
     assert_eq!(actual, expected, "actions: {actions:?}");
 }
+
+#[gpui::test]
+fn a_move_without_the_left_button_ends_a_lost_drag(cx: &mut TestAppContext) {
+    let (mut form, events) = open(cx, |value| Slider::new("lost-drag", "Drag", value), 0.);
+    let track = form.bounds("slider-track");
+    let at_70 = point(track.left() + track.size.width * 0.7, track.center().y);
+    let at_20 = point(track.left() + track.size.width * 0.2, track.center().y);
+    form.visual
+        .simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
+    form.draw();
+    form.visual
+        .simulate_mouse_move(at_70, MouseButton::Left, Modifiers::default());
+    form.draw();
+    form.visual
+        .simulate_mouse_move(at_20, None, Modifiers::default());
+    form.draw();
+    form.visual
+        .simulate_mouse_move(track.center(), None, Modifiers::default());
+    assert_eq!(
+        *events.borrow(),
+        [Event::Change(50.), Event::Change(70.), Event::End(70.)]
+    );
+}
+
+#[gpui::test]
+fn a_release_after_a_lost_drag_does_nothing(cx: &mut TestAppContext) {
+    let (mut form, events) = open(
+        cx,
+        |value| Slider::new("lost-drag-release", "Drag", value),
+        0.,
+    );
+    let track = form.bounds("slider-track");
+    let at_70 = point(track.left() + track.size.width * 0.7, track.center().y);
+    let outside = point(track.right() + px(20.), track.bottom() + px(25.));
+    form.visual
+        .simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
+    form.draw();
+    form.visual
+        .simulate_mouse_move(at_70, MouseButton::Left, Modifiers::default());
+    form.draw();
+    form.visual
+        .simulate_mouse_move(outside, None, Modifiers::default());
+    assert_eq!(
+        *events.borrow(),
+        [Event::Change(50.), Event::Change(70.), Event::End(70.)],
+        "the lost drag must end before any later mouse release"
+    );
+    form.draw();
+    form.visual
+        .simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    form.visual
+        .simulate_mouse_up(track.center(), MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        *events.borrow(),
+        [Event::Change(50.), Event::Change(70.), Event::End(70.)]
+    );
+}
+
+#[gpui::test]
+fn a_normal_drag_still_ends_once_on_release(cx: &mut TestAppContext) {
+    let (mut form, events) = open(cx, |value| Slider::new("normal-drag", "Drag", value), 0.);
+    let track = form.bounds("slider-track");
+    let at_70 = point(track.left() + track.size.width * 0.7, track.center().y);
+    form.visual
+        .simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
+    form.draw();
+    form.visual
+        .simulate_mouse_move(at_70, MouseButton::Left, Modifiers::default());
+    form.draw();
+    form.visual
+        .simulate_mouse_up(at_70, MouseButton::Left, Modifiers::default());
+    form.visual
+        .simulate_mouse_move(track.center(), None, Modifiers::default());
+    assert_eq!(
+        *events.borrow(),
+        [Event::Change(50.), Event::Change(70.), Event::End(70.)]
+    );
+}
+
+#[gpui::test]
+fn a_move_without_a_button_when_no_drag_is_active_does_nothing(cx: &mut TestAppContext) {
+    let (mut form, events) = open(cx, |value| Slider::new("idle-move", "Drag", value), 25.);
+    let track = form.bounds("slider-track");
+    let outside = point(track.right() + px(20.), track.bottom() + px(25.));
+    for position in [
+        point(track.left(), track.center().y),
+        track.center(),
+        point(track.right(), track.center().y),
+        outside,
+    ] {
+        form.visual
+            .simulate_mouse_move(position, None, Modifiers::default());
+    }
+    assert!(events.borrow().is_empty());
+}

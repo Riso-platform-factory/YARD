@@ -20,7 +20,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## The controls
 
-All controls are controlled: the caller owns the value and passes it in. A change is reported by a callback or an event, and the caller sets the new value. A control never changes its value on its own.
+All controls are controlled: the caller owns the value and passes it in. A change is reported by a callback or an event, and the caller sets the new value. A control never changes its value on its own, except when the caller narrows a number field's range: the value is clamped, and `Changed` tells the caller. `TextField` and `NumberField` are entities: they take their label, help, and (for the number field) range and step from the builder, and the caller changes them later with `set_label`, `set_help`, `set_range`, `set_step`, and `set_large_step`. A setter that does not change anything does not notify. Changing the label, help, range, or step updates the accessible name, description, and range at once.
 
 Every enabled control is a tab stop. A disabled one keeps its focus handle with `tab_stop(false)`, ignores pointer, keys, and accessibility actions, and is marked `Disabled` on its node. The focus ring follows keyboard-navigation: shown after keyboard input, never shifting the layout.
 
@@ -93,7 +93,7 @@ name.update(cx, |field, cx| field.set_error(Some("Required".into()), cx));
 ```
 
 - **The field is an entity** that owns its `TextInput` and re-emits its `TextInputEvent`s (`Changed`, `Confirmed`).
-  - `text()`, `set_text(.., cx)`, `set_error(Option<SharedString>, cx)`, `set_disabled(bool, cx)`, `set_read_only(bool, cx)`, and the matching builders.
+  - `text()`, `set_text(.., cx)`, `set_error(Option<SharedString>, cx)`, `set_disabled(bool, cx)`, `set_read_only(bool, cx)`, `set_label(Option<SharedString>, cx)`, `set_help(Option<SharedString>, cx)`, and the matching builders.
   - `input()` gives the inner entity for focus.
 - **Chrome:**
   - the editor background, a border that is the focus color while focused and the error color while there is an error;
@@ -147,11 +147,13 @@ let size = cx.new(|cx| {
   - Stepped values are rounded to the precision, so stepping by 0.1 never shows `0.30000000000000004`.
   - The range's ends are rounded inward to the precision (a maximum of 1.2 at precision 0 is 1), so every value the field can reach is one it can show, and a button is disabled exactly at an end. A range that holds no value at the precision (0.1–0.2 at precision 0) makes the field disabled.
 - **Typing is free.** Intermediate text (`""`, `"-"`, `"1."`) can be typed without the field fighting it.
-  - **Committing:** on `enter` (also `Confirmed`) or when focus leaves, the text is parsed and clamped to the range. A valid number becomes the value; anything else reverts the text to the last value.
+  - **Committing:** on `enter` (also `Confirmed`) or when focus leaves, the text is parsed and clamped to the range. A valid number becomes the value; anything else reverts the text to the last value. A value set while text is being typed is replaced by the typed text when it commits.
   - **`commit(cx)`** commits the text being typed as `enter` does, without `Confirmed`, and returns the value: `Some(value)` when the text is a valid number (clamped and rounded) or unchanged, `None` when the text is not a number. Invalid text is left as typed and the value is unchanged, so a form can refuse to save and show the error. A form calls it before it reads `value()` from a button's click: a YARD button keeps the focus on mouse down, so clicking it does not commit the field.
   - **`value()`** is the committed value, never the text being typed.
   - **Changed:** `Changed` is emitted when the value changes, never per keystroke.
 - **Stepping starts from the number being typed.** Keys, buttons, and accessibility `Increment` and `Decrement` step from the text being typed when it is a valid number (clamped and rounded), or else from the value. The result becomes the value and replaces the text, with one `Changed` when the value changes (13 typed over 14 committed, then `up`, gives 14 and no `Changed`). A step is a change, logged as `form-control-change`, not a commit: it opens no `number-field-commit` group. The buttons are disabled by the same number: at the maximum, typing 10 enables `+`. With 14 committed, typing 20 and pressing `up` gives 21.
+- **`set_value` does not overwrite typing.** `set_value(v)` sets the committed value. It writes the field's text only when the text still equals the old formatted value; text that is being typed stays, and its commit on `enter` or blur wins over the value that was set meanwhile. `set_value` never emits `Changed`, and setting the same value does not notify.
+- **Setters:** `set_label`, `set_help`, `set_range(Option<(f64, f64)>, cx)`, `set_step(f64, cx)`, and `set_large_step(f64, cx)`. A new range rounds its ends inward as `.range` does, keeps text being typed until it commits, clamps the committed value with one `Changed` if the value moved, and the `−` and `+` buttons follow it. The buttons' names follow a change of language.
 - **Number format:** parsing and formatting use the locale's decimal separator (for example `,` in Vietnamese), in the field and its accessible value, with an optional sign. No grouping, no exponent, no expression; in a `,` locale a typed `.` is refused.
 - **Keys** (in the `NumberField` context, through `yard_keymap`):
   - `up` and `down` step by `step`;
@@ -190,7 +192,7 @@ Slider::new("volume", "Volume", value)
   - `space` and `enter` do nothing.
 - **Pointer:**
   - a press on the track jumps to that value and starts a drag;
-  - the drag follows the pointer outside the track until release.
+  - the drag follows the pointer outside the track until release. A drag whose release was never seen (for example, released outside the window) ends at the first mouse move without the left button: it counts as a release at the last value, once, with `on_change_end`. A later release of the left button anywhere does nothing.
 - **Events:**
   - `on_change` fires on every change: a drag move, a key, or an accessibility action;
   - `on_change_end` fires on release, or after a key or accessibility change.
@@ -217,6 +219,8 @@ Values the user enters can be private, so no group logs a text, a number the use
 
 - **What is refused:** an action on a disabled control is a `trace`. A bad slider range is a `WARN` once.
 - **Per frame:** drag moves and hover log only at `trace`.
+- **Setters:** a setter that changes the label, help, range, or step logs at `trace`.
+- **A lost release:** a slider drag that ends without a release logs `slider drag ended without a release` at `debug`, once.
 
 ## Tests
 

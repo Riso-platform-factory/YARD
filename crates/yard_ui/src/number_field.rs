@@ -147,21 +147,84 @@ impl NumberField {
         self.value
     }
 
+    /// Updates the committed value without emitting `Changed`. Pending edits
+    /// stay in the editor and take precedence when committed.
     pub fn set_value(&mut self, value: f64, cx: &mut Context<Self>) {
-        if value.is_finite() {
-            self.value = self.normalized(value);
-            self.write_value(cx);
+        if value.is_finite() && self.update_committed_value(self.normalized(value), cx) {
+            tracing::trace!(id = ?self.id, "number field value set");
+            cx.notify();
         }
     }
 
-    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        self.disabled = disabled || self.empty_range;
+    pub fn set_label(&mut self, label: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.label == label {
+            return;
+        }
+        self.label = label.clone();
         self.input
-            .update(cx, |input, cx| input.set_disabled(self.disabled, cx));
+            .update(cx, |input, cx| input.set_field_label(label, cx));
+        tracing::trace!(id = ?self.id, "number field label set");
+        cx.notify();
+    }
+
+    pub fn set_help(&mut self, help: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.help == help {
+            return;
+        }
+        self.help = help;
+        tracing::trace!(id = ?self.id, "number field help set");
+        self.update_description(cx);
+    }
+
+    /// Applies the range at the field's precision. Clamping the committed
+    /// value emits one `Changed` and preserves pending edits.
+    pub fn set_range(&mut self, bounds: Option<(f64, f64)>, cx: &mut Context<Self>) {
+        let old = (self.bounds, self.empty_range);
+        self.apply_range(bounds);
+        if old == (self.bounds, self.empty_range) {
+            return;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_disabled(self.is_disabled(), cx));
+        if self.update_committed_value(self.clamp(self.value), cx) {
+            cx.emit(NumberFieldEvent::Changed(self.value));
+        }
+        tracing::trace!(id = ?self.id, "number field range set");
+        cx.notify();
+    }
+
+    pub fn set_step(&mut self, step: f64, cx: &mut Context<Self>) {
+        if !step.is_finite() || step <= 0. || self.step == step {
+            return;
+        }
+        self.step = step;
+        tracing::trace!(id = ?self.id, "number field step set");
+        cx.notify();
+    }
+
+    pub fn set_large_step(&mut self, step: f64, cx: &mut Context<Self>) {
+        if !step.is_finite() || step <= 0. || self.large_step == Some(step) {
+            return;
+        }
+        self.large_step = Some(step);
+        tracing::trace!(id = ?self.id, "number field large step set");
+        cx.notify();
+    }
+
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled == disabled {
+            return;
+        }
+        self.disabled = disabled;
+        self.input
+            .update(cx, |input, cx| input.set_disabled(self.is_disabled(), cx));
         cx.notify();
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only == read_only {
+            return;
+        }
         self.read_only = read_only;
         self.input
             .update(cx, |input, cx| input.set_read_only(read_only, cx));
@@ -169,7 +232,14 @@ impl NumberField {
     }
 
     pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.error == error {
+            return;
+        }
         self.error = error;
+        self.update_description(cx);
+    }
+
+    fn update_description(&self, cx: &mut Context<Self>) {
         let description = self.description();
         self.input.update(cx, |input, cx| {
             input.set_field_accessibility(description, self.error.is_some(), cx)
@@ -181,8 +251,12 @@ impl NumberField {
         &self.input
     }
 
+    fn is_disabled(&self) -> bool {
+        self.disabled || self.empty_range
+    }
+
     fn editable(&self) -> bool {
-        !self.disabled && !self.read_only
+        !self.is_disabled() && !self.read_only
     }
     fn jump(&self) -> f64 {
         self.large_step
@@ -194,6 +268,22 @@ impl NumberField {
             (Some(error), Some(help)) => Some(format!("{error}. {help}").into()),
             (error, help) => error.clone().or_else(|| help.clone()),
         }
+    }
+
+    fn apply_range(&mut self, bounds: Option<(f64, f64)>) {
+        let Some((min, max)) =
+            bounds.filter(|(min, max)| min.is_finite() && max.is_finite() && min <= max)
+        else {
+            self.bounds = None;
+            self.empty_range = false;
+            return;
+        };
+        let scale = 10_f64.powi(self.precision as i32);
+        let min = inward_bound(min, scale, 1.);
+        let max = inward_bound(max, scale, -1.);
+        // A range narrower than its display precision can have no legal value.
+        self.empty_range = min > max;
+        self.bounds = (min <= max).then_some((min, max));
     }
 
     fn clamp(&self, value: f64) -> f64 {
@@ -215,6 +305,18 @@ impl NumberField {
         format!("{:.*}", self.precision, self.value()).replace('.', &self.decimal)
     }
 
+    fn update_committed_value(&mut self, next: f64, cx: &mut Context<Self>) -> bool {
+        if self.value == next {
+            return false;
+        }
+        let untouched = self.input.read(cx).text() == self.formatted();
+        self.value = next;
+        if untouched {
+            self.write_value(cx);
+        }
+        true
+    }
+
     fn write_value(&mut self, cx: &mut Context<Self>) {
         let text = self.formatted();
         self.input.update(cx, |input, cx| {
@@ -222,7 +324,6 @@ impl NumberField {
                 input.set_text(text, cx);
             }
         });
-        cx.notify();
     }
 
     fn change(&mut self, next: f64, cx: &mut Context<Self>) {
@@ -230,6 +331,7 @@ impl NumberField {
         let changed = self.value() != next;
         self.value = next;
         self.write_value(cx);
+        cx.notify();
         if changed {
             let _span = tracing::debug_span!("form-control-change", control = "number_field", id = ?self.id).entered();
             tracing::debug!("reporting form control change");
@@ -278,6 +380,7 @@ impl NumberField {
         }
         if self.commit(cx).is_none() {
             self.write_value(cx);
+            cx.notify();
         }
         if confirmed {
             cx.emit(NumberFieldEvent::Confirmed(self.value()));
@@ -336,7 +439,7 @@ impl NumberField {
         if self.error.is_some() {
             node.set_invalid(Invalid::True);
         }
-        if self.disabled {
+        if self.is_disabled() {
             node.set_disabled();
         } else {
             node.add_action(Action::Focus);
@@ -510,6 +613,7 @@ impl Render for NumberField {
         if self.decimal != decimal && !self.focus.is_focused(window) {
             self.decimal = decimal;
             self.write_value(cx);
+            cx.notify();
         }
         self.button_names = [
             yard_i18n::t(cx, "yard_ui.decrement"),
@@ -554,7 +658,7 @@ impl Render for NumberField {
                     label: self.label.clone(),
                     help: self.help.clone(),
                     error: self.error.clone(),
-                    disabled: self.disabled,
+                    disabled: self.is_disabled(),
                 }
                 .render(editor.into_any_element(), &self.input, window, cx),
             )
@@ -581,7 +685,7 @@ impl NumberFieldBuilder<'_> {
     }
 
     pub fn range(mut self, min: f64, max: f64) -> Self {
-        self.0.bounds = (min.is_finite() && max.is_finite() && min <= max).then_some((min, max));
+        self.0.bounds = Some((min, max));
         self
     }
 
@@ -623,15 +727,7 @@ impl NumberFieldBuilder<'_> {
 
     /// Builds the field with its default initial value.
     pub fn build(mut self) -> NumberField {
-        if let Some((min, max)) = self.0.bounds {
-            let scale = 10_f64.powi(self.0.precision as i32);
-            let min = inward_bound(min, scale, 1.);
-            let max = inward_bound(max, scale, -1.);
-            self.0.bounds = (min <= max).then_some((min, max));
-            // A range narrower than its display precision can have no legal value.
-            self.0.empty_range = min > max;
-            self.0.disabled |= self.0.empty_range;
-        }
+        self.0.apply_range(self.0.bounds);
         self.0.value = self.0.normalized(self.0.value);
         let text = self.0.formatted();
         let description = self.0.description();
@@ -640,7 +736,7 @@ impl NumberFieldBuilder<'_> {
             if let Some(label) = &self.0.label {
                 input.set_label(label.clone(), cx);
             }
-            input.set_disabled(self.0.disabled, cx);
+            input.set_disabled(self.0.is_disabled(), cx);
             input.set_read_only(self.0.read_only, cx);
             input.set_field_accessibility(description, self.0.error.is_some(), cx);
         });

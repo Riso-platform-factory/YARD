@@ -9,7 +9,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
+    fs, io,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -128,23 +128,38 @@ fn wait_for_already_running(child: &mut Child, stderr: &Path) {
 }
 
 fn snapshot(home: &Path) -> Snapshot {
-    fn visit(root: &Path, folder: &Path, files: &mut Snapshot) {
-        for entry in fs::read_dir(folder).unwrap() {
-            let path = entry.unwrap().path();
+    fn visit(root: &Path, folder: &Path, entries: fs::ReadDir, files: &mut Snapshot) {
+        for entry in entries {
+            let path = entry
+                .unwrap_or_else(|error| panic!("read_dir {}: {error}", folder.display()))
+                .path();
             let relative = path.strip_prefix(root).unwrap();
             if relative == Path::new("data/profile.lock") {
                 continue;
             }
             // Include the transport directory and modes. Never try to read
             // a socket as a regular file or follow a link out of the profile.
-            let metadata = fs::symlink_metadata(&path).unwrap();
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => panic!("symlink_metadata {}: {error}", path.display()),
+            };
             let bytes = if metadata.is_file() {
-                fs::read(&path).unwrap()
+                match fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => panic!("read {}: {error}", path.display()),
+                }
             } else {
                 Vec::new()
             };
             let modified = if metadata.is_dir() {
-                visit(root, &path, files);
+                let entries = match fs::read_dir(&path) {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => panic!("read_dir {}: {error}", path.display()),
+                };
+                visit(root, &path, entries, files);
                 SystemTime::UNIX_EPOCH
             } else {
                 metadata.modified().unwrap()
@@ -153,7 +168,9 @@ fn snapshot(home: &Path) -> Snapshot {
         }
     }
     let mut files = Snapshot::new();
-    visit(home, home, &mut files);
+    let entries =
+        fs::read_dir(home).unwrap_or_else(|error| panic!("read_dir {}: {error}", home.display()));
+    visit(home, home, entries, &mut files);
     files
 }
 

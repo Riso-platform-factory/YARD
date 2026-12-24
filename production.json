@@ -375,6 +375,12 @@
     },
     "promoted": "2026-12-07"
   },
+  "yard_shell/extension_store": {
+    "files": {
+      "crates/yard_shell/src/extension_store.rs": "7ebfe3d486d64db4"
+    },
+    "promoted": "2026-12-24"
+  },
   "yard_shell/external_open": {
     "files": {
       "crates/yard_shell/src/external_open.rs": "a1faac8ad2725817"
@@ -435,6 +441,12 @@
     },
     "promoted": "2026-12-15"
   },
+  "yard_shell/node_state": {
+    "files": {
+      "crates/yard_shell/src/node_state.rs": "047add15ec174118"
+    },
+    "promoted": "2026-12-24"
+  },
   "yard_shell/notification": {
     "files": {
       "crates/yard_shell/src/notification.rs": "4a4c69d6dc384392"
@@ -494,7 +506,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "d6ee6845bdb3ee8a",
+      "crates/yard_shell/src/shell.rs": "eb39f8a1f6dfc861",
       "crates/yard_shell/src/shell/debug.rs": "e535fdadfb0b7254",
       "crates/yard_shell/src/shell/items.rs": "69b5540727bd410b",
       "crates/yard_shell/src/shell/pages.rs": "4078f5db5602d36d",

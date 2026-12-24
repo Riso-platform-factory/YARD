@@ -31,6 +31,9 @@ mod editable_settings;
 mod extension_data;
 pub use extension_data::*;
 
+mod extension_store;
+pub use extension_store::*;
+
 mod external_open;
 pub use external_open::*;
 
@@ -38,6 +41,9 @@ mod file_dialog;
 
 mod file_watch;
 pub use file_watch::*;
+
+mod node_state;
+pub use node_state::*;
 
 mod notification;
 

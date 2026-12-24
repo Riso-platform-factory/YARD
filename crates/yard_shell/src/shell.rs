@@ -1,6 +1,10 @@
 //! Component factories and the root view kept by the main window.
 
-use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
+use super::extension_store::{extension_store, store_changed, valid_store_key};
+use super::node_state::{
+    capture_kept_window, close_session_window, register_shell_states, restore_view_state,
+    state_changed, state_window_opened,
+};
 use super::session::SessionWindow;
 use super::window_bounds::WindowPlacement;
 
@@ -70,8 +74,7 @@ use yard_layout::{Applied, ComponentId, Node, NodeId, Operation, Position, Props
 use yard_layout::{encode, load_saved};
 use yard_migrate::{LoadStatus, Loaded};
 use yard_paths::write_atomic;
-use yard_state::{self as state_format, SavedNode, WindowStates};
-use yard_state::{StoreValues, encode_store, load_store};
+use yard_state::WindowStates;
 pub use yard_ui::{CloseWindow, text_input};
 
 /// A read-only snapshot of one node in the extension's layout tree.
@@ -544,10 +547,10 @@ pub trait NodeState: Render {
 }
 
 #[derive(Clone, Copy)]
-struct StateRegistration {
-    view_type: TypeId,
-    save: fn(&AnyView, &App) -> serde_json::Value,
-    restore: fn(&AnyView, serde_json::Value, &mut Window, &mut App),
+pub(super) struct StateRegistration {
+    pub(super) view_type: TypeId,
+    pub(super) save: fn(&AnyView, &App) -> serde_json::Value,
+    pub(super) restore: fn(&AnyView, serde_json::Value, &mut Window, &mut App),
 }
 
 type TitleReader = Rc<dyn Fn(&AnyView, &App) -> Option<(SharedString, Option<yard_ui::IconName>)>>;
@@ -623,7 +626,7 @@ type ItemWindow = (gpui::AnyWindowHandle, Weak<RefCell<ItemSubscriptions>>);
 
 type ItemChildren = BTreeMap<(NodeId, String), Vec<NodeId>>;
 
-type ViewMap = BTreeMap<NodeId, AnyView>;
+pub(super) type ViewMap = BTreeMap<NodeId, AnyView>;
 
 const FRAME_NODES: &[&str] = &["window", "title_bar", "body", "status_bar"];
 const FRAME_COMPONENTS: &[&str] = &[
@@ -670,7 +673,7 @@ fn tab_region(index: isize, region: Div) -> Div {
     region.tab_index(index).tab_stop(false).tab_group()
 }
 
-struct WindowFrame {
+pub(super) struct WindowFrame {
     slots: Slots,
     focus: [FocusHandle; 6],
 }
@@ -1262,10 +1265,10 @@ struct NodeFocus {
     clipped: Cell<bool>,
 }
 
-struct NodeView {
+pub(super) struct NodeView {
     node: NodeId,
     focus: Option<Rc<NodeFocus>>,
-    view: AnyView,
+    pub(super) view: AnyView,
     zone: Option<DropZone>,
 }
 
@@ -1599,8 +1602,8 @@ struct Component {
 #[derive(Clone)]
 pub struct Slots {
     node: NodeId,
-    tree: Rc<RefCell<Layers>>,
-    views: Rc<RefCell<ViewMap>>,
+    pub(super) tree: Rc<RefCell<Layers>>,
+    pub(super) views: Rc<RefCell<ViewMap>>,
     items: Rc<RefCell<ItemChildren>>,
 }
 
@@ -1660,7 +1663,7 @@ pub enum LastWindowPolicy {
     KeepAlive,
 }
 
-struct Registry {
+pub(super) struct Registry {
     catalogs_registered: bool,
     layout_observers: LayoutObservers,
     next_layout_observer: u64,
@@ -1671,7 +1674,7 @@ struct Registry {
     files: FileRouting,
     components: BTreeMap<ComponentId, Component>,
     action_handlers: Vec<ActionHandler>,
-    states: BTreeMap<ComponentId, StateRegistration>,
+    pub(super) states: BTreeMap<ComponentId, StateRegistration>,
     titles: BTreeMap<ComponentId, TitleReader>,
     required: BTreeSet<ComponentId>,
     slots_for_one: Vec<(ComponentId, SlotName)>,
@@ -1701,13 +1704,13 @@ struct Registry {
     warned_window_opener: bool,
 }
 
-struct WindowState {
+pub(super) struct WindowState {
     own_title: Option<SharedString>,
     placement: Rc<WindowPlacement>,
     fullscreen_transition: Option<FullscreenTransition>,
     fullscreen_confirmed: bool,
-    pending_states: WindowStates,
-    state_errors: RefCell<BTreeSet<NodeId>>,
+    pub(super) pending_states: WindowStates,
+    pub(super) state_errors: RefCell<BTreeSet<NodeId>>,
     main: bool,
     named_nodes: BTreeSet<NodeId>,
     item_states: BTreeMap<(NodeId, String), ItemState>,
@@ -1723,8 +1726,8 @@ struct WindowState {
     empty_errors: RefCell<BTreeSet<NodeId>>,
     emptiness: RefCell<BTreeMap<NodeId, bool>>,
     laid_out: RefCell<BTreeMap<NodeId, (bool, bool)>>,
-    tree: Rc<RefCell<Layers>>,
-    views: Rc<RefCell<ViewMap>>,
+    pub(super) tree: Rc<RefCell<Layers>>,
+    pub(super) views: Rc<RefCell<ViewMap>>,
     tellers: BTreeMap<NodeId, Teller>,
     focus_handles: BTreeMap<NodeId, Rc<NodeFocus>>,
     bounds: BTreeMap<NodeId, Bounds<Pixels>>,
@@ -1733,7 +1736,7 @@ struct WindowState {
     tabs: Vec<WeakEntity<TabsView>>,
     tab_drag: Option<WeakEntity<DraggedNode>>,
     extension_root: Option<NodeId>,
-    zoomed: Option<NodeId>,
+    pub(super) zoomed: Option<NodeId>,
     shown_layout: SharedString,
     unavailable_layout: Option<String>,
     // Each skipped operation follows this many applied operations.
@@ -1751,7 +1754,7 @@ struct WindowState {
     cycle_drop: Option<NodeId>,
     /// The zoom saved at the last run, given once the window's views exist:
     /// `Some(None)` is a saved `null`.
-    given_zoom: Option<Option<String>>,
+    pub(super) given_zoom: Option<Option<String>>,
 }
 
 impl Default for Registry {
@@ -2121,7 +2124,7 @@ pub(crate) fn http_client_slot(cx: &App) -> Option<&OnceCell<Box<dyn Any>>> {
         .map(|registry| &registry.http_client_slot)
 }
 
-struct WindowScope {
+pub(super) struct WindowScope {
     owner: WindowOwner,
     previous: Option<gpui::WindowId>,
     _span: Option<tracing::span::EnteredSpan>,
@@ -2147,7 +2150,7 @@ fn owner_scope(id: gpui::WindowId, cx: &App) -> WindowScope {
     }
     scope
 }
-fn quiet_owner_scope(id: gpui::WindowId, cx: &App) -> WindowScope {
+pub(super) fn quiet_owner_scope(id: gpui::WindowId, cx: &App) -> WindowScope {
     let owner = cx
         .try_global::<Registry>()
         .map(|registry| registry.owner.clone())
@@ -2192,7 +2195,7 @@ fn selected_window(cx: &App) -> Option<gpui::WindowId> {
         .find(|id| registry.windows.contains_key(id))
         .copied()
 }
-fn try_window_state(cx: &App) -> Option<Rc<RefCell<WindowState>>> {
+pub(super) fn try_window_state(cx: &App) -> Option<Rc<RefCell<WindowState>>> {
     let registry = cx.try_global::<Registry>()?;
     Some(
         selected_window(cx)
@@ -2200,7 +2203,7 @@ fn try_window_state(cx: &App) -> Option<Rc<RefCell<WindowState>>> {
             .unwrap_or_else(|| registry.default.clone()),
     )
 }
-fn window_state(cx: &App) -> Rc<RefCell<WindowState>> {
+pub(super) fn window_state(cx: &App) -> Rc<RefCell<WindowState>> {
     try_window_state(cx).expect("the shell registry is initialized before accessing window state")
 }
 fn no_window(cx: &App) -> bool {
@@ -3096,10 +3099,10 @@ impl Render for Split {
     }
 }
 
-struct TabsView {
-    node: NodeId,
+pub(super) struct TabsView {
+    pub(super) node: NodeId,
     slots: Slots,
-    selected: Option<NodeId>,
+    pub(super) selected: Option<NodeId>,
     /// Whether the next layout selects the first child with a tab, from what
     /// the views say then: the selection was chosen from remembered emptiness.
     reselect: bool,
@@ -3113,7 +3116,7 @@ struct TabsView {
     seen_offset: Point<Pixels>,
     /// The ID of the tab saved at the last run, waiting for the decision:
     /// selected if it has a tab then. An item copy's ID is matched as written.
-    pending: Option<String>,
+    pub(super) pending: Option<String>,
 }
 
 impl TabsView {
@@ -4596,7 +4599,7 @@ fn node_of<'a>(tree: &'a Tree, id: &NodeId) -> Option<&'a Node> {
     find(tree, tree.root()?, &template_id(id))
 }
 
-fn component_of<'a>(tree: &'a Tree, id: &NodeId) -> Option<&'a ComponentId> {
+pub(super) fn component_of<'a>(tree: &'a Tree, id: &NodeId) -> Option<&'a ComponentId> {
     node_of(tree, id).map(|node| &node.component)
 }
 
@@ -8945,526 +8948,6 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
     apply_session_layer(cx, &saved.file, operations, &mut retired)
 }
 
-#[derive(Default)]
-struct ExtensionStores {
-    dir: Option<PathBuf>,
-    extensions: BTreeMap<String, ExtensionStore>,
-    no_folder_logged: bool,
-    quitting: bool,
-}
-
-impl Global for ExtensionStores {}
-
-struct ExtensionStore {
-    values: StoreValues,
-    saves: SaveQueue,
-}
-
-/// Sets the folder used to load and persist extension values.
-pub fn set_store_dir(cx: &mut App, dir: PathBuf) {
-    cx.default_global::<SavedFiles>();
-    let stores = cx.default_global::<ExtensionStores>();
-    if stores.dir.is_some() || !stores.extensions.is_empty() {
-        log::error!("the store folder must be set once before any extension store is read");
-        return;
-    }
-    stores.dir = Some(dir);
-    // A store first loaded by a quit observer is too late to run its own.
-    cx.on_app_quit(|cx| {
-        cx.global_mut::<ExtensionStores>().quitting = true;
-        std::future::ready(())
-    })
-    .detach();
-}
-
-fn valid_store_key(key: &str) -> bool {
-    if key.is_empty() {
-        tracing::info!(reason = "empty key", "refused");
-        return false;
-    }
-    true
-}
-
-fn extension_store<'a>(cx: &'a mut App, name: &str) -> &'a mut ExtensionStore {
-    let stores = cx.default_global::<ExtensionStores>();
-    if !stores.extensions.contains_key(name) {
-        let values = if let Some(dir) = &stores.dir {
-            let path = dir.join(format!("{name}.json"));
-            read_store_file(cx, name, &path)
-        } else {
-            if !std::mem::replace(&mut stores.no_folder_logged, true) {
-                tracing::debug!("no store folder");
-            }
-            StoreValues::new()
-        };
-        let extension = name.to_owned();
-        let saves = SaveQueue::new(
-            cx,
-            STATE_SAVE_DELAY,
-            Some(STATE_SAVE_MAX_WAIT),
-            OnQuit::Pending,
-            move |cx, reason| capture_store(cx, &extension, reason),
-        );
-        cx.global_mut::<ExtensionStores>()
-            .extensions
-            .insert(name.into(), ExtensionStore { values, saves });
-    }
-    cx.global_mut::<ExtensionStores>()
-        .extensions
-        .get_mut(name)
-        .expect("store is loaded")
-}
-
-fn read_store_file(cx: &App, name: &str, path: &Path) -> StoreValues {
-    let _group =
-        tracing::info_span!("store-read", extension = name, file = %path.display()).entered();
-    let loaded = load_store(path);
-    record_saved_file(cx, path, &loaded);
-    if loaded.status == LoadStatus::Missing {
-        tracing::debug!("no saved values");
-    }
-    if let Some(values) = &loaded.value {
-        tracing::debug!(keys = values.len(), "read");
-    }
-    loaded.value.unwrap_or_default()
-}
-
-fn store_changed(cx: &mut App, name: &str) {
-    let stores = cx.global::<ExtensionStores>();
-    if !stores.quitting && stores.dir.is_some() {
-        stores.extensions[name].saves.changed(cx);
-    }
-}
-
-fn capture_store(cx: &App, name: &str, reason: SaveReason) -> Option<Write> {
-    let stores = cx.global::<ExtensionStores>();
-    let path = stores.dir.as_ref()?.join(format!("{name}.json"));
-    let store = &stores.extensions[name];
-    let values = store.values.clone();
-    let extension = name.to_owned();
-    let keys = values.len();
-    let save_group =
-        move || tracing::info_span!("store-save", extension, keys, reason = reason.as_str());
-    if skip_saved_file(cx, &path, &save_group) {
-        return None;
-    }
-    let group = (reason == SaveReason::Change).then(&save_group);
-    Some(Box::new(move || {
-        let _group = group.unwrap_or_else(save_group).entered();
-        let text = encode_store(&values);
-        if write_atomic(&path, text.as_bytes()).is_err() {
-            return false;
-        }
-        tracing::debug!("saved");
-        true
-    }))
-}
-
-const STATE_SAVE_DELAY: Duration = Duration::from_millis(300);
-const STATE_SAVE_MAX_WAIT: Duration = Duration::from_secs(2);
-
-struct StateFile {
-    path: PathBuf,
-    pending: VecDeque<WindowStates>,
-    windows: Vec<gpui::AnyWindowHandle>,
-    closing: Option<gpui::WindowId>,
-    last_closed: RefCell<Option<WindowStates>>,
-    saves: SaveQueue,
-}
-
-impl Global for StateFile {}
-
-/// Reads the node states for startup and saves to the same file at quit.
-pub fn set_state_file(cx: &mut App, file: PathBuf) {
-    cx.default_global::<SavedFiles>();
-    let pending = read_state_file(cx, &file).into();
-    if cx.try_global::<StateFile>().is_some() {
-        let state_file = cx.global_mut::<StateFile>();
-        state_file.path = file;
-        state_file.pending = pending;
-        return;
-    }
-    let saves = SaveQueue::new(
-        cx,
-        STATE_SAVE_DELAY,
-        Some(STATE_SAVE_MAX_WAIT),
-        OnQuit::Snapshot,
-        capture_state,
-    );
-    cx.set_global(StateFile {
-        path: file,
-        pending,
-        windows: Vec::new(),
-        closing: None,
-        last_closed: RefCell::default(),
-        saves,
-    });
-}
-
-/// The calling view's state changed: save the states soon.
-pub fn state_changed(cx: &mut App) {
-    tracing::trace!("state changed");
-    if cx
-        .try_global::<StateFile>()
-        .is_some_and(|file| file.last_closed.borrow().is_none())
-    {
-        queue_state_save(cx);
-    }
-}
-
-/// Schedules a state save for the kept window when the app stays alive.
-pub fn save_closed_window_state(cx: &mut App) {
-    if cx
-        .try_global::<StateFile>()
-        .is_some_and(|file| file.last_closed.borrow().is_some())
-    {
-        queue_state_save(cx);
-    }
-}
-
-fn queue_state_save(cx: &App) {
-    let saves = &cx.global::<StateFile>().saves;
-    if !saves.quitting() && !saves.waiting() && saves.writing() {
-        tracing::debug!("state save queued");
-    }
-    saves.changed(cx);
-}
-
-fn read_state_file(cx: &App, file: &Path) -> Vec<WindowStates> {
-    let _group = tracing::info_span!("state-restore", file = %file.display()).entered();
-    let loaded = state_format::load_state(file);
-    record_saved_file(cx, file, &loaded);
-    if loaded.status == LoadStatus::Missing {
-        tracing::debug!("no saved state");
-    }
-    if let Some(windows) = &loaded.value {
-        tracing::debug!(
-            windows = windows.len(),
-            nodes = windows.iter().map(BTreeMap::len).sum::<usize>(),
-            "read"
-        );
-    }
-    loaded.value.unwrap_or_default()
-}
-
-/// Discards the pending node state of a saved window that could not be opened.
-pub fn discard_next_window_state(cx: &mut App) {
-    if cx.try_global::<StateFile>().is_some() {
-        cx.global_mut::<StateFile>().pending.pop_front();
-        tracing::debug!("discarded skipped window state");
-    }
-}
-
-fn state_window_opened(
-    cx: &mut App,
-    handle: gpui::AnyWindowHandle,
-    from_session: bool,
-    main: bool,
-) -> WindowStates {
-    if cx.try_global::<StateFile>().is_none() {
-        return WindowStates::new();
-    }
-    let state_file = cx.global_mut::<StateFile>();
-    let last_closed = state_file.last_closed.get_mut().take();
-    let pending = if from_session {
-        last_closed
-            .or_else(|| state_file.pending.pop_front())
-            .unwrap_or_default()
-    } else if main {
-        let first = state_file.pending.pop_front().unwrap_or_default();
-        state_file.pending.clear();
-        first
-    } else {
-        WindowStates::new()
-    };
-    state_file.windows.push(handle);
-    pending
-}
-
-fn close_session_window(cx: &mut App, id: gpui::WindowId) {
-    if cx.try_global::<StateFile>().is_some() {
-        let state_file = cx.global_mut::<StateFile>();
-        if !state_file.saves.quitting() {
-            state_file.windows.retain(|window| window.window_id() != id);
-            state_file.closing = Some(id);
-        }
-        super::session::window_closed(cx, id);
-        let file = cx.global_mut::<StateFile>();
-        file.closing = None;
-        if file.last_closed.get_mut().is_some() {
-            file.saves.cancel();
-        } else {
-            state_changed(cx);
-        }
-    } else {
-        super::session::window_closed(cx, id);
-    }
-}
-
-fn capture_kept_window(cx: &App, id: gpui::WindowId, state: &Rc<RefCell<WindowState>>) {
-    let Some(state_file) = cx
-        .try_global::<StateFile>()
-        .filter(|file| file.closing == Some(id))
-    else {
-        return;
-    };
-    // The view is going away, but another window can open before quit.
-    // Keep its state without opening a save group until there is a write.
-    let saved = StateCapture::prepare(cx, id, state.clone()).read(cx);
-    *state_file.last_closed.borrow_mut() = Some(saved);
-}
-
-fn capture_state(cx: &mut App, reason: SaveReason) -> Option<Write> {
-    let path = cx.global::<StateFile>().path.clone();
-    if skip_saved_file(cx, &path, || {
-        tracing::info_span!("state-save", reason = reason.as_str())
-    }) {
-        return None;
-    }
-    let state_file = cx.global_mut::<StateFile>();
-    let handles = if reason == SaveReason::Quit {
-        std::mem::take(&mut state_file.windows)
-    } else {
-        state_file.windows.clone()
-    };
-    let last_closed = if reason == SaveReason::Quit {
-        state_file.last_closed.get_mut().take()
-    } else {
-        state_file.last_closed.borrow().clone()
-    };
-    let (group, states) = if let Some(saved) = last_closed {
-        let group = tracing::info_span!(
-            "state-save",
-            windows = 1usize,
-            nodes = saved.len(),
-            reason = reason.as_str(),
-        );
-        (group, vec![saved])
-    } else {
-        let windows = handles
-            .into_iter()
-            .filter_map(|handle| {
-                let id = handle.window_id();
-                handle
-                    .update(cx, |_, _, cx| {
-                        let state = session_window_state(cx, id)?;
-                        Some(StateCapture::prepare(cx, id, state))
-                    })
-                    .ok()
-                    .flatten()
-            })
-            .collect::<Vec<_>>();
-        let group = tracing::info_span!(
-            "state-save",
-            windows = windows.len(),
-            nodes = windows.iter().map(StateCapture::len).sum::<usize>(),
-            reason = reason.as_str(),
-        );
-        let states = group.in_scope(|| {
-            windows
-                .into_iter()
-                .map(|capture| capture.read(cx))
-                .collect()
-        });
-        (group, states)
-    };
-    Some(Box::new(move || {
-        let _group = group.entered();
-        let text = state_format::encode(&states);
-        if write_atomic(&path, text.as_bytes()).is_err() {
-            return false;
-        }
-        tracing::debug!("saved");
-        true
-    }))
-}
-
-struct StateCapture {
-    window: gpui::WindowId,
-    owner: Rc<RefCell<WindowState>>,
-    waiting: WindowStates,
-    views: Vec<(NodeId, ComponentId, AnyView, StateRegistration)>,
-    wrong_types: Vec<NodeId>,
-}
-
-impl StateCapture {
-    // Determine the fields of the save span before calling any component's save_state.
-    fn prepare(cx: &App, window: gpui::WindowId, owner: Rc<RefCell<WindowState>>) -> Self {
-        let registry = cx.global::<Registry>();
-        let mut capture = Self {
-            window,
-            owner: owner.clone(),
-            waiting: WindowStates::new(),
-            views: Vec::new(),
-            wrong_types: Vec::new(),
-        };
-        let state = owner.borrow();
-        capture.waiting = state.pending_states.clone();
-        let tree = state.tree.borrow();
-        for (node, view) in state.views.borrow().iter() {
-            if node.as_str().contains('@') {
-                continue;
-            }
-            let Some(component) = component_of(tree.current(), node) else {
-                continue;
-            };
-            let Some(registration) = registry.states.get(component) else {
-                continue;
-            };
-            let wrapped = view
-                .clone()
-                .downcast::<NodeView>()
-                .expect("the registry stores node views");
-            let view = &wrapped.read(cx).view;
-            if view.entity_type() != registration.view_type {
-                capture.waiting.remove(node.as_str());
-                capture.wrong_types.push(node.clone());
-            } else if !capture.waiting.contains_key(node.as_str()) {
-                capture
-                    .views
-                    .push((node.clone(), component.clone(), view.clone(), *registration));
-            }
-        }
-        capture
-    }
-
-    fn len(&self) -> usize {
-        self.waiting.len() + self.views.len()
-    }
-
-    fn read(self, cx: &App) -> WindowStates {
-        let _group = tracing::info_span!("state-capture", window = self.window.as_u64()).entered();
-        let _window = quiet_owner_scope(self.window, cx);
-        for node in &self.wrong_types {
-            wrong_state_view(node, &self.owner.borrow());
-        }
-        let mut saved = self.waiting;
-        for (node, component, view, registration) in self.views {
-            saved.insert(
-                node.to_string(),
-                SavedNode {
-                    component: component.to_string(),
-                    state: (registration.save)(&view, cx),
-                },
-            );
-        }
-        saved
-    }
-}
-
-fn wrong_state_view(node: &NodeId, state: &WindowState) {
-    if state.state_errors.borrow_mut().insert(node.clone()) {
-        log::error!("view of node {node} is not the type that gives its state");
-    }
-    tracing::trace!(%node, "view is not the type that gives its state");
-}
-
-fn restore_view_state(node: &Node, view: &AnyView, window: &mut Window, cx: &mut App) {
-    let state = window_state(cx);
-    let registration = cx.global::<Registry>().states.get(&node.component).copied();
-    let (registration, saved) = {
-        let mut state = state.borrow_mut();
-        if registration.is_some_and(|registration| registration.view_type != view.entity_type()) {
-            wrong_state_view(&node.id, &state);
-            state.pending_states.remove(node.id.as_str());
-            return;
-        }
-        let Some(saved) = state.pending_states.get(node.id.as_str()) else {
-            return;
-        };
-        if saved.component != node.component.as_str() {
-            tracing::debug!(node = %node.id, saved = %saved.component, component = %node.component, "state skipped");
-            state.pending_states.remove(node.id.as_str());
-            return;
-        }
-        let Some(registration) = registration else {
-            tracing::debug!(node = %node.id, component = %node.component, "state waiting: component has no state registration");
-            return;
-        };
-        let saved = state.pending_states.remove(node.id.as_str()).unwrap();
-        (registration, saved)
-    };
-    (registration.restore)(view, saved.state, window, cx);
-    tracing::debug!(node = %node.id, "state given");
-}
-
-/// The shell keeps the state of its own containers as an extension keeps a
-/// node's: the tab a tabs container shows, and the node that fills the window.
-fn register_shell_states(cx: &mut App) {
-    let shell_states = [
-        (
-            "yard.tabs",
-            StateRegistration {
-                view_type: TypeId::of::<TabsView>(),
-                save: |view, cx| {
-                    let tabs = view
-                        .clone()
-                        .downcast::<TabsView>()
-                        .expect("checked state view type");
-                    let tabs = tabs.read(cx);
-                    let selected = tabs
-                        .pending
-                        .as_deref()
-                        .or(tabs.selected.as_ref().map(NodeId::as_str));
-                    serde_json::json!({ "selected": selected })
-                },
-                restore: |view, state, _, cx| {
-                    let tabs = view
-                        .clone()
-                        .downcast::<TabsView>()
-                        .expect("checked state view type");
-                    tabs.update(cx, |tabs, _| {
-                        if let Some(saved) = read_view_state(&tabs.node, &state, "selected") {
-                            tabs.pending = saved;
-                        }
-                    });
-                },
-            },
-        ),
-        (
-            "yard.window",
-            StateRegistration {
-                view_type: TypeId::of::<WindowFrame>(),
-                save: |_, cx| {
-                    let zoomed =
-                        try_window_state(cx).and_then(|state| state.borrow().zoomed.clone());
-                    serde_json::json!({ "zoomed": zoomed.as_ref().map(NodeId::as_str) })
-                },
-                restore: |_, state, _, cx| {
-                    let node = NodeId::parse("window").unwrap();
-                    if let Some(given) = read_view_state(&node, &state, "zoomed") {
-                        window_state(cx).borrow_mut().given_zoom = Some(given);
-                    }
-                },
-            },
-        ),
-    ];
-    for (component, registration) in shell_states {
-        let component = ComponentId::parse(component).unwrap();
-        let registry = cx.default_global::<Registry>();
-        if registry.states.contains_key(&component) {
-            continue;
-        }
-        let _group = tracing::info_span!("state-register", component = %component).entered();
-        registry.states.insert(component, registration);
-        tracing::debug!("registered");
-    }
-}
-
-/// Reads `{"<key>": "<node ID>" | null}`; `None` when it cannot be read,
-/// after a warning, so that the default is kept.
-fn read_view_state(node: &NodeId, state: &serde_json::Value, key: &str) -> Option<Option<String>> {
-    let read = match state.get(key) {
-        Some(serde_json::Value::Null) => Some(None),
-        Some(serde_json::Value::String(value)) => Some(Some(value.clone())),
-        _ => None,
-    };
-    if read.is_none() {
-        log::warn!("the saved state of node {node} cannot be read: {state}");
-    }
-    read
-}
-
 /// Why a node cannot be zoomed now, if it cannot: a node in the body, not
 /// its root, shown, and with a view once the window's views exist.
 fn zoom_refusal(state: &WindowState, id: &NodeId) -> Option<&'static str> {
@@ -9513,7 +8996,10 @@ fn view_state_changed(cx: &mut App) {
     }
 }
 
-fn session_window_state(cx: &App, id: gpui::WindowId) -> Option<Rc<RefCell<WindowState>>> {
+pub(super) fn session_window_state(
+    cx: &App,
+    id: gpui::WindowId,
+) -> Option<Rc<RefCell<WindowState>>> {
     cx.try_global::<Registry>()?.windows.get(&id)?.upgrade()
 }
 

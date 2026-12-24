@@ -2,7 +2,7 @@
 //! next start, as Zed's session reopens its windows.
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, DisplayId, Global, PlatformDisplay, Task, Window, WindowBounds,
+    AnyWindowHandle, App, Bounds, DisplayId, Global, PlatformDisplay, Window, WindowBounds,
     WindowId, point, px, size,
 };
 use serde::{Deserialize, Serialize};
@@ -14,11 +14,11 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tracing::Instrument as _;
 use yard_layout::{Operation, decode, encode};
 use yard_migrate::{Format, LoadStatus};
 use yard_paths::write_atomic;
 
+use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
 use super::shell::{
     SavedFiles, SideBarState, pages, record_saved_file, saved_file_checked, side_bars,
     skip_saved_file,
@@ -266,7 +266,7 @@ struct SessionState {
     file: Option<PathBuf>,
     /// Startup bytes retained until the first restore failure.
     original: Option<Vec<u8>>,
-    /// A failed restore is backed up once, under the write sequence lock.
+    /// A failed restore is backed up once, before replacing the session.
     failed_backup: Arc<Mutex<Option<Vec<u8>>>>,
     /// Every open shell window, in the order it opened.
     windows: Vec<AnyWindowHandle>,
@@ -276,17 +276,13 @@ struct SessionState {
     kept: Option<KeptWindow>,
     /// The windows already logged as left out of a save.
     warned: BTreeSet<WindowId>,
-    /// The save that waits.
-    pending: Option<Task<()>>,
-    /// The application quits: its windows close without leaving the session.
-    quitting: bool,
-    /// The quit flush is registered.
-    flush_on_quit: bool,
-    /// The number of the last write started.
-    sequence: u64,
-    /// The number of the last write done, so that an older write never
-    /// replaces a newer one.
-    written: Arc<Mutex<u64>>,
+    saves: Option<SaveQueue>,
+}
+
+impl SessionState {
+    fn quitting(&self) -> bool {
+        self.saves.as_ref().is_some_and(SaveQueue::quitting)
+    }
 }
 
 /// Keeps `file` up to date with every open window, as described above.
@@ -296,29 +292,13 @@ pub fn track_session(cx: &mut App, file: PathBuf) {
         saved_session(cx, &file);
     }
     tracing::debug!(file = %file.display(), "session file set");
-    let register_quit = {
-        let mut state = cx.default_global::<Session>().0.borrow_mut();
+    cx.default_global::<Session>();
+    {
+        let mut state = cx.global::<Session>().0.borrow_mut();
         state.file = Some(file);
-        !std::mem::replace(&mut state.flush_on_quit, true)
-    };
-    if register_quit {
-        // The application quits: save every window still open, once, before
-        // the windows close, and keep the process until it is written.
-        cx.on_app_quit(|cx| {
-            if let Some(session) = cx.try_global::<Session>() {
-                let mut state = session.0.borrow_mut();
-                state.quitting = true;
-                // Dropping the waiting save cancels its timer.
-                state.pending.take();
-            }
-            let flush = write(cx);
-            async move {
-                if let Some(flush) = flush {
-                    flush.await;
-                }
-            }
-        })
-        .detach();
+        state
+            .saves
+            .get_or_insert_with(|| SaveQueue::new(cx, SAVE_DELAY, None, OnQuit::Snapshot, capture));
     }
     queue_save(cx);
 }
@@ -370,7 +350,7 @@ pub(super) fn window_closed(cx: &mut App, id: WindowId) {
             return;
         };
         let mut state = session.0.borrow_mut();
-        if state.quitting {
+        if state.quitting() {
             return;
         }
         let last = state.windows.iter().all(|window| window.window_id() == id);
@@ -446,29 +426,12 @@ fn queue_save(cx: &App) {
     let Some(session) = cx.try_global::<Session>() else {
         return;
     };
-    let mut state = session.0.borrow_mut();
-    if state.file.is_none() || state.quitting {
-        return;
-    }
-    if state.pending.is_some() {
+    let state = session.0.borrow();
+    let Some(saves) = &state.saves else { return };
+    if saves.waiting() {
         tracing::trace!("session changed");
-        return;
     }
-    state.pending = Some(cx.spawn(async move |cx| {
-        cx.background_executor().timer(SAVE_DELAY).await;
-        cx.update(|cx| {
-            let pending = cx
-                .try_global::<Session>()
-                .and_then(|session| session.0.borrow_mut().pending.take());
-            // This task is the one that waited: let it finish.
-            if let Some(pending) = pending {
-                pending.detach();
-            }
-            if let Some(write) = write(cx) {
-                write.detach();
-            }
-        });
-    }));
+    saves.changed(cx);
 }
 
 /// A window the session cannot read is left out of the save: logged once
@@ -485,9 +448,8 @@ fn left_out(cx: &App, id: WindowId, reason: &str) {
     }
 }
 
-/// Writes every open window on the background executor, inside the save's
-/// group.
-fn write(cx: &mut App) -> Option<Task<()>> {
+/// Capture every open window before GPUI releases it on quit.
+fn capture(cx: &mut App, reason: SaveReason) -> Option<Write> {
     let file = cx.try_global::<Session>()?.0.borrow().file.clone()?;
     if skip_saved_file(cx, &file, || tracing::info_span!("session-save")) {
         return None;
@@ -516,7 +478,9 @@ fn write(cx: &mut App) -> Option<Task<()>> {
             let (bounds, display) = {
                 let state = cx.global::<Session>().0.borrow();
                 match state.bounds.get(&id) {
-                    Some(saved) if !state.quitting || !window.is_window_active() => saved.clone(),
+                    Some(saved) if reason != SaveReason::Quit || !window.is_window_active() => {
+                        saved.clone()
+                    }
                     _ => placement(window, cx),
                 }
             };
@@ -547,38 +511,22 @@ fn write(cx: &mut App) -> Option<Task<()>> {
         windows,
     })
     .expect("the session encodes as JSON");
-    let (sequence, written, failed_backup) = {
-        let mut state = cx.global::<Session>().0.borrow_mut();
-        state.sequence += 1;
-        (
-            state.sequence,
-            state.written.clone(),
-            state.failed_backup.clone(),
-        )
-    };
-    Some(
-        cx.background_executor().spawn(
-            async move {
-                let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-                if *written > sequence {
-                    tracing::debug!("skipped: a newer save is written");
-                    return;
-                }
-                let mut backup = failed_backup.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(original) = backup.as_ref() {
-                    let mut name = file.file_name().unwrap_or_default().to_os_string();
-                    name.push(".failed.bak");
-                    if write_atomic(&file.with_file_name(name), original).is_err() {
-                        return;
-                    }
-                    backup.take();
-                }
-                if write_atomic(&file, &bytes).is_ok() {
-                    tracing::debug!("saved");
-                }
-                *written = sequence;
+    let failed_backup = cx.global::<Session>().0.borrow().failed_backup.clone();
+    Some(Box::new(move || {
+        let _group = group.entered();
+        let mut backup = failed_backup.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(original) = backup.as_ref() {
+            let mut name = file.file_name().unwrap_or_default().to_os_string();
+            name.push(".failed.bak");
+            if write_atomic(&file.with_file_name(name), original).is_err() {
+                return false;
             }
-            .instrument(group),
-        ),
-    )
+            backup.take();
+        }
+        if write_atomic(&file, &bytes).is_err() {
+            return false;
+        }
+        tracing::debug!("saved");
+        true
+    }))
 }

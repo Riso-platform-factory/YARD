@@ -143,6 +143,16 @@ impl Trace {
     fn lines(&self) -> Vec<String> {
         self.0.lock().unwrap().lines.clone()
     }
+
+    fn span_count(&self, name: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .spans
+            .iter()
+            .filter(|span| span.as_str() == name)
+            .count()
+    }
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
@@ -622,5 +632,149 @@ fn a_window_the_session_cannot_read_is_left_out_with_a_warning(cx: &mut TestAppC
             trace.lines()
         );
         assert!(kept_shell.borrow().is_some());
+    });
+}
+
+// A failed session save leaves the newest state pending; the next change
+// writes it once the obstruction is gone.
+#[gpui::test]
+fn a_failed_session_save_is_written_at_the_next_change(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let temp = TempDir::new();
+        let file = temp.path().join("session.json");
+        let mut app = cx.new_app();
+        let host = extension(&mut app);
+        app.update(|cx| track_session(cx, file.clone()));
+        let window = open(&mut app);
+        activate(window, &mut app);
+        settle(&mut app);
+        if file.exists() {
+            fs::remove_file(&file).unwrap();
+        }
+        // A directory at the target path blocks `write_atomic`'s rename on
+        // macOS, Linux, and Windows alike.
+        fs::create_dir(&file).unwrap();
+        RECORDS.lock().unwrap().clear();
+
+        app.update(|cx| host.set_hidden(cx, "b", true));
+        settle(&mut app);
+        assert!(file.is_dir(), "obstruction should still be in place");
+        let warnings = problems();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+        fs::remove_dir(&file).unwrap();
+        app.update(|cx| host.set_hidden(cx, "c", true));
+        settle(&mut app);
+        assert!(
+            file.is_file(),
+            "the session change after a failed write did not save"
+        );
+        assert_eq!(
+            session_json(&file)["windows"][0]["layers"]["yard.default"],
+            json!([
+                {"op": "hide", "node": "b"},
+                {"op": "hide", "node": "c"},
+            ])
+        );
+        assert_eq!(problems().len(), 1, "{:?}", problems());
+    });
+}
+
+// A failed session save is not counted as written: once the obstruction is
+// gone, quitting flushes that state to `session.json`.
+#[gpui::test]
+fn a_failed_session_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let temp = TempDir::new();
+        let file = temp.path().join("session.json");
+        let mut app = cx.new_app();
+        let host = extension(&mut app);
+        app.update(|cx| track_session(cx, file.clone()));
+        let window = open(&mut app);
+        activate(window, &mut app);
+        settle(&mut app);
+        if file.exists() {
+            fs::remove_file(&file).unwrap();
+        }
+        // A directory at the target path blocks `write_atomic`'s rename on
+        // macOS, Linux, and Windows alike.
+        fs::create_dir(&file).unwrap();
+        RECORDS.lock().unwrap().clear();
+
+        app.update(|cx| host.set_hidden(cx, "b", true));
+        settle(&mut app);
+        assert!(file.is_dir(), "obstruction should still be in place");
+        let warnings = problems();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+        fs::remove_dir(&file).unwrap();
+        app.quit();
+        app.run_until_parked();
+        assert!(
+            file.is_file(),
+            "the failed session save was not written by the flush on quit"
+        );
+        assert_eq!(
+            session_json(&file)["windows"][0]["layers"]["yard.default"],
+            hide("b")
+        );
+        assert_eq!(problems().len(), 1, "{:?}", problems());
+    });
+}
+
+// A change made while a background session save has been spawned is written
+// after it finishes, so the file ends with the newest state.
+#[gpui::test]
+fn a_change_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
+    captured(cx, |cx, trace| {
+        let temp = TempDir::new();
+        let file = temp.path().join("session.json");
+        let mut app = cx.new_app();
+        let host = extension(&mut app);
+        app.update(|cx| track_session(cx, file.clone()));
+        let window = open(&mut app);
+        activate(window, &mut app);
+        settle(&mut app);
+        if file.exists() {
+            fs::remove_file(&file).unwrap();
+        }
+        let saves_before = trace.span_count("session-save");
+
+        app.update(|cx| host.set_hidden(cx, "a", true));
+        app.run_until_parked();
+        let executor = app.executor();
+        for _ in 0..50 {
+            if trace.span_count("session-save") > saves_before {
+                break;
+            }
+            if !executor.tick() {
+                assert!(
+                    executor
+                        .dispatcher()
+                        .as_test()
+                        .unwrap()
+                        .advance_clock_to_next_timer(),
+                    "timed out waiting for the first session save to start"
+                );
+            }
+        }
+        assert_eq!(trace.span_count("session-save"), saves_before + 1);
+        assert!(
+            !file.exists(),
+            "the first background save has already written before the second change"
+        );
+
+        app.update(|cx| host.set_hidden(cx, "b", true));
+        settle(&mut app);
+        assert!(file.is_file(), "the follow-up session save did not write");
+        assert_eq!(trace.span_count("session-save"), saves_before + 2);
+        assert_eq!(
+            session_json(&file)["windows"][0]["layers"]["yard.default"],
+            json!([
+                {"op": "hide", "node": "a"},
+                {"op": "hide", "node": "b"},
+            ])
+        );
+        assert!(problems().is_empty(), "{:?}", problems());
     });
 }

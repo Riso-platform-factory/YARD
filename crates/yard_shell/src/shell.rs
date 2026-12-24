@@ -1,5 +1,6 @@
 //! Component factories and the root view kept by the main window.
 
+use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
 use super::session::SessionWindow;
 use super::window_bounds::WindowPlacement;
 
@@ -60,8 +61,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::{Arc, Mutex, PoisonError},
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Duration,
 };
 use tracing::Instrument as _;
 use yard_layout::Layers;
@@ -8954,14 +8955,9 @@ struct ExtensionStores {
 
 impl Global for ExtensionStores {}
 
-#[derive(Default)]
 struct ExtensionStore {
     values: StoreValues,
-    burst: Option<StateSaveBurst>,
-    continuation: Option<StateSaveBurst>,
-    save_task: Option<gpui::Task<()>>,
-    revision: u64,
-    written: Arc<Mutex<u64>>,
+    saves: SaveQueue,
 }
 
 /// Sets the folder used to load and persist extension values.
@@ -8973,34 +8969,10 @@ pub fn set_store_dir(cx: &mut App, dir: PathBuf) {
         return;
     }
     stores.dir = Some(dir);
+    // A store first loaded by a quit observer is too late to run its own.
     cx.on_app_quit(|cx| {
-        let stores = cx.global_mut::<ExtensionStores>();
-        stores.quitting = true;
-        let names = stores
-            .extensions
-            .iter_mut()
-            .filter_map(|(name, store)| {
-                store.save_task.take();
-                let pending = match store.written.try_lock() {
-                    Ok(written) => store.revision > *written,
-                    Err(std::sync::TryLockError::Poisoned(error)) => {
-                        store.revision > *error.into_inner()
-                    }
-                    // The background save may still succeed. Check again after it finishes.
-                    Err(std::sync::TryLockError::WouldBlock) => true,
-                };
-                pending.then(|| name.clone())
-            })
-            .collect::<Vec<_>>();
-        let writes = names
-            .iter()
-            .map(|name| write_store_file(cx, name, StateSaveReason::Quit))
-            .collect::<Vec<_>>();
-        async move {
-            for write in writes {
-                write.await;
-            }
-        }
+        cx.global_mut::<ExtensionStores>().quitting = true;
+        std::future::ready(())
     })
     .detach();
 }
@@ -9025,13 +8997,17 @@ fn extension_store<'a>(cx: &'a mut App, name: &str) -> &'a mut ExtensionStore {
             }
             StoreValues::new()
         };
-        cx.global_mut::<ExtensionStores>().extensions.insert(
-            name.into(),
-            ExtensionStore {
-                values,
-                ..Default::default()
-            },
+        let extension = name.to_owned();
+        let saves = SaveQueue::new(
+            cx,
+            STATE_SAVE_DELAY,
+            Some(STATE_SAVE_MAX_WAIT),
+            OnQuit::Pending,
+            move |cx, reason| capture_store(cx, &extension, reason),
         );
+        cx.global_mut::<ExtensionStores>()
+            .extensions
+            .insert(name.into(), ExtensionStore { values, saves });
     }
     cx.global_mut::<ExtensionStores>()
         .extensions
@@ -9054,141 +9030,46 @@ fn read_store_file(cx: &App, name: &str, path: &Path) -> StoreValues {
 }
 
 fn store_changed(cx: &mut App, name: &str) {
-    let now = cx.background_executor().now();
-    let stores = cx.global_mut::<ExtensionStores>();
-    if stores.quitting || stores.dir.is_none() {
-        return;
+    let stores = cx.global::<ExtensionStores>();
+    if !stores.quitting && stores.dir.is_some() {
+        stores.extensions[name].saves.changed(cx);
     }
-    let store = stores.extensions.get_mut(name).expect("store is loaded");
-    store.revision += 1;
-    store.burst = Some(StateSaveBurst::changed(
-        now,
-        store.burst,
-        &mut store.continuation,
-    ));
-    if store.save_task.is_some() {
-        return;
-    }
-
-    let extension = name.to_owned();
-    let task = cx.spawn(async move |cx| {
-        let executor = cx.background_executor().clone();
-        while let Some(burst) = wait_for_save(&executor, || {
-            cx.update(|cx| cx.global::<ExtensionStores>().extensions[&extension].burst)
-        })
-        .await
-        {
-            let write = cx.update(|cx| {
-                let store = extension_store(cx, &extension);
-                store.burst = None;
-                store.continuation = (burst.deadline() < burst.quiet_until).then_some(burst);
-                write_store_file(cx, &extension, StateSaveReason::Change)
-            });
-            write.await;
-        }
-        cx.update(|cx| {
-            if let Some(task) = extension_store(cx, &extension).save_task.take() {
-                task.detach();
-            }
-        });
-    });
-    extension_store(cx, name).save_task = Some(task);
 }
 
-fn write_store_file(cx: &mut App, name: &str, reason: StateSaveReason) -> gpui::Task<()> {
-    let stores = cx.global_mut::<ExtensionStores>();
-    let path = stores
-        .dir
-        .as_ref()
-        .expect("store folder is set")
-        .join(format!("{name}.json"));
-    let store = stores.extensions.get_mut(name).expect("store is loaded");
-    let revision = store.revision;
-    let written = store.written.clone();
+fn capture_store(cx: &App, name: &str, reason: SaveReason) -> Option<Write> {
+    let stores = cx.global::<ExtensionStores>();
+    let path = stores.dir.as_ref()?.join(format!("{name}.json"));
+    let store = &stores.extensions[name];
     let values = store.values.clone();
     let extension = name.to_owned();
     let keys = values.len();
     let save_group =
         move || tracing::info_span!("store-save", extension, keys, reason = reason.as_str());
     if skip_saved_file(cx, &path, &save_group) {
-        return gpui::Task::ready(());
+        return None;
     }
-    let group = (reason == StateSaveReason::Change).then(&save_group);
-    cx.background_executor().spawn(async move {
-        let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-        if *written >= revision {
-            return;
-        }
+    let group = (reason == SaveReason::Change).then(&save_group);
+    Some(Box::new(move || {
         let _group = group.unwrap_or_else(save_group).entered();
         let text = encode_store(&values);
-        if write_atomic(&path, text.as_bytes()).is_ok() {
-            *written = revision;
-            tracing::debug!("saved");
+        if write_atomic(&path, text.as_bytes()).is_err() {
+            return false;
         }
-    })
+        tracing::debug!("saved");
+        true
+    }))
 }
 
 const STATE_SAVE_DELAY: Duration = Duration::from_millis(300);
 const STATE_SAVE_MAX_WAIT: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Copy)]
-struct StateSaveBurst {
-    first: Instant,
-    quiet_until: Instant,
-}
-
-impl StateSaveBurst {
-    fn changed(now: Instant, burst: Option<Self>, continuation: &mut Option<Self>) -> Self {
-        let first = burst.map_or_else(
-            || {
-                // A capped burst can continue across its save. Anchor the next
-                // cap to the preceding one while changes are still arriving.
-                continuation
-                    .take()
-                    .filter(|burst| now < burst.quiet_until)
-                    .map_or(now, Self::deadline)
-            },
-            |burst| burst.first,
-        );
-        Self {
-            first,
-            quiet_until: now + STATE_SAVE_DELAY,
-        }
-    }
-
-    fn deadline(self) -> Instant {
-        self.quiet_until.min(self.first + STATE_SAVE_MAX_WAIT)
-    }
-}
-
-async fn wait_for_save(
-    executor: &gpui::BackgroundExecutor,
-    mut pending: impl FnMut() -> Option<StateSaveBurst>,
-) -> Option<StateSaveBurst> {
-    while let Some(burst) = pending() {
-        let delay = burst.deadline().saturating_duration_since(executor.now());
-        if delay.is_zero() {
-            return Some(burst);
-        }
-        executor.timer(delay).await;
-    }
-    None
-}
-
-#[derive(Default)]
 struct StateFile {
     path: PathBuf,
     pending: VecDeque<WindowStates>,
     windows: Vec<gpui::AnyWindowHandle>,
     closing: Option<gpui::WindowId>,
     last_closed: RefCell<Option<WindowStates>>,
-    quitting: bool,
-    burst: Option<StateSaveBurst>,
-    continuation: Option<StateSaveBurst>,
-    save_task: Option<gpui::Task<()>>,
-    writing: bool,
-    sequence: u64,
-    written: Arc<Mutex<u64>>,
+    saves: SaveQueue,
 }
 
 impl Global for StateFile {}
@@ -9196,22 +9077,28 @@ impl Global for StateFile {}
 /// Reads the node states for startup and saves to the same file at quit.
 pub fn set_state_file(cx: &mut App, file: PathBuf) {
     cx.default_global::<SavedFiles>();
-    let first = cx.try_global::<StateFile>().is_none();
-    let pending = read_state_file(cx, &file);
-    let state_file = cx.default_global::<StateFile>();
-    state_file.path = file;
-    state_file.pending = pending.into();
-    if first {
-        cx.on_app_quit(|cx| {
-            let write = flush_state_file(cx);
-            async move {
-                if let Some(write) = write {
-                    write.await;
-                }
-            }
-        })
-        .detach();
+    let pending = read_state_file(cx, &file).into();
+    if cx.try_global::<StateFile>().is_some() {
+        let state_file = cx.global_mut::<StateFile>();
+        state_file.path = file;
+        state_file.pending = pending;
+        return;
     }
+    let saves = SaveQueue::new(
+        cx,
+        STATE_SAVE_DELAY,
+        Some(STATE_SAVE_MAX_WAIT),
+        OnQuit::Snapshot,
+        capture_state,
+    );
+    cx.set_global(StateFile {
+        path: file,
+        pending,
+        windows: Vec::new(),
+        closing: None,
+        last_closed: RefCell::default(),
+        saves,
+    });
 }
 
 /// The calling view's state changed: save the states soon.
@@ -9219,7 +9106,7 @@ pub fn state_changed(cx: &mut App) {
     tracing::trace!("state changed");
     if cx
         .try_global::<StateFile>()
-        .is_some_and(|file| !file.quitting && file.last_closed.borrow().is_none())
+        .is_some_and(|file| file.last_closed.borrow().is_none())
     {
         queue_state_save(cx);
     }
@@ -9229,47 +9116,18 @@ pub fn state_changed(cx: &mut App) {
 pub fn save_closed_window_state(cx: &mut App) {
     if cx
         .try_global::<StateFile>()
-        .is_some_and(|file| !file.quitting && file.last_closed.borrow().is_some())
+        .is_some_and(|file| file.last_closed.borrow().is_some())
     {
         queue_state_save(cx);
     }
 }
 
-fn queue_state_save(cx: &mut App) {
-    let now = cx.background_executor().now();
-    let file = cx.global_mut::<StateFile>();
-    if file.writing && file.burst.is_none() {
+fn queue_state_save(cx: &App) {
+    let saves = &cx.global::<StateFile>().saves;
+    if !saves.quitting() && !saves.waiting() && saves.writing() {
         tracing::debug!("state save queued");
     }
-    file.burst = Some(StateSaveBurst::changed(
-        now,
-        file.burst,
-        &mut file.continuation,
-    ));
-    if file.save_task.is_none() {
-        let task = cx.spawn(async |cx| {
-            let executor = cx.background_executor().clone();
-            while let Some(burst) =
-                wait_for_save(&executor, || cx.update(|cx| cx.global::<StateFile>().burst)).await
-            {
-                let write = cx.update(|cx| {
-                    let file = cx.global_mut::<StateFile>();
-                    file.burst = None;
-                    file.continuation = (burst.deadline() < burst.quiet_until).then_some(burst);
-                    file.writing = true;
-                    write_state_file(cx, StateSaveReason::Change)
-                });
-                write.await;
-                cx.update(|cx| cx.global_mut::<StateFile>().writing = false);
-            }
-            cx.update(|cx| {
-                if let Some(task) = cx.global_mut::<StateFile>().save_task.take() {
-                    task.detach();
-                }
-            });
-        });
-        cx.global_mut::<StateFile>().save_task = Some(task);
-    }
+    saves.changed(cx);
 }
 
 fn read_state_file(cx: &App, file: &Path) -> Vec<WindowStates> {
@@ -9326,7 +9184,7 @@ fn state_window_opened(
 fn close_session_window(cx: &mut App, id: gpui::WindowId) {
     if cx.try_global::<StateFile>().is_some() {
         let state_file = cx.global_mut::<StateFile>();
-        if !state_file.quitting {
+        if !state_file.saves.quitting() {
             state_file.windows.retain(|window| window.window_id() != id);
             state_file.closing = Some(id);
         }
@@ -9334,11 +9192,7 @@ fn close_session_window(cx: &mut App, id: gpui::WindowId) {
         let file = cx.global_mut::<StateFile>();
         file.closing = None;
         if file.last_closed.get_mut().is_some() {
-            file.burst = None;
-            file.continuation = None;
-            if !file.writing {
-                file.save_task.take();
-            }
+            file.saves.cancel();
         } else {
             state_changed(cx);
         }
@@ -9360,49 +9214,20 @@ fn capture_kept_window(cx: &App, id: gpui::WindowId, state: &Rc<RefCell<WindowSt
     *state_file.last_closed.borrow_mut() = Some(saved);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StateSaveReason {
-    Change,
-    Quit,
-}
-
-impl StateSaveReason {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Change => "change",
-            Self::Quit => "quit",
-        }
-    }
-}
-
-fn flush_state_file(cx: &mut App) -> Option<gpui::Task<()>> {
-    let file = cx.global_mut::<StateFile>();
-    if std::mem::replace(&mut file.quitting, true) {
-        return None;
-    }
-    // Dropping the worker also cancels its timer if a save is waiting.
-    file.save_task.take();
-    file.burst = None;
-    Some(write_state_file(cx, StateSaveReason::Quit))
-}
-
-fn write_state_file(cx: &mut App, reason: StateSaveReason) -> gpui::Task<()> {
+fn capture_state(cx: &mut App, reason: SaveReason) -> Option<Write> {
     let path = cx.global::<StateFile>().path.clone();
     if skip_saved_file(cx, &path, || {
         tracing::info_span!("state-save", reason = reason.as_str())
     }) {
-        return gpui::Task::ready(());
+        return None;
     }
     let state_file = cx.global_mut::<StateFile>();
-    let handles = if reason == StateSaveReason::Quit {
+    let handles = if reason == SaveReason::Quit {
         std::mem::take(&mut state_file.windows)
     } else {
         state_file.windows.clone()
     };
-    state_file.sequence += 1;
-    let sequence = state_file.sequence;
-    let written = state_file.written.clone();
-    let last_closed = if reason == StateSaveReason::Quit {
+    let last_closed = if reason == SaveReason::Quit {
         state_file.last_closed.get_mut().take()
     } else {
         state_file.last_closed.borrow().clone()
@@ -9443,21 +9268,15 @@ fn write_state_file(cx: &mut App, reason: StateSaveReason) -> gpui::Task<()> {
         });
         (group, states)
     };
-    cx.background_executor().spawn(
-        async move {
-            let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-            if *written > sequence {
-                tracing::debug!("skipped: a newer state save is written");
-                return;
-            }
-            let text = state_format::encode(&states);
-            if write_atomic(&path, text.as_bytes()).is_ok() {
-                *written = sequence;
-                tracing::debug!("saved");
-            }
+    Some(Box::new(move || {
+        let _group = group.entered();
+        let text = state_format::encode(&states);
+        if write_atomic(&path, text.as_bytes()).is_err() {
+            return false;
         }
-        .instrument(group),
-    )
+        tracing::debug!("saved");
+        true
+    }))
 }
 
 struct StateCapture {

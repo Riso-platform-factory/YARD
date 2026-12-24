@@ -97,6 +97,9 @@ The tests use fixtures of each version, kept in the repository and never edited 
 
 Every loader below goes through `yard_migrate::load`, with `current = 1` and no steps, because no format changes in this slice. Every owner keeps `writable` and skips its saves while it is `false`: debounced saves, saves on change, and the flush on quit alike.
 
+- **One save queue.** The session saver, the bounds tracker, the state file, and each extension's store save through one queue type in `yard_shell`, each with its own wait: 100 ms for the session and the bounds, and 300 ms with a 2 s cap during continuous changes for the state file and each store. One write runs at a time per file, and it writes the newest state.
+- **A failed save stays pending.** A write that fails does not count as saved. The newest state stays pending and is written at the next change or by the flush on quit, for all four owners alike.
+
 | File | Format | Owner of the saves |
 |---|---|---|
 | `layout.json`, `layouts/<name>.json` | `yard_layout::SAVED_FORMAT` | `yard_shell` layout saving, per path |

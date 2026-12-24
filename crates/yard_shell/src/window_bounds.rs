@@ -2,20 +2,20 @@
 //! used at the next start, as Zed's workspace saves its window bounds.
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, DisplayId, Task, Window, WindowBounds, point, px, size,
+    App, AppContext as _, Bounds, Context, DisplayId, Global, Window, WindowBounds, point, px, size,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tracing::Instrument as _;
 use yard_migrate::{Format, LoadStatus};
 use yard_paths::write_atomic;
 
+use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
 use super::shell::{
     SavedFiles, record_saved_file, saved_file_checked, skip_saved_file, window_placement,
 };
@@ -95,7 +95,7 @@ struct SavedWindow {
     bounds: SavedBounds,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct SavedBounds {
     state: State,
     x: f32,
@@ -199,34 +199,31 @@ pub fn track_window_bounds(window: &mut Window, cx: &mut App, file: PathBuf) {
     }
     let placement = window_placement(window, cx).unwrap_or_default();
     placement.capture(window);
+    // A reopened main window can share the path of a still-running close
+    // write. Keep the queue with the file, independent of either window.
+    let tracked = cx.default_global::<BoundsFiles>().0.get(&file).cloned();
+    let tracked = tracked.unwrap_or_else(|| {
+        let path = file.clone();
+        let saves = SaveQueue::new(cx, SAVE_DELAY, None, OnQuit::Pending, move |cx, reason| {
+            capture_bounds(cx, &path, reason)
+        });
+        let tracked = Rc::new(BoundsFile {
+            latest: RefCell::default(),
+            saves,
+        });
+        cx.global_mut::<BoundsFiles>()
+            .0
+            .insert(file, tracked.clone());
+        tracked
+    });
     let tracker = cx.new(|cx| {
-        // The window is gone: write the save that waits, with the last
-        // bounds it saw.
         cx.on_release(|tracker: &mut BoundsTracker, cx| {
-            if let Some(write) = tracker.write_pending(cx) {
-                write.detach();
-            }
-        })
-        .detach();
-        // The application quits: write the save that waits, and keep the
-        // process until it is written. The window's release then finds no
-        // save waiting, so the file is not written twice.
-        cx.on_app_quit(|tracker: &mut BoundsTracker, cx| {
-            let write = tracker.write_pending(cx);
-            async move {
-                if let Some(write) = write {
-                    write.await;
-                }
-            }
+            tracker.file.saves.flush_waiting(cx);
         })
         .detach();
         BoundsTracker {
-            file,
+            file: tracked,
             placement,
-            pending: None,
-            latest: None,
-            sequence: 0,
-            written: Arc::default(),
         }
     });
     let keep_alive = tracker.clone();
@@ -241,18 +238,20 @@ pub fn track_window_bounds(window: &mut Window, cx: &mut App, file: PathBuf) {
     });
 }
 
-struct BoundsTracker {
-    file: PathBuf,
-    placement: Rc<WindowPlacement>,
-    /// The save that waits, as Zed's `bounds_save_task_queued`.
-    pending: Option<Task<()>>,
+#[derive(Default)]
+struct BoundsFiles(BTreeMap<PathBuf, Rc<BoundsFile>>);
+
+impl Global for BoundsFiles {}
+
+struct BoundsFile {
+    saves: SaveQueue,
     /// The window's bounds and screen UUID at its last change while active.
-    latest: Option<(SavedBounds, Option<String>)>,
-    /// The number of the last write started.
-    sequence: u64,
-    /// The number of the last write done, so that an older write never
-    /// replaces a newer one.
-    written: Arc<Mutex<u64>>,
+    latest: RefCell<Option<(SavedBounds, Option<String>)>>,
+}
+
+struct BoundsTracker {
+    file: Rc<BoundsFile>,
+    placement: Rc<WindowPlacement>,
 }
 
 impl BoundsTracker {
@@ -267,68 +266,39 @@ impl BoundsTracker {
             .display(cx)
             .and_then(|display| display.uuid().ok())
             .map(|uuid| uuid.to_string());
-        self.latest = Some((bounds.into(), display));
-        if self.pending.is_some() {
+        self.file.latest.replace(Some((bounds.into(), display)));
+        let saves = &self.file.saves;
+        if saves.waiting() {
             tracing::trace!(active, "window bounds changed");
-            return;
         }
-        self.pending = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAVE_DELAY).await;
-            this.update(cx, |this, cx| {
-                this.pending.take();
-                if let Some(write) = this.write(cx) {
-                    write.detach();
-                }
-            })
-            .ok();
-        }));
+        saves.changed(cx);
     }
+}
 
-    /// Writes the save that waits now, if one waits.
-    fn write_pending(&mut self, cx: &App) -> Option<Task<()>> {
-        // Dropping the waiting task cancels its timer.
-        drop(self.pending.take()?);
-        self.write(cx)
+fn capture_bounds(cx: &App, file: &Path, reason: SaveReason) -> Option<Write> {
+    let (bounds, display) = cx.global::<BoundsFiles>().0[file].latest.borrow().clone()?;
+    let save_group = move || tracing::info_span!("window-bounds-save", state = bounds.state.name());
+    if skip_saved_file(cx, file, save_group) {
+        return None;
     }
-
-    /// Writes the last bounds on the background executor, inside the save's
-    /// group.
-    fn write(&mut self, cx: &App) -> Option<Task<()>> {
-        let (bounds, display) = self.latest.take()?;
-        let save_group = || tracing::info_span!("window-bounds-save", state = bounds.state.name());
-        if skip_saved_file(cx, &self.file, save_group) {
-            return None;
+    let Some(display) = display else {
+        save_group().in_scope(|| tracing::debug!("not saved: the window's screen has no UUID"));
+        return None;
+    };
+    let saved = SavedWindow {
+        version: WINDOW_FORMAT.current,
+        display,
+        bounds,
+    };
+    let bytes = serde_json::to_vec_pretty(&saved).expect("window bounds encode as JSON");
+    let file = file.to_path_buf();
+    let group = (reason == SaveReason::Change).then(save_group);
+    Some(Box::new(move || {
+        let _group = group.unwrap_or_else(save_group).entered();
+        if write_atomic(&file, &bytes).is_err() {
+            return false;
         }
-        let group = save_group();
-        let Some(display) = display else {
-            group.in_scope(|| tracing::debug!("not saved: the window's screen has no UUID"));
-            return None;
-        };
-        let saved = SavedWindow {
-            version: WINDOW_FORMAT.current,
-            display,
-            bounds,
-        };
-        let bytes = serde_json::to_vec_pretty(&saved).expect("window bounds encode as JSON");
-        self.sequence += 1;
-        let sequence = self.sequence;
-        let written = self.written.clone();
-        let file = self.file.clone();
-        Some(
-            cx.background_executor().spawn(
-                async move {
-                    let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-                    if *written > sequence {
-                        tracing::debug!("skipped: a newer save is written");
-                        return;
-                    }
-                    if write_atomic(&file, &bytes).is_ok() {
-                        tracing::debug!("saved");
-                    }
-                    *written = sequence;
-                }
-                .instrument(group),
-            ),
-        )
-    }
+        tracing::debug!("saved");
+        true
+    }))
 }

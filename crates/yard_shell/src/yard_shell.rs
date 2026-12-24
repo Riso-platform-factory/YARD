@@ -71,6 +71,8 @@ mod register_strings;
 mod rich_text;
 pub use rich_text::init;
 
+mod save_queue;
+
 mod secrets;
 pub use secrets::*;
 

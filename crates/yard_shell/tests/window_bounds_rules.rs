@@ -470,3 +470,96 @@ fn quitting_with_a_save_waiting_writes_the_last_bounds_once(cx: &mut TestAppCont
         assert!(at_level(log::Level::Error).is_empty());
     });
 }
+
+// A failed bounds save is not counted as written: once the obstruction is
+// gone, quitting flushes that state to `window.json`.
+#[gpui::test]
+fn a_failed_bounds_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext) {
+    captured(cx, |cx, _trace| {
+        let temp = TempDir::new();
+        let file = temp.path().join("window.json");
+        let mut app = cx.new_app();
+        let bounds = gpui::Bounds::new(
+            gpui::point(px(100.), px(60.)),
+            gpui::size(px(800.), px(600.)),
+        );
+        let window = tracked_active_window(&mut app, bounds, &file);
+        app.run_until_parked();
+        if file.exists() {
+            fs::remove_file(&file).unwrap();
+        }
+        // A directory at the target path blocks `write_atomic`'s rename on
+        // macOS, Linux, and Windows alike.
+        fs::create_dir(&file).unwrap();
+        RECORDS.lock().unwrap().clear();
+
+        app.simulate_window_resize(window, gpui::size(px(900.), px(700.)));
+        app.executor().advance_clock(Duration::from_millis(100));
+        app.run_until_parked();
+        assert!(file.is_dir(), "obstruction should still be in place");
+        assert_eq!(
+            at_level(log::Level::Warn).len(),
+            1,
+            "{:?}",
+            at_level(log::Level::Warn)
+        );
+
+        fs::remove_dir(&file).unwrap();
+        app.quit();
+        app.run_until_parked();
+        assert!(
+            file.is_file(),
+            "the failed bounds save was not written by the flush on quit"
+        );
+        assert_eq!(last_width(&file), 900.);
+        assert_eq!(at_level(log::Level::Warn).len(), 1);
+        assert!(at_level(log::Level::Error).is_empty());
+    });
+}
+
+// A failed bounds save leaves the newest state pending; the next change
+// writes it once the obstruction is gone.
+#[gpui::test]
+fn a_failed_bounds_save_is_written_at_the_next_change(cx: &mut TestAppContext) {
+    captured(cx, |cx, _trace| {
+        let temp = TempDir::new();
+        let file = temp.path().join("window.json");
+        let mut app = cx.new_app();
+        let bounds = gpui::Bounds::new(
+            gpui::point(px(100.), px(60.)),
+            gpui::size(px(800.), px(600.)),
+        );
+        let window = tracked_active_window(&mut app, bounds, &file);
+        app.run_until_parked();
+        if file.exists() {
+            fs::remove_file(&file).unwrap();
+        }
+        // A directory at the target path blocks `write_atomic`'s rename on
+        // macOS, Linux, and Windows alike.
+        fs::create_dir(&file).unwrap();
+        RECORDS.lock().unwrap().clear();
+
+        app.simulate_window_resize(window, gpui::size(px(900.), px(700.)));
+        app.executor().advance_clock(Duration::from_millis(100));
+        app.run_until_parked();
+        assert!(file.is_dir(), "obstruction should still be in place");
+        assert_eq!(
+            at_level(log::Level::Warn).len(),
+            1,
+            "{:?}",
+            at_level(log::Level::Warn)
+        );
+
+        fs::remove_dir(&file).unwrap();
+        app.simulate_window_resize(window, gpui::size(px(950.), px(720.)));
+        app.executor().advance_clock(Duration::from_millis(100));
+        app.run_until_parked();
+        assert!(
+            file.is_file(),
+            "the bounds change after a failed write did not save"
+        );
+        assert_eq!(last_width(&file), 950.);
+        assert_eq!(at_level(log::Level::Warn).len(), 1);
+        assert!(at_level(log::Level::Error).is_empty());
+    });
+}

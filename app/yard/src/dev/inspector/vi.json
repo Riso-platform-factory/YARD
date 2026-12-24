@@ -1,0 +1,11 @@
+{
+  "action.toggle_inspector": "Nhà phát triển: Bật/tắt trình kiểm tra",
+  "title": "Kiểm tra phần tử",
+  "pick": "Chọn phần tử",
+  "hint": "Nhấp vào phần tử để kiểm tra. Cuộn để chọn phần tử cha.",
+  "source": "Mã nguồn",
+  "copy": "Sao chép vị trí mã nguồn",
+  "id": "ID phần tử",
+  "bounds": "Khung giới hạn",
+  "content_size": "Kích thước nội dung"
+}

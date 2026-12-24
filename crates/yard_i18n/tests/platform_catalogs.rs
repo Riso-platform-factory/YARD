@@ -15,6 +15,7 @@ const OWNERS: &[(&str, &str)] = &[
     ("settings_editor", "extensions/settings_editor"),
     ("app", "app/yard"),
     ("tour_list", "app/yard/src/dev/tour_list"),
+    ("yard_dev", "app/yard/src/dev/inspector"),
 ];
 
 /// Scaffolded app template (ships `locales/en.json` and `locales/vi.json`, under the `app` namespace).
@@ -40,13 +41,13 @@ fn workspace_root() -> PathBuf {
 }
 
 fn read_catalog(rel_dir: &str, locale: &str) -> (PathBuf, String, Map<String, Value>) {
+    let subdir = match rel_dir {
+        "app/yard/src/dev/tour_list" | "app/yard/src/dev/inspector" => "",
+        _ => "locales",
+    };
     let path = workspace_root()
         .join(rel_dir)
-        .join(if rel_dir == "app/yard/src/dev/tour_list" {
-            ""
-        } else {
-            "locales"
-        })
+        .join(subdir)
         .join(format!("{locale}.json"));
     let source = fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
@@ -491,13 +492,12 @@ fn every_key_used_in_src_exists_in_its_owners_en_catalog() {
 
     let root = workspace_root();
     for &(namespace, rel_dir) in OWNERS {
-        let src_dir = if namespace == "tour_list" {
-            root.join("app/yard/src/dev")
-        } else {
-            root.join(rel_dir).join("src")
-        };
         let mut files = Vec::new();
-        collect_src_files(&src_dir, &mut files);
+        match namespace {
+            "yard_dev" => files.push(root.join("app/yard/src/dev/inspector.rs")),
+            "tour_list" => collect_src_files(&root.join("app/yard/src/dev"), &mut files),
+            _ => collect_src_files(&root.join(rel_dir).join("src"), &mut files),
+        }
         files.sort();
 
         let mut found_in_crate = 0usize;

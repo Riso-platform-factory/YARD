@@ -184,6 +184,8 @@ A reviewer of any YARD screen answers these questions:
 - Are shortcuts from the live keymap, in a trailing slot?
 - Was the screen looked at in One Dark and One Light, at a larger UI font, and with the keyboard only?
 
+**Inspect it.** In a debug build of `cargo run -p yard dev`, `cmd-alt-i` (`ctrl-alt-i` on Linux and Windows) opens GPUI's inspector: pick an element to see its size, its bounds, and the line of code that made it. Applications built on YARD do not have it.
+
 ## Checks
 
 - **A source check** runs over `examples/*/src` and `yard_ui`'s drawing code (`cargo test -p yard --test ui_rules`). It refuses:

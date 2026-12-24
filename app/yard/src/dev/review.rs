@@ -56,6 +56,8 @@ pub fn extensions() -> Vec<(&'static str, yard_app::Init)> {
             .map(|tour| (tour.name, tour.init)),
     );
     extensions.push(("tour_list", super::tour_list::init));
+    #[cfg(debug_assertions)]
+    extensions.push(("yard_dev", super::inspector::init));
     extensions.extend_from_slice(crate::startup::EXTENSIONS);
     extensions
 }

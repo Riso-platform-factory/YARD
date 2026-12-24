@@ -1,3 +1,5 @@
+#[cfg(debug_assertions)]
+mod inspector;
 mod review;
 
 pub use review::{extensions, run};

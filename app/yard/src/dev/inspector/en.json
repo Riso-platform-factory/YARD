@@ -1,0 +1,11 @@
+{
+  "action.toggle_inspector": "Developer: Toggle Inspector",
+  "title": "Element inspector",
+  "pick": "Pick element",
+  "hint": "Click an element to inspect it. Scroll to select a parent.",
+  "source": "Source",
+  "copy": "Copy source location",
+  "id": "Element ID",
+  "bounds": "Bounds",
+  "content_size": "Content size"
+}

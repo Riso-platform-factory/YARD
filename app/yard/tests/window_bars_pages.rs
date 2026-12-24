@@ -1073,3 +1073,168 @@ fn pressing_blank_page_space_keeps_the_text_field_focused(cx: &mut TestAppContex
     }
     assert!(lost_focus.is_empty(), "presses took focus: {lost_focus:?}");
 }
+
+gpui::actions!(probe, [PagePing]);
+
+struct RemovablePage {
+    focus: FocusHandle,
+    buttons: Vec<(&'static str, FocusHandle)>,
+    pings: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl RemovablePage {
+    fn new(
+        focus: FocusHandle,
+        pings: std::rc::Rc<std::cell::Cell<usize>>,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let buttons = ["page-btn-0", "page-btn-1"]
+            .into_iter()
+            .map(|id| (id, cx.focus_handle().tab_index(0).tab_stop(true)))
+            .collect();
+        Self {
+            focus,
+            buttons,
+            pings,
+        }
+    }
+
+    fn remove_first(&mut self, cx: &mut gpui::Context<Self>) {
+        self.buttons.remove(0);
+        cx.notify();
+    }
+}
+
+impl gpui::Render for RemovablePage {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, ParentElement, Styled};
+        let pings = self.pings.clone();
+        gpui::div()
+            .id("removable-page")
+            .key_context("RemovablePage")
+            .track_focus(&self.focus)
+            .debug_selector(|| "removable-page".into())
+            .size_full()
+            .on_action(move |_: &PagePing, _, _| pings.set(pings.get() + 1))
+            .children(self.buttons.iter().map(|(label, handle)| {
+                let label = *label;
+                let handle = handle.clone();
+                gpui::div()
+                    .id(label)
+                    .track_focus(&handle)
+                    .debug_selector(move || label.to_string())
+                    .h(gpui::px(28.))
+                    .w(gpui::px(120.))
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        handle.focus(window, cx);
+                        cx.stop_propagation();
+                    })
+                    .child(label)
+            }))
+    }
+}
+
+#[derive(Default)]
+struct RemovablePageState {
+    entity: Option<gpui::Entity<RemovablePage>>,
+    focus: Option<FocusHandle>,
+    pings: std::rc::Rc<std::cell::Cell<usize>>,
+}
+impl Global for RemovablePageState {}
+
+fn removable_page_fixture(cx: &mut App, ext: &Extension) {
+    use gpui::AppContext;
+    root(cx, ext);
+    ext.bind_keys(cx, &[("f9", Box::new(PagePing), "RemovablePage")]);
+    cx.set_global(RemovablePageState::default());
+    ext.register_page(cx, Page::new("one").title("Removable"), |_, cx| {
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let pings = cx.global::<RemovablePageState>().pings.clone();
+        let entity = cx.new(|cx| RemovablePage::new(focus.clone(), pings, cx));
+        let state = cx.global_mut::<RemovablePageState>();
+        state.entity = Some(entity.clone());
+        state.focus = Some(focus);
+        entity.into()
+    });
+    register_page(cx, ext, "two", "Page Two");
+}
+
+#[gpui::test]
+fn a_removed_control_in_a_page_keeps_the_focus_in_the_page(cx: &mut TestAppContext) {
+    let (app, window) = app(cx, removable_page_fixture);
+    let mut visual = app.visual(cx);
+    open(window, cx, "one");
+    let page_focus = cx.read(|cx| cx.global::<RemovablePageState>().focus.clone().unwrap());
+    let btn0 = bounds(&mut visual, "page-btn-0").center();
+    visual.simulate_mouse_down(btn0, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_up(btn0, gpui::MouseButton::Left, Default::default());
+    app.draw(cx);
+    assert!(visual.update(|window, cx| {
+        window
+            .focused(cx)
+            .is_some_and(|focused| focused != page_focus && page_focus.contains(&focused, window))
+    }));
+
+    let entity = cx.read(|cx| cx.global::<RemovablePageState>().entity.clone().unwrap());
+    cx.update(|cx| entity.update(cx, |page, cx| page.remove_first(cx)));
+    app.draw(cx);
+
+    let stayed_in_page = visual.update(|window, cx| {
+        window
+            .focused(cx)
+            .is_some_and(|focused| page_focus.contains(&focused, window))
+    });
+    assert!(
+        stayed_in_page,
+        "removing a focused control inside a page must keep focus inside the page view (not on the yard-page container or window root)"
+    );
+    press_key(&mut visual, "f9");
+    app.draw(cx);
+    assert_eq!(
+        cx.read(|cx| cx.global::<RemovablePageState>().pings.get()),
+        1,
+        "the page's key binding must still run after its focused control is removed"
+    );
+}
+
+#[gpui::test]
+fn switching_pages_after_a_removed_control_restores_the_remembered_one(cx: &mut TestAppContext) {
+    let (app, window) = app(cx, removable_page_fixture);
+    let mut visual = app.visual(cx);
+
+    // Remember a nested control on page "two".
+    open(window, cx, "one");
+    open(window, cx, "two");
+    let two_focus = focus_of(window, cx, "two");
+    visual.update(|window, cx| two_focus.focus(window, cx));
+    app.draw(cx);
+
+    // Switch back to "one" and focus its removable button.
+    open(window, cx, "one");
+    let btn0 = bounds(&mut visual, "page-btn-0").center();
+    visual.simulate_mouse_down(btn0, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_up(btn0, gpui::MouseButton::Left, Default::default());
+    app.draw(cx);
+
+    // Start transitioning to "two", then trigger focus loss before the draw
+    // (as happens when a control inside "one" disappears during the transition).
+    // The `transition_due` guard must stop `on_focus_lost` from restoring to
+    // "one"'s outer handle, so `run_transition` restores "two"'s remembered focus.
+    let entity = cx.read(|cx| cx.global::<RemovablePageState>().entity.clone().unwrap());
+    visual.update(|window, cx| {
+        ext(cx).open_page(window, cx, "two");
+        entity.update(cx, |page, cx| page.remove_first(cx));
+        window.blur(cx);
+    });
+    app.draw(cx);
+    assert_eq!(shown(&mut visual), Some("two"));
+    assert_eq!(
+        visual.update(|window, cx| window.focused(cx)),
+        Some(two_focus),
+        "during a page transition, focus loss must not lose the target page's remembered control"
+    );
+}

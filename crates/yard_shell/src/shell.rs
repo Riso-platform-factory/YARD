@@ -6,7 +6,7 @@ use super::window_bounds::WindowPlacement;
 #[cfg(any(debug_assertions, feature = "test-support"))]
 mod debug;
 #[cfg(any(debug_assertions, feature = "test-support"))]
-pub use debug::debug_main_landmark_label;
+pub use debug::{debug_drop_target_searches, debug_main_landmark_label};
 
 pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
@@ -1268,6 +1268,17 @@ struct NodeView {
     zone: Option<DropZone>,
 }
 
+impl NodeView {
+    fn set_drop_zone(&mut self, zone: Option<DropZone>, cx: &mut Context<Self>) {
+        if self.zone != zone {
+            self.zone = zone;
+            let target = drop_target_name(cx, &self.node);
+            tracing::trace!(target = %target, zone = zone.map_or("none", DropZone::name), "drop zone");
+            cx.notify();
+        }
+    }
+}
+
 impl Render for NodeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
@@ -1368,18 +1379,24 @@ impl Render for NodeView {
         if !cx.has_active_drag() {
             self.zone = None;
         }
-        let mut container = container.on_drag_move::<DraggedNode>(cx.listener(|view, event: &gpui::DragMoveEvent<DraggedNode>, window, cx| {
-                let _window_scope = window_context(window, cx);
-                let next = drop_target_at(cx, event.event.position)
-                    .filter(|target| target == &view.node)
-                    .and_then(|_| zone_at(event.bounds, event.event.position));
-                if next != view.zone {
-                    view.zone = next;
-                    let target = drop_target_name(cx, &view.node);
-                    tracing::trace!(target = %target, zone = next.map_or("none", DropZone::name), "drop zone");
-                    cx.notify();
+        let mut container = container.on_drag_move::<DraggedNode>(cx.listener(
+            |view, event: &gpui::DragMoveEvent<DraggedNode>, window, cx| {
+                // Frame nodes are never children of a split or tab group.
+                if is_frame_node(&view.node) {
+                    return;
                 }
-            }));
+                let _window_scope = window_context(window, cx);
+                let position = event.event.position;
+                let Some(zone) = zone_at(event.bounds, position) else {
+                    view.set_drop_zone(None, cx);
+                    return;
+                };
+                let next = drop_target_at(cx, position)
+                    .filter(|target| target == &view.node)
+                    .map(|_| zone);
+                view.set_drop_zone(next, cx);
+            },
+        ));
         if let Some(zone) = self.zone {
             container = container.on_drop::<DraggedNode>(cx.listener(
                 move |view, dragged: &DraggedNode, window, cx| {
@@ -1713,6 +1730,7 @@ struct WindowState {
     root_focus_handle: Option<FocusHandle>,
     splits: Vec<WeakEntity<Split>>,
     tabs: Vec<WeakEntity<TabsView>>,
+    tab_drag: Option<WeakEntity<DraggedNode>>,
     extension_root: Option<NodeId>,
     zoomed: Option<NodeId>,
     shown_layout: SharedString,
@@ -2016,8 +2034,19 @@ impl Default for Registry {
 impl Global for Registry {}
 
 impl WindowState {
-    fn remove_node_focus(&mut self, node: &NodeId) {
-        self.focus_handles.remove(node);
+    /// Return the view so the caller can drop it after releasing the window state.
+    fn forget_node(&mut self, id: &NodeId) -> Option<AnyView> {
+        self.focus_handles.remove(id);
+        self.bounds.remove(id);
+        self.tellers.remove(id);
+        self.contexts.remove(id);
+        self.emptiness.get_mut().remove(id);
+        self.empty_errors.get_mut().remove(id);
+        self.title_errors.get_mut().remove(id);
+        self.state_errors.get_mut().remove(id);
+        self.laid_out.get_mut().remove(id);
+        self.failed_views.remove(id);
+        self.views.borrow_mut().remove(id)
     }
 
     fn saved_user_layer(&self) -> Vec<Operation> {
@@ -2065,6 +2094,7 @@ impl WindowState {
             root_focus_handle: None,
             splits: Vec::new(),
             tabs: Vec::new(),
+            tab_drag: None,
             extension_root: None,
             zoomed: None,
             shown_layout: "yard.default".into(),
@@ -2268,6 +2298,8 @@ fn zone_overlay(zone: DropZone, color: gpui::Hsla) -> Div {
 }
 
 fn drop_target_at(cx: &App, position: Point<Pixels>) -> Option<NodeId> {
+    #[cfg(any(debug_assertions, feature = "test-support"))]
+    debug::record_drop_target_search();
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
     let registry = cx.try_global::<Registry>()?;
@@ -2537,20 +2569,15 @@ fn split_on_drop(
             }
             drop(layers);
             layout_state.splitting = false;
+            drop(layout_state);
             for id in [&tabs, &split] {
-                layout_state.remove_node_focus(id);
-                layout_state.bounds.remove(id);
-                layout_state.tellers.remove(id);
-                layout_state.contexts.remove(id);
-                layout_state.emptiness.borrow_mut().remove(id);
-                layout_state.empty_errors.borrow_mut().remove(id);
-                layout_state.laid_out.borrow_mut().remove(id);
-                let dropped = layout_state.views.borrow_mut().remove(id);
+                let dropped = state_handle.borrow_mut().forget_node(id);
                 if dropped.is_some() {
                     drop(dropped);
                     tracing::debug!(node = %id, "view dropped");
                 }
             }
+            let mut layout_state = state_handle.borrow_mut();
             layout_state
                 .splits
                 .retain(|split| split.upgrade().is_some());
@@ -3245,7 +3272,10 @@ impl Render for TabsView {
                     .on_drag(dragged, |dragged, window, cx| {
                         let _window_scope = window_context(window, cx);
                         tracing::debug!(node = %dragged.node, "drag started");
-                        cx.new(|_| dragged.clone()).into()
+                        let preview = cx.new(|_| dragged.clone());
+                        // GPUI's active drag is app-wide. Only its source window may cancel it.
+                        window_state(cx).borrow_mut().tab_drag = Some(preview.downgrade());
+                        preview.into()
                     })
                     .on_drop::<DraggedNode>(move |dragged, window, cx| {
                         let _window_scope = window_scope(window, cx);
@@ -4324,7 +4354,10 @@ pub fn focused_node(window: &Window, cx: &App) -> Option<NodeId> {
         tracing::info!("no window");
         return None;
     }
-    window.focused(cx)?;
+    node_containing_focus(&window.focused(cx)?, window, cx)
+}
+
+fn node_containing_focus(target: &FocusHandle, window: &Window, cx: &App) -> Option<NodeId> {
     let state_handle = try_window_state(cx)?;
     let layout_state = state_handle.borrow();
     let registry = cx.try_global::<Registry>()?;
@@ -4333,7 +4366,7 @@ pub fn focused_node(window: &Window, cx: &App) -> Option<NodeId> {
             && layout_state
                 .focus_handles
                 .get(node)
-                .is_some_and(|focus| focus.handle.contains_focused(window, cx)))
+                .is_some_and(|focus| focus.handle.contains(target, window)))
         .then(|| node.clone())
     })
 }
@@ -4806,19 +4839,12 @@ fn run_op(
                 drop_copy(cx, &copy);
             }
             for id in removed {
-                window_state(cx).borrow_mut().failed_views.remove(&id);
                 let dropped = {
                     let state_handle = window_state(cx);
                     let mut layout_state = state_handle.borrow_mut();
+                    // Only explicit removal discards saved state still waiting for its node.
                     layout_state.pending_states.remove(id.as_str());
-                    layout_state.remove_node_focus(&id);
-                    layout_state.bounds.remove(&id);
-                    layout_state.tellers.remove(&id);
-                    layout_state.contexts.remove(&id);
-                    layout_state.emptiness.borrow_mut().remove(&id);
-                    layout_state.empty_errors.borrow_mut().remove(&id);
-                    layout_state.laid_out.borrow_mut().remove(&id);
-                    layout_state.views.borrow_mut().remove(&id)
+                    layout_state.forget_node(&id)
                 };
                 if dropped.is_some() {
                     drop(dropped);
@@ -4993,17 +5019,9 @@ pub fn item(cx: &App, node: &str) -> Option<SharedString> {
 fn drop_copy(cx: &mut App, id: &NodeId) {
     let state_handle = window_state(cx);
     let mut layout_state = state_handle.borrow_mut();
+    // Only item-slot copies have a runtime node outside the layout tree.
     layout_state.copies.remove(id);
-    layout_state.failed_views.remove(id);
-    layout_state.remove_node_focus(id);
-    layout_state.bounds.remove(id);
-    layout_state.tellers.remove(id);
-    layout_state.contexts.remove(id);
-    layout_state.emptiness.borrow_mut().remove(id);
-    layout_state.empty_errors.borrow_mut().remove(id);
-    layout_state.title_errors.borrow_mut().remove(id);
-    layout_state.laid_out.borrow_mut().remove(id);
-    let dropped = layout_state.views.borrow_mut().remove(id);
+    let dropped = layout_state.forget_node(id);
     drop(layout_state);
     if dropped.is_some() {
         drop(dropped);
@@ -7173,12 +7191,19 @@ impl Extension {
                 .collect();
             (added, before_props)
         };
-        {
+        let zoomed = {
             let state_handle = window_state(cx);
             let mut state = state_handle.borrow_mut();
+            let zoomed = state.zoomed.take();
             let has_applied = !state.tree.borrow().user_layer().is_empty();
             if !has_applied && state.kept_operations.is_empty() {
                 state.tree.borrow_mut().reset();
+                drop(state);
+                if let Some(node) = zoomed {
+                    tracing::debug!(node = %node, "zoom cleared");
+                    state_changed(cx);
+                    cx.refresh_windows();
+                }
                 return;
             }
             if has_applied {
@@ -7191,7 +7216,8 @@ impl Extension {
                 );
                 state.kept_operations.clear();
             }
-        }
+            zoomed
+        };
         let (root, kept, dropped) = {
             let state_handle = window_state(cx);
             let mut layout_state = state_handle.borrow_mut();
@@ -7208,14 +7234,8 @@ impl Extension {
                 .collect();
             let mut dropped = Vec::new();
             for id in removed {
-                layout_state.remove_node_focus(&id);
-                layout_state.bounds.remove(&id);
-                layout_state.tellers.remove(&id);
-                layout_state.contexts.remove(&id);
-                layout_state.emptiness.borrow_mut().remove(&id);
-                layout_state.empty_errors.borrow_mut().remove(&id);
-                layout_state.laid_out.borrow_mut().remove(&id);
-                dropped.push((id.clone(), layout_state.views.borrow_mut().remove(&id)));
+                let view = layout_state.forget_node(&id);
+                dropped.push((id, view));
             }
             let kept: BTreeSet<_> = layout_state.views.borrow().keys().cloned().collect();
             (tree.root().cloned(), kept, dropped)
@@ -7249,19 +7269,14 @@ impl Extension {
             defer_props(&node, cx, props_span.clone());
         }
         sync_items(window, cx, false);
-        let (splits, tabs, zoom_cleared) = {
+        let (splits, tabs) = {
             let state_handle = window_state(cx);
             let mut layout_state = state_handle.borrow_mut();
             layout_state
                 .splits
                 .retain(|split| split.upgrade().is_some());
             layout_state.tabs.retain(|tabs| tabs.upgrade().is_some());
-            let zoom_cleared = layout_state.zoomed.take().is_some();
-            (
-                layout_state.splits.clone(),
-                layout_state.tabs.clone(),
-                zoom_cleared,
-            )
+            (layout_state.splits.clone(), layout_state.tabs.clone())
         };
         for split in splits {
             // Deferred props delivery restores the reset shares and sizes.
@@ -7277,7 +7292,7 @@ impl Extension {
                 tabs.choose_first(cx);
             });
         }
-        if zoom_cleared {
+        if zoomed.is_some() {
             state_changed(cx);
         }
         cx.refresh_windows();
@@ -8377,6 +8392,7 @@ pub struct Shell {
     modal_layer: Entity<yard_ui::ModalLayer>,
     toast_layer: Entity<yard_ui::ToastLayer>,
     last_focused: Option<NodeId>,
+    _drag_escape: Subscription,
     _focus_lost: Subscription,
     _activation: Subscription,
     _item_subscriptions: Rc<RefCell<ItemSubscriptions>>,
@@ -8385,6 +8401,35 @@ pub struct Shell {
 }
 
 impl Shell {
+    fn focus_target_on_loss(&self, window: &Window, cx: &mut App) -> Option<FocusHandle> {
+        if let Some(focus) = self.modal_layer.read(cx).focus_target_on_loss(window, cx) {
+            return Some(focus);
+        }
+        let id = window.window_handle().window_id();
+        // A pending page transition owns the next focus move and expects the root fallback.
+        if pages::transition_due(cx, id) {
+            return None;
+        }
+        let target = window.focus_lost_restore_target(cx)?;
+        let inside =
+            |container: FocusHandle| container != target && container.contains(&target, window);
+        if pages::top(cx, id).is_some() && inside(pages::container(cx, id)) {
+            return Some(target);
+        }
+        // Left and right side bars. The region handles only start tab traversal.
+        if [2, 4]
+            .into_iter()
+            .any(|index| side_bars::region_focus(cx, id, index).is_some_and(inside))
+        {
+            return Some(target);
+        }
+        let node = node_containing_focus(&target, window, cx)?;
+        let state = self.state.borrow();
+        let layers = state.tree.borrow();
+        let component = component_of(layers.current(), &node)?;
+        (!matches!(component.as_str(), "yard.row" | "yard.column" | "yard.tabs")).then_some(target)
+    }
+
     fn move_focus(&self, forward: bool, window: &mut Window, cx: &mut App) {
         if self
             .modal_layer
@@ -8670,10 +8715,22 @@ fn create_shell(
                     side_bars::end_drag(window, cx);
                 }
             }),
+            _drag_escape: cx.intercept_keystrokes(move |event, window, cx| {
+                if event.keystroke.key == "escape"
+                    && window.window_handle().window_id() == id
+                    && session_window_state(cx, id)
+                        .and_then(|state| state.borrow().tab_drag.as_ref()?.upgrade())
+                        .is_some()
+                    && cx.stop_active_drag(window)
+                {
+                    tracing::debug!("drag cancelled");
+                    cx.stop_propagation();
+                }
+            }),
             _focus_lost: cx.on_focus_lost(window, |shell: &mut Shell, window, cx| {
                 crate::menu_bar::disarm_alt_tap(window, cx);
                 let _window_scope = window_scope(window, cx);
-                let focus = shell.modal_layer.read(cx).focus_target_on_loss(window, cx);
+                let focus = shell.focus_target_on_loss(window, cx);
                 focus.as_ref().unwrap_or(&shell.handle).focus(window, cx);
                 shell.sync_focus(window, cx);
                 window.on_next_frame(|window, _| window.refresh());

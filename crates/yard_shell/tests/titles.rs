@@ -472,3 +472,71 @@ fn selecting_and_dropping_a_titled_tab_works_on_its_node_id(cx: &mut TestAppCont
         Some(id("alpha"))
     );
 }
+
+#[gpui::test]
+fn a_node_removed_and_added_again_logs_its_wrong_title_again(cx: &mut TestAppContext) {
+    let _guard = lock();
+    let mut app = cx.new_app();
+    let (host, _guest) = setup(&mut app);
+    let window = open_and_draw(&mut app);
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
+        })
+        .unwrap();
+    draw(window, &mut app);
+    app.update(|cx| host.remove(cx, "mismatch"));
+    draw(window, &mut app);
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
+        })
+        .unwrap();
+    draw(window, &mut app);
+    let errors = errors();
+    let wrong_view: Vec<&String> = errors
+        .iter()
+        .filter(|message| message == &"view of node mismatch is not the type that gives its title")
+        .collect();
+    assert_eq!(
+        wrong_view.len(),
+        2,
+        "removing and re-adding mismatch must log its wrong title twice: {errors:?}"
+    );
+}
+
+#[gpui::test]
+fn a_node_reset_and_added_again_logs_its_wrong_title_again(cx: &mut TestAppContext) {
+    let _guard = lock();
+    let mut app = cx.new_app();
+    let (host, _guest) = setup(&mut app);
+    let window = open_and_draw(&mut app);
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
+        })
+        .unwrap();
+    draw(window, &mut app);
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.reset_layout(window, cx);
+        })
+        .unwrap();
+    draw(window, &mut app);
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
+        })
+        .unwrap();
+    draw(window, &mut app);
+    let errors = errors();
+    let wrong_view: Vec<&String> = errors
+        .iter()
+        .filter(|message| message == &"view of node mismatch is not the type that gives its title")
+        .collect();
+    assert_eq!(
+        wrong_view.len(),
+        2,
+        "resetting and re-adding mismatch must log its wrong title twice: {errors:?}"
+    );
+}

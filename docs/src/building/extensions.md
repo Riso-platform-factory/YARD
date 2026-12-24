@@ -182,7 +182,7 @@ ext.register_state::<MyView>(cx, "my_ext.card");
 - Call `yard_shell::state_changed(cx)` whenever the view's persistent state changes. Saves are debounced by `300ms` with a maximum wait of `2s` during continuous edits, written asynchronously on the background executor, and flushed once more on quit. Closing the last window while the application stays running captures that window's state and queues a debounced save.
 - If `state.json` is unreadable or from a newer version, YARD logs a `WARN`, starts without saved state, and leaves the file untouched for the run. A corrupt file is moved to `state.json.corrupt.bak` first; fresh state is saved only if that worked ([data-migrations](../development/data-migrations.md)).
 - On startup, `restore_state` is called once when the node's view is first created if the saved entry matches the node's current component ID. Views opened in a new window (`yard::NewWindow`) or recreated after removal start from their defaults.
-- If a component's registered `NodeState` view type does not match the created view's concrete type, YARD logs an `ERROR` once per node and skips saving and restoring state for it.
+- If a component's registered `NodeState` view type does not match the created view's concrete type, YARD logs an `ERROR` once each time the node's view is created (again after the node is removed and added, or its layout is shown again) and skips saving and restoring state for it.
 - Built-in view state for `yard.tabs` (`selected`) and `yard.window` (`zoomed`) uses the same mechanism in `state.json`. A saved tab selection that is hidden, empty, or gone falls back to the first shown tab; an invalid saved zoom target is cleared.
 - Copies created by item slots are not saved in `state.json`.
 

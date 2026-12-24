@@ -202,6 +202,7 @@ fn drags_move_tabs_onto_bars_and_edges_and_log_as_yard(cx: &mut TestAppContext) 
         tab_bars_row_edges_own_position_and_ignored_drops(cx, &trace);
         column_edges_and_cross_axis_drop(cx, &trace);
         cycle_drop_is_refused(cx, &trace);
+        escape_cancel_logs_once_at_debug(cx, &trace);
     });
     let captured = trace.0.lock().unwrap();
     assert!(captured.entered.is_empty());
@@ -793,4 +794,75 @@ fn cycle_drop_is_refused(cx: &mut TestAppContext, trace: &Trace) {
         );
     }
     assert_eq!(shown_nodes(&shown), ["branch", "leaf"]);
+}
+
+fn escape_cancel_logs_once_at_debug(cx: &mut TestAppContext, trace: &Trace) {
+    let mut app = cx.new_app();
+    app.update(yard_ui::init);
+    let shown = Shown::default();
+
+    app.update(|cx| {
+        let host = yard_shell::Extension::new(cx, "tour").unwrap();
+        let shown = shown.clone();
+        host.register(cx, "tour.card", &["body"], move |node, slots, _, cx| {
+            cx.new(|_| Card {
+                node: node.to_string(),
+                marker: 0,
+                shown: shown.clone(),
+                slots,
+            })
+            .into()
+        });
+        host.place_root(cx, "root", "yard.row");
+        host.place(cx, "left", "yard.tabs", "root", "children");
+        host.place(cx, "right", "yard.tabs", "root", "children");
+        host.place(cx, "a", "tour.card", "left", "children");
+        host.place(cx, "b", "tour.card", "left", "children");
+        host.place(cx, "c", "tour.card", "right", "children");
+        host.place(cx, "d", "tour.card", "right", "children");
+    });
+
+    let window = app.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    app.simulate_window_resize(window.into(), gpui::size(px(1200.), px(600.)));
+    draw(window, &mut app, &shown);
+
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+    let start = visual.debug_bounds("TAB-a").unwrap().center();
+    let c_rect = card_bounds(&shown, "c");
+    let target = gpui::point(c_rect.right() - px(10.), c_rect.center().y);
+    let before = trace.0.lock().unwrap().lines.len();
+    visual.simulate_mouse_move(start, None, Default::default());
+    visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(
+        gpui::point(start.x + px(5.), start.y),
+        gpui::MouseButton::Left,
+        Default::default(),
+    );
+    draw(window, &mut app, &shown);
+    visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
+    draw(window, &mut app, &shown);
+    visual.simulate_keystrokes("escape");
+    draw(window, &mut app, &shown);
+    visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
+    draw(window, &mut app, &shown);
+
+    let captured = trace.0.lock().unwrap();
+    let lines = &captured.lines[before..];
+    let cancelled = lines
+        .iter()
+        .filter(|line| line.contains("DEBUG") && line.contains("drag cancelled"))
+        .count();
+    assert_eq!(
+        cancelled, 1,
+        "expected one `drag cancelled` at DEBUG, got {lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("node moved") || line.contains("drop ignored")),
+        "a cancelled drag must not move or ignore a drop: {lines:#?}"
+    );
 }

@@ -283,3 +283,134 @@ fn focus_skips_a_fully_clipped_status_item(cx: &mut TestAppContext) {
         "Tab wraps past the fully clipped status item"
     );
 }
+
+gpui::actions!(probe, [SideBarPing]);
+
+struct RemovableSideBarView {
+    focus: FocusHandle,
+    buttons: Vec<(&'static str, FocusHandle)>,
+    pings: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl RemovableSideBarView {
+    fn new(
+        focus: FocusHandle,
+        pings: std::rc::Rc<std::cell::Cell<usize>>,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let buttons = ["side-btn-0", "side-btn-1"]
+            .into_iter()
+            .map(|id| (id, cx.focus_handle().tab_index(0).tab_stop(true)))
+            .collect();
+        Self {
+            focus,
+            buttons,
+            pings,
+        }
+    }
+
+    fn remove_first(&mut self, cx: &mut gpui::Context<Self>) {
+        self.buttons.remove(0);
+        cx.notify();
+    }
+}
+
+impl gpui::Render for RemovableSideBarView {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, ParentElement, Styled};
+        let pings = self.pings.clone();
+        gpui::div()
+            .id("removable-side-view")
+            .key_context("RemovableSideBar")
+            .track_focus(&self.focus)
+            .size_full()
+            .on_action(move |_: &SideBarPing, _, _| pings.set(pings.get() + 1))
+            .children(self.buttons.iter().map(|(label, handle)| {
+                let label = *label;
+                let handle = handle.clone();
+                gpui::div()
+                    .id(label)
+                    .track_focus(&handle)
+                    .debug_selector(move || label.to_string())
+                    .h(px(28.))
+                    .w(px(120.))
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        handle.focus(window, cx);
+                        cx.stop_propagation();
+                    })
+                    .child(label)
+            }))
+    }
+}
+
+#[derive(Default)]
+struct RemovableSideBarState {
+    entity: Option<gpui::Entity<RemovableSideBarView>>,
+    focus: Option<FocusHandle>,
+    pings: std::rc::Rc<std::cell::Cell<usize>>,
+}
+impl gpui::Global for RemovableSideBarState {}
+
+#[gpui::test]
+fn a_removed_control_in_a_side_bar_view_keeps_the_focus_in_the_view(cx: &mut TestAppContext) {
+    fn fixture(cx: &mut gpui::App, ext: &yard_shell::Extension) {
+        use gpui::AppContext;
+        root(cx, ext);
+        ext.bind_keys(cx, &[("f9", Box::new(SideBarPing), "RemovableSideBar")]);
+        cx.set_global(RemovableSideBarState::default());
+        ext.register_view(
+            cx,
+            yard_app::View::new("list")
+                .at(SideBar::Left)
+                .icon(yard_ui::IconName::Check.into())
+                .title("List"),
+            |_, cx| {
+                let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                let pings = cx.global::<RemovableSideBarState>().pings.clone();
+                let entity = cx.new(|cx| RemovableSideBarView::new(focus.clone(), pings, cx));
+                let state = cx.global_mut::<RemovableSideBarState>();
+                state.entity = Some(entity.clone());
+                state.focus = Some(focus);
+                entity.into()
+            },
+        );
+    }
+
+    let app = large_app(cx, Bars::default().open_at_first(SideBar::Left), fixture);
+    let mut visual = app.visual(cx);
+    let view_focus = cx.read(|cx| cx.global::<RemovableSideBarState>().focus.clone().unwrap());
+    let btn0 = bounds(&mut visual, "side-btn-0").center();
+    visual.simulate_mouse_down(btn0, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_up(btn0, gpui::MouseButton::Left, Default::default());
+    app.draw(cx);
+    assert!(visual.update(|window, cx| {
+        window
+            .focused(cx)
+            .is_some_and(|focused| focused != view_focus && view_focus.contains(&focused, window))
+    }));
+
+    let entity = cx.read(|cx| cx.global::<RemovableSideBarState>().entity.clone().unwrap());
+    cx.update(|cx| entity.update(cx, |view, cx| view.remove_first(cx)));
+    app.draw(cx);
+
+    let stayed_in_view = visual.update(|window, cx| {
+        window
+            .focused(cx)
+            .is_some_and(|focused| view_focus.contains(&focused, window))
+    });
+    assert!(
+        stayed_in_view,
+        "removing a focused control inside a side bar view must keep focus inside that view (not on the region handle or window root)"
+    );
+    press_key(&mut visual, "f9");
+    app.draw(cx);
+    assert_eq!(
+        cx.read(|cx| cx.global::<RemovableSideBarState>().pings.get()),
+        1,
+        "the side bar view's key binding must still run after its focused control is removed"
+    );
+}

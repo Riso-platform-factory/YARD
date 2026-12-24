@@ -1,6 +1,6 @@
 use gpui::{SharedString, Window, WindowId};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 
@@ -8,6 +8,17 @@ type Record = (WindowId, Weak<Option<SharedString>>);
 
 thread_local! {
     static RECORDS: RefCell<Vec<Record>> = const { RefCell::new(Vec::new()) };
+    static DROP_TARGET_SEARCHES: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn record_drop_target_search() {
+    DROP_TARGET_SEARCHES.set(DROP_TARGET_SEARCHES.get() + 1);
+}
+
+/// Number of tab drop-target searches on this thread.
+#[doc(hidden)]
+pub fn debug_drop_target_searches() -> usize {
+    DROP_TARGET_SEARCHES.get()
 }
 
 pub(super) fn record(label: Option<SharedString>, window: &mut Window) {

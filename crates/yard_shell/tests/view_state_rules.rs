@@ -578,3 +578,148 @@ fn zooming_the_zoomed_node_again_does_not_save(cx: &mut TestAppContext) {
         assert_eq!(trace.state_saves(), saves + 1, "a new zoom did not save");
     });
 }
+
+fn draw_without_refresh(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+}
+
+// Resetting with no layout change clears zoom, redraws the whole layout
+// without a forced refresh, and writes no zoom to `state.json`.
+#[gpui::test]
+fn a_reset_with_no_layout_change_clears_the_zoom_and_saves_it(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("state.json");
+        let mut app = cx.new_app();
+        let host = extension(&mut app, "yard.tabs", &file);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+
+        app.update(|cx| host.set_zoomed(cx, "a"));
+        draw_without_refresh(window, &mut app);
+        settle(&mut app);
+        assert!(visual.debug_bounds("CARD-a").is_some());
+        assert!(visual.debug_bounds("CARD-b").is_none());
+        assert_eq!(
+            saved_view_state(&file)["window"]["state"],
+            json!({"zoomed": "a"})
+        );
+        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+
+        window
+            .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
+            .unwrap();
+        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+        draw_without_refresh(window, &mut app);
+        assert!(visual.debug_bounds("CARD-a").is_some());
+        assert!(
+            visual.debug_bounds("CARD-b").is_some(),
+            "reset must redraw the whole layout without a forced refresh"
+        );
+        settle(&mut app);
+        assert_eq!(
+            saved_view_state(&file)["window"]["state"],
+            json!({"zoomed": null})
+        );
+    });
+}
+
+// Resetting when neither the layout nor the zoom needs clearing saves nothing.
+#[gpui::test]
+fn a_reset_with_nothing_to_clear_saves_nothing(cx: &mut TestAppContext) {
+    captured(cx, |cx, trace| {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("state.json");
+        let mut app = cx.new_app();
+        let host = extension(&mut app, "yard.tabs", &file);
+        let window = open_and_draw(&mut app);
+        settle(&mut app);
+        let saves = trace.state_saves();
+
+        window
+            .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
+            .unwrap();
+        settle(&mut app);
+        assert_eq!(trace.state_saves(), saves, "an empty reset must not save");
+    });
+}
+
+// The same reset behavior holds on a named layout.
+#[gpui::test]
+fn a_reset_with_no_layout_change_clears_the_zoom_on_a_named_layout(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("state.json");
+        let mut app = cx.new_app();
+        let host = extension(&mut app, "yard.tabs", &file);
+        app.update(|cx| host.named_layout(cx, "tour.other", |_| ()));
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+
+        window
+            .update(&mut app, |_, window, cx| {
+                host.show_layout(window, cx, "tour.other")
+            })
+            .unwrap();
+        draw_without_refresh(window, &mut app);
+        app.update(|cx| host.set_zoomed(cx, "a"));
+        draw_without_refresh(window, &mut app);
+        settle(&mut app);
+        assert_eq!(
+            saved_view_state(&file)["window"]["state"],
+            json!({"zoomed": "a"})
+        );
+        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+
+        window
+            .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
+            .unwrap();
+        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+        draw_without_refresh(window, &mut app);
+        assert!(visual.debug_bounds("CARD-a").is_some());
+        assert!(
+            visual.debug_bounds("CARD-b").is_some(),
+            "reset on a named layout must redraw the whole layout without a forced refresh"
+        );
+        settle(&mut app);
+        assert_eq!(
+            saved_view_state(&file)["window"]["state"],
+            json!({"zoomed": null})
+        );
+    });
+}
+
+// On a named layout with no user layer and no zoom, reset saves nothing.
+#[gpui::test]
+fn a_reset_with_nothing_to_clear_on_a_named_layout_saves_nothing(cx: &mut TestAppContext) {
+    captured(cx, |cx, trace| {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("state.json");
+        let mut app = cx.new_app();
+        let host = extension(&mut app, "yard.tabs", &file);
+        app.update(|cx| host.named_layout(cx, "tour.other", |_| ()));
+        let window = open_and_draw(&mut app);
+        window
+            .update(&mut app, |_, window, cx| {
+                host.show_layout(window, cx, "tour.other")
+            })
+            .unwrap();
+        draw_without_refresh(window, &mut app);
+        settle(&mut app);
+        let saves = trace.state_saves();
+
+        window
+            .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
+            .unwrap();
+        settle(&mut app);
+        assert_eq!(
+            trace.state_saves(),
+            saves,
+            "an empty reset on a named layout must not save"
+        );
+    });
+}

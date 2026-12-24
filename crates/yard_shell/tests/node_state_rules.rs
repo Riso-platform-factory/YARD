@@ -39,7 +39,9 @@ fn node_state_rules(cx: &mut TestAppContext) {
     a_node_hidden_at_start_restores(&mut cx.new_app());
     a_node_without_a_view_keeps_its_state_for_the_next_run(cx);
     missing_registration_preserves_waiting_state(&mut cx.new_app());
-    a_wrong_view_type_logs_once_and_drops_saved_state(&mut cx.new_app());
+    a_wrong_view_type_logs_once_per_view_and_drops_saved_state(&mut cx.new_app());
+    a_node_removed_and_added_again_logs_its_wrong_state_again(&mut cx.new_app());
+    a_node_reset_and_added_again_logs_its_wrong_state_again(&mut cx.new_app());
     another_version_is_ignored_at_start(&mut cx.new_app());
 }
 
@@ -379,7 +381,7 @@ impl Render for OtherView {
     }
 }
 
-fn a_wrong_view_type_logs_once_and_drops_saved_state(cx: &mut TestAppContext) {
+fn a_wrong_view_type_logs_once_per_view_and_drops_saved_state(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("state.json");
     write_saved_node(&file, "wrong", "rules.wrong", 1);
@@ -413,8 +415,94 @@ fn a_wrong_view_type_logs_once_and_drops_saved_state(cx: &mut TestAppContext) {
                     && message == "view of node wrong is not the type that gives its state"
             })
             .count(),
-        1
+        2
     );
+}
+
+fn wrong_state_errors(node: &str) -> usize {
+    let expected = format!("view of node {node} is not the type that gives its state");
+    DIAGNOSTICS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(level, _, message)| *level == log::Level::Error && *message == expected)
+        .count()
+}
+
+fn a_node_removed_and_added_again_logs_its_wrong_state_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("state.json");
+    let (ext, _) = setup(cx, &file);
+    cx.update(|cx| {
+        ext.register(cx, "rules.wrong", &[], |_, _, _, cx| {
+            cx.new(|_| OtherView).into()
+        });
+        ext.register_state::<Card>(cx, "rules.wrong");
+    });
+    let window = open(cx);
+    window
+        .update(cx, |_, window, cx| {
+            ext.add(
+                window,
+                cx,
+                "wrong-remove",
+                "rules.wrong",
+                "root",
+                "children",
+            );
+        })
+        .unwrap();
+    assert_eq!(wrong_state_errors("wrong-remove"), 1);
+    cx.update(|cx| ext.remove(cx, "wrong-remove"));
+    window
+        .update(cx, |_, window, cx| {
+            ext.add(
+                window,
+                cx,
+                "wrong-remove",
+                "rules.wrong",
+                "root",
+                "children",
+            );
+        })
+        .unwrap();
+    assert_eq!(
+        wrong_state_errors("wrong-remove"),
+        2,
+        "removing and re-adding wrong-remove must log its wrong state twice"
+    );
+    cx.quit();
+}
+
+fn a_node_reset_and_added_again_logs_its_wrong_state_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("state.json");
+    let (ext, _) = setup(cx, &file);
+    cx.update(|cx| {
+        ext.register(cx, "rules.wrong", &[], |_, _, _, cx| {
+            cx.new(|_| OtherView).into()
+        });
+        ext.register_state::<Card>(cx, "rules.wrong");
+    });
+    let window = open(cx);
+    window
+        .update(cx, |_, window, cx| {
+            ext.add(window, cx, "wrong-reset", "rules.wrong", "root", "children");
+        })
+        .unwrap();
+    assert_eq!(wrong_state_errors("wrong-reset"), 1);
+    window
+        .update(cx, |_, window, cx| {
+            ext.reset_layout(window, cx);
+            ext.add(window, cx, "wrong-reset", "rules.wrong", "root", "children");
+        })
+        .unwrap();
+    assert_eq!(
+        wrong_state_errors("wrong-reset"),
+        2,
+        "resetting and re-adding wrong-reset must log its wrong state twice"
+    );
+    cx.quit();
 }
 
 fn another_version_is_ignored_at_start(cx: &mut TestAppContext) {

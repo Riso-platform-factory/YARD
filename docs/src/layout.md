@@ -36,6 +36,8 @@ While dragging, valid drop zones highlight using the theme's `drop_target` color
 
 Drops that would create a cycle (dropping a node onto itself or into its own subtree) or violate a slot or context rule are refused without changing the layout.
 
+Pressing `escape` while dragging a tab cancels the drag: the highlight goes away, and nothing changes. The same press does nothing else, so an open popup stays open.
+
 ## Resizing Splits and Snap-Hide
 
 Children in a row or column can be either **flexible** (sharing remaining space by weight, default share `1`) or **fixed** (keeping a pixel width or height, or a component's preferred size in rems). When a child appears in both `sizes` and `shares`, `sizes` takes precedence.
@@ -76,7 +78,7 @@ Layout changes made by the user (moves, splits, resizes, hides, shows, closed ta
 - Other [named layouts](./layout/named-layouts.md) save their user layers to `layouts/<name>.json`.
 - Multi-window sessions store each window's per-layout user layers in `session.json` (see [Windows](./windows.md#window-bounds-and-session-restore)).
 - Selected tabs (`yard.tabs`) and zoom state (`yard.window`) are saved in `state.json` and restored on startup.
-- Resetting the layout discards the current layout's user layer, clears zoom, and restores the default layout (or the active named layout's definition).
+- Resetting the layout discards the current layout's user layer, clears zoom (also when there is no layout change to discard), and restores the default layout (or the active named layout's definition).
 
 ### Saved File Format and Replay
 

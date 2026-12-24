@@ -488,13 +488,13 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "93b60ae124d02d8a",
-      "crates/yard_shell/src/shell/debug.rs": "98c86de9ae28c733",
+      "crates/yard_shell/src/shell.rs": "c9fdd278e7507963",
+      "crates/yard_shell/src/shell/debug.rs": "e535fdadfb0b7254",
       "crates/yard_shell/src/shell/items.rs": "69b5540727bd410b",
       "crates/yard_shell/src/shell/pages.rs": "4078f5db5602d36d",
       "crates/yard_shell/src/shell/side_bars.rs": "a20d94982b3cd5c1"
     },
-    "promoted": "2026-12-23"
+    "promoted": "2026-12-24"
   },
   "yard_shell/spellcheck": {
     "files": {

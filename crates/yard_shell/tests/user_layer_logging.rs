@@ -523,6 +523,31 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         );
         assert_eq!(nodes(&shown), ["a", "inner", "b", "d"]);
 
+        // Reset with no layout change still clears zoom and logs one `zoom cleared`.
+        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        app.update(|cx| guest.set_zoomed(cx, "c"));
+        draw(window, &mut app, &shown);
+        assert_eq!(nodes(&shown), ["c"]);
+        let before_zoom_reset = trace.0.lock().unwrap().lines.len();
+        any_window
+            .update(&mut app, |_, window, cx| guest.reset_layout(window, cx))
+            .unwrap();
+        let zoom_reset_lines = trace.0.lock().unwrap().lines[before_zoom_reset..].to_vec();
+        let zoom_cleared = zoom_reset_lines
+            .iter()
+            .filter(|line| {
+                line.starts_with(r#"layout-reset extension="guest": DEBUG"#)
+                    && line.contains("zoom cleared")
+                    && line.contains("node=c")
+            })
+            .count();
+        assert_eq!(
+            zoom_cleared, 1,
+            "expected one `zoom cleared` inside layout-reset, got {zoom_reset_lines:#?}"
+        );
+        draw(window, &mut app, &shown);
+        assert_eq!(nodes(&shown), ["a", "inner", "b", "d"]);
+
         // Opening another shell must preserve the first startup default and layer.
         app.update(|cx| guest.set_hidden(cx, "b", true));
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);

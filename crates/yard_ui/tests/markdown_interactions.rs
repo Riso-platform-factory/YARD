@@ -1300,6 +1300,31 @@ fn keyboard_selection_shift_right_then_shift_down_extends_into_next_block(cx: &m
 }
 
 #[gpui::test]
+fn keyboard_selection_shift_down_from_separator_stops_in_the_next_block(cx: &mut TestAppContext) {
+    // A third block makes a second downward step visible even on macOS, where
+    // moving down on the last row otherwise selects to the end of the text.
+    for (source, expected) in [
+        ("Alpha\n\nAlpha\n\nGamma", "\n\nAlpha"),
+        // Even if the previous row is narrower than half the first glyph,
+        // enter the next block by at least one complete grapheme.
+        ("i\n\n# W\u{301}\n\nGamma", "\n\nW\u{301}"),
+    ] {
+        let mut app = cx.new_app();
+        let mut fixture = Fixture::open_text(&mut app, 480., source);
+        let first = fixture.bounds("markdown-block-0");
+        fixture.click_at(point(first.right() - px(1.), first.center().y));
+        fixture.key("shift-right");
+        assert_eq!(fixture.copy_selected().as_deref(), Some("\n"));
+        fixture.key("shift-down");
+        assert_eq!(
+            fixture.copy_selected().as_deref(),
+            Some(expected),
+            "{source:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn keyboard_selection_row_word_and_document_moves_work_from_every_offset(cx: &mut TestAppContext) {
     // 1. ROW_START, ROW_END, WORD_LEFT, WORD_RIGHT, TEXT_START, TEXT_END work from EVERY offset
     //    including offset 6 strictly inside the `\n\n` separator of `"aa bb\n\ncc dd"`.

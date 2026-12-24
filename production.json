@@ -726,12 +726,12 @@
   },
   "yard_ui/markdown": {
     "files": {
-      "crates/yard_ui/src/markdown.rs": "6afbd1765f247266",
+      "crates/yard_ui/src/markdown.rs": "de2ddcb10ac565d3",
       "crates/yard_ui/src/markdown/model.rs": "e199428f83d2c354",
       "crates/yard_ui/src/markdown/model/background.rs": "ae8a24b7842eb4a0",
       "crates/yard_ui/src/markdown/view.rs": "4c37186a8511d755"
     },
-    "promoted": "2026-12-22"
+    "promoted": "2026-12-24"
   },
   "yard_ui/menu": {
     "files": {

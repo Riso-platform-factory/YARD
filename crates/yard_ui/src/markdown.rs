@@ -660,17 +660,15 @@ impl Markdown {
                 let mut index = self
                     .text_leaves
                     .partition_point(|entry| entry.source < leaf.source);
-                // A cursor in a separator uses the nearer text for visual
-                // motion; moving down or to a row end prefers the next text.
-                if let Some(next) = self.text_leaves.get(index + 1) {
-                    let before = cursor.saturating_sub(leaf.start + leaf.value.len());
-                    let after = next.start.saturating_sub(cursor);
-                    if (matches!(motion, Motion::RowEnd) && before > 0)
-                        || after * 2
-                            < before * 2 + usize::from(matches!(motion, Motion::Down) && before > 0)
-                    {
-                        index += 1;
-                    }
+                // Down starts at the preceding row's end. Entering the next
+                // leaf is the move itself, so don't advance to it twice.
+                let past_end = cursor.saturating_sub(leaf.start + leaf.value.len());
+                if past_end > 0
+                    && !matches!(motion, Motion::Down)
+                    && let Some(next) = self.text_leaves.get(index + 1)
+                    && (matches!(motion, Motion::RowEnd) || next.start - cursor < past_end)
+                {
+                    index += 1;
                 }
                 let leaf = &self.text_leaves[index];
                 let frame = leaf.frame.borrow();
@@ -707,12 +705,14 @@ impl Markdown {
                             } else {
                                 0
                             };
-                            result = Some((
-                                leaf.start
-                                    + layout
-                                        .offset_in_row(row, self.preferred_x.unwrap_or_default()),
-                                Affinity::Downstream,
-                            ));
+                            let mut offset =
+                                layout.offset_in_row(row, self.preferred_x.unwrap_or_default());
+                            if past_end > 0 && next > index {
+                                // A narrow preceding row can map to column zero.
+                                let text = Boundaries::new(leaf.content.plain_text());
+                                offset = offset.max(text.next_grapheme(0));
+                            }
+                            result = Some((leaf.start + offset, Affinity::Downstream));
                         }
                     }
                 }

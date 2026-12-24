@@ -20,6 +20,25 @@ use ui::{
     ButtonCommon, Clickable, Disableable, FixedWidth, SelectableButton, Toggleable, VisibleOnHover,
 };
 
+pub(crate) type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView>;
+
+#[derive(Default)]
+pub(crate) struct FieldAccessibility {
+    pub(crate) description: Option<SharedString>,
+    pub(crate) invalid: bool,
+}
+
+impl FieldAccessibility {
+    pub(crate) fn write(&self, node: &mut Node) {
+        if let Some(description) = &self.description {
+            node.set_description(description.to_string());
+        }
+        if self.invalid {
+            node.set_invalid(gpui::accesskit::Invalid::True);
+        }
+    }
+}
+
 type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,6 +190,7 @@ pub(crate) fn with_focus_ring(
 pub struct Button {
     inner: ui::ButtonLike,
     row_control_label: Option<SharedString>,
+    field: FieldAccessibility,
     label: SharedString,
     start_icon: Option<IconId>,
     end_icon: Option<IconId>,
@@ -191,6 +211,7 @@ impl Button {
         let label = label.into();
         Self {
             inner: ui::ButtonLike::new(id.clone()).aria_label(label.clone()),
+            field: FieldAccessibility::default(),
             row_control_label: Some(label.clone()),
             label,
             start_icon: None,
@@ -233,7 +254,15 @@ impl Button {
     }
 
     pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
-        self.inner = self.inner.aria_description(description);
+        self.field.description = Some(description.into());
+        self
+    }
+
+    pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
+        self.field = FieldAccessibility {
+            description,
+            invalid,
+        };
         self
     }
 
@@ -336,7 +365,7 @@ impl Button {
             window,
             || {
                 (
-                    row_button_node(self.row_control_label.as_ref(), self.disabled),
+                    row_button_node(self.row_control_label.as_ref(), self.disabled, &self.field),
                     None,
                 )
             },
@@ -359,6 +388,7 @@ impl Button {
             cx,
         );
         let control = ButtonControl {
+            field: self.field,
             inner: a11y_click(self.inner, self.click_handler, self.disabled, self.id)
                 .track_focus(&focus)
                 .child(content),
@@ -381,6 +411,7 @@ impl RenderOnce for Button {
 
 #[derive(IntoElement)]
 pub(crate) struct ButtonControl {
+    field: FieldAccessibility,
     inner: ui::ButtonLike,
     disabled: bool,
     style: ButtonStyle,
@@ -432,6 +463,7 @@ impl RenderOnce for ButtonControl {
         // Preserve the concrete element so callers and GPUI can read its accessibility metadata.
         crate::a11y_producer::produce(
             ButtonAccessibility {
+                field: self.field,
                 element,
                 disabled: self.disabled,
             },
@@ -442,6 +474,7 @@ impl RenderOnce for ButtonControl {
 
 // The pinned ButtonLike handles interaction but does not publish its disabled state.
 struct ButtonAccessibility<E> {
+    field: FieldAccessibility,
     element: E,
     disabled: bool,
 }
@@ -501,6 +534,7 @@ impl<E: Element> Element for ButtonAccessibility<E> {
 
     fn write_a11y_info(&self, node: &mut Node) {
         self.element.write_a11y_info(node);
+        self.field.write(node);
         if self.disabled {
             node.set_disabled();
             node.remove_action(Action::Click);
@@ -557,6 +591,7 @@ pub(crate) fn button_content(
 pub struct IconButton {
     inner: ui::ButtonLike,
     row_control_label: Option<SharedString>,
+    field: FieldAccessibility,
     icon: IconId,
     icon_size: IconSize,
     icon_color: TextColor,
@@ -579,6 +614,7 @@ impl IconButton {
         let id = id.into();
         Self {
             inner: ui::ButtonLike::new(id.clone()),
+            field: FieldAccessibility::default(),
             row_control_label: None,
             icon: icon.into(),
             icon_size: IconSize::default(),
@@ -642,7 +678,15 @@ impl IconButton {
     }
 
     pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
-        self.inner = self.inner.aria_description(description);
+        self.field.description = Some(description.into());
+        self
+    }
+
+    pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
+        self.field = FieldAccessibility {
+            description,
+            invalid,
+        };
         self
     }
 
@@ -666,7 +710,8 @@ impl IconButton {
         self
     }
 
-    pub(crate) fn with_focus_handle(mut self, focus: FocusHandle) -> Self {
+    /// Uses a caller-owned handle for this control's keyboard focus.
+    pub fn with_focus_handle(mut self, focus: FocusHandle) -> Self {
         self.focus = Some(focus);
         self
     }
@@ -743,6 +788,7 @@ impl RenderOnce for IconButton {
         ));
         if self.parent_focus {
             return ButtonControl {
+                field: self.field,
                 inner: button,
                 disabled: self.disabled,
                 style: self.style,
@@ -764,9 +810,15 @@ impl RenderOnce for IconButton {
             self.clickable && !self.disabled,
             true,
             window,
-            || (row_button_node(row_label.as_ref(), self.disabled), None),
+            || {
+                (
+                    row_button_node(row_label.as_ref(), self.disabled, &self.field),
+                    None,
+                )
+            },
         );
         let button = ButtonControl {
+            field: self.field,
             inner: button.track_focus(&focus),
             disabled: self.disabled,
             style: self.style,
@@ -870,8 +922,13 @@ fn a11y_click(
 #[cfg(test)]
 mod tests;
 
-fn row_button_node(label: Option<&SharedString>, disabled: bool) -> Node {
+fn row_button_node(
+    label: Option<&SharedString>,
+    disabled: bool,
+    field: &FieldAccessibility,
+) -> Node {
     let mut node = Node::new(Role::Button);
+    field.write(&mut node);
     if let Some(label) = label {
         node.set_label(label.to_string());
     }

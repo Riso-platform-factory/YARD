@@ -1,6 +1,8 @@
+#[cfg(any(test, feature = "test-support"))]
+use super::accessibility::PickerRegistry;
 use super::{
     DateConstraints, Refusal, State as DateState, Trigger,
-    accessibility::{PICKER, PickerRegistry, Rendered, Semantic},
+    accessibility::{PICKER, Rendered, Semantic},
     calendar::{Calendar, Owner},
     compact_label, feedback,
     feedback::Kind,
@@ -12,10 +14,15 @@ use crate::{Label, Popover, Space, TextColor, TextField, h_flex, v_flex};
 use chrono::NaiveDate;
 use gpui::{
     App, Context, ElementId, Entity, FocusHandle, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Subscription, WeakEntity, Window,
-    accesskit::{Action, ActionData, HasPopup, Node, NodeId, Role, TreeUpdate},
+    SharedString, Styled, WeakEntity, Window,
+    accesskit::{HasPopup, Node, Role},
     div,
     prelude::FluentBuilder,
+};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::{
+    Subscription,
+    accesskit::{Action, ActionData, NodeId, TreeUpdate},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -117,6 +124,7 @@ impl DateRangePicker {
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn debug_a11y_snapshot(
         id: impl Into<ElementId>,
@@ -127,6 +135,7 @@ impl DateRangePicker {
         Some(picker.read(cx).rendered.borrow().snapshot(window))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn dispatch_a11y_action(
         id: impl Into<ElementId>,
@@ -156,12 +165,14 @@ pub(super) struct State {
     pub(super) calendar: Option<WeakEntity<Calendar>>,
     locale: SharedString,
     clear_group: FocusHandle,
+    #[cfg(any(test, feature = "test-support"))]
     _registry: Subscription,
 }
 
 impl State {
-    fn new(id: ElementId, props: Props, window: &Window, cx: &mut Context<Self>) -> Self {
-        let registry = PickerRegistry::register(id.clone(), window, cx);
+    fn new(id: ElementId, props: Props, _window: &Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        let registry = PickerRegistry::register(id.clone(), _window, cx);
         Self {
             id,
             props,
@@ -174,6 +185,7 @@ impl State {
             calendar: None,
             locale: "".into(),
             clear_group: cx.focus_handle(),
+            #[cfg(any(test, feature = "test-support"))]
             _registry: registry,
         }
     }

@@ -1,10 +1,11 @@
 //! A controlled horizontal slider with pointer, keyboard and accessibility input.
 
+use crate::button::{FieldAccessibility, TooltipBuilder};
 use crate::{Space, button::control_focus, h_flex};
 use gpui::{
-    App, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window,
+    AnyView, App, Bounds, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, ActionData, Node, Orientation, Role},
     canvas, div,
     prelude::FluentBuilder,
@@ -20,6 +21,9 @@ const ACTIONS: [Action; 3] = [Action::Increment, Action::Decrement, Action::SetV
 #[derive(IntoElement)]
 pub struct Slider {
     id: ElementId,
+    tooltip: Option<TooltipBuilder>,
+    field: FieldAccessibility,
+    focus: Option<FocusHandle>,
     label: SharedString,
     value: f64,
     min: f64,
@@ -41,6 +45,9 @@ impl Slider {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, value: f64) -> Self {
         Self {
             id: id.into(),
+            tooltip: None,
+            field: FieldAccessibility::default(),
+            focus: None,
             label: label.into(),
             value,
             min: 0.,
@@ -51,6 +58,24 @@ impl Slider {
             change: None,
             end: None,
         }
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip = Some(Box::new(tooltip));
+        self
+    }
+
+    pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
+        self.field = FieldAccessibility {
+            description,
+            invalid,
+        };
+        self
+    }
+
+    pub fn with_focus_handle(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
     }
 
     pub fn range(mut self, min: f64, max: f64) -> Self {
@@ -153,6 +178,7 @@ impl Slider {
 
     fn write_a11y(&self, node: &mut Node) {
         node.set_label(self.label.to_string());
+        self.field.write(node);
         node.set_orientation(Orientation::Horizontal);
         if self.valid() {
             node.set_numeric_value(self.snap(self.value));
@@ -265,9 +291,14 @@ fn stable_grid_index(index: f64) -> f64 {
 }
 
 impl RenderOnce for Slider {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tooltip = self.tooltip.take();
         let enabled = self.enabled();
-        let focus = control_focus(&self.id, window, cx).tab_stop(enabled);
+        let focus = self
+            .focus
+            .take()
+            .unwrap_or_else(|| control_focus(&self.id, window, cx))
+            .tab_stop(enabled);
         let state = window
             .use_keyed_state((self.id.clone(), "slider-interaction"), cx, |_, _| {
                 Rc::new(Interaction::default())
@@ -376,6 +407,7 @@ impl RenderOnce for Slider {
             .debug_selector(|| "slider".into())
             .track_focus(&focus)
             .role(Role::Slider)
+            .when_some(tooltip, |control, tooltip| control.tooltip(tooltip))
             .w_full()
             .min_w(Space::S40.rems(cx))
             .relative()

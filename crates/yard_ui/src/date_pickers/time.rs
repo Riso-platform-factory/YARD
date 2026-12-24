@@ -1,6 +1,8 @@
+#[cfg(any(test, feature = "test-support"))]
+use super::accessibility::PickerRegistry;
 use super::{
     PickerKey, Refusal,
-    accessibility::{PICKER, PickerRegistry, Rendered, Semantic, segment_id},
+    accessibility::{PICKER, Rendered, Semantic, segment_id},
     compact_label,
     feedback::{self, Kind},
     named,
@@ -8,11 +10,13 @@ use super::{
 };
 use crate::{Label, Space, TextColor, TextField, h_flex, v_flex};
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::accesskit::{ActionData, TreeUpdate};
 use gpui::{
     App, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window,
-    accesskit::{Action, ActionData, Node, NodeId, Orientation, Role, Toggled, TreeUpdate},
+    accesskit::{Action, Node, NodeId, Orientation, Role, Toggled},
     div,
     prelude::FluentBuilder,
 };
@@ -148,6 +152,7 @@ impl TimePicker {
     }
 
     /// Returns the accessibility elements mounted by the last frame.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn debug_a11y_snapshot(
         id: impl Into<ElementId>,
@@ -159,6 +164,7 @@ impl TimePicker {
     }
 
     /// Uses the callback registered on the element for accessibility.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn dispatch_a11y_action(
         id: impl Into<ElementId>,
@@ -190,13 +196,16 @@ struct State {
     clear_group: FocusHandle,
     segment_focus: [FocusHandle; 3],
     rendered: Rc<RefCell<Rendered>>,
-    _subscriptions: [Subscription; 2],
+    #[cfg(any(test, feature = "test-support"))]
+    _registry: Subscription,
+    _blur: Subscription,
 }
 
 impl State {
     fn new(id: ElementId, props: Props, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field_focus = cx.focus_handle();
-        let remove = PickerRegistry::register(id.clone(), window, cx);
+        #[cfg(any(test, feature = "test-support"))]
+        let registry = PickerRegistry::register(id.clone(), window, cx);
         let weak = cx.weak_entity();
         let blur = window.on_focus_out(&field_focus, cx, move |_, window, cx| {
             let _ = weak.update(cx, |state, _| state.edit.cancel(window));
@@ -215,7 +224,9 @@ impl State {
             clear_group: cx.focus_handle(),
             segment_focus: std::array::from_fn(|_| cx.focus_handle()),
             rendered: Rc::default(),
-            _subscriptions: [remove, blur],
+            #[cfg(any(test, feature = "test-support"))]
+            _registry: registry,
+            _blur: blur,
         }
     }
 

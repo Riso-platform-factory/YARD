@@ -46,7 +46,7 @@ The components log as other `yard_ui` controls do: opening, committing, and refu
 - **Date:** opening on the value, today, or the first allowed day; every key; month bounds; disabled days; clear; invalid constraints.
 - **Time:** stepping, typing, the 12 and 24-hour clocks, noon and midnight, bounds, refusals, weekend with and without its date.
 - **Range:** start, end, one-day range, restart, a blocked interior day and weekend, Apply, and every way of discarding.
-- **Accessibility:** roles, names, values, states, actions, the status; focus return.
+- **Accessibility:** roles, names, values, states, actions, the status; focus return. The picker keeps a record of its accessibility tree only for tests: the record and the test hooks `debug_a11y_snapshot` and `dispatch_a11y_action` exist only with `yard_ui`'s `test-support` feature, so an application's frames do no work for them.
 - **Look:** dark and light, narrow width, large UI font.
 
 ### The test extension

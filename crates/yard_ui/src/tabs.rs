@@ -69,6 +69,7 @@ impl Render for DragPreview {
 pub struct Tab {
     id: ElementId,
     label: SharedString,
+    field: crate::button::FieldAccessibility,
     selected: bool,
     icon: Option<IconId>,
     on_click: Option<OnClick>,
@@ -88,6 +89,7 @@ impl Tab {
         Self {
             id: id.into(),
             label: label.into(),
+            field: Default::default(),
             selected: false,
             icon: None,
             on_click: None,
@@ -100,6 +102,20 @@ impl Tab {
             caption_scroll: None,
             modifiers: Vec::new(),
         }
+    }
+
+    pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
+        self.field = crate::button::FieldAccessibility {
+            description,
+            invalid,
+        };
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.modifiers
+            .push(Box::new(move |tab| tab.tooltip(tooltip)));
+        self
     }
 
     /// Shows the parent surface behind an unselected tab, preserving forced colors.
@@ -188,7 +204,7 @@ impl Tab {
         index: usize,
         accessibility_active: bool,
         cx: &App,
-    ) -> ui::Tab {
+    ) -> (ui::Tab, crate::button::FieldAccessibility) {
         let icon_id = self.id.clone();
         let content = ui::h_flex()
             .gap_1()
@@ -314,7 +330,7 @@ impl Tab {
         for modify in self.modifiers {
             tab = modify(tab);
         }
-        tab
+        (tab, self.field)
     }
 }
 
@@ -322,13 +338,16 @@ impl RenderOnce for Tab {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let selected = self.selected;
         let transparent = self.transparent_background;
-        self.element(ui::TabPosition::First, 0, window.is_a11y_active(), cx)
-            .render(window, cx)
-            .map(|tab| tab_background(tab, selected, transparent, cx))
-            .when(crate::forced_colors_active(cx) && selected, |tab| {
-                let palette = crate::colors::overlay_palette(cx).unwrap();
-                tab.bg(palette[4]).border_b_2().border_color(palette[5])
-            })
+        let (tab, field) = self.element(ui::TabPosition::First, 0, window.is_a11y_active(), cx);
+        tab.when(field.invalid || field.description.is_some(), |tab| {
+            tab.a11y_synthetic_children(move |builder| field.write(builder.parent_node()))
+        })
+        .render(window, cx)
+        .map(|tab| tab_background(tab, selected, transparent, cx))
+        .when(crate::forced_colors_active(cx) && selected, |tab| {
+            let palette = crate::colors::overlay_palette(cx).unwrap();
+            tab.bg(palette[4]).border_b_2().border_color(palette[5])
+        })
     }
 }
 
@@ -354,7 +373,7 @@ impl RenderOnce for BarTab {
         );
         let selected = self.tab.selected;
         let transparent = self.tab.transparent_background;
-        let tab = self
+        let (tab, field) = self
             .tab
             .element(self.position, self.index, window.is_a11y_active(), cx);
         let tab = tab
@@ -377,7 +396,8 @@ impl RenderOnce for BarTab {
                 })
             });
         let a11y_tabs = self.a11y_tabs;
-        let tab = crate::a11y_producer::produce(tab.into_element(), move |id, _, _, _| {
+        let tab = crate::a11y_producer::produce(tab.into_element(), move |id, node, _, _| {
+            field.write(node);
             a11y_tabs.borrow_mut().push(id);
             Vec::new()
         });

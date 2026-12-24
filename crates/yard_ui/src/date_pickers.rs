@@ -12,7 +12,9 @@ pub use constraints::DateConstraints;
 pub use range::{DateRange, DateRangePicker};
 pub use time::{TimeConstraints, TimePicker};
 
-use self::accessibility::{PICKER, PickerRegistry, Rendered, Semantic, TRIGGER};
+#[cfg(any(test, feature = "test-support"))]
+use self::accessibility::PickerRegistry;
+use self::accessibility::{PICKER, Rendered, Semantic, TRIGGER};
 use self::{
     calendar::Calendar,
     constraints::Refusal,
@@ -118,14 +120,17 @@ struct State {
     tab_exit: Rc<Cell<Option<bool>>>,
     clear_group: FocusHandle,
     calendar: Option<WeakEntity<Calendar>>,
-    _subscriptions: [Subscription; 2],
+    #[cfg(any(test, feature = "test-support"))]
+    _registry: Subscription,
+    _blur: Subscription,
 }
 
 impl State {
     fn new(id: ElementId, props: Props, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field_focus = cx.focus_handle();
         let trigger_focus = cx.focus_handle();
-        let remove = PickerRegistry::register(id.clone(), window, cx);
+        #[cfg(any(test, feature = "test-support"))]
+        let registry = PickerRegistry::register(id.clone(), window, cx);
         let weak = cx.weak_entity();
         let blur = window.on_focus_out(&field_focus, cx, move |_, window, cx| {
             let _ = weak.update(cx, |state, cx| state.cancel_edit(window, cx));
@@ -146,7 +151,9 @@ impl State {
             tab_exit: Rc::default(),
             clear_group: cx.focus_handle(),
             calendar: None,
-            _subscriptions: [remove, blur],
+            #[cfg(any(test, feature = "test-support"))]
+            _registry: registry,
+            _blur: blur,
         }
     }
 

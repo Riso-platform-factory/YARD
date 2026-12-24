@@ -1,9 +1,10 @@
 //! Adapts Zed's switch at revision ddb90e5, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+use crate::button::TooltipBuilder;
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    AnyView, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, Node, Toggled},
     div,
     prelude::FluentBuilder,
@@ -18,6 +19,7 @@ type OnToggle = Box<dyn Fn(bool, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct Switch {
     id: ElementId,
+    tooltip: Option<TooltipBuilder>,
     label: SharedString,
     description: Option<SharedString>,
     show_label: bool,
@@ -32,6 +34,7 @@ impl Switch {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Self {
         Self {
             id: id.into(),
+            tooltip: None,
             label: label.into(),
             description: None,
             show_label: false,
@@ -41,6 +44,11 @@ impl Switch {
             focus: None,
             on_toggle: None,
         }
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip = Some(Box::new(tooltip));
+        self
     }
 
     pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
@@ -117,7 +125,8 @@ impl Switch {
 }
 
 impl RenderOnce for Switch {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tooltip = self.tooltip.take();
         tracing::trace!(id = %self.id, "rendering switch");
         let enabled = self.on_toggle.is_some() && !self.disabled;
         let (focus, toolbar) = crate::toolbar::toolbar_control(
@@ -196,6 +205,7 @@ impl RenderOnce for Switch {
         let switch = crate::h_flex()
             .id(control.id.clone())
             .role(Role::Switch)
+            .when_some(tooltip, |control, tooltip| control.tooltip(tooltip))
             .on_a11y_action(Action::Click, {
                 let control = control.clone();
                 move |_, window, cx| {

@@ -603,9 +603,9 @@
   },
   "yard_ui/button": {
     "files": {
-      "crates/yard_ui/src/button.rs": "8df6995e283bdeb3"
+      "crates/yard_ui/src/button.rs": "a877e2d0c1fc78be"
     },
-    "promoted": "2026-12-22"
+    "promoted": "2026-12-24"
   },
   "yard_ui/card": {
     "files": {
@@ -615,9 +615,9 @@
   },
   "yard_ui/checkbox": {
     "files": {
-      "crates/yard_ui/src/checkbox.rs": "307b1e38e2d8daed"
+      "crates/yard_ui/src/checkbox.rs": "151b68a654d3b651"
     },
-    "promoted": "2026-12-20"
+    "promoted": "2026-12-24"
   },
   "yard_ui/client_decorations": {
     "files": {
@@ -641,16 +641,16 @@
   },
   "yard_ui/date_pickers": {
     "files": {
-      "crates/yard_ui/src/date_pickers.rs": "666a708fe2ec2073",
-      "crates/yard_ui/src/date_pickers/accessibility.rs": "cc3554051acbf462",
+      "crates/yard_ui/src/date_pickers.rs": "4c1cc7dce7f322d7",
+      "crates/yard_ui/src/date_pickers/accessibility.rs": "ff532cfb94e43a79",
       "crates/yard_ui/src/date_pickers/calendar.rs": "46afa402430ab5b3",
       "crates/yard_ui/src/date_pickers/constraints.rs": "b6f15ef10d43bee4",
       "crates/yard_ui/src/date_pickers/feedback.rs": "23fd1998ea579539",
-      "crates/yard_ui/src/date_pickers/range.rs": "fdcfcdc175da3393",
+      "crates/yard_ui/src/date_pickers/range.rs": "cb1d5e2512f2be8f",
       "crates/yard_ui/src/date_pickers/segments.rs": "d05df749e2cf000a",
-      "crates/yard_ui/src/date_pickers/time.rs": "5c30e9859d22466a"
+      "crates/yard_ui/src/date_pickers/time.rs": "3a737c5f076712ee"
     },
-    "promoted": "2026-12-11"
+    "promoted": "2026-12-24"
   },
   "yard_ui/divider": {
     "files": {
@@ -667,7 +667,7 @@
   },
   "yard_ui/dropdown": {
     "files": {
-      "crates/yard_ui/src/dropdown.rs": "b6ab9bb65163dc68"
+      "crates/yard_ui/src/dropdown.rs": "fc7396f3b598d7a3"
     },
     "promoted": "2026-12-24"
   },
@@ -780,9 +780,9 @@
   },
   "yard_ui/radio_group": {
     "files": {
-      "crates/yard_ui/src/radio_group.rs": "97edcaff1cf73427"
+      "crates/yard_ui/src/radio_group.rs": "6f807373ab36460b"
     },
-    "promoted": "2026-12-20"
+    "promoted": "2026-12-24"
   },
   "yard_ui/rich_text": {
     "files": {
@@ -799,9 +799,9 @@
   },
   "yard_ui/slider": {
     "files": {
-      "crates/yard_ui/src/slider.rs": "bb6c7fafbc63ed04"
+      "crates/yard_ui/src/slider.rs": "efc0e404f50ebfea"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-24"
   },
   "yard_ui/spellcheck": {
     "files": {
@@ -833,13 +833,13 @@
   },
   "yard_ui/switch": {
     "files": {
-      "crates/yard_ui/src/switch.rs": "cb08051223aba7fb"
+      "crates/yard_ui/src/switch.rs": "9edc578e73c7781e"
     },
-    "promoted": "2026-12-20"
+    "promoted": "2026-12-24"
   },
   "yard_ui/tabs": {
     "files": {
-      "crates/yard_ui/src/tabs.rs": "5f183c5c2a0e8d80"
+      "crates/yard_ui/src/tabs.rs": "f6f0e3aea83e175d"
     },
     "promoted": "2026-12-24"
   },

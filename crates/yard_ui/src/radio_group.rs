@@ -1,5 +1,6 @@
 //! A controlled group of mutually exclusive choices.
 
+use crate::button::{FieldAccessibility, TooltipBuilder};
 use crate::{
     Label, Space, TextColor,
     button::control_focus,
@@ -8,8 +9,8 @@ use crate::{
     v_flex,
 };
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    AnyView, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, Node, Orientation, Role, Toggled},
     div,
     prelude::FluentBuilder,
@@ -23,6 +24,9 @@ type OnChange = Box<dyn Fn(usize, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct RadioGroup {
     id: ElementId,
+    tooltip: Option<TooltipBuilder>,
+    field: FieldAccessibility,
+    focus: Option<FocusHandle>,
     label: SharedString,
     show_label: bool,
     options: Vec<OptionSpec>,
@@ -42,6 +46,9 @@ impl RadioGroup {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            tooltip: None,
+            field: FieldAccessibility::default(),
+            focus: None,
             label: label.into(),
             show_label: true,
             options: Vec::new(),
@@ -63,6 +70,24 @@ impl RadioGroup {
             label: label.into(),
             disabled,
         });
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip = Some(Box::new(tooltip));
+        self
+    }
+
+    pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
+        self.field = FieldAccessibility {
+            description,
+            invalid,
+        };
+        self
+    }
+
+    pub fn with_focus_handle(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
         self
     }
 
@@ -102,6 +127,7 @@ impl RadioGroup {
 
     fn write_group_a11y(&self, node: &mut Node) {
         node.set_label(self.label.to_string());
+        self.field.write(node);
         node.set_orientation(if self.horizontal {
             Orientation::Horizontal
         } else {
@@ -167,7 +193,8 @@ impl RadioGroup {
 }
 
 impl RenderOnce for RadioGroup {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tooltip = self.tooltip.take();
         let entry = self
             .selected
             .filter(|index| {
@@ -196,6 +223,7 @@ impl RenderOnce for RadioGroup {
             .id(group.id.clone())
             .debug_selector(|| group.id.to_string())
             .role(Role::RadioGroup)
+            .when_some(tooltip, |control, tooltip| control.tooltip(tooltip))
             .a11y_synthetic_children({
                 let group = group.clone();
                 move |builder| group.write_group_a11y(builder.parent_node())
@@ -236,9 +264,18 @@ impl RenderOnce for RadioOption {
             let group = group.clone();
             Rc::new(move |window, cx| group.change(index, window, cx))
         };
+        let mut focus = control_focus(&option.id, window, cx);
+        if entry && let Some(handle) = &group.focus {
+            // The owner may accept an arrow or click and make the focused option
+            // the new entry. Keep focus on it as the caller's handle moves here.
+            if enabled && focus.is_focused(window) {
+                handle.focus(window, cx);
+            }
+            focus = handle.clone();
+        }
         let focus = roving_member(
             RovingKind::Radio,
-            control_focus(&option.id, window, cx),
+            focus,
             enabled,
             entry,
             Some(activate.clone()),

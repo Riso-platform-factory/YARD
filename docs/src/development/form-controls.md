@@ -24,6 +24,8 @@ All controls are controlled: the caller owns the value and passes it in. A chang
 
 Every enabled control is a tab stop. A disabled one keeps its focus handle with `tab_stop(false)`, ignores pointer, keys, and accessibility actions, and is marked `Disabled` on its node. The focus ring follows keyboard-navigation: shown after keyboard input, never shifting the layout.
 
+Every control gives the caller the same three hooks: `with_focus_handle(handle)`, so a form can move the focus to it; `field_accessibility(description, invalid)`, so a form can mark it invalid and describe the error (the text controls have `set_error` and `help` for this); and `tooltip(builder)`. A tab is the exception: its focus belongs to its bar, which moves it with the arrows, so it takes no focus handle of its own. A form that finds its first invalid control focuses it with the handle it gave.
+
 ### `Checkbox`
 
 ```rust

@@ -1,12 +1,19 @@
+#[cfg(any(test, feature = "test-support"))]
 use super::{DatePicker, State};
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-    App, Context, Div, ElementId, Entity, FocusHandle, Global, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId,
-    accesskit::{Action, ActionData, Node, NodeId, Rect, Tree, TreeId, TreeUpdate},
+    App, Div, FocusHandle, Stateful, StatefulInteractiveElement, Window,
+    accesskit::{Action, ActionData, Node, NodeId},
+};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::{
+    Context, ElementId, Entity, Global, ParentElement, Styled, Subscription, WeakEntity, WindowId,
+    accesskit::{Rect, Tree, TreeId, TreeUpdate},
     canvas,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::HashMap;
+use std::{cell::RefCell, rc::Rc};
 
 pub(super) const PICKER: NodeId = NodeId(1);
 pub(super) const TRIGGER: NodeId = NodeId(2);
@@ -41,18 +48,23 @@ type Handler = Rc<dyn Fn(Option<&ActionData>, &mut Window, &mut App)>;
 
 #[derive(Default)]
 pub(super) struct Rendered {
+    #[cfg(any(test, feature = "test-support"))]
     nodes: Vec<RenderedNode>,
 }
 
 struct RenderedNode {
+    #[cfg(any(test, feature = "test-support"))]
     id: NodeId,
+    #[cfg(any(test, feature = "test-support"))]
     parent: NodeId,
     node: Node,
+    #[cfg(any(test, feature = "test-support"))]
     focus: Option<FocusHandle>,
     handlers: Vec<(Action, Handler)>,
 }
 
 pub(super) struct Semantic {
+    #[cfg(any(test, feature = "test-support"))]
     rendered: Rc<RefCell<Rendered>>,
     entry: RenderedNode,
 }
@@ -64,20 +76,32 @@ impl Semantic {
         parent: NodeId,
         node: Node,
     ) -> Self {
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = (rendered, id, parent);
         Self {
+            #[cfg(any(test, feature = "test-support"))]
             rendered: rendered.clone(),
             entry: RenderedNode {
+                #[cfg(any(test, feature = "test-support"))]
                 id,
+                #[cfg(any(test, feature = "test-support"))]
                 parent,
                 node,
+                #[cfg(any(test, feature = "test-support"))]
                 focus: None,
                 handlers: Vec::new(),
             },
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn focus(mut self, focus: &FocusHandle) -> Self {
         self.entry.focus = Some(focus.clone());
+        self
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(super) fn focus(self, _: &FocusHandle) -> Self {
         self
     }
 
@@ -114,8 +138,14 @@ impl Semantic {
         self.record(element)
     }
 
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(super) fn record(self, element: Stateful<Div>) -> Stateful<Div> {
+        element
+    }
+
     // These bounds and actions come from the mounted element even when the test
     // platform cannot activate the native accessibility adapter.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn record(self, element: Stateful<Div>) -> Stateful<Div> {
         element.relative().child(
             canvas(
@@ -146,6 +176,7 @@ impl Semantic {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl DatePicker {
     /// Returns the picker accessibility elements mounted by the last frame.
     #[doc(hidden)]
@@ -176,6 +207,7 @@ impl DatePicker {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Rendered {
     pub(super) fn snapshot(&self, window: &Window) -> TreeUpdate {
         let mut nodes: Vec<_> = self
@@ -234,23 +266,29 @@ impl Rendered {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn rendered(id: ElementId, window: &Window, cx: &App) -> Option<Rc<RefCell<Rendered>>> {
     let state = PickerRegistry::<State>::get(id, window, cx)?;
     Some(state.read(cx).rendered.clone())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 type Registry<S> = HashMap<(WindowId, ElementId), WeakEntity<S>>;
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) struct PickerRegistry<S>(Rc<RefCell<Registry<S>>>);
 
+#[cfg(any(test, feature = "test-support"))]
 impl<S: 'static> Global for PickerRegistry<S> {}
 
+#[cfg(any(test, feature = "test-support"))]
 impl<S> Default for PickerRegistry<S> {
     fn default() -> Self {
         Self(Rc::default())
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl<S: 'static> PickerRegistry<S> {
     pub(super) fn register(id: ElementId, window: &Window, cx: &mut Context<S>) -> Subscription {
         let key = (window.window_handle().window_id(), id);

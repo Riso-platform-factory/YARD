@@ -1,12 +1,13 @@
 //! A controlled checkbox with an optional mixed state.
 
+use crate::button::{FieldAccessibility, TooltipBuilder};
 use crate::{
     Icon, IconName, IconSize, Label, Space, TextColor, button::control_focus, h_flex,
     toolbar::toolbar_control,
 };
 use gpui::{
-    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    AnyView, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, Node, Role, Toggled},
     div,
     prelude::FluentBuilder,
@@ -37,8 +38,10 @@ type OnChange = Rc<dyn Fn(CheckState, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct Checkbox {
     id: ElementId,
+    tooltip: Option<TooltipBuilder>,
+    field: FieldAccessibility,
+    focus: Option<FocusHandle>,
     label: SharedString,
-    description: Option<SharedString>,
     state: CheckState,
     disabled: bool,
     on_change: Option<OnChange>,
@@ -52,16 +55,36 @@ impl Checkbox {
     ) -> Self {
         Self {
             id: id.into(),
+            tooltip: None,
+            field: FieldAccessibility::default(),
+            focus: None,
             label: label.into(),
-            description: None,
             state,
             disabled: false,
             on_change: None,
         }
     }
 
+    pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip = Some(Box::new(tooltip));
+        self
+    }
+
+    pub fn field_accessibility(mut self, description: Option<SharedString>, invalid: bool) -> Self {
+        self.field = FieldAccessibility {
+            description,
+            invalid,
+        };
+        self
+    }
+
+    pub fn with_focus_handle(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
+    }
+
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
+        self.field.description = Some(description.into());
         self
     }
 
@@ -80,9 +103,7 @@ impl Checkbox {
 
     fn write_a11y(&self, node: &mut Node) {
         node.set_label(self.label.to_string());
-        if let Some(description) = &self.description {
-            node.set_description(description.to_string());
-        }
+        self.field.write(node);
         // TODO(form-controls): The pinned macOS adapter reports Mixed as checked.
         // Upgrade AccessKit with GPUI (stability roadmap S14).
         // https://github.com/Riso-platform-factory/YARD/issues/60
@@ -146,10 +167,17 @@ impl Checkbox {
 }
 
 impl RenderOnce for Checkbox {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tooltip = self.tooltip.take();
         let enabled = !self.disabled;
-        let (focus, toolbar) =
-            toolbar_control(control_focus(&self.id, window, cx), enabled, window, cx);
+        let (focus, toolbar) = toolbar_control(
+            self.focus
+                .take()
+                .unwrap_or_else(|| control_focus(&self.id, window, cx)),
+            enabled,
+            window,
+            cx,
+        );
         let row_control = crate::virtual_list::controls::register(
             &self.id,
             &focus,
@@ -222,6 +250,7 @@ impl RenderOnce for Checkbox {
                 .id(checkbox.id.clone())
                 .debug_selector(|| checkbox.id.to_string())
                 .role(Role::CheckBox)
+                .when_some(tooltip, |control, tooltip| control.tooltip(tooltip))
                 .track_focus(&focus)
                 .a11y_synthetic_children({
                     let checkbox = checkbox.clone();

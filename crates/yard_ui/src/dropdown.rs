@@ -1,12 +1,14 @@
 //! A dropdown trigger backed by the shared menu surface.
 
+use crate::button::TooltipBuilder;
 use crate::{
     Icon, IconName, IconSize, Menu, TextColor, button::button_content, menu::DropdownAnchor,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, ElementId, Entity, FocusHandle, Global, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, Role, SharedString, Styled, Window, accesskit::Action, div,
+    AnyView, App, ElementId, Entity, FocusHandle, Global, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, accesskit::Action,
+    div,
 };
 use std::{cell::Cell, rc::Rc};
 use ui::{ButtonCommon, Clickable, Disableable};
@@ -37,6 +39,7 @@ impl Global for LocaleChanged {}
 #[derive(IntoElement)]
 pub struct Dropdown {
     id: ElementId,
+    tooltip: Option<TooltipBuilder>,
     label: SharedString,
     options: Vec<SharedString>,
     selected: Option<usize>,
@@ -58,6 +61,7 @@ impl Dropdown {
     ) -> Self {
         Self {
             id: id.into(),
+            tooltip: None,
             label: label.into(),
             options,
             selected,
@@ -74,6 +78,11 @@ impl Dropdown {
     /// Disables the trigger even when it has options and a selection handler.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip = Some(Box::new(tooltip));
         self
     }
 
@@ -155,7 +164,8 @@ impl Dropdown {
 }
 
 impl RenderOnce for Dropdown {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tooltip = self.tooltip.take();
         tracing::trace!(id = %self.id, options = self.options.len(), "rendering dropdown");
         let id = self.id.clone();
         let selected = self
@@ -220,6 +230,7 @@ impl RenderOnce for Dropdown {
         );
         let trigger = ui::ButtonLike::new(id.clone())
             .aria_role(Role::ComboBox)
+            .when_some(tooltip, |control, tooltip| control.tooltip(tooltip))
             .aria_label(label)
             .when_some(description, |control, description| {
                 control.aria_description(description)

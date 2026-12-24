@@ -4,7 +4,7 @@ use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, ErrorCode, Params, Row, Statement, TransactionBehavior};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -21,7 +21,7 @@ pub use rusqlite;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
 type Request = Box<dyn FnOnce(&mut DatabaseThread) + Send>;
-type ReadFence = Arc<(Mutex<bool>, Condvar)>;
+type Readiness = Arc<Mutex<HashMap<String, ExtensionOrder>>>;
 type SchemaCache = Arc<Mutex<Option<SchemaSnapshot>>>;
 type MigrationSteps = &'static [&'static str];
 
@@ -189,28 +189,85 @@ impl Db<'_> {
 pub struct Database {
     requests: Sender<Request>,
     reads: Sender<Request>,
-    readiness: Arc<Mutex<HashMap<String, ExtensionOrder>>>,
-    reading: Arc<(Mutex<usize>, Condvar)>,
+    readiness: Readiness,
+    outstanding: Arc<(Mutex<usize>, Condvar)>,
 }
 
 #[derive(Default)]
 struct ExtensionOrder {
+    /// Writes and migrations, including those already sent to the writer.
     pending: usize,
     ready: bool,
-    readers: Vec<ReadFence>,
+    /// Admitted reads, including those still waiting for a reader thread.
+    readers: usize,
+    waiting: VecDeque<Waiting>,
+}
+
+enum Waiting {
+    Read(Request),
+    Write(Request),
+}
+
+impl ExtensionOrder {
+    /// Send under the readiness lock so later requests cannot overtake these.
+    /// Drop unsent requests after unlocking, since a read's drop takes the lock.
+    fn admit(&mut self, writer: &Sender<Request>) -> Vec<Request> {
+        let mut failed = Vec::new();
+        while let Some(next) = self
+            .waiting
+            .pop_front_if(|next| self.readers == 0 || matches!(next, Waiting::Read(_)))
+        {
+            let request = match next {
+                Waiting::Read(request) => {
+                    self.readers += 1;
+                    request
+                }
+                Waiting::Write(request) => request,
+            };
+            if let Err(error) = writer.send(request) {
+                failed.push(error.0);
+            }
+        }
+        failed
+    }
+}
+
+/// Keep a request visible to `flush` until it finishes or is dropped.
+struct Outstanding(Arc<(Mutex<usize>, Condvar)>);
+
+impl Outstanding {
+    fn new(outstanding: &Arc<(Mutex<usize>, Condvar)>) -> Self {
+        *outstanding.0.lock().unwrap() += 1;
+        Self(outstanding.clone())
+    }
+}
+
+impl Drop for Outstanding {
+    fn drop(&mut self) {
+        let (count, done) = &*self.0;
+        let mut count = count.lock().unwrap();
+        *count -= 1;
+        if *count == 0 {
+            done.notify_all();
+        }
+    }
 }
 
 struct ReadCompletion {
-    reading: Arc<(Mutex<usize>, Condvar)>,
-    fence: ReadFence,
+    extension: String,
+    readiness: Readiness,
+    requests: Sender<Request>,
+    _outstanding: Outstanding,
 }
 
 impl Drop for ReadCompletion {
     fn drop(&mut self) {
-        *self.fence.0.lock().unwrap() = true;
-        self.fence.1.notify_all();
-        *self.reading.0.lock().unwrap() -= 1;
-        self.reading.1.notify_all();
+        let mut state = self.readiness.lock().unwrap();
+        let order = state.get_mut(&self.extension).unwrap();
+        order.readers -= 1;
+        let failed = order.admit(&self.requests);
+        drop(state);
+        drop(failed);
     }
 }
 
@@ -220,7 +277,7 @@ impl Database {
         install_panic_hook();
         let (requests, queue) = mpsc::channel::<Request>();
         let readiness = Arc::new(Mutex::new(HashMap::new()));
-        let reading = Arc::new((Mutex::new(0), Condvar::new()));
+        let outstanding = Arc::new((Mutex::new(0), Condvar::new()));
         let schema_cache = Arc::new(Mutex::new(None));
         let (reads, read_queue) = mpsc::channel::<Request>();
         let read_queue = Arc::new(Mutex::new(read_queue));
@@ -277,7 +334,7 @@ impl Database {
             requests,
             reads,
             readiness,
-            reading,
+            outstanding,
         }
     }
 
@@ -291,19 +348,18 @@ impl Database {
         extension: &str,
         f: impl FnOnce(&Db) -> rusqlite::Result<T> + Send + 'static,
     ) -> Reply<T> {
+        let queued = Instant::now();
         let extension = extension.to_owned();
         let (answer, receiver) = oneshot::channel();
         let answer = Arc::new(Mutex::new(Some(answer)));
         let reply_answer = answer.clone();
         let name = extension.clone();
-        let reading = self.reading.clone();
-        *reading.0.lock().unwrap() += 1;
-        let fence = Arc::new((Mutex::new(false), Condvar::new()));
         let completion = ReadCompletion {
-            reading,
-            fence: fence.clone(),
+            extension: name.clone(),
+            readiness: self.readiness.clone(),
+            requests: self.requests.clone(),
+            _outstanding: Outstanding::new(&self.outstanding),
         };
-        let queued = Instant::now();
         let job: Request = Box::new(move |database| {
             let _completion = completion;
             let started = Instant::now();
@@ -339,14 +395,14 @@ impl Database {
         });
         let mut state = self.readiness.lock().unwrap();
         let order = state.entry(name.clone()).or_default();
-        order.readers.retain(|reader| !*reader.0.lock().unwrap());
-        order.readers.push(fence);
-        if order.ready && order.pending == 0 {
+        if order.ready && order.pending == 0 && order.waiting.is_empty() {
+            order.readers += 1;
+            drop(state);
             let _ = self.reads.send(job);
         } else {
             let reads = self.reads.clone();
             let readiness = self.readiness.clone();
-            let _ = self.requests.send(Box::new(move |database| {
+            let prepare: Request = Box::new(move |database| {
                 // Retry pending migrations on the writer before admitting a reader.
                 match database.run(&name, None, |_, _, _| Ok(())) {
                     Ok(()) => {
@@ -367,9 +423,12 @@ impl Database {
                         drop(job);
                     }
                 }
-            }));
+            });
+            order.waiting.push_back(Waiting::Read(prepare));
+            let failed = order.admit(&self.requests);
+            drop(state);
+            drop(failed);
         }
-        drop(state);
         Reply { receiver }
     }
 
@@ -408,8 +467,7 @@ impl Database {
 
     /// Blocks until every request sent before it has run.
     pub fn flush(&self) {
-        let _ = self.enqueue(|_| Ok(())).wait();
-        let (count, done) = &*self.reading;
+        let (count, done) = &*self.outstanding;
         let mut count = count.lock().unwrap();
         while *count != 0 {
             count = done.wait(count).unwrap();
@@ -428,18 +486,13 @@ impl Database {
         let queued = Instant::now();
         let extension = extension.to_owned();
         let readiness = self.readiness.clone();
+        let outstanding = Outstanding::new(&self.outstanding);
+        let (answer, receiver) = oneshot::channel();
         let mut state = self.readiness.lock().unwrap();
         let order = state.entry(extension.clone()).or_default();
         order.pending += 1;
-        let readers = std::mem::take(&mut order.readers);
-        let reply = self.enqueue(move |database| {
-            // Requests retain their extension's order while other extensions can read.
-            for reader in readers {
-                let mut done = reader.0.lock().unwrap();
-                while !*done {
-                    done = reader.1.wait(done).unwrap();
-                }
-            }
+        let job: Request = Box::new(move |database| {
+            let _outstanding = outstanding;
             let started = Instant::now();
             let _span = tracing::trace_span!(
                 "data-request",
@@ -457,20 +510,14 @@ impl Database {
             let order = state.get_mut(&extension).unwrap();
             order.pending -= 1;
             order.ready = result.is_ok() && !database.has_temp_schema();
-            result
+            drop(state);
+            drop(_span);
+            let _ = answer.send(result);
         });
+        order.waiting.push_back(Waiting::Write(job));
+        let failed = order.admit(&self.requests);
         drop(state);
-        reply
-    }
-
-    fn enqueue<T: Send + 'static>(
-        &self,
-        run: impl FnOnce(&mut DatabaseThread) -> Result<T, DataError> + Send + 'static,
-    ) -> Reply<T> {
-        let (answer, receiver) = oneshot::channel();
-        let _ = self.requests.send(Box::new(move |database| {
-            let _ = answer.send(run(database));
-        }));
+        drop(failed);
         Reply { receiver }
     }
 }

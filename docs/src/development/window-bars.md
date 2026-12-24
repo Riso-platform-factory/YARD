@@ -65,6 +65,7 @@ The extension draws none of these.
 - **Middle:** with no page open, the window's title, then the items placed in the center. While a page is open, the window's page tabs ([page-tabs](./page-tabs.md)), one per open page, and the title is not drawn; items placed in the center go to the end of the left group, or right after it when it has a fixed width (joined to a side bar). The strip paints no background of its own, so the title bar's color shows through.
 - **Right group:** the right side bar's view icons while it is open, then the items placed on the right, then its toggle, then the window controls on Windows and Linux.
 - **Blank space** anywhere in the bar drags the window, and a double-click maximizes or restores it.
+- **YARD moves the window itself on macOS and Linux,** whether the bar is `Plain` or `Joined`: a press on blank space followed by a move with the button down starts it. On macOS the window options say that the application owns the title bar's drag, so AppKit neither moves the window from a control nor delays a click in the bar. In fullscreen, dragging the bar does nothing. On Windows the system moves the window.
 
 The status bar has the same three groups, without toggles, view icons, or window controls.
 

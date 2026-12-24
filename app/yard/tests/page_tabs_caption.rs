@@ -6,15 +6,13 @@ use gpui::{AnyWindowHandle, Pixels, TestAppContext, VisualTestContext, point, px
 use pages::*;
 use window_bars_support::*;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[gpui::test]
-fn pressing_and_dragging_a_joined_title_tab_does_not_move_the_window(cx: &mut TestAppContext) {
+fn assert_dragging_title_tab_does_not_move(cx: &mut TestAppContext, meet: yard_app::Meet) {
     use gpui::MouseButton;
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use yard_app::Meet;
     use yard_test::capture_trace;
 
     capture_trace(|trace| {
-        let app = large_app(cx, both_open().title_bar(Meet::Joined), pages);
+        let app = large_app(cx, both_open().title_bar(meet), pages);
         let mut visual = app.visual(cx);
         open(app.window().into(), cx, "one");
         click(&mut visual, "page-tab:one");
@@ -52,13 +50,26 @@ fn pressing_and_dragging_a_joined_title_tab_does_not_move_the_window(cx: &mut Te
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[gpui::test]
-fn double_clicking_a_joined_title_tab_does_not_maximize(cx: &mut TestAppContext) {
+fn pressing_and_dragging_a_joined_title_tab_does_not_move_the_window(cx: &mut TestAppContext) {
+    assert_dragging_title_tab_does_not_move(cx, yard_app::Meet::Joined);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn pressing_and_dragging_a_plain_title_tab_does_not_move_the_window(cx: &mut TestAppContext) {
+    assert_dragging_title_tab_does_not_move(cx, yard_app::Meet::Plain);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn assert_double_clicking_title_tab_does_not_maximize(
+    cx: &mut TestAppContext,
+    meet: yard_app::Meet,
+) {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use yard_app::Meet;
     use yard_test::capture_trace;
 
     capture_trace(|trace| {
-        let app = large_app(cx, both_open().title_bar(Meet::Joined), pages);
+        let app = large_app(cx, both_open().title_bar(meet), pages);
         let mut visual = app.visual(cx);
         open(app.window().into(), cx, "one");
         let at = bounds(&mut visual, "page-tab:one").center();
@@ -86,6 +97,18 @@ fn double_clicking_a_joined_title_tab_does_not_maximize(cx: &mut TestAppContext)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn double_clicking_a_joined_title_tab_does_not_maximize(cx: &mut TestAppContext) {
+    assert_double_clicking_title_tab_does_not_maximize(cx, yard_app::Meet::Joined);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn double_clicking_a_plain_title_tab_does_not_maximize(cx: &mut TestAppContext) {
+    assert_double_clicking_title_tab_does_not_maximize(cx, yard_app::Meet::Plain);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn blank_caption_in_the_claim(
     visual: &mut VisualTestContext,
     cx: &mut TestAppContext,
@@ -106,15 +129,16 @@ fn blank_caption_in_the_claim(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[gpui::test]
-fn dragging_blank_space_after_title_tabs_reaches_the_window_move(cx: &mut TestAppContext) {
+fn assert_dragging_blank_space_after_title_tabs_moves(
+    cx: &mut TestAppContext,
+    meet: yard_app::Meet,
+) {
     use gpui::MouseButton;
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use yard_app::Meet;
     use yard_test::capture_trace;
 
     capture_trace(|trace| {
-        let app = large_app(cx, both_open().title_bar(Meet::Joined), pages);
+        let app = large_app(cx, both_open().title_bar(meet), pages);
         let mut visual = app.visual(cx);
         let from = blank_caption_in_the_claim(&mut visual, cx, app.window().into());
         assert_eq!(shown(&mut visual), Some("three"));
@@ -141,6 +165,18 @@ fn dragging_blank_space_after_title_tabs_reaches_the_window_move(cx: &mut TestAp
             "the drag reached the headless platform's native boundary"
         );
     });
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn dragging_blank_space_after_title_tabs_reaches_the_window_move(cx: &mut TestAppContext) {
+    assert_dragging_blank_space_after_title_tabs_moves(cx, yard_app::Meet::Joined);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn dragging_blank_space_after_plain_title_tabs_reaches_the_window_move(cx: &mut TestAppContext) {
+    assert_dragging_blank_space_after_title_tabs_moves(cx, yard_app::Meet::Plain);
 }
 
 #[cfg(target_os = "linux")]

@@ -259,33 +259,118 @@ fn joined_groups_clip_oversized_slot_content_at_their_column_edges(cx: &mut Test
 
 #[cfg(target_os = "macos")]
 #[gpui::test]
-fn appkit_keeps_drag_ownership_for_a_plain_title(cx: &mut TestAppContext) {
+fn the_window_owns_its_title_bar_drag_for_plain_and_joined(cx: &mut TestAppContext) {
+    let _app = large_app(cx, Bars::default(), with_bars);
+    for (label, bars) in [
+        ("plain", Bars::default()),
+        ("joined", Bars::default().title_bar(Meet::Joined)),
+    ] {
+        let options =
+            cx.read(|cx| yard_app::window_options(yard::startup::application().bars(bars), cx));
+        assert!(
+            options.app_owns_titlebar_drag,
+            "app_owns_titlebar_drag must be true for a {label} title bar"
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn dragging_blank_plain_title_space_moves_the_window(cx: &mut TestAppContext) {
     use gpui::{MouseButton, point};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use yard_test::capture_trace;
 
     capture_trace(|trace| {
-        let app = large_app(cx, Bars::default(), with_bars);
-        let options = cx.read(|cx| {
-            yard_app::window_options(yard::startup::application().bars(Bars::default()), cx)
-        });
-        assert!(!options.app_owns_titlebar_drag);
+        let app = large_app(cx, both_open(), with_bars);
         let mut visual = app.visual(cx);
-        let title = bounds(&mut visual, TITLE);
-        let from = point(title.center().x - px(120.), title.center().y);
+        let from = blank_left_title(&mut visual);
+        let to = point(from.x + px(8.), from.y);
+        assert!(bounds(&mut visual, TITLE).contains(&to));
         visual.simulate_mouse_move(from, None, Default::default());
         visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
         app.draw(cx);
-        visual.simulate_mouse_move(
-            point(from.x + px(8.), from.y),
-            MouseButton::Left,
-            Default::default(),
-        );
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        }));
         assert!(
             trace
                 .groups()
                 .iter()
+                .any(|group| group.name == "window-control"
+                    && group.fields.get("action").map(String::as_str) == Some("move")),
+            "blank space in a plain title bar should start a window move"
+        );
+        assert!(result.is_err(), "the move reached GPUI's native boundary");
+    });
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn dragging_an_item_or_a_toggle_in_a_plain_title_does_not_move_the_window(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use yard_test::capture_trace;
+
+    capture_trace(|trace| {
+        let app = large_app(cx, both_open(), with_bars);
+        let mut visual = app.visual(cx);
+        for selector in ["yard-item-probe-title-left", TOGGLE_LEFT] {
+            let from = bounds(&mut visual, selector).center();
+            let to = point(from.x + px(8.), from.y);
+            let mark = trace.groups().len();
+            visual.simulate_mouse_move(from, None, Default::default());
+            visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            app.draw(cx);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            }));
+            assert!(
+                trace.groups()[mark..]
+                    .iter()
+                    .all(|group| group.name != "window-control"
+                        || group.fields.get("action").map(String::as_str) != Some("move"))
+                    && result.is_ok(),
+                "dragging {selector} in a plain title bar must not move the window"
+            );
+            visual.simulate_mouse_up(to, MouseButton::Left, Default::default());
+            app.draw(cx);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn dragging_blank_plain_title_space_in_fullscreen_does_not_move_the_window(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{MouseButton, point};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use yard_test::capture_trace;
+
+    capture_trace(|trace| {
+        let app = large_app(cx, both_open(), with_bars);
+        let mut visual = app.visual(cx);
+        dispatch(&mut visual, "yard::ToggleFullScreen");
+        visual.run_until_parked();
+        app.draw(cx);
+        assert!(visual.update(|window, _| window.is_fullscreen()));
+        let from = blank_left_title(&mut visual);
+        let to = point(from.x + px(8.), from.y);
+        let mark = trace.groups().len();
+        visual.simulate_mouse_move(from, None, Default::default());
+        visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        app.draw(cx);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        }));
+        assert!(
+            trace.groups()[mark..]
+                .iter()
                 .all(|group| group.name != "window-control"
                     || group.fields.get("action").map(String::as_str) != Some("move"))
+                && result.is_ok(),
+            "dragging a plain title bar in fullscreen must not move the window"
         );
     });
 }

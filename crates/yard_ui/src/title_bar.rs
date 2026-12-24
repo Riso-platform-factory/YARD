@@ -504,7 +504,7 @@ pub(crate) fn window_drag_area(
 ) -> Stateful<Div> {
     let fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
     let linux = Platform::CURRENT == Platform::Linux;
-    let handles_move = linux || (cfg!(target_os = "macos") && protect && !fullscreen);
+    let handles_move = linux || (cfg!(target_os = "macos") && !fullscreen);
     let supported = window.window_controls();
     // The platform moves the window once the pointer moves
     // with the button down, so that a click and a double-click still
@@ -569,10 +569,12 @@ pub(crate) fn window_drag_area(
                 bar.on_mouse_up(MouseButton::Left, move |_, _, cx| {
                     up.update(cx, |state, _| *state = false)
                 })
-                .on_mouse_move(move |_, window, cx| {
+                .on_mouse_move(move |event, window, cx| {
                     if *should_move.read(cx) {
                         should_move.update(cx, |state, _| *state = false);
-                        WindowControlAction::Move.perform(window);
+                        if event.dragging() {
+                            WindowControlAction::Move.perform(window);
+                        }
                     }
                 })
             }

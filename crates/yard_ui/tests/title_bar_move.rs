@@ -1,7 +1,7 @@
 // Alone in this binary: captures tracing output, and replaces the panic hook
 // while GPUI's test window panics on moving. The title bar moves the window
-// only on Linux.
-#![cfg(any(target_os = "linux", target_os = "freebsd"))]
+// on macOS, Linux, and FreeBSD.
+#![cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))]
 
 use gpui::{MouseButton, ParentElement, Styled, TestAppContext, div, point, px};
 use std::{
@@ -132,6 +132,42 @@ fn a_move_after_the_button_is_released_does_not_move_the_window(cx: &mut TestApp
             .iter()
             .any(|line| line.contains("action=move")),
         "{:?}",
+        captured.lines
+    );
+}
+
+#[gpui::test]
+fn a_release_outside_the_bar_then_a_hover_does_not_move_the_window(cx: &mut TestAppContext) {
+    cx.update(yard_ui::init);
+    let (_page, cx) = cx.add_window_view(|_, _| Page);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let trace = Trace::default();
+    let start = point(px(300.), px(17.));
+    let outside = point(px(300.), px(200.));
+    let moved = tracing::subscriber::with_default(trace.clone(), || {
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+        // GPUI's test window panics here if hovering back starts a move.
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            cx.simulate_mouse_move(point(px(320.), px(17.)), None, Default::default());
+        }))
+        .is_err()
+    });
+    let captured = trace.0.lock().unwrap();
+    assert!(
+        !moved
+            && !captured
+                .lines
+                .iter()
+                .any(|line| line.contains("action=move")),
+        "hovering back after an outside release must not move the window: {:?}",
         captured.lines
     );
 }

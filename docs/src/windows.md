@@ -13,7 +13,7 @@ The title bar has three groups laid out horizontally: `left`, `center`, and `rig
 
 Window controls and interactions follow the operating system:
 
-- **macOS:** A transparent system title bar with traffic-light buttons at `(9, 9)`. Space is reserved on the left for the traffic lights unless the window is fullscreen. Double-clicking the bar performs the system title bar action (zoom or minimize).
+- **macOS:** A transparent system title bar with traffic-light buttons at `(9, 9)`. Space is reserved on the left for the traffic lights unless the window is fullscreen. Double-clicking the bar performs the system title bar action (zoom or minimize). Dragging blank space in the bar moves the window; dragging a tab or an item does not.
 - **Linux:** Client-side decorations draw rounded corners and window buttons according to the desktop's button layout. Dragging the bar moves the window; clicking an item in the bar interacts with the item.
 - **Windows:** Drawn minimize, maximize/restore, and close buttons appear on the right (hidden in fullscreen). The bar acts as the native window drag area.
 

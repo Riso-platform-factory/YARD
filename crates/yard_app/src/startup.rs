@@ -970,7 +970,7 @@ pub fn window_options(app: Application, cx: &App) -> WindowOptions {
     WindowOptions {
         titlebar: Some(yard_ui::titlebar_options(product.name)),
         #[cfg(target_os = "macos")]
-        app_owns_titlebar_drag: app.bars.joined_title(),
+        app_owns_titlebar_drag: true,
         window_background,
         app_id: Some(product.identifier.to_owned()),
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]

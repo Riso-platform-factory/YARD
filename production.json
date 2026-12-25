@@ -672,9 +672,9 @@
       "crates/yard_ui/src/date_pickers/feedback.rs": "23fd1998ea579539",
       "crates/yard_ui/src/date_pickers/range.rs": "cb1d5e2512f2be8f",
       "crates/yard_ui/src/date_pickers/segments.rs": "a9e157bb0163cd67",
-      "crates/yard_ui/src/date_pickers/time.rs": "957f9846c3416df8"
+      "crates/yard_ui/src/date_pickers/time.rs": "f738f2bb72cb9b69"
     },
-    "promoted": "2026-12-24"
+    "promoted": "2026-12-25"
   },
   "yard_ui/divider": {
     "files": {
@@ -804,9 +804,9 @@
   },
   "yard_ui/radio_group": {
     "files": {
-      "crates/yard_ui/src/radio_group.rs": "6f807373ab36460b"
+      "crates/yard_ui/src/radio_group.rs": "bb7d4b7f7ae79f62"
     },
-    "promoted": "2026-12-24"
+    "promoted": "2026-12-25"
   },
   "yard_ui/rich_text": {
     "files": {
@@ -956,6 +956,12 @@
       "crates/yard_ui/src/toast_layer.rs": "7eb359c85ff89601"
     },
     "promoted": "2026-12-24"
+  },
+  "yard_ui/toggle_button_group": {
+    "files": {
+      "crates/yard_ui/src/toggle_button_group.rs": "a93f73a812308b3a"
+    },
+    "promoted": "2026-12-25"
   },
   "yard_ui/toolbar": {
     "files": {

@@ -8,20 +8,18 @@ use super::{
     named,
     segments::{Draft, EditState, OnChange, Segment, Segmented},
 };
-use crate::{Label, Space, TextColor, TextField, h_flex, v_flex};
+use crate::{Label, Space, TextColor, TextField, ToggleButtonGroup, h_flex, v_flex};
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 #[cfg(any(test, feature = "test-support"))]
 use gpui::accesskit::{ActionData, TreeUpdate};
 use gpui::{
     App, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window,
-    accesskit::{Action, Node, NodeId, Orientation, Role, Toggled},
+    ParentElement, RenderOnce, SharedString, Styled, Subscription, Window,
+    accesskit::{Action, Node, NodeId, Role},
     div,
     prelude::FluentBuilder,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-use theme::ActiveTheme;
 use yard_i18n::{HourCycle, TimeField, TimeFieldPart, WeekInfo};
 
 const MINUTE: Segment = Segment::new(1, "minute", 0, 59, 2);
@@ -278,26 +276,53 @@ impl State {
         window: &Window,
         cx: &App,
     ) -> impl IntoElement {
-        let mut node = Node::new(Role::RadioGroup);
-        node.set_label(Self::KIND.translate(cx, "period").to_string());
-        node.set_size_of_set(2);
-        node.set_orientation(Orientation::Horizontal);
-        self.segment_feedback(&mut node, PERIOD, cx);
-
         let focus = self.segment_focus(PERIOD);
+        let parent = segment_id(PERIOD.index());
+        let rendered = self.rendered.clone();
+        let disabled = self.disabled();
         let weak = state.downgrade();
-        let control = Semantic::new(&self.rendered, segment_id(PERIOD.index()), PICKER, node)
+        let group = ToggleButtonGroup::new(
+            self.selector("segment/period"),
+            Self::KIND.translate(cx, "period"),
+        )
+        .option(self.selector("segment/period/am"), self.periods[0].clone())
+        .option(self.selector("segment/period/pm"), self.periods[1].clone())
+        .disabled(disabled)
+        .arrows(false)
+        .with_focus_handle(focus.clone().tab_stop(first && !disabled));
+        let (mut node, control) = group.into_segment(
+            self.value_in(PERIOD).map(|value| value as usize),
+            move |index, accessibility, window, cx| {
+                let _ = weak.update(cx, |state, cx| {
+                    if !state.disabled() {
+                        let via = if accessibility {
+                            "period-accessibility"
+                        } else {
+                            "period"
+                        };
+                        state.segment_focus(PERIOD).focus(window, cx);
+                        state.edit().set(PERIOD, index as i32);
+                        state.commit_draft(PERIOD, via, window, cx);
+                    }
+                });
+            },
+            move |index, node, button, click| {
+                let mut semantic =
+                    Semantic::new(&rendered, NodeId(23 + index as u64), parent, node);
+                if let Some(click) = click {
+                    semantic =
+                        semantic.on_action(Action::Click, move |_, window, cx| click(window, cx));
+                }
+                semantic.render(button)
+            },
+            cx,
+        );
+        self.segment_feedback(&mut node, PERIOD, cx);
+        let weak = state.downgrade();
+        let control = Semantic::new(&self.rendered, parent, PICKER, node)
             .focus(focus)
-            .render(named(h_flex(), self.selector("segment/period")))
-            .gap(Space::S2.rems(cx))
-            .track_focus(&focus.clone().tab_stop(first && !self.disabled()))
-            .rounded_sm()
-            .children(
-                self.periods.iter().enumerate().map(|(index, label)| {
-                    self.render_period_choice(state, index, label.clone(), cx)
-                }),
-            )
-            .when(!self.disabled(), |control| {
+            .render(control)
+            .when(!disabled, |control| {
                 control
                     .on_mouse_down(MouseButton::Left, {
                         let focus = focus.clone();
@@ -309,78 +334,6 @@ impl State {
                     })
             });
         crate::button::with_focus_ring(control, focus, window, cx)
-    }
-
-    fn render_period_choice(
-        &self,
-        state: &Entity<Self>,
-        index: usize,
-        label: SharedString,
-        cx: &App,
-    ) -> impl IntoElement {
-        let selected = self.value_in(PERIOD) == Some(index as i32);
-        let disabled = self.disabled();
-        let parent = segment_id(PERIOD.index());
-        let mut node = Node::new(Role::RadioButton);
-        node.set_label(label.to_string());
-        node.set_position_in_set(index);
-        node.set_size_of_set(2);
-        node.set_selected(selected);
-        node.set_toggled(if selected {
-            Toggled::True
-        } else {
-            Toggled::False
-        });
-        if disabled {
-            node.set_disabled();
-        }
-
-        let colors = cx.theme().colors();
-        let weak = state.downgrade();
-        let choose = move |via, window: &mut Window, cx: &mut App| {
-            let _ = weak.update(cx, |state, cx| {
-                if !state.disabled() {
-                    state.segment_focus(PERIOD).focus(window, cx);
-                    state.edit().set(PERIOD, index as i32);
-                    state.commit_draft(PERIOD, via, window, cx);
-                }
-            });
-        };
-        let mut semantic = Semantic::new(&self.rendered, NodeId(23 + index as u64), parent, node);
-        if !disabled {
-            let choose = choose.clone();
-            semantic = semantic.on_action(Action::Click, move |_, window, cx| {
-                choose("period-accessibility", window, cx)
-            });
-        }
-        let suffix = if index == 0 { "am" } else { "pm" };
-        semantic
-            .render(named(
-                h_flex(),
-                self.selector(&format!("segment/period/{suffix}")),
-            ))
-            .rounded_sm()
-            .border_1()
-            .border_color(if selected {
-                colors.border_selected
-            } else {
-                gpui::transparent_black()
-            })
-            .px(Space::S4.rems(cx))
-            .child(Label::new(label).color(if disabled {
-                TextColor::Disabled
-            } else if selected {
-                TextColor::Accent
-            } else {
-                TextColor::Default
-            }))
-            .when(selected, |control| control.bg(colors.element_selected))
-            .when(!disabled, |control| {
-                control
-                    .hover(|style| style.bg(colors.ghost_element_hover))
-                    .active(|style| style.bg(colors.ghost_element_active))
-                    .on_click(move |_, window, cx| choose("period", window, cx))
-            })
     }
 }
 

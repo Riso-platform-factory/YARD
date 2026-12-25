@@ -3,7 +3,10 @@ use gpui::{
     App, Context, IntoElement, ParentElement, Render, Styled, Window, prelude::FluentBuilder,
 };
 use std::{cell::Cell, rc::Rc};
-use yard_ui::{CheckState, Checkbox, Dropdown, Label, RadioGroup, Slider, Space, Switch, v_flex};
+use yard_ui::{
+    CheckState, Checkbox, Dropdown, IconName, Label, RadioGroup, Slider, Space, Switch,
+    ToggleButtonGroup, v_flex,
+};
 
 pub(super) struct Value<T>(Rc<Cell<T>>);
 
@@ -31,6 +34,7 @@ impl<T: Copy + 'static> Value<T> {
 pub(super) enum Controls {
     Checkbox([Value<CheckState>; 4]),
     RadioGroup([Value<Option<usize>>; 3]),
+    ToggleButtonGroup([Value<usize>; 3]),
     Switch([Value<bool>; 3]),
     Slider([Value<f64>; 4]),
     Dropdown {
@@ -47,6 +51,7 @@ impl Controls {
                 Self::Checkbox([Unchecked, Checked, Indeterminate, Unchecked].map(Value::new))
             }
             "radio-group" => Self::RadioGroup([Some(0), None, Some(0)].map(Value::new)),
+            "toggle-button-group" => Self::ToggleButtonGroup([0, 1, 2].map(Value::new)),
             "switch" => Self::Switch([false, true, true].map(Value::new)),
             "slider" => Self::Slider([50., 0., 100., 5.].map(Value::new)),
             "dropdown" | "dropdown-open" => Self::Dropdown {
@@ -63,6 +68,11 @@ impl Render for Controls {
         let (name, title, groups) = match self {
             Self::Checkbox(values) => ("checkbox", "Checkbox", checkboxes(values, cx)),
             Self::RadioGroup(values) => ("radio-group", "Radio group", radios(values, cx)),
+            Self::ToggleButtonGroup(values) => (
+                "toggle-button-group",
+                "Toggle button group",
+                toggle_buttons(values, cx),
+            ),
             Self::Switch(values) => ("switch", "Switch", switches(values, cx)),
             Self::Slider(values) => ("slider", "Slider", sliders(values, cx)),
             Self::Dropdown { values, open } => (
@@ -156,6 +166,50 @@ fn radios(values: &[Value<Option<usize>>; 3], cx: &App) -> gpui::Div {
             row(cx)
                 .child(specimen("radio-group", "disabled-option", disabled_option))
                 .child(specimen("radio-group", "disabled", disabled)),
+            cx,
+        ))
+}
+
+fn toggle_buttons(values: &[Value<usize>; 3], cx: &App) -> gpui::Div {
+    let text = ToggleButtonGroup::new("view", "View")
+        .option("view-list", "List")
+        .option("view-grid", "Grid")
+        .option("view-tree", "Tree")
+        .selected(values[0].get())
+        .on_change(values[0].change(std::convert::identity));
+    let icons = ToggleButtonGroup::new("icons", "View icons")
+        .icon_option("icon-list", IconName::List, "List")
+        .icon_option("icon-grid", IconName::LayoutGrid, "Grid")
+        .icon_option("icon-tree", IconName::ListTree, "Tree")
+        .selected(values[1].get())
+        .on_change(values[1].change(std::convert::identity));
+    let disabled_option = ToggleButtonGroup::new("disabled-option", "View with grid unavailable")
+        .option("available-list", "List")
+        .option_disabled("unavailable-grid", "Grid")
+        .option("available-tree", "Tree")
+        .selected(values[2].get())
+        .on_change(values[2].change(std::convert::identity));
+    let disabled = ToggleButtonGroup::new("disabled", "Disabled view")
+        .option("disabled-list", "List")
+        .option("disabled-grid", "Grid")
+        .selected(0)
+        .disabled(true);
+    let example = |variant, control| specimen("toggle-button-group", variant, control);
+    v_flex()
+        .w_full()
+        .gap(Space::S16.rems(cx))
+        .child(section(
+            "Text and icons",
+            row(cx)
+                .child(example("text", text))
+                .child(example("icons", icons)),
+            cx,
+        ))
+        .child(section(
+            "Disabled",
+            row(cx)
+                .child(example("disabled-option", disabled_option))
+                .child(example("disabled", disabled)),
             cx,
         ))
 }

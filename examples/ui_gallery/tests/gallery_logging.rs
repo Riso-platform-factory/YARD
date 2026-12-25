@@ -18,6 +18,7 @@ const ALL_PAGES: &[(&str, &str)] = &[
     ("window-controls", "TAB-window-controls"),
     ("checkbox", "TAB-checkbox"),
     ("radio-group", "TAB-radio-group"),
+    ("toggle-button-group", "TAB-toggle-button-group"),
     ("switch", "TAB-switch"),
     ("slider", "TAB-slider"),
     ("number-field", "TAB-number-field"),

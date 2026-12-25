@@ -1,6 +1,6 @@
 #![cfg(feature = "dev")]
 //! Pins `cargo xtask gallery-baseline [--out <dir>] --dry-run`: it plans One
-//! Light and One Dark captures for all 23 gallery pages plus the 3 open-surface
+//! Light and One Dark captures for all 24 gallery pages plus the 3 open-surface
 //! baseline states (`menu-open`, `popover-open`, `dropdown-open`) under
 //! `<dir>/<appearance>/<case>.png` (default `examples/ui_gallery/baseline/`)
 //! without requiring a GPU or writing files on `--dry-run`.
@@ -25,6 +25,7 @@ const ALL_PAGES: &[&str] = &[
     "window-controls",
     "checkbox",
     "radio-group",
+    "toggle-button-group",
     "switch",
     "slider",
     "number-field",

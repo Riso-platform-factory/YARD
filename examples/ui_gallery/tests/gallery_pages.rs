@@ -1,4 +1,4 @@
-//! Pins the 23 gallery pages, the stable `gallery-<page>-<variant>` selectors
+//! Pins the 24 gallery pages, the stable `gallery-<page>-<variant>` selectors
 //! on each new component page, single-page mode (`UI_GALLERY=<page>`) for every
 //! page, and the deterministic open-surface baseline cases (`menu-open`,
 //! `popover-open`, `dropdown-open`).
@@ -25,6 +25,7 @@ const ALL_PAGES: &[(&str, &str)] = &[
     ("window-controls", "TAB-window-controls"),
     ("checkbox", "TAB-checkbox"),
     ("radio-group", "TAB-radio-group"),
+    ("toggle-button-group", "TAB-toggle-button-group"),
     ("switch", "TAB-switch"),
     ("slider", "TAB-slider"),
     ("number-field", "TAB-number-field"),
@@ -62,6 +63,16 @@ const NEW_PAGE_SELECTORS: &[(&str, &str, &[&str])] = &[
             "gallery-radio-group-horizontal",
             "gallery-radio-group-disabled-option",
             "gallery-radio-group-disabled",
+        ],
+    ),
+    (
+        "toggle-button-group",
+        "TAB-toggle-button-group",
+        &[
+            "gallery-toggle-button-group-text",
+            "gallery-toggle-button-group-icons",
+            "gallery-toggle-button-group-disabled-option",
+            "gallery-toggle-button-group-disabled",
         ],
     ),
     (
@@ -282,9 +293,9 @@ fn selectors_for(page: &str) -> &'static [&'static str] {
 }
 
 #[gpui::test]
-fn all_mode_places_23_tabs_and_every_new_page_variant(cx: &mut TestAppContext) {
+fn all_mode_places_24_tabs_and_every_new_page_variant(cx: &mut TestAppContext) {
     let Ok(mode) = std::env::var("UI_GALLERY_PAGES_CHILD") else {
-        if let Err(err) = run_child("all_mode_places_23_tabs_and_every_new_page_variant", "all") {
+        if let Err(err) = run_child("all_mode_places_24_tabs_and_every_new_page_variant", "all") {
             panic!("{err}");
         }
         return;

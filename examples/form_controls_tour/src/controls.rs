@@ -6,7 +6,7 @@ use yard_shell::Extension;
 use yard_ui::{
     ActionRow, Button, Card, CardScroll, CheckState, Checkbox, FormRow, Headline, HeadlineSize,
     NumberField, NumberFieldEvent, RadioGroup, SectionHeader, Slider, Space, StatusLine, Switch,
-    TextField, TextInputEvent, v_flex,
+    TextField, TextInputEvent, ToggleButtonGroup, v_flex,
 };
 
 pub fn init(cx: &mut App, extension: &Extension) {
@@ -38,6 +38,7 @@ struct Tour {
     checks: [CheckState; 3],
     switches: [bool; 2],
     radios: [Option<usize>; 2],
+    view: usize,
     status: [String; 4],
     fields: Fields,
     numbers: [Entity<NumberField>; 2],
@@ -132,6 +133,7 @@ impl Tour {
             ],
             switches: [false, true],
             radios: [Some(0), None],
+            view: 0,
             status: [(); 4].map(|_| "No changes yet".into()),
             fields: Fields {
                 name,
@@ -298,6 +300,22 @@ impl Tour {
                         })
                     },
                 ))
+                .child(FormRow::new(
+                    "View",
+                    CardScroll::focus_target(
+                        ToggleButtonGroup::new("tour-view", "View")
+                            .option("tour-view-list", "List")
+                            .option("tour-view-grid", "Grid")
+                            .selected(self.view)
+                            .on_change(move |next, _, cx| {
+                                let _ = card.update(cx, |card, cx| {
+                                    card.view = next;
+                                    card.status[0] = format!("View: {}", ["List", "Grid"][next]);
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+                ))
                 .child(self.group_status(0)),
         )
     }
@@ -334,6 +352,14 @@ impl Tour {
                                 .disabled(true),
                         ),
                 )
+                .child(FormRow::new(
+                    "Disabled view",
+                    ToggleButtonGroup::new("tour-view-disabled", "Disabled view")
+                        .option("tour-view-disabled-list", "List")
+                        .option("tour-view-disabled-grid", "Grid")
+                        .selected(1)
+                        .disabled(true),
+                ))
                 .child(CardScroll::focus_target(self.fields.read_only.clone()))
                 .child(self.fields.disabled.clone())
                 .child(FormRow::new(

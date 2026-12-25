@@ -19,9 +19,13 @@ pub(super) fn register(
     page: &'static str,
 ) {
     ext.register(cx, component, &[], move |_, _, window, cx| match page {
-        "checkbox" | "radio-group" | "switch" | "slider" | "dropdown" | "dropdown-open" => {
-            cx.new(|_| controls::Controls::new(page)).into()
-        }
+        "checkbox"
+        | "radio-group"
+        | "toggle-button-group"
+        | "switch"
+        | "slider"
+        | "dropdown"
+        | "dropdown-open" => cx.new(|_| controls::Controls::new(page)).into(),
         "number-field" | "text-field" => cx.new(|cx| fields::Fields::new(page, window, cx)).into(),
         "text-area" => cx.new(|cx| text_area::TextAreaPage::new(window, cx)).into(),
         "menu" | "menu-open" | "popover" | "popover-open" | "toast" => {

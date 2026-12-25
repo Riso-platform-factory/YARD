@@ -5,8 +5,12 @@
 #[path = "support/time_picker.rs"]
 mod support;
 
-use gpui::{Bounds, Hsla, Pixels, Quad, TestAppContext, px, size};
-use support::{Fixture, TimePickerConfig, hm};
+use gpui::{
+    Bounds, Hsla, Pixels, Quad, TestAppContext,
+    accesskit::{Orientation, Role},
+    px, size,
+};
+use support::{Fixture, TimePickerConfig, hm, period_choices};
 use yard_ui::TimeConstraints;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +152,85 @@ fn states_are_visually_distinct_in_both_dark_and_light_themes(cx: &mut TestAppCo
     assert_ne!(
         theme_field_styles[0], theme_field_styles[1],
         "One Dark and One Light must paint distinct theme-token colors"
+    );
+}
+
+/// YARD#165 item 6a: the AM/PM choice is a `ToggleButtonGroup` with `arrows(false)`
+/// (`date-pickers.md`, time). Checked from outside: it keeps the `RadioGroup` tree, and
+/// it has the group's look (`form-controls.md`, `ToggleButtonGroup`): AM and PM are
+/// buttons of one size, joined with no gap, and a 1 px `border_variant` line between them.
+#[gpui::test]
+fn the_period_is_drawn_as_a_toggle_button_group(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        TimePickerConfig {
+            value: Some(hm(13, 15)),
+            ..TimePickerConfig::default()
+        },
+    );
+
+    let tree = fixture.a11y_snapshot();
+    let ((_, group), options) = period_choices(&tree).expect("en exposes the AM/PM group");
+    assert_eq!(group.role(), Role::RadioGroup);
+    assert_eq!(group.orientation(), Some(Orientation::Horizontal));
+    assert_eq!(group.size_of_set(), Some(2));
+    assert_eq!(options.len(), 2);
+    for (index, (_, option)) in options.iter().enumerate() {
+        assert_eq!(option.role(), Role::RadioButton);
+        assert_eq!(option.position_in_set(), Some(index));
+        assert_eq!(option.size_of_set(), Some(2));
+        assert_eq!(option.is_selected(), Some(index == 1));
+    }
+
+    let period_sel = fixture.selector("segment/period");
+    let period = fixture.bounds(&period_sel);
+    let am = fixture.bounds(&fixture.selector("segment/period/am"));
+    let pm = fixture.bounds(&fixture.selector("segment/period/pm"));
+    let gap = (pm.left() - am.right()).as_f32();
+    assert!(
+        gap.abs() <= 1.,
+        "AM ({am:?}) and PM ({pm:?}) are joined, with no gap between them: {gap} px"
+    );
+    assert_eq!(am.top(), pm.top(), "AM and PM sit in one row");
+    assert_eq!(
+        am.size.height, pm.size.height,
+        "AM and PM are buttons of one size"
+    );
+    for (name, choice) in [("AM", am), ("PM", pm)] {
+        assert!(
+            period.left() <= choice.left() + px(0.5)
+                && choice.right() <= period.right() + px(0.5)
+                && period.top() <= choice.top() + px(0.5)
+                && choice.bottom() <= period.bottom() + px(0.5),
+            "{name} ({choice:?}) is inside the period ({period:?})"
+        );
+    }
+
+    let joint = (am.right() + pm.left()).as_f32() / 2.;
+    let (line, scale) = fixture.visual.update(|window, cx| {
+        (
+            yard_ui::color("border_variant", cx).expect("border_variant"),
+            window.scale_factor(),
+        )
+    });
+    let quads = fixture.painted_quads_in(&period_sel);
+    let divided = quads.iter().any(|quad| {
+        let area = quad.bounds.map(|value| px(value.as_f32() / scale));
+        let (left, right) = (area.left().as_f32(), area.right().as_f32());
+        let spans_both = left <= am.left().as_f32() + 1. && right >= pm.right().as_f32() - 1.;
+        let filled = quad.background.as_solid() == Some(line)
+            && area.size.width <= px(2.)
+            && left <= joint + 1.
+            && right >= joint - 1.;
+        let bordered = quad.border_color == line
+            && !spans_both
+            && ((quad.border_widths.left.as_f32() > 0. && (left - joint).abs() <= 1.5)
+                || (quad.border_widths.right.as_f32() > 0. && (right - joint).abs() <= 1.5));
+        filled || bordered
+    });
+    assert!(
+        divided,
+        "a 1 px border_variant line is drawn between AM and PM at x={joint}: {quads:#?}"
     );
 }
 

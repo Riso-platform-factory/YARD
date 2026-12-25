@@ -141,28 +141,15 @@ impl RadioGroup {
 
     fn write_option_a11y(&self, index: usize, node: &mut Node) {
         let option = &self.options[index];
-        node.set_label(option.label.to_string());
-        let selected = self.selected == Some(index);
-        node.set_selected(selected);
-        node.set_toggled(if selected {
-            Toggled::True
-        } else {
-            Toggled::False
-        });
-        node.set_position_in_set(index);
-        node.set_size_of_set(self.options.len());
-        if self.disabled || option.disabled {
-            node.set_disabled();
-            node.remove_action(Action::Focus);
-            node.remove_action(Action::Click);
-        } else {
-            node.add_action(Action::Focus);
-            if self.on_change.is_some() {
-                node.add_action(Action::Click);
-            } else {
-                node.remove_action(Action::Click);
-            }
-        }
+        write_radio_option(
+            node,
+            &option.label,
+            index,
+            self.options.len(),
+            self.selected == Some(index),
+            self.disabled || option.disabled,
+            self.on_change.is_some(),
+        );
     }
 
     #[doc(hidden)]
@@ -190,6 +177,59 @@ impl RadioGroup {
             callback(index, window, cx);
         }
     }
+}
+
+pub(crate) fn write_radio_option(
+    node: &mut Node,
+    label: &str,
+    index: usize,
+    size: usize,
+    selected: bool,
+    disabled: bool,
+    clickable: bool,
+) {
+    node.set_label(label.to_string());
+    node.set_selected(selected);
+    node.set_toggled(if selected {
+        Toggled::True
+    } else {
+        Toggled::False
+    });
+    node.set_position_in_set(index);
+    node.set_size_of_set(size);
+    if disabled {
+        node.set_disabled();
+        node.remove_action(Action::Focus);
+        node.remove_action(Action::Click);
+    } else {
+        node.add_action(Action::Focus);
+        if clickable {
+            node.add_action(Action::Click);
+        } else {
+            node.remove_action(Action::Click);
+        }
+    }
+}
+
+pub(crate) fn radio_focus(
+    id: &ElementId,
+    owner: Option<&FocusHandle>,
+    enabled: bool,
+    entry: bool,
+    activate: Activate,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    let mut focus = control_focus(id, window, cx);
+    if entry && let Some(handle) = owner {
+        // The owner may accept an arrow or click and make the focused option
+        // the new entry. Keep focus on it as the caller's handle moves here.
+        if enabled && focus.is_focused(window) {
+            handle.focus(window, cx);
+        }
+        focus = handle.clone();
+    }
+    roving_member(RovingKind::Radio, focus, enabled, entry, Some(activate))
 }
 
 impl RenderOnce for RadioGroup {
@@ -264,21 +304,14 @@ impl RenderOnce for RadioOption {
             let group = group.clone();
             Rc::new(move |window, cx| group.change(index, window, cx))
         };
-        let mut focus = control_focus(&option.id, window, cx);
-        if entry && let Some(handle) = &group.focus {
-            // The owner may accept an arrow or click and make the focused option
-            // the new entry. Keep focus on it as the caller's handle moves here.
-            if enabled && focus.is_focused(window) {
-                handle.focus(window, cx);
-            }
-            focus = handle.clone();
-        }
-        let focus = roving_member(
-            RovingKind::Radio,
-            focus,
+        let focus = radio_focus(
+            &option.id,
+            group.focus.as_ref(),
             enabled,
             entry,
-            Some(activate.clone()),
+            activate.clone(),
+            window,
+            cx,
         );
         let row_control = crate::virtual_list::controls::register(
             &option.id,

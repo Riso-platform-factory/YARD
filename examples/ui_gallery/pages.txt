@@ -11,6 +11,7 @@ tooltip
 window-controls
 checkbox
 radio-group
+toggle-button-group
 switch
 slider
 number-field

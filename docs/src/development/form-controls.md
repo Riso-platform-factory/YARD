@@ -1,4 +1,4 @@
-# form-controls: checkbox, radio, text field, number field, and slider in `yard_ui`
+# form-controls: checkbox, radio, toggle-button group, text field, number field, and slider in `yard_ui`
 
 <p><img src="../images/tours/form_controls_tour.gif" alt="Toggling the Wrap lines checkbox" width="960" /></p>
 <p><sub><code>cargo run -p yard dev</code>, tab <b>Form controls</b>: Toggle Wrap lines and inspect the checked state.</sub></p>
@@ -76,6 +76,32 @@ RadioGroup::new("theme-mode", "Appearance")
   - **Toggled:** `Toggled::True` or `False`, which each adapter reads for one radio's checked state.
   - **Selected:** the same value is also set as `selected`, because the group-level selection APIs read that instead (UIA `SelectionPattern`, `AXSelectedChildren`, and the AT-SPI `Selection` interface).
   - **Set size on the group:** the group also carries the set's size, because UIA and AT-SPI look for it on an ancestor.
+
+### `ToggleButtonGroup`
+
+```rust
+ToggleButtonGroup::new("view-mode", "View")
+    .option("list", "List")
+    .option("grid", "Grid")
+    .icon_option("tree", IconName::ListTree, "Tree")
+    .selected(0)
+    .on_change(|index, window, cx| { /* store index */ })
+```
+
+A few adjacent modes drawn as joined buttons in one row. It behaves as a `RadioGroup`, and the time picker's AM/PM choice is one.
+
+- **Selection:** exactly one option is selected: `selected: usize`, owned by the caller. Clicking the selected option reports nothing.
+- **The options** are text or icons. An icon option takes its accessible label and tooltip from its third argument. An option with an empty label is refused: a `WARN` once, and it is drawn without a name.
+- **The look:** the options are `Button`s of one size, joined: no gap between them, the outer corners rounded, a 1 px `border_variant` line between neighbours. The selected option is Tinted; the others are Subtle. The group takes its content's width.
+- **One tab stop for the group:** `tab` enters on the selected option and leaves the group.
+- **Arrows:** all four arrows move, as in `RadioGroup`: `left` and `up` to the previous enabled option, `right` and `down` to the next, wrapping. Moving selects the option it lands on and reports it.
+- **Space and enter** select the focused option when it is not already selected.
+- **Disabled options** (`option_disabled`) are skipped by the arrows and cannot be clicked. A disabled group (`disabled(true)`) is not a tab stop and is marked `Disabled`.
+- **Roving:** built on `RovingGroup` with `RovingKind::Radio`, like `RadioGroup`.
+- **Inside another control:** `.arrows(false)` leaves the keys to the parent. The group then takes no arrow, `space`, or `enter`, and is not a tab stop of its own: the parent gives it its focus handle with `with_focus_handle` and changes the selection itself. Clicks and the accessibility click still select and report. The time picker's AM/PM uses this, so its keys stay the picker's.
+- **Hooks:** `with_focus_handle`, `field_accessibility`, and `tooltip`, as every control.
+- **Accessibility:** the same tree as `RadioGroup`: the group is `Role::RadioGroup`, with its label as its name, a horizontal orientation, and the set's size; each option is `Role::RadioButton` with its label, its position in the set, the set's size, and `Toggled` and `selected` for the selected one.
+- **Logging:** a change is `form-control-change{control = "toggle_button_group", id}` at `debug`.
 
 ### `TextField`
 
@@ -231,6 +257,13 @@ Values the user enters can be private, so no group logs a text, a number the use
   - disabled: no tab stop, no change, and `Disabled` on the node.
 - **Checkbox:** each transition, including `Indeterminate` to `Checked`; label click.
 - **Switch:** the existing tests still pass; the description, the visible label, and disabled.
+- **Toggle-button group:**
+  - one tab stop, entering on the selected option;
+  - the four arrows with wrapping and skipping disabled options;
+  - no report when clicking the selected option, and one report per change;
+  - the node tree: group, options, position, size, toggled;
+  - an option with an empty label: the `WARN` once;
+  - the time picker's AM/PM tests, unchanged.
 - **Radio group:**
   - entering on the checked option, and on the first enabled option with none checked;
   - the four arrows with wrapping and skipping disabled options;
@@ -273,6 +306,7 @@ A button toggles an error on the name field.
 ## Stages
 
 - **New parts,** written in `crates/yard_ui/src/dev/` and promoted after review (`539e017`): `yard_ui/checkbox`, `yard_ui/radio_group`, `yard_ui/text_field`, `yard_ui/number_field`, `yard_ui/slider`.
+- **`yard_ui/toggle_button_group`** (#165) is written in `crates/yard_ui/src/` as a production part and stamped after review, because the time picker, a production part, uses it.
 - **Production parts changed,** stamped after review:
   - `yard_ui/switch`;
   - `yard_ui/text_input` (disabled, read-only, masked, length limit);

@@ -82,3 +82,10 @@ toml = "0.9"
 unicode-segmentation = "1.13.3"
 url = "2.5.8"
 zeroize = "1.9.1"
+
+# Compare this list with Zed's [patch.crates-io] at each GPUI pin move.
+[patch.crates-io]
+# Cap idle dispatch at 10 ms so the Linux event loop keeps polling its sources.
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+# Return an error instead of panicking when an EGL call fails without reporting an error.
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }

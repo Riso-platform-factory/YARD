@@ -4,11 +4,13 @@
 
 use gpui::{
     App, Element, HighlightStyle, Hsla, IntoElement, ParentElement, Pixels, Rems, RenderOnce,
-    SharedString, Styled, StyledText, UnderlineStyle, Window, px, rems,
+    SharedString, Styled, StyledText, TruncateFrom, UnderlineStyle, Window, px, rems,
 };
 use std::ops::Range;
 use theme::ActiveTheme;
 use ui::LabelCommon;
+
+mod truncate;
 
 #[cfg(any(debug_assertions, feature = "test-support"))]
 mod debug;
@@ -135,7 +137,7 @@ pub struct Label {
     text: SharedString,
     size: LabelSize,
     color: TextColor,
-    truncate: bool,
+    truncate: Option<TruncateFrom>,
     underline: Option<Range<usize>>,
     id: Option<gpui::ElementId>,
 }
@@ -153,7 +155,7 @@ impl Label {
             text: text.into(),
             size: LabelSize::default(),
             color: TextColor::default(),
-            truncate: false,
+            truncate: None,
             underline: None,
             id: None,
         }
@@ -167,9 +169,21 @@ impl Label {
         self
     }
 
-    /// Truncates a single line with an ellipsis when its available width is exceeded.
+    /// Cuts the end of an overflowing line. The last truncation method wins.
     pub fn truncate(mut self) -> Self {
-        self.truncate = true;
+        self.truncate = Some(TruncateFrom::End);
+        self
+    }
+
+    /// Cuts the start of an overflowing line, keeping the end of a path visible.
+    pub fn truncate_start(mut self) -> Self {
+        self.truncate = Some(TruncateFrom::Start);
+        self
+    }
+
+    /// Cuts the middle of an overflowing line, keeping both ends visible.
+    pub fn truncate_middle(mut self) -> Self {
+        self.truncate = Some(TruncateFrom::Middle);
         self
     }
 
@@ -217,17 +231,30 @@ impl RenderOnce for Label {
         };
         tracing::trace!(size = ?self.size, color = ?self.color, "rendering label");
         let text = self.text.clone();
-        let element = if let Some(range) = self.underline {
-            let underline = UnderlineStyle {
+        let underline = self.underline.map(|range| {
+            let style = UnderlineStyle {
                 color: Some(color.color(cx)),
                 thickness: px(1.), // ui-rules: 1 px text underline
                 wavy: false,
             };
-            let mut label = ui::LabelLike::new().size(self.size.zed()).color(color);
-            if self.truncate {
-                label = label.single_line().truncate();
-            }
-            label
+            (range, style)
+        });
+        let element = if let Some(mode) = self.truncate {
+            ui::LabelLike::new()
+                .size(self.size.zed())
+                .color(color)
+                .single_line()
+                .truncate()
+                .child(truncate::Line {
+                    text: self.text,
+                    underline,
+                    mode,
+                })
+                .into_any_element()
+        } else if let Some((range, underline)) = underline {
+            ui::LabelLike::new()
+                .size(self.size.zed())
+                .color(color)
                 .child(StyledText::new(self.text).with_highlights([(
                     range,
                     HighlightStyle {
@@ -237,11 +264,10 @@ impl RenderOnce for Label {
                 )]))
                 .into_any_element()
         } else {
-            let mut label = ui::Label::new(self.text).size(self.size.zed()).color(color);
-            if self.truncate {
-                label = label.single_line().truncate();
-            }
-            label.into_any_element()
+            ui::Label::new(self.text)
+                .size(self.size.zed())
+                .color(color)
+                .into_any_element()
         };
         if let Some(id) = self.id {
             crate::a11y_producer::produce(

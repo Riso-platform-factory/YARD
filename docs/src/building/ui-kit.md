@@ -7,7 +7,7 @@ Components in extensions and applications should draw using `yard_ui` components
 ## Layout Helpers and Text
 
 - **Layout helpers:** `h_flex()` and `v_flex()` return plain GPUI flex containers (a centered horizontal row and a vertical column).
-- **Text:** `Label::new(text)` (`LabelSize`: `Large` `1rem`, `Default` `0.875rem`, `Small` `0.75rem`, `XSmall` `0.625rem`) and `Headline::new(text)` (`HeadlineSize`: `XSmall` `0.88rem`, `Small` `1rem`, `Medium` `1.125rem` default, `Large` `1.27rem`, `XLarge` `1.43rem`).
+- **Text:** `Label::new(text)` (`LabelSize`: `Large` `1rem`, `Default` `0.875rem`, `Small` `0.75rem`, `XSmall` `0.625rem`) and `Headline::new(text)` (`HeadlineSize`: `XSmall` `0.88rem`, `Small` `1rem`, `Medium` `1.125rem` default, `Large` `1.27rem`, `XLarge` `1.43rem`). A label that does not fit on one line is cut with an ellipsis: `.truncate()` at its end, `.truncate_start()` at its start (a path, whose end tells it apart: `…/src/main.rs`), or `.truncate_middle()` in its middle (a file name, keeping its start and its extension: `report-fi…l.pdf`). The last one set wins. The full text stays the label's accessible name, and the cut is made by grapheme, never inside a character.
 - **Colors:** `TextColor` maps semantic roles to the active theme (`Default`, `Muted`, `Accent`, `Disabled`, `Placeholder`, `Error`, `Warning`, `Success`).
 - **Code font fallback:** `yard_ui`'s `ThemeSettingsProvider` currently supplies the active UI font family for `buffer_font` and a fixed `15px` `buffer_font_size`. A dedicated code font setting is tracked on the [Roadmap](../development/roadmap.md).
 

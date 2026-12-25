@@ -869,10 +869,11 @@
   },
   "yard_ui/text": {
     "files": {
-      "crates/yard_ui/src/text.rs": "ae0046a7d1e24279",
-      "crates/yard_ui/src/text/debug.rs": "c1a590eb7df41b53"
+      "crates/yard_ui/src/text.rs": "43eac903e4aa5fb6",
+      "crates/yard_ui/src/text/debug.rs": "c1a590eb7df41b53",
+      "crates/yard_ui/src/text/truncate.rs": "93fa6a4c4b9adac5"
     },
-    "promoted": "2026-12-19"
+    "promoted": "2026-12-25"
   },
   "yard_ui/text_area": {
     "files": {

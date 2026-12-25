@@ -27,6 +27,7 @@ This page is the set of rules every YARD part and every tour follows. It is writ
    - A page or card title is a `Headline`, usually the small size.
    - A section heading is drawn as Zed's settings section header (`SettingsSectionHeader`): a small (12 px) muted `Label` with a quiet `border_variant` divider under it, and the heading role. It is quieter than the title, so the title stays the one largest line.
    - Everything else is a `Label`, never a raw string in a `div`.
+   - Text that can be too long for its place is cut with an ellipsis, on one line: at its end by default; a path at its start, and a file name or an identifier in its middle, so the part that tells it apart stays (`Label::truncate_start`, `truncate_middle`).
    - IBM Plex Sans stays YARD's UI font. A code font role is added with the first code surface.
 3. **Icons use the named sizes:** 10, 12, 14, 16 (default), and 48, with the hit box sized separately from the glyph. Which icons to draw is the next section.
 

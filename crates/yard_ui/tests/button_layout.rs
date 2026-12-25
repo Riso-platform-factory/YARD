@@ -1,10 +1,9 @@
-//! YARD#165 item 5a: button truncation, full width, and loading layout/interaction tests.
+//! YARD#165 item 5a & 5b: button truncation, full width, loading, and key hint tests.
 //!
-//! Note: `Button::truncate`, `Button::full_width`, and `Button::loading` do not exist on HEAD yet,
-//! so this integration test binary intentionally fails to compile until they are implemented.
-//! The accessibility `Click` refusal and `button action refused` (`reason = "loading"`) trace
-//! test lives in `crates/yard_ui/src/button/tests.rs` because `gpui::Window::handle_a11y_action`
-//! is `pub(crate)`.
+//! Note: `Button::key_hint` does not exist on HEAD yet, so this integration test binary
+//! intentionally fails to compile until item 5b is implemented. The click-event modifier
+//! and callback-precedence tests live in `crates/yard_ui/src/button/tests.rs` so they can
+//! exercise the in-crate `a11y_click_for_test` path.
 
 #[allow(dead_code)]
 #[path = "support/rich_text.rs"]
@@ -23,7 +22,8 @@ use std::{
 };
 use support::CodeAwareTextSystem;
 use yard_ui::{
-    Button, IconName, debug_enable_production_a11y, debug_production_a11y_snapshot, v_flex,
+    Button, IconName, KeyHint, KeyHintStyle, debug_enable_production_a11y,
+    debug_production_a11y_snapshot, v_flex,
 };
 
 type Counter = Rc<Cell<u32>>;
@@ -34,7 +34,12 @@ const LONG_LABEL: &str = "Export diagnostics archive for this workspace";
 const TRUNCATE_CONTAINER_WIDTH: f32 = 100.;
 const FULL_WIDTH_COLUMN: f32 = 240.;
 
-gpui::actions!(button_layout_tests, [NextStop]);
+gpui::actions!(button_layout_tests, [NextStop, SaveAction, UnboundAction]);
+
+#[cfg(target_os = "macos")]
+const HINT_KEY: &str = "cmd-s";
+#[cfg(not(target_os = "macos"))]
+const HINT_KEY: &str = "ctrl-s";
 
 struct Host {
     build: HostBuilder,
@@ -78,6 +83,41 @@ fn open_host_with_text_system(
     });
     settle_frames(&mut visual);
     (visual, shaped_lines)
+}
+
+fn open_host_with_keys_and_text_system(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+) -> (VisualTestContext, ShapedLines) {
+    let text_system = CodeAwareTextSystem::default();
+    let shaped_lines = text_system.shaped_lines.clone();
+    let mut app =
+        TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, Arc::new(text_system));
+    app.update(|cx| {
+        yard_ui::init(cx);
+        cx.bind_keys([KeyBinding::new(HINT_KEY, SaveAction, None)]);
+    });
+    let build: HostBuilder = Box::new(build);
+    let window = app.open_window(size(px(width), px(height)), move |_, _| Host { build });
+    let mut visual = VisualTestContext::from_window(window.into(), &app);
+    visual.update(|window, cx| {
+        window.activate_window();
+        debug_enable_production_a11y(window, cx);
+    });
+    settle_frames(&mut visual);
+    (visual, shaped_lines)
+}
+
+fn unique_in_order(lines: &[String]) -> Vec<String> {
+    let mut seen = Vec::new();
+    for line in lines {
+        if !seen.contains(line) {
+            seen.push(line.clone());
+        }
+    }
+    seen
 }
 
 fn open_host(
@@ -415,5 +455,125 @@ fn a_loading_button_keeps_its_focus_and_tab_stop(cx: &mut TestAppContext) {
         fixture.visual.update(|window, cx| window.focused(cx)),
         Some(button_focus),
         "window.focused must stay on the loading button"
+    );
+}
+
+#[gpui::test]
+fn a_key_hint_shows_the_bound_keys_after_the_label(cx: &mut TestAppContext) {
+    // Capture the runs that a standalone plain-text KeyHint draws on this OS.
+    let (_standalone_visual, standalone_lines) =
+        open_host_with_keys_and_text_system(cx, 480., 160., |_, cx| {
+            v_flex()
+                .items_start()
+                .child(KeyHint::for_action(&SaveAction, cx).style(KeyHintStyle::Label))
+                .into_any_element()
+        });
+    let expected_hint_runs = unique_in_order(&standalone_lines.lock().unwrap());
+    assert!(
+        !expected_hint_runs.is_empty(),
+        "standalone KeyHintStyle::Label for a bound action must draw text runs"
+    );
+
+    let (mut plain_visual, _) = open_host_with_keys_and_text_system(cx, 480., 160., |_, _| {
+        v_flex()
+            .items_start()
+            .child(Button::new("plain", "Save"))
+            .into_any_element()
+    });
+    let plain_snap = snapshot(&mut plain_visual);
+    let plain_width = logical_width(&mut plain_visual, find_button(&plain_snap, "Save"));
+
+    let (mut hinted_visual, hinted_lines) =
+        open_host_with_keys_and_text_system(cx, 480., 160., |_, _| {
+            v_flex()
+                .items_start()
+                .child(Button::new("hinted", "Save").key_hint(&SaveAction))
+                .into_any_element()
+        });
+    let hinted_snap = snapshot(&mut hinted_visual);
+    let hinted_width = logical_width(&mut hinted_visual, find_button(&hinted_snap, "Save"));
+    assert!(
+        hinted_width > plain_width,
+        "button with a bound key hint must be wider than without: hinted={hinted_width}, plain={plain_width}"
+    );
+
+    let hinted_runs = unique_in_order(&hinted_lines.lock().unwrap());
+    let label_pos = hinted_runs
+        .iter()
+        .position(|line| line == "Save")
+        .expect("button must shape its label");
+    assert_eq!(
+        &hinted_runs[label_pos + 1..],
+        expected_hint_runs.as_slice(),
+        "button must draw the KeyHintStyle::Label runs after its label: hinted={hinted_runs:?}, expected={expected_hint_runs:?}"
+    );
+}
+
+#[gpui::test]
+fn a_key_hint_without_a_binding_takes_no_space(cx: &mut TestAppContext) {
+    let (mut plain_visual, plain_lines) =
+        open_host_with_keys_and_text_system(cx, 480., 160., |_, _| {
+            v_flex()
+                .items_start()
+                .child(Button::new("plain", "Export"))
+                .into_any_element()
+        });
+    let plain_snap = snapshot(&mut plain_visual);
+    let plain_width = logical_width(&mut plain_visual, find_button(&plain_snap, "Export"));
+
+    let (mut unbound_visual, unbound_lines) =
+        open_host_with_keys_and_text_system(cx, 480., 160., |_, _| {
+            v_flex()
+                .items_start()
+                .child(Button::new("unbound", "Export").key_hint(&UnboundAction))
+                .into_any_element()
+        });
+    let unbound_snap = snapshot(&mut unbound_visual);
+    let unbound_width = logical_width(&mut unbound_visual, find_button(&unbound_snap, "Export"));
+    assert!(
+        (unbound_width - plain_width).abs() <= 0.5,
+        "button with an unbound key hint must keep the plain width: unbound={unbound_width}, plain={plain_width}"
+    );
+    assert_eq!(
+        unique_in_order(&unbound_lines.lock().unwrap()),
+        unique_in_order(&plain_lines.lock().unwrap()),
+        "unbound key hint must not draw any extra text"
+    );
+}
+
+#[gpui::test]
+fn the_key_hint_is_the_buttons_keyboard_shortcut(cx: &mut TestAppContext) {
+    let mut visual = open_host(cx, 480., 200., |_, _| {
+        v_flex()
+            .items_start()
+            .gap_2()
+            .child(Button::new("save", "Save").key_hint(&SaveAction))
+            .child(Button::new("unbound", "Export").key_hint(&UnboundAction))
+            .child(Button::new("plain", "Cancel"))
+            .into_any_element()
+    });
+    visual.update(|_, cx| cx.bind_keys([KeyBinding::new(HINT_KEY, SaveAction, None)]));
+    settle_frames(&mut visual);
+
+    let os = visual.read(|cx| cx.platform_info().os);
+    let expected = Keystroke::parse_with_os(HINT_KEY, os)
+        .unwrap()
+        .display(os)
+        .to_string();
+    let snap = snapshot(&mut visual);
+    assert_eq!(
+        find_button(&snap, "Save").keyboard_shortcut(),
+        Some(expected.as_str()),
+        "bound key hint must publish the menu shortcut format on keyboard_shortcut"
+    );
+    assert_eq!(
+        find_button(&snap, "Export").keyboard_shortcut(),
+        None,
+        "unbound key hint must not publish a keyboard_shortcut"
+    );
+    assert_eq!(
+        find_button(&snap, "Cancel").keyboard_shortcut(),
+        None,
+        "button without a key hint must not publish a keyboard_shortcut"
     );
 }

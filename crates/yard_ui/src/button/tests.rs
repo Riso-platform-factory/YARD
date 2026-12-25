@@ -1,7 +1,14 @@
 use super::*;
 use crate::{Assets, IconName, IconSize, TextColor, v_flex};
 use gpui::{AppContext, InteractiveElement, IntoElement, ParentElement, Styled, div};
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
+
+type ClickLog = Rc<RefCell<Vec<&'static str>>>;
+type RecordedModifiers = Rc<RefCell<Vec<gpui::Modifiers>>>;
 
 const STYLES: [ButtonStyle; 8] = [
     ButtonStyle::Filled,
@@ -411,4 +418,287 @@ fn a_loading_buttons_accessibility_click_does_nothing_and_logs_refusal(
         }),
         "expected TRACE 'button action refused' with reason=\"loading\", got: {lines:?}"
     );
+}
+
+fn click_center_with(
+    cx: &mut gpui::VisualTestContext,
+    selector: &'static str,
+    modifiers: gpui::Modifiers,
+) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(bounds.center(), modifiers);
+}
+
+fn press_key(cx: &mut gpui::VisualTestContext, key: &str) {
+    let os = cx.read(|cx| cx.platform_info().os);
+    let keystroke = gpui::Keystroke::parse_with_os(key, os)
+        .unwrap_or_else(|err| panic!("invalid keystroke {key:?}: {err}"))
+        .with_simulated_ime();
+    cx.update(|window, cx| window.dispatch_keystroke(keystroke.clone(), cx));
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+struct EventClicker {
+    focus: FocusHandle,
+    modifiers: RecordedModifiers,
+}
+
+impl gpui::Render for EventClicker {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let modifiers = self.modifiers.clone();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div().debug_selector(|| "EVENT_CLICKER".into()).child(
+                    Button::new("event-clicker", "Run")
+                        .with_focus_handle(self.focus.clone())
+                        .on_click_event(move |event, _, _| {
+                            modifiers.borrow_mut().push(event.modifiers());
+                        }),
+                ),
+            )
+    }
+}
+
+#[gpui::test]
+fn on_click_event_reports_the_modifiers(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    let modifiers: RecordedModifiers = Rc::new(RefCell::new(Vec::new()));
+    let recorded = modifiers.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| EventClicker {
+        focus: cx.focus_handle().tab_stop(true),
+        modifiers: recorded,
+    });
+    let focus = view.read_with(cx, |this, _| this.focus.clone());
+
+    // Pointer click with Shift reports shift == true.
+    let shift = gpui::Modifiers {
+        shift: true,
+        ..gpui::Modifiers::default()
+    };
+    click_center_with(cx, "EVENT_CLICKER", shift);
+    assert_eq!(modifiers.borrow().as_slice(), &[shift]);
+
+    // Keyboard Enter and Space report default modifiers.
+    cx.update(|window, cx| {
+        window.activate_window();
+        focus.focus(window, cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    press_key(cx, "enter");
+    assert_eq!(
+        modifiers.borrow().as_slice(),
+        &[shift, gpui::Modifiers::default()]
+    );
+    press_key(cx, "space");
+    assert_eq!(
+        modifiers.borrow().as_slice(),
+        &[
+            shift,
+            gpui::Modifiers::default(),
+            gpui::Modifiers::default()
+        ]
+    );
+
+    // Accessibility Click via a11y_click_for_test passes a default ClickEvent.
+    let a11y_modifiers = modifiers.clone();
+    let button = Button::new("event-a11y", "Run").on_click_event(move |event, _, _| {
+        a11y_modifiers.borrow_mut().push(event.modifiers());
+    });
+    cx.update(|window, cx| {
+        button.a11y_click_for_test(window, cx);
+    });
+    assert_eq!(
+        modifiers.borrow().as_slice(),
+        &[
+            shift,
+            gpui::Modifiers::default(),
+            gpui::Modifiers::default(),
+            gpui::Modifiers::default(),
+        ]
+    );
+}
+
+struct LegacyClicker {
+    focus: FocusHandle,
+    clicks: Rc<Cell<usize>>,
+}
+
+impl gpui::Render for LegacyClicker {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let clicks = self.clicks.clone();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div().debug_selector(|| "LEGACY_CLICKER".into()).child(
+                    Button::new("legacy-clicker", "Apply")
+                        .with_focus_handle(self.focus.clone())
+                        .on_click(move |_, _| {
+                            clicks.set(clicks.get() + 1);
+                        }),
+                ),
+            )
+    }
+}
+
+#[gpui::test]
+fn the_old_on_click_still_works(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    let clicks = Rc::new(Cell::new(0usize));
+    let counted = clicks.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| LegacyClicker {
+        focus: cx.focus_handle().tab_stop(true),
+        clicks: counted,
+    });
+    let focus = view.read_with(cx, |this, _| this.focus.clone());
+
+    click_center(cx, "LEGACY_CLICKER");
+    assert_eq!(clicks.get(), 1);
+
+    cx.update(|window, cx| {
+        window.activate_window();
+        focus.focus(window, cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    press_key(cx, "enter");
+    assert_eq!(clicks.get(), 2);
+
+    let a11y_clicks = clicks.clone();
+    let button = Button::new("legacy-a11y", "Apply").on_click(move |_, _| {
+        a11y_clicks.set(a11y_clicks.get() + 1);
+    });
+    cx.update(|window, cx| {
+        button.a11y_click_for_test(window, cx);
+    });
+    assert_eq!(clicks.get(), 3);
+}
+
+struct BothCallbacks {
+    log: ClickLog,
+}
+
+impl gpui::Render for BothCallbacks {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let first_old = self.log.clone();
+        let first_event = self.log.clone();
+        let second_event = self.log.clone();
+        let second_old = self.log.clone();
+        let loading_old = self.log.clone();
+        let loading_event = self.log.clone();
+        let disabled_event = self.log.clone();
+        let disabled_old = self.log.clone();
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(
+                div().debug_selector(|| "EVENT_LAST".into()).child(
+                    Button::new("event-last", "Event last")
+                        .on_click(move |_, _| first_old.borrow_mut().push("old"))
+                        .on_click_event(move |_, _, _| first_event.borrow_mut().push("event")),
+                ),
+            )
+            .child(
+                div().debug_selector(|| "OLD_LAST".into()).child(
+                    Button::new("old-last", "Old last")
+                        .on_click_event(move |_, _, _| second_event.borrow_mut().push("event"))
+                        .on_click(move |_, _| second_old.borrow_mut().push("old")),
+                ),
+            )
+            .child(
+                div().debug_selector(|| "LOADING_BOTH".into()).child(
+                    Button::new("loading-both", "Loading")
+                        .on_click(move |_, _| loading_old.borrow_mut().push("loading-old"))
+                        .on_click_event(move |_, _, _| {
+                            loading_event.borrow_mut().push("loading-event");
+                        })
+                        .loading(true),
+                ),
+            )
+            .child(
+                div().debug_selector(|| "DISABLED_BOTH".into()).child(
+                    Button::new("disabled-both", "Disabled")
+                        .on_click_event(move |_, _, _| {
+                            disabled_event.borrow_mut().push("disabled-event");
+                        })
+                        .on_click(move |_, _| disabled_old.borrow_mut().push("disabled-old"))
+                        .disabled(true),
+                ),
+            )
+    }
+}
+
+#[gpui::test]
+fn the_last_click_callback_set_is_the_one_called(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    let log: ClickLog = Rc::new(RefCell::new(Vec::new()));
+    let view_log = log.clone();
+    let (_view, cx) = cx.add_window_view(move |_, _| BothCallbacks { log: view_log });
+
+    click_center(cx, "EVENT_LAST");
+    assert_eq!(log.borrow().as_slice(), &["event"]);
+    log.borrow_mut().clear();
+
+    click_center(cx, "OLD_LAST");
+    assert_eq!(log.borrow().as_slice(), &["old"]);
+    log.borrow_mut().clear();
+
+    click_center(cx, "LOADING_BOTH");
+    click_center(cx, "DISABLED_BOTH");
+    assert!(
+        log.borrow().is_empty(),
+        "loading and disabled buttons must call neither callback: {:?}",
+        log.borrow()
+    );
+
+    let event_last_old = log.clone();
+    let event_last_event = log.clone();
+    let event_last = Button::new("event-last-a11y", "Event last")
+        .on_click(move |_, _| event_last_old.borrow_mut().push("old"))
+        .on_click_event(move |_, _, _| event_last_event.borrow_mut().push("event"));
+
+    let old_last_event = log.clone();
+    let old_last_old = log.clone();
+    let old_last = Button::new("old-last-a11y", "Old last")
+        .on_click_event(move |_, _, _| old_last_event.borrow_mut().push("event"))
+        .on_click(move |_, _| old_last_old.borrow_mut().push("old"));
+
+    let loading_old = log.clone();
+    let loading_event = log.clone();
+    let loading = Button::new("loading-both-a11y", "Loading")
+        .on_click(move |_, _| loading_old.borrow_mut().push("loading-old"))
+        .on_click_event(move |_, _, _| loading_event.borrow_mut().push("loading-event"))
+        .loading(true);
+
+    let disabled_event = log.clone();
+    let disabled_old = log.clone();
+    let disabled = Button::new("disabled-both-a11y", "Disabled")
+        .on_click_event(move |_, _, _| disabled_event.borrow_mut().push("disabled-event"))
+        .on_click(move |_, _| disabled_old.borrow_mut().push("disabled-old"))
+        .disabled(true);
+
+    cx.update(|window, cx| {
+        event_last.a11y_click_for_test(window, cx);
+        old_last.a11y_click_for_test(window, cx);
+        loading.a11y_click_for_test(window, cx);
+        disabled.a11y_click_for_test(window, cx);
+    });
+    assert_eq!(log.borrow().as_slice(), &["event", "old"]);
 }

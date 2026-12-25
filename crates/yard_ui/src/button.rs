@@ -3,9 +3,11 @@
 //! Copyright Zed Industries, Inc.
 
 use crate::feedback::Spinner;
-use crate::{Icon, IconId, IconName, IconSize, TextColor, icon::resolved_svg};
+use crate::{
+    Icon, IconId, IconName, IconSize, KeyHint, KeyHintStyle, TextColor, icon::resolved_svg,
+};
 use gpui::{
-    A11ySubtreeBuilder, AnyView, App, Bounds, Div, Element, ElementId, FocusHandle,
+    A11ySubtreeBuilder, AnyView, App, Bounds, ClickEvent, Div, Element, ElementId, FocusHandle,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
     Pixels, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, ActionData, Node, Role},
@@ -41,6 +43,7 @@ impl FieldAccessibility {
 }
 
 type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type ClickEventHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonStyle {
@@ -203,7 +206,8 @@ pub struct Button {
     truncate: bool,
     full_width: bool,
     loading: bool,
-    click_handler: Option<ClickHandler>,
+    click_handler: Option<ClickEventHandler>,
+    key_hint: Option<Box<dyn gpui::Action>>,
     toggled: bool,
     focus: Option<FocusHandle>,
 }
@@ -228,6 +232,7 @@ impl Button {
             full_width: false,
             loading: false,
             click_handler: None,
+            key_hint: None,
             toggled: false,
             focus: None,
         }
@@ -326,6 +331,12 @@ impl Button {
         self
     }
 
+    /// Show the action's shortcut after the label when it has a binding.
+    pub fn key_hint(mut self, action: &dyn gpui::Action) -> Self {
+        self.key_hint = Some(action.boxed_clone());
+        self
+    }
+
     pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
         self.inner = self.inner.tooltip(tooltip);
         self
@@ -336,33 +347,42 @@ impl Button {
         self.label.clone()
     }
 
-    pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click_event(move |_, window, cx| callback(window, cx))
+    }
+
+    /// Replace the click handler with one that receives the triggering event.
+    /// Accessibility clicks use a default event.
+    pub fn on_click_event(
+        mut self,
+        callback: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.click_handler = Some(Rc::new(callback));
         self
     }
 
     // GPUI routes pointer, Enter and Space to on_click. Accessibility Click
     // must take the same path even if loading was set after on_click.
-    fn activation(&self) -> impl Fn(&mut Window, &mut App) + Clone + use<> {
+    fn activation(&self) -> impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + use<> {
         let handler = self.click_handler.clone();
         let id = self.id.clone();
         let loading = self.loading;
         let disabled = self.disabled;
-        move |window, cx| {
+        move |event, window, cx| {
             if loading {
                 tracing::trace!(reason = "loading", "button action refused");
             } else if disabled {
                 tracing::trace!(reason = "disabled", "button action refused");
             } else if let Some(handler) = &handler {
                 let _group = tracing::debug_span!("button-click", id = %id).entered();
-                handler(window, cx);
+                handler(event, window, cx);
             }
         }
     }
 
     #[cfg(test)]
     pub(crate) fn a11y_click_for_test(&self, window: &mut Window, cx: &mut App) {
-        self.activation()(window, cx);
+        self.activation()(&ClickEvent::default(), window, cx);
     }
 
     /// Uses a caller-owned handle for this control's keyboard focus.
@@ -400,6 +420,27 @@ impl Button {
             window,
             cx,
         );
+        let label_color = match (self.disabled, self.toggled) {
+            (true, _) => ui::Color::Disabled,
+            (false, true) => ui::Color::Selected,
+            (false, false) => ui::Color::Default,
+        };
+        let (hint, shortcut) = self
+            .key_hint
+            .as_deref()
+            .and_then(|action| {
+                // Match KeyHint's fallback before the focus handle appears in the dispatch tree.
+                let binding = window
+                    .highest_precedence_binding_for_action_in(action, &focus)
+                    .or_else(|| window.highest_precedence_binding_for_action(action))
+                    .filter(|binding| !binding.keystrokes().is_empty())?;
+                let hint = KeyHint::for_action_in(action, &focus, cx)
+                    .style(KeyHintStyle::Label)
+                    .label_color(label_color)
+                    .disabled(self.disabled);
+                Some((hint, crate::menu::binding_shortcut_text(&binding, cx)))
+            })
+            .unzip();
         let row_control = crate::virtual_list::controls::register(
             &self.id,
             &focus,
@@ -407,17 +448,14 @@ impl Button {
             true,
             window,
             || {
-                (
-                    row_button_node(self.row_control_label.as_ref(), self.disabled, &self.field),
-                    None,
-                )
+                let mut node =
+                    row_button_node(self.row_control_label.as_ref(), self.disabled, &self.field);
+                if let Some(keys) = &shortcut {
+                    node.set_keyboard_shortcut(keys.clone());
+                }
+                (node, None)
             },
         );
-        let label_color = match (self.disabled, self.toggled) {
-            (true, _) => ui::Color::Disabled,
-            (false, true) => ui::Color::Selected,
-            (false, false) => ui::Color::Default,
-        };
         let icon_color = if self.disabled {
             TextColor::Disabled
         } else {
@@ -427,8 +465,10 @@ impl Button {
             let click = self.activation();
             let a11y_click = click.clone();
             self.inner
-                .on_click(move |_, window, cx| click(window, cx))
-                .on_a11y_action(Action::Click, move |_, window, cx| a11y_click(window, cx))
+                .on_click(click)
+                .on_a11y_action(Action::Click, move |_, window, cx| {
+                    a11y_click(&ClickEvent::default(), window, cx)
+                })
         } else {
             self.inner
         };
@@ -443,10 +483,12 @@ impl Button {
             self.truncate,
             spinner,
             cx,
-        );
+        )
+        .children(hint);
         let control = ButtonControl {
             field: self.field,
             inner: inner
+                .when_some(shortcut, |button, keys| button.aria_keyshortcuts(keys))
                 .when(self.full_width, |button| button.full_width())
                 .track_focus(&focus)
                 .child(content),

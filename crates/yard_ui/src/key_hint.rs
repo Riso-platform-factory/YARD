@@ -16,18 +16,21 @@ pub enum KeyHintStyle {
 #[derive(IntoElement)]
 pub struct KeyHint {
     inner: ui::KeyBinding,
+    label_color: Option<ui::Color>,
 }
 
 impl KeyHint {
     pub fn for_action(action: &dyn Action, cx: &App) -> Self {
         Self {
             inner: ui::KeyBinding::for_action(action, cx),
+            label_color: None,
         }
     }
 
     pub fn for_action_in(action: &dyn Action, focus: &FocusHandle, cx: &App) -> Self {
         Self {
             inner: ui::KeyBinding::for_action_in(action, focus, cx),
+            label_color: None,
         }
     }
 
@@ -39,6 +42,11 @@ impl KeyHint {
         self
     }
 
+    pub(crate) fn label_color(mut self, color: ui::Color) -> Self {
+        self.label_color = Some(color);
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.inner = self.inner.disabled(disabled);
         self
@@ -46,8 +54,15 @@ impl KeyHint {
 }
 
 impl RenderOnce for KeyHint {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.inner
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        match self.label_color {
+            // In forced colors the control sets its foreground on hover and focus.
+            Some(_) if crate::forced_colors_active(cx) => self
+                .inner
+                .color(ui::Color::Custom(window.text_style().color)),
+            Some(color) => self.inner.color(color),
+            None => self.inner,
+        }
     }
 }
 

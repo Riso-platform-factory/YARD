@@ -843,11 +843,11 @@ fn shortcut(item: &Item, window: &Window, cx: &App) -> Option<String> {
         Some(focus) => window.highest_precedence_binding_for_action_in(action.as_ref(), focus),
         None => window.highest_precedence_binding_for_action(action.as_ref()),
     }?;
-    Some(shortcut_text(
-        binding.keystrokes(),
-        cx,
-        gpui::KeybindingKeystroke::display,
-    ))
+    Some(binding_shortcut_text(&binding, cx))
+}
+
+pub(crate) fn binding_shortcut_text(binding: &gpui::KeyBinding, cx: &App) -> String {
+    shortcut_text(binding.keystrokes(), cx, gpui::KeybindingKeystroke::display)
 }
 
 /// Formats the keys pressed so far using the same platform labels as menu shortcuts.

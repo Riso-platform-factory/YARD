@@ -7,6 +7,8 @@ use tour_tabs_support::*;
 use yard_shell::Extension;
 use yard_test::{TestApp, capture_trace};
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn invalid_close_case_is_inert_and_valid_registration_is_nested_once(cx: &mut TestAppContext) {
     capture_trace(|trace| {

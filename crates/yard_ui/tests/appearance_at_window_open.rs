@@ -11,7 +11,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, Once, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -49,8 +49,14 @@ impl Drop for TempDir {
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
-static INIT: Once = Once::new();
 static PROBLEMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -159,10 +165,6 @@ impl Trace {
 }
 
 fn lock() -> MutexGuard<'static, ()> {
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     PROBLEMS.lock().unwrap().clear();
     guard

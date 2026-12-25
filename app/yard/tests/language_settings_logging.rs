@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 use yard_shell::Shell;
 use yard_test::{TestApp, Trace, TraceGroup, capture_logs, press_key};
 
+yard_test::install_before_main!();
+
 const PLANTED_INITIAL_TAG: &str = "qaa-x-sntl74b";
 const PLANTED_INITIAL_TOKEN: &str = "sntl74b";
 const PLANTED_UPDATED_TAG: &str = "fr-x-priv74c";

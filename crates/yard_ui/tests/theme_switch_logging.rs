@@ -117,6 +117,13 @@ fn watched(target: &str) -> bool {
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -508,8 +515,6 @@ fn reload_then_apply<'a>(
 // Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn theme_switch_opens_theme_apply_and_logs_every_contract_line(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let temp = TempDir::new();
 
     tracing::subscriber::with_default(Trace, || {

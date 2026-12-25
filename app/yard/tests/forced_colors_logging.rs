@@ -35,6 +35,8 @@ use std::collections::{BTreeSet, HashMap};
 use yard_test::{TestApp, Trace, TraceLine, capture_logs};
 use yard_ui::forced_colors::SystemColorRole;
 
+yard_test::install_before_main!();
+
 const SENTINEL_A: Roles = [
     0x1A2B3C, 0x4D5E6F, 0x7A8B9E, 0xA1B2C4, 0xD4E5F7, 0x2E1D0C, 0x5F4E3D, 0x8E7D6C,
 ];

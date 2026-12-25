@@ -138,6 +138,13 @@ struct DiagnosticRecord {
 
 static DIAGNOSTICS: Mutex<Vec<DiagnosticRecord>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct DiagnosticLogger;
 
 impl log::Log for DiagnosticLogger {
@@ -182,9 +189,6 @@ fn selectable_rich_text_copy_and_link_logging_never_leaks_text_urls_or_clipboard
 
     let trace = Trace::default();
     let handled = Rc::new(RefCell::new(Vec::<String>::new()));
-
-    log::set_logger(&DiagnosticLogger).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
 
     // Initialize app/keys before entering the subscriber so startup/key-binding logs
     // are separate from interactive rich-text operation logging.

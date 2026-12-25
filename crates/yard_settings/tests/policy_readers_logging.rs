@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex, Once,
+        Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -182,14 +182,13 @@ fn watched(target: &str) -> bool {
 }
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-static INIT_LOGGER: Once = Once::new();
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-fn ensure_logger() {
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
         log::set_max_level(log::LevelFilter::Trace);
-    });
+    }
 }
 
 struct Diagnostics;
@@ -680,7 +679,6 @@ impl WindowsRegistryBackend for FakeReg {
 #[gpui::test]
 fn none_source_logs_missing_at_debug_without_warn(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     let (snap, theme, _, updates, managed) = run_load_captured(
         cx,
@@ -696,7 +694,6 @@ fn none_source_logs_missing_at_debug_without_warn(cx: &mut TestAppContext) {
 #[gpui::test]
 fn macos_reader_logging_and_redaction(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     let user_json = r#"{"theme":{"mode":"light"}}"#;
 
@@ -823,7 +820,6 @@ fn macos_reader_logging_and_redaction(cx: &mut TestAppContext) {
 #[gpui::test]
 fn windows_reader_logging_and_redaction(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     let user_json = r#"{"theme":{"mode":"light"},"updates":{"automatic":true}}"#;
 
@@ -934,7 +930,6 @@ fn linux_reader_logging_and_redaction(cx: &mut TestAppContext) {
     };
 
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     let set_mode = |path: &Path, mode: u32| {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();

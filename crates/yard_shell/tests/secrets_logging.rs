@@ -11,6 +11,13 @@ use yard_shell::{self as shell, Extension, MAX_SECRET_BYTES, SecretError, Secret
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -265,8 +272,6 @@ fn assert_no_warn_or_error(events: &[EventRecord], diagnostics: &[(log::Level, S
 #[gpui::test]
 async fn secret_operations_log_groups_levels_and_never_leak_key_or_value(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(Trace).unwrap();
 
     let key = "user-token-xyz";

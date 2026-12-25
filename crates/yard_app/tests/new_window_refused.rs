@@ -11,13 +11,19 @@ mod capture;
 mod support;
 
 use gpui::{AnyWindowHandle, TestAppContext};
-use std::sync::{Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use support::{Fixture, application};
 use yard_shell::{LastWindowPolicy, NewWindow};
 
 static LOCK: Mutex<()> = Mutex::new(());
-static INIT: Once = Once::new();
 static ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Logger;
 
@@ -36,10 +42,6 @@ impl log::Log for Logger {
 }
 
 fn lock() -> MutexGuard<'static, ()> {
-    INIT.call_once(|| {
-        log::set_logger(&Logger).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     ERRORS.lock().unwrap().clear();
     guard

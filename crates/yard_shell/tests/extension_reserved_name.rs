@@ -4,10 +4,16 @@
 //! Installs a process-wide diagnostic logger, so this test is alone in its file.
 
 use gpui::TestAppContext;
-use std::sync::{Mutex, Once};
+use std::sync::Mutex;
 
-static INIT: Once = Once::new();
 static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -30,10 +36,6 @@ impl log::Log for Diagnostics {
 
 #[gpui::test]
 fn extension_named_extensions_is_refused_with_an_error(cx: &mut TestAppContext) {
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     RECORDS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())

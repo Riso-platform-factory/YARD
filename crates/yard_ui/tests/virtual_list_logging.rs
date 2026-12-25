@@ -10,7 +10,7 @@ use gpui::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
 };
 use support::{bounds, draw, draw_once, open_list, wheel};
 use tracing::{
@@ -141,8 +141,14 @@ impl Subscriber for Trace {
 }
 
 static TRACE_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS_INIT: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct DiagnosticLogger;
 
@@ -167,10 +173,6 @@ impl log::Log for DiagnosticLogger {
 }
 
 fn init_diagnostics() {
-    DIAGNOSTICS_INIT.call_once(|| {
-        log::set_logger(&DiagnosticLogger).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     DIAGNOSTICS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

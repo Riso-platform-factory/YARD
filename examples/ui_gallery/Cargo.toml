@@ -13,4 +13,5 @@ log.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

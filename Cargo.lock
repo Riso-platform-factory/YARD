@@ -1164,6 +1164,7 @@ dependencies = [
 name = "command_palette"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "gpui",
  "log",
  "tracing",
@@ -4327,6 +4328,7 @@ dependencies = [
 name = "markdown_tour"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "gpui",
  "log",
  "tracing",
@@ -6684,6 +6686,7 @@ dependencies = [
 name = "settings_editor"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "gpui",
  "log",
  "schemars",
@@ -7930,6 +7933,7 @@ dependencies = [
 name = "ui_gallery"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "gpui",
  "log",
  "tracing",
@@ -8750,6 +8754,7 @@ dependencies = [
 name = "window_tour"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "gpui",
  "log",
  "tracing",
@@ -9513,6 +9518,7 @@ dependencies = [
 name = "yard_app"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "futures",
  "gpui",
  "gpui_platform",
@@ -9563,6 +9569,7 @@ name = "yard_http"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ctor",
  "futures",
  "gpui",
  "http_client",
@@ -9586,6 +9593,7 @@ name = "yard_i18n"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "ctor",
  "fixed_decimal",
  "gpui",
  "icu_calendar",
@@ -9610,6 +9618,7 @@ dependencies = [
 name = "yard_keymap"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "gpui",
  "log",
  "schemars",
@@ -9702,6 +9711,7 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
+ "ctor",
  "dispatch2",
  "futures",
  "global-hotkey",
@@ -9789,6 +9799,7 @@ dependencies = [
  "accesskit_consumer",
  "ashpd",
  "chrono",
+ "ctor",
  "encoding_rs",
  "futures",
  "gpui",
@@ -9833,6 +9844,7 @@ dependencies = [
 name = "yard_update"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "futures",
  "gpui",
  "http_client",

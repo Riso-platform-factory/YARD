@@ -13,6 +13,8 @@ use yard_shell::{Bar, Bars, Click, Extension, Item};
 use yard_test::{TraceGroup, capture_logs, press_key};
 use yard_ui::IconName;
 
+yard_test::install_before_main!();
+
 gpui::actions!(probe, [LogTabAction]);
 
 struct Card(String);

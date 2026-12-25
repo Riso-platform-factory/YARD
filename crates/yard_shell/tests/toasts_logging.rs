@@ -67,6 +67,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -236,8 +243,6 @@ fn advance(app: &mut TestAppContext, duration: Duration) {
 // Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let captured = tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

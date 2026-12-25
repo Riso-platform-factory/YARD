@@ -22,7 +22,7 @@ use yard_settings::{
 // Serializes all tests in this binary so thread-local tracing capture and the
 // global diagnostic logger never race with uncaptured callsites.
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static LOGGER_INIT: OnceLock<()> = OnceLock::new();
+static TRACING_INIT: OnceLock<()> = OnceLock::new();
 static CAPTURED: LazyLock<Mutex<Captured>> = LazyLock::new(|| Mutex::new(Captured::new()));
 
 fn test_lock() -> MutexGuard<'static, ()> {
@@ -119,6 +119,13 @@ impl Captured {
             .rev()
             .copied()
             .find(|id| self.span_targets[id].starts_with("yard_settings"))
+    }
+}
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
     }
 }
 
@@ -287,10 +294,8 @@ impl tracing::Subscriber for Trace {
 }
 
 fn capture_trace<R>(f: impl FnOnce() -> R) -> R {
-    LOGGER_INIT.get_or_init(|| {
+    TRACING_INIT.get_or_init(|| {
         tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
     });
     *lock_captured() = Captured::new();
     tracing::subscriber::with_default(Trace, || {

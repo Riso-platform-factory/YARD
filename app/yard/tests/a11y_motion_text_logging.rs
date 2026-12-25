@@ -3,6 +3,8 @@ use serde_json::json;
 use yard_test::{TestApp, capture_logs, capture_trace};
 use yard_ui::{A11yPreferences, set_system_a11y_preferences_for_test, ui_font_size};
 
+yard_test::install_before_main!();
+
 fn detect(cx: &mut App, reduce_motion: bool, text_scale: f32) {
     set_system_a11y_preferences_for_test(
         cx,

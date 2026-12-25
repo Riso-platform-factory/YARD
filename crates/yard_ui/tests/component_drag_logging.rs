@@ -14,6 +14,13 @@ use support::{Fixture, ITEM_ID, KIND, PREVIEW_TEXT, TARGET_ID, TARGET_LABEL, out
 use tracing::{Event, Level, Metadata, Subscriber, field, span};
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -127,8 +134,6 @@ impl Subscriber for Trace {
 fn component_drag_logs_terminal_results_and_trace_hover_without_application_data(
     cx: &mut TestAppContext,
 ) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let mut fixture = Fixture::new(cx, true);
     let target = fixture.target_point();
 

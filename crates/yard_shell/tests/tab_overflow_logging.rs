@@ -4,14 +4,20 @@ use gpui::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
 };
 use yard_shell as shell;
 
 // One process-wide diagnostic logger, installed once: this file's one test
 // never sees another test's records.
 static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static INIT: Once = Once::new();
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -28,13 +34,6 @@ impl log::Log for Diagnostics {
         }
     }
     fn flush(&self) {}
-}
-
-fn diagnostics() {
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
 }
 
 fn errors() -> Vec<String> {
@@ -198,7 +197,6 @@ fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
 // subscriber.
 #[gpui::test]
 fn tab_scrolled_into_view_is_logged_once_and_only_when_the_row_moves(cx: &mut TestAppContext) {
-    diagnostics();
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

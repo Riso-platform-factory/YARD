@@ -23,6 +23,13 @@ static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 static LOCK: Mutex<()> = Mutex::new(());
 static INIT: Once = Once::new();
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -47,8 +54,6 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
         // Keep tracing's `log` bridge out of the diagnostic logger before any
         // scoped subscriber is installed.
         tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
     });
     let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     RECORDS

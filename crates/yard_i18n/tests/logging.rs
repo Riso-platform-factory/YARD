@@ -11,7 +11,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, Once,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -89,7 +89,6 @@ struct Captured {
     step_diagnostics: Vec<DiagnosticRecord>,
 }
 
-static INIT_LOGGER: Once = Once::new();
 static ACTIVE_CAPTURE: Mutex<Option<Arc<Mutex<Captured>>>> = Mutex::new(None);
 
 fn log_to_tracing_level(level: log::Level) -> tracing::Level {
@@ -99,6 +98,13 @@ fn log_to_tracing_level(level: log::Level) -> tracing::Level {
         log::Level::Info => tracing::Level::INFO,
         log::Level::Debug => tracing::Level::DEBUG,
         log::Level::Trace => tracing::Level::TRACE,
+    }
+}
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
     }
 }
 
@@ -312,10 +318,6 @@ fn logging_covers_registration_locale_apply_and_missing_key_warnings(cx: &mut Te
     // Setting a tracing dispatcher before `log::set_logger` keeps `tracing`'s
     // `log` fallback from mirroring trace lines into `log` on Linux.
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).expect("install diagnostic logger");
-        log::set_max_level(log::LevelFilter::Trace);
-    });
 
     let trace = Trace::default();
     *ACTIVE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(trace.0.clone());

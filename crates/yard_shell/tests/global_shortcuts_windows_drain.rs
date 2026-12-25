@@ -25,6 +25,8 @@ use yard_shell::{
 };
 use yard_test::{Trace, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 fn resolve<F: Future>(future: F, cx: &mut TestAppContext) -> F::Output {
     let mut future = std::pin::pin!(future);
     cx.run_until_parked();

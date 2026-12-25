@@ -4,12 +4,17 @@ use yard_shell as shell;
 #[path = "support/open_trace.rs"]
 mod open_trace;
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&open_trace::Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 #[gpui::test]
 fn unreadable_file_urls_are_counted_privately_at_both_entry_points(cx: &mut gpui::TestAppContext) {
-    use open_trace::{Diagnostics, Trace};
+    use open_trace::Trace;
 
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::including_trace_events();
     let remote = "file://otherhost/x.labnote";
     tracing::subscriber::with_default(trace.clone(), || {

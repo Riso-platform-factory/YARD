@@ -16,7 +16,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, Once,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -239,8 +239,14 @@ impl Trace {
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
-static INIT_LOGGER: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<DiagnosticRecord>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -266,10 +272,6 @@ impl log::Log for Diagnostics {
 }
 
 fn lock() -> MutexGuard<'static, ()> {
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     DIAGNOSTICS
         .lock()

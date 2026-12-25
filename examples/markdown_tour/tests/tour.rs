@@ -779,6 +779,13 @@ struct TourDiagnostic {
 
 static TOUR_DIAGNOSTICS: Mutex<Vec<TourDiagnostic>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&TourDiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct TourDiagnosticLogger;
 
 impl log::Log for TourDiagnosticLogger {
@@ -809,12 +816,6 @@ fn unknown_case_logs_warn_and_draws_nothing(cx: &mut TestAppContext) {
         return;
     }
 
-    // This child runs only this test, so installing the process-wide `log`
-    // logger cannot race with any other test. (`examples/markdown_tour` does
-    // not depend on `yard_test`.)
-    log::set_logger(&TourDiagnosticLogger)
-        .expect("isolated child process owns the global diagnostic logger");
-    log::set_max_level(log::LevelFilter::Trace);
     TOUR_DIAGNOSTICS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

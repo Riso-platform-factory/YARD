@@ -16,6 +16,8 @@ use yard_shell::{
 };
 use yard_test::{Trace, TraceGroup, TraceLine, capture_logs};
 
+yard_test::install_before_main!();
+
 const PRIVATE_MEANING: &str = "PRIVATE_REVISION_MEANING_81B";
 const PRIVATE_DETAIL: &str = "PRIVATE_PROMPT_DETAIL_81B";
 const PRIVATE_KEEP: &str = "PRIVATE_KEEP_81B";

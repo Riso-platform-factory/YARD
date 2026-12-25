@@ -145,6 +145,13 @@ impl Subscriber for Trace {
 
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct DiagnosticLogger;
 
 impl log::Log for DiagnosticLogger {
@@ -173,9 +180,6 @@ fn virtual_list_activation_and_movement_logging_with_no_leaks(cx: &mut TestAppCo
     const SECRET_ARIA_LABEL: &str = "secret-vlist-c-aria-label";
 
     let trace = Trace::default();
-    log::set_logger(&DiagnosticLogger).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-
     let mut move_group_range = 0..0;
     let mut move_line_range = 0..0;
 

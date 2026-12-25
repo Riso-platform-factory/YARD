@@ -11,6 +11,8 @@ use yard_shell::Extension;
 use yard_test::{TraceGroup, capture_logs, press_key};
 use yard_ui::IconName;
 
+yard_test::install_before_main!();
+
 gpui::actions!(probe, [LogItemAction]);
 
 struct Popup(FocusHandle);

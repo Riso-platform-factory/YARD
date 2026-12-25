@@ -89,6 +89,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -137,8 +144,6 @@ fn ops_so_far(captured: &Captured) -> usize {
 // captures every callsite that reaches the traced lines.
 #[gpui::test]
 fn a_drag_that_changes_sizes_logs_one_props_operation(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

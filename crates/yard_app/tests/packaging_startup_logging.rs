@@ -32,7 +32,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        LazyLock, Mutex, Once,
+        LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     thread::{self, ThreadId},
@@ -108,9 +108,15 @@ fn capture_extension(cx: &mut App, extension: &Extension) {
 }
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTIC_INIT: Once = Once::new();
 static DIAGNOSTICS: LazyLock<Mutex<Vec<(log::Level, String, String)>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct DiagnosticLogger;
 
@@ -136,10 +142,6 @@ impl log::Log for DiagnosticLogger {
 }
 
 fn reset_diagnostics() {
-    DIAGNOSTIC_INIT.call_once(|| {
-        log::set_logger(&DiagnosticLogger).expect("install process-wide diagnostic logger");
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     DIAGNOSTICS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())

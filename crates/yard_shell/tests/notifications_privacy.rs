@@ -4,6 +4,8 @@ use gpui::{
 };
 use yard_test::capture_trace;
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn notification_lifecycle_withholds_private_title_and_tag(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_app_identity("dev.yard.test", "Yard Test"));

@@ -27,6 +27,8 @@ use yard_shell::{
 use yard_test::{TestApp, capture_logs};
 use yard_ui::Menu;
 
+yard_test::install_before_main!();
+
 #[derive(Default)]
 struct FakeNativeState {
     unavailable: bool,

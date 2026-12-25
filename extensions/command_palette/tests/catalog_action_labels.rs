@@ -1,3 +1,5 @@
+yard_test::install_before_main!();
+
 gpui::actions!(catalog_test, [OpenHTTPTab, MissingCommand]);
 
 #[gpui::test]

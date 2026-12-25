@@ -8,6 +8,8 @@ use yard::dev::tours::{RunRequest, set_process_starter};
 use yard_shell::Extension;
 use yard_test::capture_trace;
 
+yard_test::install_before_main!();
+
 type Requests = Rc<RefCell<Vec<RunRequest>>>;
 thread_local! { static REQUESTS: Requests=Rc::default(); }
 fn install(cx: &mut App, _: &Extension) {

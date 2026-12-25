@@ -57,6 +57,8 @@ use yard_ui::{
     print_layout::{Paper, PrintDocument, PrintOptions, Refused, layout},
 };
 
+yard_test::install_before_main!();
+
 const CANARY_FOLDER: &str = "canary-export-vault-7f3a";
 const CANARY_FILE_CHOSEN: &str = "canary-quarterly-ledger-9b2c.pdf";
 const CANARY_FILE_GIVEN: &str = "canary-board-memo-4d8e.pdf";

@@ -16,6 +16,8 @@ use yard_shell::{
 };
 use yard_test::{TestApp, Trace, capture_trace};
 
+yard_test::install_before_main!();
+
 const TITLE: &str = "Background jobs are still running";
 const KEEP: &str = "Keep Open";
 const CANCEL: &str = "Cancel Jobs and Quit";

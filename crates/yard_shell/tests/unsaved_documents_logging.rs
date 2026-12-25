@@ -304,6 +304,13 @@ impl Subscriber for TracingBridge {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&BridgingDiagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct BridgingDiagnostics;
 
 impl log::Log for BridgingDiagnostics {
@@ -363,8 +370,6 @@ fn capture_with_forwarding<R>(f: impl FnOnce(&Trace) -> R) -> R {
     INIT_LOGGING.call_once(|| {
         tracing::subscriber::set_global_default(TracingBridge).unwrap();
         tracing::callsite::rebuild_interest_cache();
-        log::set_logger(&BridgingDiagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
     });
     let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     ENTERED.with(|stack| stack.borrow_mut().clear());

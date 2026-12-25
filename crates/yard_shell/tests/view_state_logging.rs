@@ -48,6 +48,13 @@ impl Drop for TempDir {
 // both logs can be read in one timeline.
 static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -295,8 +302,6 @@ fn id(value: &str) -> NodeId {
 // the default is kept.
 #[gpui::test]
 fn view_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let temp = TempDir::new();
     let file = temp.path().join("state.json");

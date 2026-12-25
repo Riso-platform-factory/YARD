@@ -6,6 +6,8 @@ use yard_shell::{
     background_jobs_snapshot,
 };
 
+yard_test::install_before_main!();
+
 fn state(cx: &TestAppContext, job: &Job<()>) -> JobState {
     state_of(cx, job.id())
 }

@@ -11,6 +11,13 @@ use yard_settings::WriteOutcome;
 type Lines = Arc<Mutex<Vec<String>>>;
 type Content = serde_json::Map<String, Value>;
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
@@ -64,8 +71,6 @@ impl yard_settings::Settings for Sample {
 // Alone in this binary because it installs a diagnostic logger.
 #[gpui::test]
 fn duplicate_target_members_refuse_repair_and_write_without_leaks(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let mut failures = Vec::new();
     for (index, (raw, repair)) in [
         (

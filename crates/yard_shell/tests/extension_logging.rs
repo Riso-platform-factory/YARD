@@ -97,6 +97,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -140,8 +147,6 @@ fn open(cx: &TestAppContext) -> gpui::WindowHandle<yard_shell::Shell> {
 
 #[gpui::test]
 fn component_operations_log_in_order_and_create_once(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     cx.update(yard_ui::init);
     let trace = Trace::default();
     let creates = Rc::new(Cell::new(0));

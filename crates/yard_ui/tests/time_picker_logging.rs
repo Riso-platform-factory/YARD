@@ -15,7 +15,7 @@ use gpui::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, Once},
+    sync::{Arc, Mutex, MutexGuard},
 };
 use support::{Fixture, TimePickerConfig, hm, period_choices, spin_buttons, ymd};
 use tracing::{
@@ -123,8 +123,14 @@ impl Capture {
 }
 
 static LOGGING_LOCK: Mutex<()> = Mutex::new(());
-static INIT_LOGGER: Once = Once::new();
 static ACTIVE_CAPTURE: Mutex<Option<Arc<Mutex<Capture>>>> = Mutex::new(None);
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct DiagnosticLogger;
 
@@ -227,10 +233,6 @@ impl Subscriber for Trace {
 fn lock_logging() -> MutexGuard<'static, ()> {
     let guard = LOGGING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&DiagnosticLogger).expect("install diagnostic logger");
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     guard
 }
 

@@ -6,6 +6,8 @@ use std::{
 use yard_shell::{Extension, ExternalOpenCall, ExternalOpenError, take_external_open_calls};
 use yard_test::{TestApp, capture_trace};
 
+yard_test::install_before_main!();
+
 struct OpenerHandle(Extension);
 
 impl Global for OpenerHandle {}

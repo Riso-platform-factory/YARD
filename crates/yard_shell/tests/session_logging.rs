@@ -46,6 +46,13 @@ impl Drop for TempDir {
 
 static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -306,8 +313,6 @@ fn settle(app: &mut TestAppContext) {
 // `window-open` with `window{id}` and `layout-restore`.
 #[gpui::test]
 fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let temp = TempDir::new();
     let file = temp.path().join("session.json");

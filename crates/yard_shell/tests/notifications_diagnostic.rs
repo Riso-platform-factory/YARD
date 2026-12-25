@@ -7,15 +7,17 @@
 use gpui::{
     App, SystemNotification, SystemNotificationAction, SystemNotificationResponse, TestAppContext,
 };
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Mutex, Once},
-};
+use std::{cell::RefCell, rc::Rc, sync::Mutex};
 
-static INIT_LOGGER: Once = Once::new();
 static LOCK: Mutex<()> = Mutex::new(());
 static DIAGNOSTICS: Mutex<Vec<(String, log::Level, String)>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -41,10 +43,6 @@ impl log::Log for Diagnostics {
 fn with_diagnostics(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext)) {
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-        INIT_LOGGER.call_once(|| {
-            log::set_logger(&Diagnostics).unwrap();
-            log::set_max_level(log::LevelFilter::Trace);
-        });
         DIAGNOSTICS
             .lock()
             .unwrap_or_else(|error| error.into_inner())

@@ -5,6 +5,8 @@ mod tour_cards_support;
 use std::{collections::HashSet, fs, path::PathBuf};
 use tour_cards_support::{BootedTour, lock_tests};
 
+yard_test::install_before_main!();
+
 // These snapshots cover drawn Headline and StatusLine identities without the
 // native AccessKit adapter. They do not see repeated prepaint submissions: the
 // current seam records in TextAccessibility::paint, after prepaint has finished.

@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc, Mutex, Once,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -41,8 +41,14 @@ const ONE_PIXEL_PNG: &[u8] = &[
 // logger, and a scoped `tracing` subscriber so no thread reaches callsites
 // without a subscriber and any `ERROR` from YARD or GPUI is captured.
 static LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTIC_INIT: Once = Once::new();
 static DIAGNOSTIC_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -302,11 +308,7 @@ impl Trace {
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    DIAGNOSTIC_INIT.call_once(|| {
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
+    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     DIAGNOSTIC_ERRORS
         .lock()

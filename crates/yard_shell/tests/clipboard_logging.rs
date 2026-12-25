@@ -14,6 +14,13 @@ const FILE_NAME: &str = "private-clipboard-path-66f20.png";
 const IMAGE_BYTES: &[u8] = b"private-clipboard-image-728b1";
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -137,9 +144,9 @@ fn assert_private_data_absent(record: &str, png: &[u8]) {
 // The scoped trace subscriber and process-wide diagnostic logger have this test binary to themselves.
 #[gpui::test]
 fn clipboard_logs_typed_results_and_fixed_refusals_without_payloads(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-
+    // Discard pre-test startup diagnostics (e.g. TestAppContext's fake HTTP client notice)
+    // so only records emitted during the test body are checked, matching the old install point.
+    DIAGNOSTICS.lock().unwrap().clear();
     let trace = Trace::default();
     let png = grayscale_png(2, 3);
     tracing::subscriber::with_default(trace.clone(), || {
@@ -249,6 +256,9 @@ fn clipboard_logs_typed_results_and_fixed_refusals_without_payloads(cx: &mut Tes
     }
     for (level, record) in DIAGNOSTICS.lock().unwrap().iter() {
         assert_private_data_absent(record, &png);
-        assert!(!matches!(level, log::Level::Warn | log::Level::Error));
+        assert!(
+            !matches!(level, log::Level::Warn | log::Level::Error),
+            "unexpected diagnostic {level:?}: {record}"
+        );
     }
 }

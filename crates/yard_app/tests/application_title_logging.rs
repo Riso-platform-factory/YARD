@@ -7,10 +7,7 @@ mod support;
 
 use futures::FutureExt as _;
 use gpui::{TestAppContext, VisualTestContext};
-use std::{
-    fs,
-    sync::{Mutex, Once},
-};
+use std::{fs, sync::Mutex};
 use support::{Fixture, application};
 
 const STARTUP_TITLE: &str = "Private startup title J7K2XF";
@@ -24,6 +21,13 @@ const NUL_RENAMED_TITLE: &str = "Private\0nul-rename-Q8T4";
 const NUL_APP_TOKEN: &str = "nul-app-W2H6";
 const NUL_APP_TITLE: &str = "Private\0nul-app-W2H6";
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Logger;
 
@@ -41,11 +45,6 @@ impl log::Log for Logger {
 
 #[gpui::test(iterations = 20)]
 fn window_titles_stay_out_of_both_logs_and_the_saved_session(root: &mut TestAppContext) {
-    static LOG_INIT: Once = Once::new();
-    LOG_INIT.call_once(|| {
-        log::set_logger(&Logger).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     DIAGNOSTICS.lock().unwrap().clear();
     let fixture = Fixture::new();
     let cx = root.new_app();

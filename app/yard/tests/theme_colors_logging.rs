@@ -3,6 +3,8 @@ use yard_shell::Extension;
 use yard_test::{TestApp, capture_logs};
 use yard_ui::{ColorDefinition, color};
 
+yard_test::install_before_main!();
+
 fn register(cx: &mut App, ext: &Extension) {
     ext.register_colors(
         cx,

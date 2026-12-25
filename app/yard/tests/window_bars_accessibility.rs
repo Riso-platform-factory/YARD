@@ -9,6 +9,8 @@ use yard_shell::Extension;
 use yard_test::{TestApp, capture_trace, press_key};
 use yard_ui::{color, debug_enable_production_a11y, debug_take_production_a11y_updates};
 
+yard_test::install_before_main!();
+
 const SHELL_NAMES: [&str; 3] = ["Title Bar", "Activity Bar", "Status Bar"];
 const REGIONS: [(&str, &str); 6] = [
     ("Title Bar", "Group"),

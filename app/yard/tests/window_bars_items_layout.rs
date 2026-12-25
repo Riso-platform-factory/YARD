@@ -6,6 +6,8 @@ use yard_app::{Bars, Init};
 use yard_shell::{AutostartBackend, Extension, SecretStore, TrayBackend};
 use yard_test::{TestApp, TestAppBuilder, Trace, capture_trace};
 
+yard_test::install_before_main!();
+
 const MOVED: [&str; 2] = ["moved-title", "moved-status"];
 const ADDED: [&str; 2] = ["added-title", "added-status"];
 const SLOTS: [(&str, &str, &str); 6] = [

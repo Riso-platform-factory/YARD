@@ -8,6 +8,13 @@ use std::sync::{
 use support::Fixture;
 
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
@@ -163,8 +170,6 @@ impl tracing::Subscriber for Trace {
 fn settings_inputs_and_announcements_add_no_logging_or_private_text_over_twenty_runs(
     cx: &mut TestAppContext,
 ) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let mut leaks = Vec::new();
     for _ in 0..20 {
         let mut app = cx.new_app();

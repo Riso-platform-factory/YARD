@@ -118,6 +118,13 @@ impl Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -146,9 +153,6 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
     let mut f = Fixture::new(cx, 240., Some(2), false);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {});
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-
     tracing::subscriber::with_default(trace.clone(), || {
         f.set_text(SET);
         f.type_chunk(TYPED);

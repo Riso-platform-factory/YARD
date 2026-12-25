@@ -10,6 +10,8 @@ use yard_shell::{
 };
 use yard_ui::feedback::{Spinner, debug_a11y_snapshot as feedback_a11y_snapshot};
 
+yard_test::install_before_main!();
+
 const ITEM: &str = "yard-item-background-jobs";
 const LABEL: &str = "background-jobs-status-label";
 const POPUP: &str = "yard-popup-background-jobs";

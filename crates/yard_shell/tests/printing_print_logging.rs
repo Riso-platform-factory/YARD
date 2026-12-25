@@ -29,6 +29,8 @@ use yard_ui::{
     print_layout::{PrintDocument, PrintOptions},
 };
 
+yard_test::install_before_main!();
+
 const CANARY_BODY: &str = "printcanarybody11a1";
 const CANARY_LINK_URL: &str =
     "https://printcanaryhost22b2.invalid/private?token=printcanarytok33c3";

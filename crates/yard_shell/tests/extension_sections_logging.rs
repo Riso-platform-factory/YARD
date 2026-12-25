@@ -145,6 +145,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -229,8 +236,6 @@ fn event_of(line: &str) -> &str {
 // Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn section_declarations_log_their_groups_lines_and_refusals(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let home = TempDir::new();
     let path = settings_file(
         &home,

@@ -3,7 +3,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     rc::Rc,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
 };
 use yard_shell as shell;
 
@@ -11,7 +11,13 @@ static TRACES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static LOCK: Mutex<()> = Mutex::new(());
 static LOGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static LOG_RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-static INIT: Once = Once::new();
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, _: &log::Metadata) -> bool {
@@ -45,10 +51,6 @@ impl log::Log for Diagnostics {
 }
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     let guard = LOCK.lock().unwrap();
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     LOGS.lock().unwrap().clear();
     LOG_RECORDS.lock().unwrap().clear();
     TRACES.lock().unwrap().clear();

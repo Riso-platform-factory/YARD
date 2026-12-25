@@ -39,6 +39,13 @@ impl Captured {
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -184,9 +191,6 @@ impl Settings for FirstDuplicate {
 // Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn sections_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-
     tracing::subscriber::with_default(Trace, || {
         cx.update(|cx| {
             init(cx);

@@ -97,6 +97,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -227,8 +234,6 @@ fn nested(stacks: &[Vec<String>], parent: &str, child: &str) -> bool {
 // running the listener, and GPUI panics.
 #[gpui::test]
 fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let told = Told::default();
     let on_click = OnClick::default();

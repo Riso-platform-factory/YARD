@@ -7,6 +7,8 @@ use tracing::Level;
 use yard_shell::{Extension, JobError, JobResult, JobSpec, Progress};
 use yard_test::{Trace, TraceGroup, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 const TITLE: &str = "PRIVATE_JOB_TITLE_05fd";
 const RESULT: &str = "PRIVATE_JOB_RESULT_9b7e";
 const ERROR: &str = "PRIVATE_JOB_ERROR_2a18";

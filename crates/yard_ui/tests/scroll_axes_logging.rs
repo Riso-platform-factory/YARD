@@ -112,6 +112,13 @@ impl Subscriber for Trace {
 
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct DiagnosticLogger;
 
 impl log::Log for DiagnosticLogger {
@@ -169,8 +176,6 @@ fn draw_a_frame(cx: &mut VisualTestContext) {
 fn scroll_area_wheel_steps_log_trace_only_without_opening_groups(cx: &mut TestAppContext) {
     const SECRET_AREA_ID: &str = "secret-scroll-area-id";
 
-    log::set_logger(&DiagnosticLogger).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
 
     cx.update(yard_ui::init);

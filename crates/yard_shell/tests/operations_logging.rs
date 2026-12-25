@@ -83,6 +83,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -164,8 +171,6 @@ fn drag(visual: &mut gpui::VisualTestContext, from: f32, to: f32) {
 // Alone in this binary: all captured log lines run under this subscriber.
 #[gpui::test]
 fn operations_reconcile_views_slots_containers_and_logs(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         lifecycle_and_refusals_contract(cx);

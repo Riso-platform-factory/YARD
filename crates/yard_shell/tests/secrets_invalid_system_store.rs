@@ -9,6 +9,13 @@ use yard_shell::{self as shell, Extension, SecretError, SecretStore};
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -35,8 +42,6 @@ fn take_diagnostics() -> Vec<(log::Level, String)> {
 #[gpui::test]
 async fn invalid_system_store_names_return_unavailable_with_one_error(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default()).unwrap();
 
     let key = "user-token-xyz";

@@ -12,6 +12,8 @@ use yard_shell::{
 };
 use yard_test::{TestApp, capture_trace};
 
+yard_test::install_before_main!();
+
 type Requests = Arc<Mutex<Vec<(String, String)>>>;
 struct Handle(Extension);
 impl Global for Handle {}

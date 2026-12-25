@@ -14,6 +14,8 @@ use yard_app::{Bars, Click, Item};
 use yard_shell::Extension;
 use yard_test::{Trace, TraceGroup, capture_logs};
 
+yard_test::install_before_main!();
+
 struct SecondProbe(Extension);
 impl Global for SecondProbe {}
 

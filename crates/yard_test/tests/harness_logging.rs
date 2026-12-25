@@ -4,6 +4,8 @@ use yard_settings::Settings;
 use yard_shell::Extension;
 use yard_test::{TestApp, TraceGroup, capture_trace};
 
+yard_test::install_before_main!();
+
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(default)]
 struct AlphaSettings {

@@ -1,6 +1,8 @@
 use gpui::{OsAction, OwnedMenu, OwnedMenuItem, TestAppContext};
 use yard_test::{TestApp, capture_logs};
 
+yard_test::install_before_main!();
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuOsAction {
     Undo,

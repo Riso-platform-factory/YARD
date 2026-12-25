@@ -9,7 +9,7 @@ use gpui::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
 };
 use tracing::{
     Level, Metadata, Subscriber,
@@ -23,7 +23,6 @@ use yard_ui::{
 };
 
 static TRACE_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS_INIT: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 const MENU_ROW_SELECTORS: [&str; 16] = [
     "menu-row-0",
@@ -44,6 +43,13 @@ const MENU_ROW_SELECTORS: [&str; 16] = [
     "menu-row-15",
 ];
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -62,10 +68,6 @@ impl log::Log for Diagnostics {
 }
 
 fn init_diagnostics() {
-    DIAGNOSTICS_INIT.call_once(|| {
-        log::set_logger(&Diagnostics).expect("single diagnostic logger per test binary");
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     DIAGNOSTICS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

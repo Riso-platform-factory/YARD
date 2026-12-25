@@ -2,7 +2,7 @@ use gpui::{AppContext, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
 };
 use yard_shell as shell;
 
@@ -10,7 +10,13 @@ use yard_shell as shell;
 // subscriber for the lifecycle trace, so no other test reaches the same
 // lines.
 static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static INIT: Once = Once::new();
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -31,10 +37,6 @@ impl log::Log for Diagnostics {
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     LOCK.lock().unwrap()
 }
 

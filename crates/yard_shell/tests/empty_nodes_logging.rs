@@ -81,6 +81,13 @@ impl tracing::Subscriber for Trace {
 
 // The one process-wide diagnostic logger this file installs once; alone here,
 // it cannot collide with another test's logger.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -174,8 +181,6 @@ fn lines_since(trace: &Trace, mark: usize) -> Vec<String> {
 // subscriber, so no callsite caches "nobody listens" out from under it.
 #[gpui::test]
 fn emptiness_logs_its_register_group_each_read_and_one_line_per_change(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

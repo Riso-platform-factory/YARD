@@ -14,6 +14,8 @@ use yard_shell::{
 };
 use yard_test::{TestApp, capture_trace};
 
+yard_test::install_before_main!();
+
 #[derive(Default)]
 struct ShortcutProbe {
     hits: usize,

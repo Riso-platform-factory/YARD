@@ -329,6 +329,13 @@ impl tracing::Subscriber for WorkerTrace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&WorkerDiagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct WorkerDiagnostics;
 
 impl log::Log for WorkerDiagnostics {
@@ -456,8 +463,6 @@ fn open_window(cx: &TestAppContext) -> WindowHandle<Shell> {
 #[gpui::test]
 async fn lifetime_logging_records_results_and_redacts_secrets(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    log::set_logger(&WorkerDiagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(WorkerTrace).unwrap();
 
     let ws_server = WsEchoServer::start();

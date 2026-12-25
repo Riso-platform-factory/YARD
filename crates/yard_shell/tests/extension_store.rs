@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use yard_shell as shell;
@@ -15,7 +15,13 @@ use yard_shell as shell;
 // the same lines.
 static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 static LOCK: Mutex<()> = Mutex::new(());
-static INIT: Once = Once::new();
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -42,10 +48,6 @@ impl log::Log for Diagnostics {
 }
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     // A panicked test poisons the shared state; recover so the next test
     // still reports its own verdict.
     let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());

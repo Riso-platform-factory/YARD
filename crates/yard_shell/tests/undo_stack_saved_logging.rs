@@ -21,6 +21,8 @@ use undo_stack_support::{add, stack};
 use yard_shell::{Extension, SaveResult, bind_default_keys, handle_quit, new_shell};
 use yard_test::{Trace, capture_logs};
 
+yard_test::install_before_main!();
+
 const LABEL: &str = "private-label-b7e21";
 const ITEM: &str = "private-item-3fa90";
 const CANARY_TITLE: &str = "private-title-c84d2.list";

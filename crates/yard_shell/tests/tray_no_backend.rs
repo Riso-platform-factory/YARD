@@ -10,6 +10,13 @@ use yard_shell::{Extension, Tray, TrayError, TrayIcon};
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -51,8 +58,6 @@ fn png_bytes(width: u32, height: u32) -> Vec<u8> {
 
 #[gpui::test]
 fn set_tray_without_backend_returns_unavailable_with_one_error_per_app(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default()).unwrap();
 
     let icon = png_bytes(16, 16);

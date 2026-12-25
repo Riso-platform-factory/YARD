@@ -10,6 +10,13 @@ use yard_shell::{AutostartError, Extension};
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -42,8 +49,6 @@ fn count_errors(records: &[(log::Level, String)]) -> usize {
 
 #[gpui::test]
 fn calls_without_backend_return_failed_with_one_error_per_app(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default()).unwrap();
 
     let first_app = cx.new_app();

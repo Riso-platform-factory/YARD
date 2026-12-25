@@ -4,7 +4,7 @@ use std::{
     collections::BTreeSet,
     fs,
     path::Path,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use yard_layout::NodeId;
@@ -14,10 +14,16 @@ use yard_shell as shell;
 // process-wide diagnostic logger, so they all take one lock: no test reaches
 // the shell's log lines, or sees another's records, beside another.
 static LOCK: Mutex<()> = Mutex::new(());
-static INIT: Once = Once::new();
 static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 // The cards that say they are empty.
 static EMPTY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -128,10 +134,6 @@ impl Trace {
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     WARNINGS
         .lock()

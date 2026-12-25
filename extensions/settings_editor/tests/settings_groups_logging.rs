@@ -10,8 +10,6 @@ use support::*;
 // This is the only test in its binary: no other thread can prime these callsites.
 #[gpui::test]
 fn page_selection_and_advanced_log_levels_fields_and_no_private_text(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut f = fixture(cx, r#"{"sample":{"greeting":"S44_VALUE_SECRET_814"}}"#);
@@ -214,6 +212,13 @@ impl tracing::Subscriber for Trace {
 }
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 

@@ -9,13 +9,7 @@ mod support;
 
 use gpui::{App, AppContext as _, DisplayId, IntoElement, TestAppContext, WindowBounds};
 use serde_json::{Value, json};
-use std::{
-    cell::RefCell,
-    fs,
-    rc::Rc,
-    sync::{Mutex, Once},
-    time::Duration,
-};
+use std::{cell::RefCell, fs, rc::Rc, sync::Mutex, time::Duration};
 use support::{Fixture, application, bounds, dimensions, rect, save_window, saved_rect};
 use yard_shell::NodeState;
 
@@ -25,8 +19,14 @@ type Diagnostic = (log::Level, String);
 
 const FALLBACK_WARNING: &str = "a saved window could not be opened; opened with default bounds";
 static LOCK: Mutex<()> = Mutex::new(());
-static INIT: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<Diagnostic>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Logger;
 
@@ -55,10 +55,6 @@ fn settle(cx: &mut TestAppContext) {
 
 fn run_restore(root: &mut TestAppContext, refuse_all: bool) {
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    INIT.call_once(|| {
-        log::set_logger(&Logger).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     DIAGNOSTICS.lock().unwrap().clear();
     let fixture = Fixture::new();
     let mut cx = root.new_app();

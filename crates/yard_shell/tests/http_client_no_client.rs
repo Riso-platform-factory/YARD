@@ -12,6 +12,13 @@ use yard_shell::{
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -34,8 +41,6 @@ impl log::Log for Diagnostics {
 #[gpui::test]
 async fn http_client_before_set_refuses_requests_with_one_error(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default()).unwrap();
 
     let app = cx.new_app();

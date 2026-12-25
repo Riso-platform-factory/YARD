@@ -4,6 +4,8 @@ use gpui::{App, Global, Subscription, TestAppContext};
 use yard_shell::{Extension, NetworkStatus, PowerSource, SystemEvent, SystemReading, SystemState};
 use yard_test::{TestApp, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 #[derive(Default)]
 struct Probe {
     state_at_init: Option<SystemState>,

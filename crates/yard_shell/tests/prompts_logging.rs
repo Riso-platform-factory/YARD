@@ -66,6 +66,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -134,8 +141,6 @@ fn field_value(line: &str, name: &str) -> Option<u128> {
 // Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn asking_logs_a_prompt_group_that_stays_open_until_the_answer_comes(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

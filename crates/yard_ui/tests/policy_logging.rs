@@ -145,6 +145,13 @@ fn watched(target: &str) -> bool {
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -355,8 +362,6 @@ fn assert_no_warnings_or_errors(snapshot: &Snapshot, context: &str) {
 
 #[gpui::test]
 fn managed_consumer_logging(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let temp = TempDir::new();
     // 7. `theme-apply` stops logging the mode value when `theme.mode` is managed,
     //    while still logging it when unmanaged.

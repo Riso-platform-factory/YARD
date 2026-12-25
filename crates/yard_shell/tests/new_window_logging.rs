@@ -11,6 +11,13 @@ use yard_shell as shell;
 // target, so one subscriber sees both logs, with the records' groups.
 const PROBE: &str = "new_window_probe";
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -223,8 +230,6 @@ fn dispatch_new_window(window: gpui::WindowHandle<shell::Shell>, app: &mut TestA
 // window's `window{id}` and `shell-create{root, window}`.
 #[gpui::test]
 fn window_new_warns_without_an_opener_and_holds_the_new_windows_groups(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

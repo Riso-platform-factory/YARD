@@ -11,6 +11,9 @@ use window_bars_support::*;
 use yard_app::{Bars, Init};
 use yard_shell::{AutostartBackend, Extension, SecretStore, TrayBackend};
 use yard_test::{TestApp, capture_trace};
+
+yard_test::install_before_main!();
+
 fn restart(cx: &mut TestAppContext, home: &TestApp, extensions: &[(&'static str, Init)]) {
     cx.update(|cx| {
         let app = yard::startup::application().bars(Bars::default());

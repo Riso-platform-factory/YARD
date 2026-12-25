@@ -99,6 +99,13 @@ impl tracing::Subscriber for Trace {
 
 /// The shell's and the palette's diagnostic records, bridged into the trace
 /// at ERROR: anything they log is a bug or a failure by definition.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -202,8 +209,6 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
     // sends every trace line to the `log` crate too; one set here keeps the
     // trace out of the diagnostic log on every system, as in the app.
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     cx.update(yard_ui::init);
     let trace = Trace::default();
     let (expected, typed_from) = tracing::subscriber::with_default(trace.clone(), || {

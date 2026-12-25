@@ -20,6 +20,7 @@ yard_ui = { workspace = true, default-features = false }
 tracing.workspace = true
 
 [dev-dependencies]
+ctor.workspace = true
 log.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 yard_test = { workspace = true, default-features = false }

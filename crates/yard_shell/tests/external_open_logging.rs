@@ -6,13 +6,19 @@ use gpui::TestAppContext;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use yard_shell::{
     Extension, ExternalOpenCall, ExternalOpenError, MAX_URL_LEN, take_external_open_calls,
 };
 
-static INIT_LOGGER: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -261,11 +267,6 @@ fn assert_refused(events: &[EventRecord], expected_reason: &str) {
 fn external_open_logging_covers_accepted_and_refused_calls_without_leaking_inputs(
     cx: &mut TestAppContext,
 ) {
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
-
     let ext = cx.update(|cx| Extension::new(cx, "tour").unwrap());
     DIAGNOSTICS
         .lock()

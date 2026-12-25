@@ -25,6 +25,13 @@ use yard_shell::yard_http::{
 
 static DIAGNOSTICS: Mutex<Vec<(String, log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -161,8 +168,6 @@ async fn non_string_proxy_fails_closed_at_start_and_reload_while_empty_and_null_
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default()).unwrap();
 
     let origin = OriginServer::start();

@@ -43,6 +43,13 @@ impl Drop for TempDir {
 
 static WARNINGS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -261,8 +268,6 @@ fn open_and_draw(app: &mut TestAppContext, shown: &Shown) -> gpui::WindowHandle<
 // Alone in this binary: every captured callsite and log warning runs here.
 #[gpui::test]
 fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let temp = TempDir::new();
     let trace = Trace::default();
 

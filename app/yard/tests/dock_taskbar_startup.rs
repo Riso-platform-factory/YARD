@@ -4,6 +4,8 @@ use gpui::{App, Global, TestAppContext};
 use yard_shell::{DockTaskbarResult, Extension, TaskbarProgress};
 use yard_test::{TestApp, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 #[derive(Default)]
 struct Probe {
     badge_result: Option<DockTaskbarResult>,

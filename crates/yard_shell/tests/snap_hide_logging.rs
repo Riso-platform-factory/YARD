@@ -89,6 +89,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 // A record in the diagnostic log is bridged into the trace, to see it inside
@@ -186,8 +193,6 @@ fn mark(trace: &Trace) -> (usize, usize) {
 // once; a required child is kept, never snapped.
 #[gpui::test]
 fn snaps_log_their_operations_and_one_preview_per_crossing(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

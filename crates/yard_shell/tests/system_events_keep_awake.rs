@@ -12,6 +12,8 @@ use yard_shell::{
 };
 use yard_test::{TestApp, capture_trace};
 
+yard_test::install_before_main!();
+
 fn resolve<F: Future + Unpin>(request: F, cx: &mut TestAppContext) -> F::Output {
     cx.run_until_parked();
     request

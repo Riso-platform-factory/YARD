@@ -11,6 +11,8 @@ use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
 use yard_test::{TestApp, capture_logs};
 
+yard_test::install_before_main!();
+
 type DockCalls = Rc<RefCell<Vec<Vec<(String, &'static str, bool)>>>>;
 
 fn file_menu_actions(menus: &[OwnedMenu]) -> Vec<(String, &'static str, bool)> {

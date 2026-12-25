@@ -23,6 +23,13 @@ static TEST_LOCK: Mutex<()> = Mutex::new(());
 static DIAGNOSTIC_INIT: Once = Once::new();
 static DIAGNOSTIC_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -102,8 +109,6 @@ fn with_error_capture(f: impl FnOnce()) {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     DIAGNOSTIC_INIT.call_once(|| {
         tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
     });
     DIAGNOSTIC_ERRORS
         .lock()

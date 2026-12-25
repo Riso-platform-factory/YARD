@@ -3,6 +3,8 @@ use serde_json::json;
 use std::{fs, time::Duration};
 use yard_test::{TestApp, Trace, capture_logs};
 
+yard_test::install_before_main!();
+
 fn group_count(trace: &Trace, name: &str) -> usize {
     trace
         .groups()

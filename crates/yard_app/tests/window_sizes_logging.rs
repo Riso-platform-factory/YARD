@@ -7,12 +7,7 @@ mod support;
 
 use futures::FutureExt as _;
 use gpui::{Pixels, Size, TestAppContext, WindowBounds};
-use std::{
-    cell::RefCell,
-    collections::BTreeSet,
-    rc::Rc,
-    sync::{Mutex, Once},
-};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Mutex};
 use support::{Fixture, application, bounds, dimensions, rect, save_window, saved_rect};
 use tracing::Level;
 use yard_app::{WindowDefaults, open_window};
@@ -20,6 +15,13 @@ use yard_shell::{WindowOpenError, WindowOptions};
 
 const PRIVATE_TITLE: &str = "/private/size-probe/customer-window";
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Logger;
 
@@ -54,11 +56,6 @@ fn assert_size(line: &capture::Line, source: &str, expected: Size<Pixels>) {
 fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capped(
     root: &mut TestAppContext,
 ) {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        log::set_logger(&Logger).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     DIAGNOSTICS.lock().unwrap().clear();
     let fixture = Fixture::new();
     let mut cx = root.new_app();

@@ -77,6 +77,13 @@ impl tracing::Subscriber for Trace {
 
 // The one process-wide diagnostic logger this file installs once; alone here,
 // it cannot collide with another test's logger.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -133,8 +140,6 @@ fn draw(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
 // one subscriber, so no callsite caches "nobody listens" out from under it.
 #[gpui::test]
 fn titles_log_their_register_group_each_read_and_one_wrong_view_error(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

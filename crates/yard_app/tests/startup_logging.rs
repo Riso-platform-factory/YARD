@@ -10,7 +10,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, Once,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -48,8 +48,14 @@ impl Drop for TempDir {
     }
 }
 
-static DIAGNOSTIC_INIT: Once = Once::new();
 static DIAGNOSTIC_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -180,10 +186,6 @@ fn test_menus(product: &Product, _: &gpui::App) -> Vec<Menu> {
 
 #[gpui::test]
 fn init_opens_startup_groups_at_info_and_logs_no_error(cx: &mut TestAppContext) {
-    DIAGNOSTIC_INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     DIAGNOSTIC_ERRORS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())

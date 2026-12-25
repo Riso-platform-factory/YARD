@@ -36,6 +36,13 @@ struct Capture {
 
 static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
 struct Logger;
 
 impl log::Log for Logger {
@@ -128,8 +135,6 @@ fn user_load_groups_counts_and_warns_once_without_logging_color_values(cx: &mut 
     home.add("invalid.json", include_str!("fixtures/vscode/invalid.json"));
     home.add("broken.json", include_str!("fixtures/vscode/broken.json"));
     cx.update(yard_ui::init);
-    log::set_logger(&Logger).unwrap();
-    log::set_max_level(log::LevelFilter::Warn);
     *CAPTURE.lock().unwrap() = Some(Capture::default());
     let count = cx.update(|cx| {
         tracing::subscriber::with_default(Trace(AtomicU64::new(1)), || {

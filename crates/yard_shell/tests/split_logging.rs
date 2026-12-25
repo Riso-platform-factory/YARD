@@ -94,6 +94,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -110,8 +117,6 @@ impl log::Log for Diagnostics {
 
 #[gpui::test]
 fn splits_are_built_in_and_log_the_shown_tree(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     cx.update(yard_ui::init);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {

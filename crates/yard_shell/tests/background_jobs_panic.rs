@@ -13,6 +13,8 @@ use yard_shell::{
 };
 use yard_test::{Trace, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 const FACTORY_PANIC: &str = "PRIVATE_FACTORY_PANIC_7fc2";
 const POLL_PANIC: &str = "PRIVATE_POLL_PANIC_8ee3";
 const DROP_PANIC: &str = "PRIVATE_DROP_PANIC_6a12";

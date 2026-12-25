@@ -4,7 +4,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::{
-        Mutex, Once,
+        Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -44,7 +44,13 @@ impl Drop for TempDir {
 // under one lock, so a test never sees another test's records.
 static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 static LOCK: Mutex<()> = Mutex::new(());
-static INIT: Once = Once::new();
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -64,10 +70,6 @@ impl log::Log for Diagnostics {
 }
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     let guard = LOCK.lock().unwrap();
     RECORDS.lock().unwrap().clear();
     guard

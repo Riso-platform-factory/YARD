@@ -12,6 +12,13 @@ use yard_shell as shell;
 const PROBE: &str = "inspect_probe";
 
 // The only diagnostic record this test should see is an ERROR.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -130,8 +137,6 @@ fn open_and_draw(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
 // observers {count}` at `debug`, inside the change's own group.
 #[gpui::test]
 fn calling_the_observers_logs_their_count_inside_the_changes_group(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

@@ -6,13 +6,19 @@ use gpui::{PathPromptOptions, TestAppContext};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
 };
 
 const CALLBACK_TARGET: &str = "file_dialogs_test_callback";
 
-static INIT_LOGGER: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -233,10 +239,6 @@ fn assert_span_field(span: &SpanRecord, name: &str, expected: &str) {
 
 #[gpui::test]
 fn file_dialogs_log_groups_and_outcomes_at_the_expected_levels(cx: &mut TestAppContext) {
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     DIAGNOSTICS
         .lock()
         .unwrap_or_else(|error| error.into_inner())

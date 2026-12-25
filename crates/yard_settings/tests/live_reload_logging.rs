@@ -99,6 +99,13 @@ impl Captured {
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -464,8 +471,6 @@ fn assert_only_reload_groups_inside_watch(captured: &Captured, watch_group: u64)
 // Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let temp = TempDir::new();
 
     tracing::subscriber::with_default(Trace, || {

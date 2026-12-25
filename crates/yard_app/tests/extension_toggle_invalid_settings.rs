@@ -11,6 +11,13 @@ use yard_product::Product;
 
 static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -38,8 +45,6 @@ impl Global for Started {}
 
 #[gpui::test]
 fn invalid_extension_settings_warn_once_and_preserve_valid_entries(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Warn);
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

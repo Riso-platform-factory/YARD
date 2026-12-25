@@ -150,6 +150,13 @@ fn watched(target: &str) -> bool {
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -407,8 +414,6 @@ use yard_http::{HttpClient, NetworkSettings};
 
 #[gpui::test]
 fn managed_consumer_logging(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let temp = TempDir::new();
     const PLANTED_VALID_PROXY_HOST: &str = "corp-proxy-7f3a.internal";
     const PLANTED_VALID_PROXY_PORT: &str = "8443";

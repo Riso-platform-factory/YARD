@@ -75,6 +75,13 @@ impl tracing::Subscriber for Trace {
 
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -103,9 +110,6 @@ fn drawing_dividers_logs_one_trace_line_per_draw(cx: &mut gpui::TestAppContext) 
     // sends every trace line to the `log` crate too; one set here keeps the
     // trace out of the diagnostic log on every system, as in the app.
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-
     let window = cx.add_window(|_, _| Page);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {

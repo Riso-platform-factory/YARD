@@ -18,6 +18,8 @@ use yard_ui::{
     A11yPreferences, set_system_a11y_preferences_for_test, set_system_a11y_read_error_for_test,
 };
 
+yard_test::install_before_main!();
+
 fn contrast(cx: &mut App, high_contrast: Option<bool>) {
     set_system_a11y_preferences_for_test(
         cx,

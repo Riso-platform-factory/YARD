@@ -5,6 +5,13 @@ use yard_shell as shell;
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&CaptureDiagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
 struct CaptureDiagnostics;
 
 impl log::Log for CaptureDiagnostics {
@@ -27,8 +34,6 @@ impl log::Log for CaptureDiagnostics {
 
 #[gpui::test]
 fn node_state_rules(cx: &mut TestAppContext) {
-    log::set_logger(&CaptureDiagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Warn);
     null_is_a_saved_state(&mut cx.new_app());
     extra_state_windows_are_ignored(&mut cx.new_app());
     hidden_views_still_save_state(&mut cx.new_app());

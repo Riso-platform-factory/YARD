@@ -2,6 +2,8 @@ use gpui::{App, AppContext, Context, Global, IntoElement, Render, TestAppContext
 use yard_shell::{CloseDecision, Extension, Page, PageClose};
 use yard_test::{TestApp, capture_trace};
 
+yard_test::install_before_main!();
+
 #[derive(Default)]
 struct Closed(Vec<(String, Vec<String>)>);
 impl Global for Closed {}

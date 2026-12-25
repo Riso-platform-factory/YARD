@@ -27,6 +27,8 @@ use yard_shell::{Extension, Redo, SaveResult, Undo, UndoStack};
 use yard_test::{TestApp, Trace, TraceGroup, capture_logs, press_key};
 use yard_ui::{Menu, TextArea, TextInput};
 
+yard_test::install_before_main!();
+
 #[cfg(target_os = "macos")]
 const UNDO_KEY: &str = "cmd-z";
 #[cfg(not(target_os = "macos"))]

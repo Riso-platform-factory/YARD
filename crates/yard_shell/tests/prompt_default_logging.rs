@@ -7,6 +7,8 @@ use support::*;
 use yard_shell::Prompt;
 use yard_test::capture_logs;
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn prompt_group_records_original_default_index(cx: &mut TestAppContext) {
     capture_logs(|trace| {

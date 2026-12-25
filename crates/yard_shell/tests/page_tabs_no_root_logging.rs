@@ -9,6 +9,8 @@ use tracing::Level;
 use yard_shell::{Bars, ClosePage, Extension, Page};
 use yard_test::{capture_logs, press_key};
 
+yard_test::install_before_main!();
+
 #[cfg(target_os = "macos")]
 const CLOSE_KEY: &str = "cmd-w";
 #[cfg(not(target_os = "macos"))]

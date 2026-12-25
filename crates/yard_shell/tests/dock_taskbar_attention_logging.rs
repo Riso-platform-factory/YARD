@@ -50,6 +50,8 @@ use yard_shell::{
 };
 use yard_test::{Trace, TraceGroup, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 const CANARY_WINDOW_TITLE: &str = "Secret Inbox - Q4 Board Memo 9f3c";
 const CANARY_WINDOW_HANDLE: &str = "HWND(0xDEAD_BEEF_7331)";
 const CANARY_DESKTOP_PATH: &str = "/Users/canary/Applications/SecretMail.app/secret.desktop";

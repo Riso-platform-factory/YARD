@@ -8,6 +8,8 @@ use tracing::Level;
 use yard_shell::{Extension, JobResult, JobSpec, Quit};
 use yard_test::{Trace, TraceGroup, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 const TITLE: &str = "PRIVATE_QUIT_JOB_TITLE_fe6a";
 
 fn checks(trace: &Trace) -> Vec<TraceGroup> {

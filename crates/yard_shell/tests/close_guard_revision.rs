@@ -17,6 +17,8 @@ use yard_shell::{
 };
 use yard_test::{Trace, TraceGroup, capture_logs};
 
+yard_test::install_before_main!();
+
 fn setup_shell(cx: &mut TestAppContext) {
     cx.update(|cx| {
         yard_ui::init(cx);

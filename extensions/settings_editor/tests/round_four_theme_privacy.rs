@@ -11,6 +11,13 @@ use support::Fixture;
 
 type Lines = Arc<Mutex<Vec<String>>>;
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
@@ -64,8 +71,6 @@ impl tracing::Subscriber for Trace {
 // This binary alone installs the logger; every iteration uses a scoped trace.
 #[gpui::test]
 fn real_theme_map_warnings_name_keys_but_never_values_over_twenty_runs(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let mut failures = Vec::new();
     for run in 0..20 {
         for (key, warning) in [

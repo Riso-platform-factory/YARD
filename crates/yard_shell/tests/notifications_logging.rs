@@ -8,14 +8,20 @@ use gpui::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
 };
 
 const HANDLER_TARGET: &str = "notifications_test_handler";
 const DIAGNOSTIC_TARGET: &str = "notifications_test_diagnostic";
 
-static INIT_LOGGER: Once = Once::new();
 static LOCK: Mutex<()> = Mutex::new(());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -267,10 +273,6 @@ fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Tra
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
-        INIT_LOGGER.call_once(|| {
-            log::set_logger(&Diagnostics).unwrap();
-            log::set_max_level(log::LevelFilter::Trace);
-        });
         test(cx, &trace);
     });
     let captured = trace.0.lock().unwrap_or_else(|error| error.into_inner());

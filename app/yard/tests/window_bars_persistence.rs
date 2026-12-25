@@ -8,6 +8,8 @@ use yard_app::{Bars, Init, SideBar};
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend, inspect, window_user_layer_len};
 use yard_test::{TestApp, capture_trace};
 
+yard_test::install_before_main!();
+
 fn restart(cx: &mut TestAppContext, home: &TestApp, bars: Bars, init: Init) {
     restart_with_extensions(cx, home, bars, &[("probe", init)]);
 }

@@ -143,6 +143,13 @@ impl Cursor {
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -456,9 +463,6 @@ fn check_refused(
 // captures every span, event, and log line emitted by `change_shortcut`.
 #[gpui::test]
 fn change_shortcut_logs_every_contract_line_without_paths_or_content(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-
     let temp = TempDir::new();
     let temp_str = temp.path().to_str().unwrap().to_owned();
     let path = temp.path().join(SECRET_FILE_NAME);

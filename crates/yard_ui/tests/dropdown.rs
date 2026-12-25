@@ -6,7 +6,7 @@ use gpui::{
 use std::{
     cell::Cell,
     rc::Rc,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
 };
 use yard_ui::{Assets, Dropdown};
 
@@ -15,8 +15,14 @@ const PRODUCT_CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 gpui::actions!(dropdown_test, [DismissHost]);
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static LOGGER_INIT: OnceLock<()> = OnceLock::new();
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -38,11 +44,7 @@ impl log::Log for Diagnostics {
 }
 
 fn init_logger() {
-    LOGGER_INIT.get_or_init(|| {
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
+    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
 }
 
 #[derive(Clone, Default)]

@@ -126,6 +126,13 @@ impl Subscriber for Trace {
 
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct DiagnosticLogger;
 
 impl log::Log for DiagnosticLogger {
@@ -193,8 +200,6 @@ fn tree_operations_group_safe_fields_and_rendering_stays_at_trace(cx: &mut TestA
         data: PRIVATE_DATA,
         children,
     };
-    log::set_logger(&DiagnosticLogger).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let tree = cx.update(|cx| {

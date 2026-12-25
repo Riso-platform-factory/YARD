@@ -8,6 +8,9 @@ use pages::*;
 use support::*;
 use window_bars_support::*;
 use yard_test::{capture_trace, press_key};
+
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn selecting_and_refused_root_close_log_ids_and_routes(cx: &mut TestAppContext) {
     capture_trace(|trace| {

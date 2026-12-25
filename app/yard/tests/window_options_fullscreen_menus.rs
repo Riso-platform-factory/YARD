@@ -15,6 +15,8 @@ use yard_test::{TestApp, capture_logs};
 #[cfg(not(target_os = "macos"))]
 use yard_ui::Menu;
 
+yard_test::install_before_main!();
+
 fn boot_sample_app(cx: &mut TestAppContext, settings: serde_json::Value) -> TestApp {
     let application = yard::startup::application();
     let mut builder = TestApp::builder()

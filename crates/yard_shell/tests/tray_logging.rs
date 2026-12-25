@@ -18,6 +18,13 @@ gpui::actions!(notes, [NewNote]);
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -284,8 +291,6 @@ fn open_shell_window(cx: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell
 
 #[gpui::test]
 fn tray_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(Trace).unwrap();
 
     cx.update(yard_ui::init);

@@ -106,6 +106,13 @@ impl Captured {
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -391,8 +398,6 @@ fn assert_debug_event(
 #[gpui::test]
 fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppContext) {
     assert_eq!(FirstDuplicate::default().count, 0);
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let temp = TempDir::new();
 
     tracing::subscriber::with_default(Trace, || {

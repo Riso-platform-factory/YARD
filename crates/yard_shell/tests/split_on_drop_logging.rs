@@ -5,14 +5,20 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
 };
 use yard_shell as shell;
 
 // One process-wide diagnostic logger, installed once: this file's one test
 // never sees another test's records.
 static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static INIT: Once = Once::new();
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -29,13 +35,6 @@ impl log::Log for Diagnostics {
         }
     }
     fn flush(&self) {}
-}
-
-fn diagnostics() {
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
 }
 
 fn errors() -> Vec<String> {
@@ -308,7 +307,6 @@ fn cycle_tree(host: &shell::Extension, cx: &mut gpui::App) {
 // subscriber.
 #[gpui::test]
 fn split_on_drop_logs_its_group_zone_changes_and_a_refusal(cx: &mut TestAppContext) {
-    diagnostics();
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         a_split_on_drop_groups_its_four_operations(cx, &trace);

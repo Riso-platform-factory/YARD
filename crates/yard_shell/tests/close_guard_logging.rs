@@ -20,6 +20,13 @@ const PROBE: &str = "close_guard_probe";
 
 static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -275,8 +282,6 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
     // Keep tracing's `log` feature from forwarding tracing lines into the
     // diagnostic logger before our scoped subscriber is active.
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
 
     let trace = Trace::default();
     let run_trace = trace.clone();

@@ -10,7 +10,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, Once,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -65,8 +65,14 @@ struct Step {
     diagnostics: Vec<String>,
 }
 
-static INIT_LOGGER: Once = Once::new();
 static ACTIVE_CAPTURE: Mutex<Option<Arc<Mutex<Captured>>>> = Mutex::new(None);
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -180,10 +186,6 @@ fn reserved_namespace_registration_logs_info_with_reason_and_no_errors(cx: &mut 
     // Setting a tracing dispatcher before `log::set_logger` keeps `tracing`'s
     // `log` fallback from mirroring trace lines into `log` on Linux.
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).expect("install diagnostic logger");
-        log::set_max_level(log::LevelFilter::Trace);
-    });
 
     let trace = Trace::default();
     *ACTIVE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(trace.0.clone());

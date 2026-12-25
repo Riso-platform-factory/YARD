@@ -5,6 +5,9 @@ mod window_bars_support;
 use gpui::{AnyWindowHandle, Pixels, TestAppContext, VisualTestContext, point, px};
 use pages::*;
 use window_bars_support::*;
+
+yard_test::install_before_main!();
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn assert_dragging_title_tab_does_not_move(cx: &mut TestAppContext, meet: yard_app::Meet) {
     use gpui::MouseButton;

@@ -15,6 +15,13 @@ use yard_shell::{self as shell, Extension, FileWatchEvent, FileWatchRefusal};
 type Records = Vec<(log::Level, String)>;
 type Batches = Rc<RefCell<Vec<Vec<FileWatchEvent>>>>;
 static RECORDS: Mutex<Records> = Mutex::new(Vec::new());
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Logger;
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -33,8 +40,6 @@ impl log::Log for Logger {
 
 #[gpui::test]
 async fn unwatchable_path_warns_once_and_ends_subscription(cx: &mut TestAppContext) {
-    log::set_logger(&Logger).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     cx.executor().allow_parking();
     let mut app = cx.new_app();
     let backend = Arc::new(FakeWatchBackend::new());

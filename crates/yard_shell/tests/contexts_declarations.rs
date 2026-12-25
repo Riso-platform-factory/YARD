@@ -3,6 +3,13 @@ use std::sync::Mutex;
 use yard_shell as shell;
 
 static ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -20,8 +27,6 @@ struct Model(u32);
 // Alone in this binary because it installs the process-wide diagnostic logger.
 #[gpui::test]
 fn declarations_refuse_bugs_and_keep_first_models_with_window_fallback(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Error);
     cx.update(|cx| {
         yard_ui::init(cx);
         let ext = shell::Extension::new(cx, "edge").unwrap();

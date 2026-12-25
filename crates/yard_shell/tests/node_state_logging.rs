@@ -48,6 +48,13 @@ static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new()
 
 // The one process-wide diagnostic logger this file installs once; alone
 // here, it cannot collide with another test's logger.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -338,8 +345,6 @@ fn open_and_draw(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
 // `state-save{windows, nodes}` holding `file-write{path}`.
 #[gpui::test]
 fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let temp = TempDir::new();
     let file = temp.path().join("state.json");

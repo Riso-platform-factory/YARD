@@ -6,6 +6,13 @@ use yard_shell as shell;
 mod open_trace;
 use open_trace::{Diagnostics, Trace, errors};
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 #[gpui::test]
 fn file_groups_report_counts_claims_and_private_refusals(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
@@ -15,8 +22,6 @@ fn file_groups_report_counts_claims_and_private_refusals(cx: &mut TestAppContext
         "private-draft.unknown",
     ]
     .map(|name| folder.path().join(name));
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::including_trace_events();
     tracing::subscriber::with_default(trace.clone(), || {
         cx.update(|cx| {

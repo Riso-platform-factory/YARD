@@ -190,6 +190,13 @@ impl tracing::Subscriber for Trace {
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -308,8 +315,6 @@ fn opening_changing_and_refusing_in_the_editor_log_contract_groups_without_value
     cx: &mut TestAppContext,
 ) {
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
 
     let temp = TempDir::new();
     let settings_path = temp.path().join("settings.json");

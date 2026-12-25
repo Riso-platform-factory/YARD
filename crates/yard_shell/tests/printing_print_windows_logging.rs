@@ -8,6 +8,8 @@ use printing_windows_support::{install, wait};
 use yard_shell::{PrintFailure, PrintResult};
 use yard_ui::print_layout::PrintOptions;
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn windows_native_failure_warns_once_and_keeps_document_out_of_logs(cx: &mut TestAppContext) {
     yard_test::capture_logs_on_all_threads(|trace| {

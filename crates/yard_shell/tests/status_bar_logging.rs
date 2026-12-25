@@ -110,6 +110,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -206,8 +213,6 @@ fn assert_no_bar_draw(lines: &[String], when: &str) {
 // Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let temp = TempDir::new();
     let layout_path = temp.0.join("layout.json");
     fs::write(

@@ -6,6 +6,8 @@ use pages::*;
 use window_bars_support::*;
 use yard_test::{capture_trace, press_key};
 
+yard_test::install_before_main!();
+
 fn keyboard_selection(cx: &mut TestAppContext, key: &str) {
     capture_trace(|trace| {
         fn fixture(cx: &mut gpui::App, ext: &yard_shell::Extension) {

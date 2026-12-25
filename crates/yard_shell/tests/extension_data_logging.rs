@@ -201,6 +201,13 @@ impl Subscriber for AllThreadsTrace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&AllThreadsDiagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct AllThreadsDiagnostics;
 
 impl log::Log for AllThreadsDiagnostics {
@@ -227,8 +234,6 @@ impl log::Log for AllThreadsDiagnostics {
 fn install_capture() {
     INIT_LOGGING.call_once(|| {
         tracing::subscriber::set_global_default(AllThreadsTrace).unwrap();
-        log::set_logger(&AllThreadsDiagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
     });
     tracing::callsite::rebuild_interest_cache();
 }

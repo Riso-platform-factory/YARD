@@ -134,6 +134,13 @@ impl Trace {
 
 // The one process-wide diagnostic logger this file installs once; alone here,
 // it cannot collide with another test's logger.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -233,8 +240,6 @@ fn node_field(line: &str, node: &str) -> bool {
 // reaching these log lines shares this one subscriber and logger.
 #[gpui::test]
 fn named_layouts_log_their_groups(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let (to_swap, to_diet, to_mixed, reshow, ghost, to_default) =
         tracing::subscriber::with_default(trace.clone(), || {

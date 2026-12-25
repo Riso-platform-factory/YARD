@@ -14,6 +14,8 @@ use yard_app::SideBar;
 use yard_shell::{AutostartBackend, ClosePage, SecretStore, TrayBackend};
 use yard_test::{TestApp, capture_trace, press_key};
 
+yard_test::install_before_main!();
+
 type RowPaint = Vec<(gpui::Background, gpui::Hsla)>;
 
 fn assert_inside(outer: Bounds<Pixels>, inner: Bounds<Pixels>, label: &str) {

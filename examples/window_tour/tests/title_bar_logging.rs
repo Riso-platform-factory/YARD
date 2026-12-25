@@ -95,6 +95,13 @@ impl tracing::Subscriber for Trace {
 
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -155,8 +162,6 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
         return;
     };
 
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     cx.update(yard_ui::init);
 
     let trace = Trace::default();

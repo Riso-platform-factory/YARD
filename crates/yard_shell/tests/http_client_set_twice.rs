@@ -25,6 +25,13 @@ use yard_shell::{
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -125,8 +132,6 @@ async fn set_http_client_twice_is_refused_with_one_error_and_keeps_first_client(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default()).unwrap();
 
     let server = UserAgentServer::start();

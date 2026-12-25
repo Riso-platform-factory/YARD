@@ -18,5 +18,6 @@ yard_shell = { workspace = true, default-features = false }
 yard_ui = { workspace = true, default-features = false }
 
 [dev-dependencies]
+ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 tracing-core.workspace = true

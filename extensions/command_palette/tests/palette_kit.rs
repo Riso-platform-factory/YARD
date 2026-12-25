@@ -1,6 +1,8 @@
 use gpui::TestAppContext;
 use yard_test::{TestApp, capture_trace};
 
+yard_test::install_before_main!();
+
 #[cfg(target_os = "macos")]
 const TOGGLE_KEY: &str = "cmd-shift-p";
 #[cfg(not(target_os = "macos"))]

@@ -43,6 +43,8 @@ use yard_ui::{
     high_contrast, load_user_themes, palette as ui_palette,
 };
 
+yard_test::install_before_main!();
+
 const MAPPED_APP_TOKENS: &[(&str, SystemColorRole)] = &[
     // Surfaces -> Window
     ("background", SystemColorRole::Window),

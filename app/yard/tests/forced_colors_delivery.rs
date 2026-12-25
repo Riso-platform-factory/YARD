@@ -41,6 +41,8 @@ use yard_ui::{
     set_system_a11y_read_error_for_test,
 };
 
+yard_test::install_before_main!();
+
 fn boot(
     cx: &mut TestAppContext,
     policy: &str,

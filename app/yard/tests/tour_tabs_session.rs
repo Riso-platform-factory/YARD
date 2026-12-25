@@ -7,6 +7,8 @@ use tour_tabs_support::*;
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
 use yard_test::{TestApp, capture_trace};
 
+yard_test::install_before_main!();
+
 fn restart(cx: &mut TestAppContext, home: &TestApp) {
     cx.update(|cx| {
         let application = yard::startup::application();

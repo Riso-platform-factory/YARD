@@ -23,6 +23,8 @@ use yard_shell::{PortalResponse, PrintFailure, PrintSystem};
 use yard_test::{Trace, TraceGroup, capture_logs_on_all_threads};
 use yard_ui::print_layout::PrintOptions;
 
+yard_test::install_before_main!();
+
 const SYSTEM_TEXT: &str = "secretbuserror55e5";
 
 fn print_group(trace: &Trace) -> TraceGroup {

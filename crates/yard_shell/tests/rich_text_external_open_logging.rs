@@ -134,6 +134,13 @@ struct DiagnosticRecord {
 
 static DIAGNOSTICS: Mutex<Vec<DiagnosticRecord>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct DiagnosticLogger;
 
 impl log::Log for DiagnosticLogger {
@@ -229,8 +236,6 @@ fn rich_text_external_open_logs_groups_refusals_and_never_leaks_private_data(
     const CRED_URL: &str = "https://alice-secret:pw-9999@example.com/vault";
 
     let trace = Trace::default();
-    log::set_logger(&DiagnosticLogger).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
 
     tracing::subscriber::with_default(trace.clone(), || {
         cx.update(|cx| {

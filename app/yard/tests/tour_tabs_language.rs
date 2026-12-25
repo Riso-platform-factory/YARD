@@ -6,6 +6,8 @@ use std::{sync::Arc, time::Duration};
 use tour_tabs_support::*;
 use yard_test::capture_trace;
 
+yard_test::install_before_main!();
+
 type A11yTree = Vec<(gpui::accesskit::NodeId, gpui::accesskit::Node)>;
 
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);

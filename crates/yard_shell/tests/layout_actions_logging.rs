@@ -84,6 +84,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -151,8 +158,6 @@ fn in_action_group(line: &str, node: &str) -> bool {
 // Alone in this binary: all calls reaching the captured lines use one subscriber.
 #[gpui::test]
 fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     cx.update(yard_ui::init);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {

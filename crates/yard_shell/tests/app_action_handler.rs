@@ -4,6 +4,13 @@ use yard_shell::{self as shell, NewWindow};
 
 static ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -22,9 +29,6 @@ impl log::Log for Diagnostics {
 
 #[gpui::test]
 fn duplicate_app_handler_logs_an_error_and_keeps_one_listener(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Error);
-
     let opened = Rc::new(Cell::new(0));
     let replacement_hits = Rc::new(Cell::new(0));
     cx.update(|cx| {

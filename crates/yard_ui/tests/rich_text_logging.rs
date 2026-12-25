@@ -130,6 +130,13 @@ struct DiagnosticRecord {
 
 static DIAGNOSTICS: Mutex<Vec<DiagnosticRecord>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct DiagnosticLogger;
 
 impl log::Log for DiagnosticLogger {
@@ -170,9 +177,6 @@ fn rich_text_link_open_logs_via_and_never_leaks_text_labels_or_urls(cx: &mut Tes
 
     let trace = Trace::default();
     let handled = Rc::new(RefCell::new(Vec::<String>::new()));
-
-    log::set_logger(&DiagnosticLogger).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
 
     let handled_cb = handled.clone();
     let make_custom = move || {

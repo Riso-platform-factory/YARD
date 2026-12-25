@@ -28,6 +28,8 @@ use std::{
 use yard_test::{TestApp, Trace, TraceGroup, capture_logs_on_all_threads};
 use yard_ui::forced_colors::SystemColorRole;
 
+yard_test::install_before_main!();
+
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_capture() -> MutexGuard<'static, ()> {

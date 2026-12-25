@@ -16,6 +16,8 @@ use yard_app::{Bar, Click, End, Item, Meet, Side};
 use yard_shell::Extension;
 use yard_test::{capture_logs, press_key};
 
+yard_test::install_before_main!();
+
 fn both(window: AnyWindowHandle, cx: &mut TestAppContext, id: &str) {
     set_bars(
         window,

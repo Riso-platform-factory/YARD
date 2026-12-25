@@ -18,6 +18,8 @@ use yard_shell::{
 };
 use yard_test::capture_logs_on_all_threads;
 
+yard_test::install_before_main!();
+
 #[derive(Default)]
 struct FakeNativeState {
     unavailable: bool,

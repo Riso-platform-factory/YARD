@@ -8,6 +8,8 @@ use tracing::Level;
 use yard_shell::{Bars, Extension, SideBar, View, side_bar_state};
 use yard_test::capture_logs;
 
+yard_test::install_before_main!();
+
 struct Marker(&'static str);
 
 impl Render for Marker {

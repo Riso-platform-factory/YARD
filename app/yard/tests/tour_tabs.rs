@@ -5,6 +5,8 @@ use gpui::{Role, TestAppContext};
 use tour_tabs_support::*;
 use yard_test::{capture_trace, press_key};
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn dev_starts_with_tours_sidebar_open_hint_root_and_no_open_tour(cx: &mut TestAppContext) {
     capture_trace(|trace| {

@@ -68,6 +68,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 impl log::Log for Diagnostics {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -320,8 +327,6 @@ fn group_of(line: &str) -> &str {
 // Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let mut bound_keys = 0;
     tracing::subscriber::with_default(trace.clone(), || {

@@ -4,6 +4,8 @@ use gpui::{AnyWindowHandle, Pixels, Role, TestAppContext, VisualTestContext, acc
 use serde_json::json;
 use yard_test::{TestApp, capture_trace, press_key};
 
+yard_test::install_before_main!();
+
 const INSPECTOR_ACTION: &str = "yard_dev::ToggleInspector";
 
 #[cfg(target_os = "macos")]

@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, Once,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -53,8 +53,14 @@ impl Drop for TempDir {
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTIC_INIT: Once = Once::new();
 static DIAGNOSTIC_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -258,13 +264,9 @@ impl Trace {
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    DIAGNOSTIC_INIT.call_once(|| {
-        // Keep tracing's `log` bridge out of the diagnostic logger before any
-        // scoped subscriber is installed.
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
+    // Keep tracing's `log` bridge out of the diagnostic logger before any
+    // scoped subscriber is installed.
+    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     DIAGNOSTIC_ERRORS
         .lock()

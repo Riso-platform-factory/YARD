@@ -5,6 +5,8 @@ use window_bars_support::*;
 use yard_app::{Bar, Bars, Meet, Side, SideBar, ViewIcons};
 use yard_test::{Trace, capture_trace, press_key};
 
+yard_test::install_before_main!();
+
 fn node_focus(visual: &mut VisualTestContext, id: &str) -> FocusHandle {
     visual
         .update(|_, cx| yard_shell::node_focus_handle(cx, id))

@@ -20,7 +20,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        LazyLock, Mutex, Once,
+        LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     thread::{self, ThreadId},
@@ -205,14 +205,13 @@ fn watched(target: &str) -> bool {
 }
 
 static CAPTURED: LazyLock<Mutex<Captured>> = LazyLock::new(|| Mutex::new(Captured::new()));
-static INIT_LOGGER: Once = Once::new();
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-fn ensure_logger() {
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
         log::set_max_level(log::LevelFilter::Trace);
-    });
+    }
 }
 
 struct Diagnostics;
@@ -484,7 +483,6 @@ fn startup_loads_policies_before_settings_and_redacts_managed_proxy_at_init_and_
     cx: &mut TestAppContext,
 ) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     const PLANTED_HOST: &str = "corp-startup-proxy-6d4e.internal";
     const PLANTED_PORT: &str = "8443";
@@ -618,7 +616,6 @@ fn startup_loads_policies_before_settings_and_redacts_managed_proxy_at_init_and_
 #[gpui::test]
 fn startup_unmanaged_proxy_retains_http_configure_diagnostics(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     let temp = TempDir::new();
     let paths = Paths::under(temp.path());
@@ -679,7 +676,6 @@ fn startup_unmanaged_proxy_retains_http_configure_diagnostics(cx: &mut TestAppCo
 #[gpui::test]
 fn startup_unreadable_policy_warns_in_both_logs_without_leaking_reason(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     let temp = TempDir::new();
     let paths = Paths::under(temp.path());
@@ -749,7 +745,6 @@ fn startup_unreadable_policy_warns_in_both_logs_without_leaking_reason(cx: &mut 
 #[gpui::test]
 fn startup_default_test_context_uses_none_source_at_debug_without_warn(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     let temp = TempDir::new();
     let paths = Paths::under(temp.path());
@@ -809,7 +804,6 @@ fn startup_default_test_context_uses_none_source_at_debug_without_warn(cx: &mut 
 #[gpui::test]
 fn startup_automatic_updates_off_by_policy_opens_no_update_check_group(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     let temp = TempDir::new();
     let paths = Paths::under(temp.path());

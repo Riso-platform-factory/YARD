@@ -180,3 +180,4 @@ lopdf = { version = "0.44", default-features = false }
 tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 yard_test = { workspace = true, default-features = false }
+ctor.workspace = true

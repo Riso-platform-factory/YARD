@@ -44,6 +44,8 @@ use yard_shell::{
 };
 use yard_test::{TestApp, Trace, capture_trace};
 
+yard_test::install_before_main!();
+
 const SAVE_ALL: &str = "Save All";
 const DISCARD_ALL: &str = "Discard All";
 const CANCEL: &str = "Cancel";

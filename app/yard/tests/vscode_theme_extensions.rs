@@ -5,6 +5,8 @@ use yard_shell::Extension;
 use yard_test::{TestApp, capture_logs};
 use yard_ui::{ColorDefinition, ThemeAppearance, ThemeAsset, active_theme, color, theme_list};
 
+yard_test::install_before_main!();
+
 fn contribute(cx: &mut App, ext: &Extension) {
     ext.register_theme(
         cx,

@@ -6,6 +6,8 @@ use gpui::{Bounds, FocusHandle, Hsla, Pixels, Quad, Role, TestAppContext, px};
 use tour_tabs_support::*;
 use yard_test::{TestApp, capture_trace, press_key};
 
+yard_test::install_before_main!();
+
 const PAGE_TAB: &str = "Keyboard navigation";
 const CASES_TAB: &str = "controls";
 const CARD_CONTROLS: [&str; 5] = ["Button", "Add", "Preview", "Choice", "Tour input"];

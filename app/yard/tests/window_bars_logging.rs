@@ -6,6 +6,8 @@ use window_bars_support::*;
 use yard_app::{Bars, Meet, SideBar};
 use yard_test::{TraceGroup, capture_logs, press_key};
 
+yard_test::install_before_main!();
+
 fn field<'a>(group: &'a TraceGroup, name: &str) -> &'a str {
     group
         .fields

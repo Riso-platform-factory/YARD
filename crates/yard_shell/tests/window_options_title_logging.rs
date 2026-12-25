@@ -2,6 +2,8 @@ use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext, WindowOptions};
 use yard_shell::Extension;
 use yard_test::capture_logs_on_all_threads;
 
+yard_test::install_before_main!();
+
 #[gpui::test(iterations = 20)]
 fn title_set_and_reset_log_the_window_and_ownership_without_the_title(cx: &mut TestAppContext) {
     const OWN_TITLE: &str = "/private/yard/title-probe-A6W9";

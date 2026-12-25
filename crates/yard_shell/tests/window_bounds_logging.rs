@@ -44,6 +44,13 @@ impl Drop for TempDir {
 
 // A probe of the diagnostic log: every record the parts reach through `log`
 // is re-made through `tracing`, so the trace below holds both logs.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -174,8 +181,6 @@ fn write_saved(file: &Path, display: &str, state: &str, bounds: gpui::Bounds<gpu
 // 6's `file-write{path}`.
 #[gpui::test]
 fn window_bounds_log_their_groups(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let temp = TempDir::new();

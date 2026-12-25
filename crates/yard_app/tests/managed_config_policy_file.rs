@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        LazyLock, Mutex, Once,
+        LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     thread::{self, ThreadId},
@@ -154,14 +154,13 @@ fn watched(target: &str) -> bool {
 }
 
 static CAPTURED: LazyLock<Mutex<Captured>> = LazyLock::new(|| Mutex::new(Captured::new()));
-static INIT_LOGGER: Once = Once::new();
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-fn ensure_logger() {
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
         log::set_max_level(log::LevelFilter::Trace);
-    });
+    }
 }
 
 struct Diagnostics;
@@ -482,7 +481,6 @@ fn boot(cx: &mut TestAppContext, paths: &Paths, product_name: &'static str) {
 #[gpui::test]
 fn product_named_policy_file_is_a_dev_only_startup_source(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
     // A renamed product must not consult YARD_POLICY_FILE or the original name.
     for name in ["Policy Lab 2", "Another-App"] {
         let temp = TempDir::new();
@@ -573,7 +571,6 @@ fn product_named_policy_file_is_a_dev_only_startup_source(cx: &mut TestAppContex
 #[gpui::test]
 fn file_refuses_entries_alone_and_reports_missing_and_unreadable(cx: &mut TestAppContext) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
     for (case, body, outcome, level) in [
         (
             "partial",

@@ -15,6 +15,13 @@ use trace::Trace;
 
 // This test is alone in its integration binary because it installs a logger
 // to capture the diagnostic WARN alongside lifecycle trace events.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&KeymapWarnings).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
 struct KeymapWarnings;
 
 impl log::Log for KeymapWarnings {
@@ -40,8 +47,6 @@ impl log::Log for KeymapWarnings {
 
 #[gpui::test]
 fn user_empty_keys_are_refused_at_startup_reload_and_layout_change(cx: &mut TestAppContext) {
-    log::set_logger(&KeymapWarnings).unwrap();
-    log::set_max_level(log::LevelFilter::Warn);
     let test = TestPaths::with_keymap(
         r#"[{"bindings":{"ctrl-alt-":"layout_probe::First","ctrl-u":"layout_probe::Survivor"}},42]"#,
     );

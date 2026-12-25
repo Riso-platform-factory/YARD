@@ -91,6 +91,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -158,8 +165,6 @@ fn position(lines: &[String], what: &str, predicate: impl Fn(&str) -> bool) -> u
 // captures every callsite that reaches the traced lines.
 #[gpui::test]
 fn set_props_logs_its_group_the_read_and_the_telling(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let told = Told::default();
     let before_reset = tracing::subscriber::with_default(trace.clone(), || {

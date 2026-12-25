@@ -128,6 +128,13 @@ impl Subscriber for Trace {
 
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct DiagnosticLogger;
 
 impl log::Log for DiagnosticLogger {
@@ -159,8 +166,6 @@ fn table_log_levels_fields_and_no_record_data(cx: &mut TestAppContext) {
 
     let trace = Trace::default();
     let sort_events = Rc::new(Cell::new(0));
-    log::set_logger(&DiagnosticLogger).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     tracing::subscriber::with_default(trace.clone(), || {
         let column = || {
             Column::new(SECRET_COLUMN, SECRET_TITLE, |row: &Row| &row.name)

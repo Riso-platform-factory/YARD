@@ -17,7 +17,7 @@ use gpui::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, Once},
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tracing::{
     Event, Level, Metadata, Subscriber,
@@ -31,16 +31,10 @@ type FieldMap = BTreeMap<String, String>;
 type CaptureArc = Arc<Mutex<Captured>>;
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
-static LOGGER_INIT: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<DiagnosticEntry>> = Mutex::new(Vec::new());
 
 fn lock_logging() -> MutexGuard<'static, ()> {
-    let guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    LOGGER_INIT.call_once(|| {
-        log::set_logger(&DiagnosticLogger).expect("this logging binary owns the global logger");
-        log::set_max_level(log::LevelFilter::Trace);
-    });
-    guard
+    LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +42,13 @@ struct DiagnosticEntry {
     level: log::Level,
     target: String,
     message: String,
+}
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&DiagnosticLogger).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
 }
 
 struct DiagnosticLogger;

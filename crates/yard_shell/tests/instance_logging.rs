@@ -14,6 +14,13 @@ const ID: &str = "test.yard.instance-logging";
 
 static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -120,8 +127,6 @@ fn strings(arguments: &[&str]) -> Vec<String> {
 
 #[gpui::test]
 fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let home = tempfile::tempdir().unwrap();
     let paths = yard_paths::Paths::under(home.path());
     let trace = Trace::default();

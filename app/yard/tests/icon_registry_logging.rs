@@ -9,6 +9,8 @@ use yard_shell::Extension;
 use yard_test::{TestApp, Trace, capture_logs};
 use yard_ui::{Icon, IconName, ProductIconTheme, clear_icon_draws_for_test, icon_draws_for_test};
 
+yard_test::install_before_main!();
+
 fn register(cx: &mut App, ext: &Extension) {
     ext.register_icon(cx, "badge", ORIGINAL).unwrap();
     assert!(ext.register_icon(cx, "badge", OTHER).is_err());

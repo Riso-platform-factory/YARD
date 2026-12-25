@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex, Once,
+        Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -211,14 +211,13 @@ fn watched(target: &str) -> bool {
 }
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-static INIT_LOGGER: Once = Once::new();
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-fn ensure_logger() {
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
         log::set_max_level(log::LevelFilter::Trace);
-    });
+    }
 }
 
 struct Diagnostics;
@@ -602,7 +601,6 @@ fn find_load_group<'a>(snapshot: &'a Snapshot, expected_source: &str) -> &'a Gro
 #[gpui::test]
 fn managed_config_logging_and_privacy_contract(cx: &mut TestAppContext) {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     let temp = TempDir::new();
 
@@ -894,7 +892,6 @@ fn managed_config_logging_and_privacy_contract(cx: &mut TestAppContext) {
 #[gpui::test]
 fn unreadable_policy_source_warns_in_trace_and_diagnostic_log(cx: &mut TestAppContext) {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     const PLANTED_USER_A: &str = "secret-user-alpha-19f";
     const PLANTED_DIR_A: &str = "secret-dir-alpha-28e";
@@ -1000,7 +997,6 @@ fn unreadable_policy_source_warns_in_trace_and_diagnostic_log(cx: &mut TestAppCo
 #[gpui::test]
 fn refused_policy_entries_warn_in_trace_and_diagnostic_log(cx: &mut TestAppContext) {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_logger();
 
     const PLANTED_BAD_MODE_A: &str = "secret-mode-alpha-71a";
     const PLANTED_UNKNOWN_NAME_A: &str = "SecretUnknownAlpha82b";

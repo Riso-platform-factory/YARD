@@ -7,12 +7,18 @@
 use gpui::TestAppContext;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Mutex},
 };
 use yard_shell::{self as shell, AutostartBackend, AutostartError, AutostartStatus, Extension};
 
-static INIT_LOGGER: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -250,11 +256,6 @@ fn assert_autostart_span(
 
 #[gpui::test]
 fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
-
     let backend = AutostartBackend::memory();
     let notes = cx.update(|cx| {
         shell::set_autostart_backend(cx, backend.clone());

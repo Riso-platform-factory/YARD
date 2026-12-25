@@ -10,6 +10,8 @@ use tracing::Level;
 use window_bars_support::resize;
 use yard_test::{capture_logs, press_key};
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn tour_list_view_and_tour_open_via_list_log_with_expected_levels_and_fields(
     cx: &mut TestAppContext,

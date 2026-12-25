@@ -88,6 +88,13 @@ impl tracing::Subscriber for Trace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 // A record in the diagnostic log is bridged into the trace, to see it inside
@@ -137,8 +144,6 @@ fn hints(width: f32, height: f32, preferred: Option<f32>) -> shell::SizeHints {
 // the children's minimums, in pixels, on every frame.
 #[gpui::test]
 fn size_hints_opens_its_group_logs_declared_and_each_refusal_an_error(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

@@ -16,6 +16,8 @@ use yard_shell::{
 };
 use yard_test::{Trace, TraceGroup, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 const CANARY_REASON_HELD: &str = "CANARY_REASON_HELD_9f3a Exporting client invoice";
 const CANARY_REASON_SECOND: &str = "CANARY_REASON_SECOND_4b1c Syncing private vault";
 const CANARY_REASON_UNICODE: &str = "CANARY_REASON_JP_6d0a 秘密のプロジェクトを書き出しています";

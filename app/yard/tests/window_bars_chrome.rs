@@ -11,6 +11,8 @@ mod clipping;
 #[path = "window_bars_support/menu_bar.rs"]
 mod menu_bar;
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn joined_left_group_with_application_menus_keeps_the_side_bar_cut(cx: &mut TestAppContext) {
     let app = menu_bar::app(

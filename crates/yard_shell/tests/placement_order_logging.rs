@@ -90,6 +90,13 @@ impl tracing::Subscriber for Trace {
 
 // The one process-wide diagnostic logger this file installs once; alone here,
 // it cannot collide with another test's logger.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -157,8 +164,6 @@ fn resolved(lines: &[String], group: &str, verb: &str, index: usize) -> bool {
 // subscriber and logger.
 #[gpui::test]
 fn placement_order_logs_the_resolved_index_and_each_refusal(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc, Mutex, MutexGuard, Once,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -100,7 +100,6 @@ struct Captured {
 }
 
 static LOGGING_LOCK: Mutex<()> = Mutex::new(());
-static INIT_LOGGER: Once = Once::new();
 static ACTIVE_CAPTURE: Mutex<Option<Arc<Mutex<Captured>>>> = Mutex::new(None);
 
 fn lock_logging() -> MutexGuard<'static, ()> {
@@ -108,11 +107,14 @@ fn lock_logging() -> MutexGuard<'static, ()> {
     // Setting a tracing dispatcher before `log::set_logger` keeps `tracing`'s
     // `log` fallback from mirroring trace lines into `log` on Linux.
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&Diagnostics).expect("install diagnostic logger");
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     guard
+}
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
 }
 
 struct Diagnostics;

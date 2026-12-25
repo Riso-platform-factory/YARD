@@ -223,6 +223,13 @@ impl Subscriber for AllThreadsTrace {
     }
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&AllThreadsDiagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct AllThreadsDiagnostics;
 
 impl log::Log for AllThreadsDiagnostics {
@@ -333,8 +340,6 @@ fn capture_all_threads<R>(run: impl FnOnce() -> R) -> (R, CaptureResult) {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     INIT_LOGGING.call_once(|| {
         tracing::subscriber::set_global_default(AllThreadsTrace).unwrap();
-        log::set_logger(&AllThreadsDiagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
     });
     *CAPTURED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Captured::default());
     let output = run();

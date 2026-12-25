@@ -8,6 +8,8 @@ use gpui::{App, OsAction, OwnedMenu, OwnedMenuItem, TestAppContext};
 use serde_json::json;
 use yard_test::{TestApp, capture_logs};
 
+yard_test::install_before_main!();
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExpectedOsAction {
     Undo,

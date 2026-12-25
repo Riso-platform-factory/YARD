@@ -42,6 +42,8 @@ use yard_shell::{
 };
 use yard_test::{Trace, TraceGroup, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 const CANARY_CHORD_PRIMARY: &str = "ctrl-alt-shift-f9";
 const CANARY_KEY_PRIMARY: &str = "f9";
 const CANARY_CHORD_SECONDARY: &str = "ctrl-alt-shift-f8";

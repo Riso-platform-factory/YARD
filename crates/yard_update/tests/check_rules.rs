@@ -7,7 +7,7 @@
 use gpui::TestAppContext;
 use http_client::{AsyncBody, FakeHttpClient, Response};
 use std::{
-    sync::{Arc, Mutex, MutexGuard, Once},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use yard_product::Product;
@@ -24,7 +24,13 @@ const SHA256: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c
 // reaches the check's log lines while another one captures them.
 static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 static LOCK: Mutex<()> = Mutex::new(());
-static INIT: Once = Once::new();
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
 
 struct Diagnostics;
 
@@ -44,10 +50,6 @@ impl log::Log for Diagnostics {
 }
 
 fn lock() -> MutexGuard<'static, ()> {
-    INIT.call_once(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     RECORDS
         .lock()

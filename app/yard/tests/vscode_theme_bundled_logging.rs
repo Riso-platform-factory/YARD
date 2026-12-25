@@ -1,6 +1,8 @@
 use gpui::{TestAppContext, rgb};
 use yard_test::{TestApp, capture_logs};
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn bundled_recoverable_problem_warns_and_broken_asset_errors(cx: &mut TestAppContext) {
     let _app = TestApp::builder().boot(cx);

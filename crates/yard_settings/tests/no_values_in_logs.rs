@@ -97,6 +97,13 @@ impl Captured {
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -239,8 +246,6 @@ impl Settings for Sample {
 #[gpui::test]
 fn decode_failures_in_write_write_value_and_reload_never_log_values(cx: &mut TestAppContext) {
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
 
     let temp = TempDir::new();
     let path = temp.path().join("settings.json");

@@ -30,6 +30,8 @@ use yard_ui::{
     spellcheck_backend, spellcheck_languages,
 };
 
+yard_test::install_before_main!();
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]

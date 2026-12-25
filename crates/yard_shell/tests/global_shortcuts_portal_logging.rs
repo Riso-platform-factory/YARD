@@ -77,10 +77,32 @@ impl Drop for ReleaseGate {
     }
 }
 type SpanNames = Arc<Mutex<HashMap<u64, String>>>;
+static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
+struct Diagnostics;
+
+impl log::Log for Diagnostics {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("yard_shell")
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) && record.level() <= log::Level::Warn {
+            WARNINGS.lock().unwrap().push(record.args().to_string());
+        }
+    }
+    fn flush(&self) {}
+}
+
 #[derive(Clone, Default)]
 struct Capture {
     rows: Arc<Mutex<Vec<Row>>>,
-    warnings: Arc<Mutex<Vec<String>>>,
     gate: Arc<WorkerGate>,
     cleanup_gate: Arc<WorkerGate>,
     spans: SpanNames,
@@ -158,21 +180,6 @@ impl Capture {
         }
     }
 }
-impl log::Log for Capture {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if log::Log::enabled(self, record.metadata()) && record.level() <= log::Level::Warn {
-            self.warnings
-                .lock()
-                .unwrap()
-                .push(record.args().to_string());
-        }
-    }
-    fn flush(&self) {}
-}
-
 #[gpui::test]
 async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mut TestAppContext) {
     let Some(bus) = PrivateBus::start(cx) else {
@@ -180,8 +187,6 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
     };
     let capture = Capture::default();
     tracing::subscriber::set_global_default(capture.clone()).unwrap();
-    log::set_logger(Box::leak(Box::new(capture.clone()))).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let fake = Fake::new(&bus, 1, false).await;
     let ext = install(cx, &bus);
     let req = request(cx, &ext, "secret-id-canary");
@@ -189,7 +194,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
     fake.bound(&bind, 2).await;
     assert_eq!(settle(cx, req).unwrap_err(), GlobalShortcutError::Failed);
     drain(cx);
-    assert_eq!(capture.warnings.lock().unwrap().len(), 1);
+    assert_eq!(WARNINGS.lock().unwrap().len(), 1);
     assert_eq!(
         capture
             .rows
@@ -236,7 +241,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
             "/org/freedesktop/portal/desktop",
             "private shortcut description",
         ];
-        let rendered = format!("{rows:?}\n{:?}", capture.warnings.lock().unwrap());
+        let rendered = format!("{rows:?}\n{:?}", WARNINGS.lock().unwrap());
         for secret in private {
             assert!(!rendered.contains(secret), "log leaked {secret}");
         }
@@ -246,7 +251,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
             }));
             assert_ne!(row.level, Level::ERROR);
         }
-        assert_eq!(capture.warnings.lock().unwrap().len(), 1);
+        assert_eq!(WARNINGS.lock().unwrap().len(), 1);
     }
 
     // Install the callback before queuing activations. A second registration
@@ -310,7 +315,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
     // Both failures share the installed service's Diagnostics: lifecycle
     // WARNs repeat, but the diagnostic WARN is emitted only once. Keep that
     // warning across iterations; clearing the capture does not reset Diagnostics.
-    capture.warnings.lock().unwrap().clear();
+    WARNINGS.lock().unwrap().clear();
     for mode in [CloseMode::Error, CloseMode::Hang] {
         let index = fake.state.lock().unwrap().binds.len();
         let req = request(cx, &ext, "close-failure-canary");
@@ -334,7 +339,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
         // close reply, so awaiting close is the logging fence for both modes.
         assert_eq!(registration.close().await, Err(GlobalShortcutError::Failed));
         assert_eq!(
-            *capture.warnings.lock().unwrap(),
+            *WARNINGS.lock().unwrap(),
             vec!["global shortcut native unregister failed"],
             "both close failures must share one diagnostic WARN"
         );
@@ -379,7 +384,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
                     .all(|row| row.fields.get("message").map(String::as_str)
                         == Some("global shortcut native operation failed"))
             );
-            let rendered = format!("{rows:?} {:?}", capture.warnings.lock().unwrap());
+            let rendered = format!("{rows:?} {:?}", WARNINGS.lock().unwrap());
             for private in [
                 "native-close-secret-canary",
                 "close-failure-canary",
@@ -418,7 +423,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
             let create = fake.state.lock().unwrap().creates[0].clone();
             fake.remove_request(&create).await;
             capture.rows.lock().unwrap().clear();
-            capture.warnings.lock().unwrap().clear();
+            WARNINGS.lock().unwrap().clear();
             let rows = capture.rows.clone();
             {
                 let mut state = fake.state.lock().unwrap();
@@ -481,7 +486,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
                 group < entered && entered < native && native < finish && finish < exited,
                 "{cause} cleanup group must surround native Close: {rows:?}"
             );
-            let warnings = capture.warnings.lock().unwrap();
+            let warnings = WARNINGS.lock().unwrap();
             let trace_warnings: Vec<_> =
                 rows.iter().filter(|row| row.level == Level::WARN).collect();
             if matches!(mode, CloseMode::Ok) {
@@ -545,7 +550,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
         // BindShortcuts has started after successful CreateSession, but no
         // consent Response or Closed signal has been sent.
         capture.rows.lock().unwrap().clear();
-        capture.warnings.lock().unwrap().clear();
+        WARNINGS.lock().unwrap().clear();
         let _release = capture.cleanup_gate.arm();
         let gate = capture.cleanup_gate.clone();
         let remote = fake.clone();
@@ -614,7 +619,7 @@ async fn portal_failure_and_revocation_are_logged_without_private_values(cx: &mu
             group < entered && entered < finish && finish < exited,
             "{rows:?}"
         );
-        let warnings = capture.warnings.lock().unwrap();
+        let warnings = WARNINGS.lock().unwrap();
         assert!(
             warnings.is_empty(),
             "{cause}: absent session caused WARN: {warnings:?}"

@@ -6,6 +6,8 @@ use tour_tabs_support::*;
 use yard::dev::tours::{TourKind, catalog};
 use yard_test::capture_trace;
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn palette_contains_one_open_command_for_every_catalog_entry(cx: &mut TestAppContext) {
     capture_trace(|_| {

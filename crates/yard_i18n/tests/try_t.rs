@@ -10,7 +10,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, Once,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -22,11 +22,17 @@ use tracing::{
 use yard_i18n::{register, set_system_locale_for_tests, t, try_t};
 
 static LOCK: Mutex<()> = Mutex::new(());
-static LOGGER_INIT: Once = Once::new();
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn lock() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
 }
 
 struct Diagnostics;
@@ -85,10 +91,6 @@ impl Subscriber for Warnings {
 
 /// Runs `body`, returning the `tracing` warnings and the diagnostic warnings it caused.
 fn warnings_during<R>(body: impl FnOnce() -> R) -> (R, usize, usize) {
-    LOGGER_INIT.call_once(|| {
-        log::set_logger(&Diagnostics).expect("one diagnostic logger per test binary");
-        log::set_max_level(log::LevelFilter::Trace);
-    });
     DIAGNOSTICS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

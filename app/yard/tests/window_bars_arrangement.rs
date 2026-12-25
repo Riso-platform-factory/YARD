@@ -6,6 +6,8 @@ use yard_app::{Bars, Meet, Region, SideBar, ViewIcons};
 use yard_shell::side_bar_state;
 use yard_test::capture_trace;
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn plain_and_joined_bars_have_exact_cuts_in_every_open_state(cx: &mut TestAppContext) {
     for (title_meet, status_meet) in [

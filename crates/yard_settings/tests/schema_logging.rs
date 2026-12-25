@@ -104,6 +104,13 @@ impl Captured {
 
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -348,8 +355,6 @@ fn assert_no_secret_logged(captured: &Captured) {
 #[gpui::test]
 fn schema_and_reset_operations_log_contract_groups_and_never_log_values(cx: &mut TestAppContext) {
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
 
     let temp = TempDir::new();
     let settings_path = temp.path().join("settings.json");

@@ -6,6 +6,8 @@ use gpui::TestAppContext;
 use std::time::Duration;
 use tour_tabs_support::*;
 
+yard_test::install_before_main!();
+
 #[gpui::test]
 fn inactive_window_notifications_post_unless_the_tab_or_case_stopped_them(cx: &mut TestAppContext) {
     yard_test::capture_trace(|_| {

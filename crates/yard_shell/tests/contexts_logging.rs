@@ -10,6 +10,13 @@ use yard_shell as shell;
 // The one test in this binary installs the process-wide diagnostic logger.
 static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -202,8 +209,6 @@ fn has_context_line(lines: &[String], node: &str, model: &str, from: &str) -> bo
 // Alone in this binary: every call reaching captured lines uses this subscriber.
 #[gpui::test]
 fn contexts_log_declarations_creation_asks_and_the_refused_move(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

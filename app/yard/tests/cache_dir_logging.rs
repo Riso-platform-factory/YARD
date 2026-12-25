@@ -4,6 +4,8 @@ use tracing::Level;
 use yard_shell::{CacheDirError, Extension};
 use yard_test::{TestApp, Trace, TraceGroup, capture_logs, capture_trace};
 
+yard_test::install_before_main!();
+
 struct CacheProbe(Extension);
 impl Global for CacheProbe {}
 

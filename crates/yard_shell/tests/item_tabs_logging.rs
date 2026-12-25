@@ -106,6 +106,13 @@ impl Trace {
 
 // The one process-wide diagnostic logger this file installs once; alone
 // here, it cannot collide with another test's logger.
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -239,8 +246,6 @@ fn held_by(
 // just before the click or change whose logs it means to read.
 #[gpui::test]
 fn item_close_and_item_new_hold_what_the_models_notify_causes(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let (close, kept, added, still) = tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();

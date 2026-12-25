@@ -20,6 +20,8 @@ use yard_shell::{
 };
 use yard_test::{Trace, TraceGroup, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 const CANARY_DISPLAY_NAME: &str = "Studio Display CANARY_DISP_4a1f";
 const CANARY_DISPLAY_SERIAL: &str = "SN-CANARY-9928-7731";
 const CANARY_DISPLAY_UUID: &str = "550e8400-e29b-41d4-a716-446655449999";

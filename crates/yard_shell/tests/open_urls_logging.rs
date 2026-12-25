@@ -6,6 +6,13 @@ use yard_shell as shell;
 mod open_trace;
 use open_trace::{Diagnostics, PROBE, Trace, errors};
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 // `(extension, url)` for every handler call, so the order the URLs reach the
 // extensions in can be checked.
 type Received = Rc<RefCell<Vec<(String, String)>>>;
@@ -81,8 +88,6 @@ fn refused(events: &[(Vec<String>, String)], scheme: &str, host: &str, reason: &
 // URL's path or query.
 #[gpui::test]
 fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let trace = Trace::default();
     let received = Received::default();
     tracing::subscriber::with_default(trace.clone(), || {

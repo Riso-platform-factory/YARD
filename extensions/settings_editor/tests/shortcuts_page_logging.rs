@@ -15,6 +15,8 @@ use yard_keymap::{
 };
 use yard_shell::Extension;
 
+yard_test::install_before_main!();
+
 gpui::actions!(shortcut_log_test, [Save]);
 
 const SAVE: &str = "shortcut_log_test::Save";

@@ -15,6 +15,13 @@ use tracing::{Event, Level, Metadata, Subscriber, field, span};
 use yard_ui::drag_drop::FileDropTarget;
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 struct Diagnostics;
 
 impl log::Log for Diagnostics {
@@ -126,8 +133,6 @@ impl Subscriber for Trace {
 // This binary contains the only test that installs the diagnostic logger.
 #[gpui::test]
 fn file_drop_logs_counts_fixed_results_and_hover_without_paths(cx: &mut TestAppContext) {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     init(cx);
     let fixture = tempfile::Builder::new()
         .prefix("private-drop-directory-67bd")

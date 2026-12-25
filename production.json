@@ -512,11 +512,11 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "8d711fa7278b6002",
+      "crates/yard_shell/src/shell.rs": "bd3f2c636288e745",
       "crates/yard_shell/src/shell/debug.rs": "e535fdadfb0b7254",
       "crates/yard_shell/src/shell/items.rs": "69b5540727bd410b",
-      "crates/yard_shell/src/shell/pages.rs": "4078f5db5602d36d",
-      "crates/yard_shell/src/shell/side_bars.rs": "a20d94982b3cd5c1"
+      "crates/yard_shell/src/shell/pages.rs": "78f7f914b48526d3",
+      "crates/yard_shell/src/shell/side_bars.rs": "ffb1994667b7047c"
     },
     "promoted": "2026-12-25"
   },

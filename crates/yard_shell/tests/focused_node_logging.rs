@@ -170,9 +170,8 @@ fn focus_changes_and_blurs_log_a_focus_change_group(cx: &mut TestAppContext) {
         [
             "INFO focus-change node=b: DEBUG message=focused",
             "INFO focus-change node=c: DEBUG message=focused",
-            "INFO focus-change node=none: DEBUG message=focused",
             "INFO focus-change node=b: DEBUG message=focused",
-            "INFO focus-change node=none: DEBUG message=focused",
+            "INFO focus-change node=a: DEBUG message=focused",
         ]
     );
     assert!(

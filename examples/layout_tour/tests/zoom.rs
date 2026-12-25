@@ -60,7 +60,15 @@ fn card_clicks_zoom_and_restore_the_layout(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("COUNT-b").is_none());
     assert!(visual.debug_bounds("ZOOM-c").is_none());
     assert!(visual.debug_bounds("ZOOM-OUT-c").is_some());
-    assert_eq!(visual.debug_bounds("CARD-c").unwrap().size.width, px(1000.));
+    let expected_width = visual.update(|window, cx| {
+        let body = shell::node_bounds(cx, "body").unwrap();
+        let margin = yard_ui::Space::S8.px(window, cx);
+        body.size.width - (margin + px(1.)) * 2.
+    });
+    assert_eq!(
+        visual.debug_bounds("CARD-c").unwrap().size.width,
+        expected_width
+    );
     let zoomed_c = visual.debug_bounds("COUNT-c").unwrap();
     assert!(zoomed_c.origin.x < c.origin.x);
     click(&mut visual, "ZOOM-OUT-c");

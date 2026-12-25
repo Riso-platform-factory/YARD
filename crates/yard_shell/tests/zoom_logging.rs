@@ -131,6 +131,34 @@ fn assert_zoomed(app: &TestAppContext, expected: Option<&str>) {
     );
 }
 
+fn zoomed_card_content_bounds(
+    window: gpui::WindowHandle<yard_shell::Shell>,
+    app: &mut TestAppContext,
+    with_strip: bool,
+) -> gpui::Bounds<gpui::Pixels> {
+    let body = app.update(|cx| yard_shell::node_bounds(cx, "body").unwrap());
+    let (margin, strip) = gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| {
+            (
+                yard_ui::Space::S8.px(window, cx),
+                yard_ui::tab_bar_height(cx),
+            )
+        })
+        .unwrap();
+    let border = gpui::px(1.);
+    let top_extra = if with_strip { strip } else { gpui::px(0.) };
+    gpui::Bounds::new(
+        gpui::point(
+            body.origin.x + margin + border,
+            body.origin.y + margin + border + top_extra,
+        ),
+        gpui::size(
+            body.size.width - (margin + border) * 2.,
+            body.size.height - (margin + border) * 2. - top_extra,
+        ),
+    )
+}
+
 // Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
@@ -184,7 +212,7 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
         assert_eq!(nodes(&shown), ["a"]);
         assert_eq!(
             shown.borrow()[0].1,
-            app.update(|cx| yard_shell::node_bounds(cx, "body").unwrap())
+            zoomed_card_content_bounds(window, &mut app, true)
         );
         let original: BTreeMap<_, _> = views
             .borrow()
@@ -228,7 +256,7 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
         assert_eq!(nodes(&shown), ["c"]);
         assert_eq!(
             shown.borrow()[0].1.size,
-            app.update(|cx| yard_shell::node_bounds(cx, "body").unwrap().size)
+            zoomed_card_content_bounds(window, &mut app, true).size
         );
         assert!(
             visual.debug_bounds("TAB-c").is_none(),
@@ -288,7 +316,12 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
         app.update(|cx| guest.set_zoomed(cx, "right"));
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["c"]);
-        assert_eq!(shown.borrow()[0].1.size.width, gpui::px(800.));
+        assert_eq!(
+            shown.borrow()[0].1.size.width,
+            zoomed_card_content_bounds(window, &mut app, false)
+                .size
+                .width
+        );
         app.update(|cx| guest.zoom_out(cx));
         // Both direct and ancestor hide clear zoom, without automatically restoring it.
         for hidden in ["c", "right"] {

@@ -559,7 +559,7 @@ fn a_click_on_a_button_in_the_status_bar_calls_its_on_click(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_zoomed_card_fills_the_body_and_the_status_bar_stays(cx: &mut TestAppContext) {
+fn a_zoomed_card_is_inset_in_the_body_and_the_status_bar_stays(cx: &mut TestAppContext) {
     let (_, window) = open_app(cx, |cx, ext| {
         ext.place_root(cx, "root", "yard.row");
         ext.place(cx, "a", "tour.card", "root", "children");
@@ -585,14 +585,29 @@ fn a_zoomed_card_fills_the_body_and_the_status_bar_stays(cx: &mut TestAppContext
         .debug_bounds("yard-item-item")
         .expect("the item is drawn");
     assert_inside(bar, item);
-    assert_eq!(
-        node_bounds(&mut visual, "body"),
-        Some(body_frame_with_bar(&mut visual))
+    let body = body_frame_with_bar(&mut visual);
+    assert_eq!(node_bounds(&mut visual, "body"), Some(body));
+    let (margin, strip) = visual.update(|window, cx| {
+        (
+            yard_ui::Space::S8.px(window, cx),
+            yard_ui::tab_bar_height(cx),
+        )
+    });
+    let border = gpui::px(1.);
+    let expected = gpui::Bounds::new(
+        gpui::point(
+            body.origin.x + margin + border,
+            body.origin.y + margin + border + strip,
+        ),
+        gpui::size(
+            body.size.width - (margin + border) * 2.,
+            body.size.height - (margin + border) * 2. - strip,
+        ),
     );
     assert_eq!(
         node_bounds(&mut visual, "a"),
-        Some(body_frame_with_bar(&mut visual)),
-        "the zoomed card fills the body"
+        Some(expected),
+        "the zoomed card sits inside the card margin, border, and strip"
     );
     assert_eq!(node_bounds(&mut visual, "root"), None);
     assert_eq!(node_bounds(&mut visual, "b"), None);

@@ -460,6 +460,19 @@ pub(super) fn track_focus(window: &mut Window, cx: &mut App) {
     remember_focus(window, cx);
 }
 
+/// The last control of the current body, if it is still drawn there.
+pub(super) fn remembered_body_focus(window: &Window, cx: &App) -> Option<FocusHandle> {
+    let id = window.window_handle().window_id();
+    let body = side_bars::region_focus(cx, id, 3)?;
+    let pages = cx.try_global::<PageRegistry>()?.windows.get(&id)?;
+    let handle = match top(cx, id) {
+        Some(page) => pages.focus.get(&page)?,
+        None => pages.root_focus.as_ref()?,
+    }
+    .upgrade()?;
+    body.contains(&handle, window).then_some(handle)
+}
+
 fn remember_focus(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     let Some(body) = side_bars::region_focus(cx, id, 3) else {

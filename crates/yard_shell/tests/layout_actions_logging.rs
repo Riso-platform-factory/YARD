@@ -237,7 +237,7 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
         draw(window, cx);
         visual.dispatch_action(SelectNextTab);
         draw(window, cx);
-        // Hiding `a` leaves no node focused; the next action is refused at the shell's root.
+        // Hiding `a` moves focus to `one`, so the next action zooms `one`.
         click(&mut visual, "CARD-a");
         draw(window, cx);
         visual.dispatch_action(Hide);
@@ -279,7 +279,7 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
         .map(|line| line.replace('"', ""))
         .collect();
     // An applied action logs `done` at DEBUG inside its `layout-action` group.
-    for (node, expected) in [("a", 1), ("b", 3), ("t1", 1), ("right", 1)] {
+    for (node, expected) in [("a", 1), ("b", 3), ("one", 1), ("t1", 1), ("right", 1)] {
         assert_eq!(
             lines
                 .iter()
@@ -296,12 +296,12 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
             .iter()
             .filter(|line| line.ends_with(": DEBUG message=done"))
             .count(),
-        6,
+        7,
         "every done in {lines:#?}"
     );
     // A refused action logs `refused` at INFO inside `layout-action`, with its reason.
     for (node, reason, expected) in [
-        ("none", "no node has the focus", 5),
+        ("none", "no node has the focus", 4),
         ("b", "no tabs container holds it", 2),
         ("s", "one tab", 1),
         ("one", "one tab", 1),
@@ -322,7 +322,7 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
     }
     assert_eq!(
         lines.iter().filter(|line| line.contains("refused")).count(),
-        10,
+        9,
         "every refused in {lines:#?}"
     );
     // The shell's own operations run inside `layout-action` in their own groups,
@@ -339,6 +339,18 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
         (
             "INFO layout-op op=hide node=b extension=yard",
             "DEBUG message=node hidden node=b",
+        ),
+        (
+            "INFO layout-op op=hide node=b extension=yard",
+            "DEBUG message=focus moved target=one",
+        ),
+        (
+            "INFO layout-op op=hide node=a extension=yard",
+            "DEBUG message=focus moved target=one",
+        ),
+        (
+            "INFO zoom node=one extension=yard",
+            "DEBUG message=zoomed node=one",
         ),
         (
             "INFO zoom node=root extension=yard",

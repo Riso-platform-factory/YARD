@@ -199,7 +199,7 @@ fn moving_the_focused_node_to_an_unselected_tab_leaves_no_node_focused(cx: &mut 
 }
 
 #[gpui::test]
-fn hiding_the_focused_node_leaves_no_node_focused(cx: &mut TestAppContext) {
+fn hiding_the_focused_node_focuses_the_next_card(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
     let (ext, window) = open_cards_app(cx, row_of_three);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -208,11 +208,12 @@ fn hiding_the_focused_node_leaves_no_node_focused(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
     cx.update(|cx| ext.set_hidden(cx, "b", true));
     draw(window, cx);
-    assert_eq!(focused(&mut visual), None);
+    assert_eq!(focused(&mut visual).as_deref(), Some("c"));
+    assert_eq!(focus_flags(&mut visual, "c"), Some((true, true)));
 }
 
 #[gpui::test]
-fn removing_the_focused_node_leaves_no_node_focused(cx: &mut TestAppContext) {
+fn removing_the_focused_node_focuses_the_next_card(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
     let (ext, window) = open_cards_app(cx, row_of_three);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -221,7 +222,8 @@ fn removing_the_focused_node_leaves_no_node_focused(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
     cx.update(|cx| ext.remove(cx, "b"));
     draw(window, cx);
-    assert_eq!(focused(&mut visual), None);
+    assert_eq!(focused(&mut visual).as_deref(), Some("c"));
+    assert_eq!(focus_flags(&mut visual, "c"), Some((true, true)));
     assert_eq!(focus_flags(&mut visual, "b"), None);
 }
 

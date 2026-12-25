@@ -713,7 +713,9 @@ fn item_slot_copy_and_zoomed_tabs_node_keep_their_items(cx: &mut TestAppContext)
     let bar = tab_bar_rect(&mut visual, "tabs");
     let item = bounds(&mut visual, "yard-item-zoom-act");
     assert_inside(bar, item, "zoomed tabs node keeps its trailing item");
-    assert_eq!(bar.size.width, px(960.));
+    let margin = visual.update(|window, cx| yard_ui::Space::S8.px(window, cx));
+    let expected_width = px(960.) - (margin + px(1.)) * 2.;
+    assert_eq!(bar.size.width, expected_width);
 
     zoom_app.update(|cx| ext.zoom_out(cx));
     draw(window, &mut zoom_app);

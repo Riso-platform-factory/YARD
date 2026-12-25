@@ -20,6 +20,7 @@
   "action.toggle_always_on_top": "yard: toggle always on top",
   "focus_toast": "yard: focus toast",
   "new_item": "New Item",
+  "zoom_out": "Zoom Out",
   "saved_files_warning": "Some saved files are from a newer version or could not be read. They were left untouched.",
   "show_data_folder": "Show folder",
   "keymap.unreadable": "keymap.json could not be read. Your last shortcuts are still in use.",

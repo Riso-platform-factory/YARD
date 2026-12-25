@@ -20,6 +20,7 @@
   "menu_bar.exit_full_screen": "Thoát chế độ toàn màn hình",
   "focus_toast": "yard: chuyển tiêu điểm đến thông báo",
   "new_item": "Mục mới",
+  "zoom_out": "Thu nhỏ",
   "saved_files_warning": "Một số tệp đã lưu thuộc phiên bản mới hơn hoặc không đọc được. Chúng được giữ nguyên.",
   "show_data_folder": "Mở thư mục",
   "keymap.unreadable": "Không đọc được keymap.json. Các phím tắt gần nhất vẫn được dùng.",

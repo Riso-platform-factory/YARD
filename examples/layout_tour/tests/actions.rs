@@ -58,7 +58,15 @@ fn action_buttons_keep_the_layout_focus(cx: &mut TestAppContext) {
     click(&mut visual, "BUTTON-zoom");
     draw(window, cx);
     assert_eq!(cx.update(|cx| shell::zoomed(cx)).as_deref(), Some("a"));
-    assert_eq!(visual.debug_bounds("CARD-a").unwrap().size.width, px(1200.));
+    let expected_width = visual.update(|window, cx| {
+        let body = shell::node_bounds(cx, "body").unwrap();
+        let margin = yard_ui::Space::S8.px(window, cx);
+        body.size.width - (margin + px(1.)) * 2.
+    });
+    assert_eq!(
+        visual.debug_bounds("CARD-a").unwrap().size.width,
+        expected_width
+    );
     // The controls are outside the zoomed card. Its existing zoom-out control restores them.
     click(&mut visual, "ZOOM-OUT-a");
     draw(window, cx);
@@ -82,7 +90,7 @@ fn action_buttons_keep_the_layout_focus(cx: &mut TestAppContext) {
     draw(window, cx);
     assert!(cx.update(|cx| shell::is_hidden(cx, "a")));
     assert!(visual.debug_bounds("CARD-a").is_none());
-    assert_eq!(focused(&mut visual), None);
+    assert_eq!(focused(&mut visual).as_deref(), Some("right"));
 }
 
 fn selected(cx: &mut TestAppContext) -> Option<String> {

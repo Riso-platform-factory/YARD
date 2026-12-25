@@ -5,7 +5,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc};
 use yard_layout::NodeId;
-use yard_shell::{Extension, Shell};
+use yard_shell::{Bars, Extension, Hide, Shell, SideBar, View, configure_bars, side_bar_state};
 
 gpui::actions!(focus_lost_test, [ListPing]);
 
@@ -217,66 +217,357 @@ fn removing_a_focused_button_keeps_the_focus_in_its_node(cx: &mut TestAppContext
     );
 }
 
-// Guard: when the whole focused node is removed, focus returns to the window
-// root and is never placed on a `yard.row`, `yard.column`, or `yard.tabs` container.
+struct SideControlPanel {
+    focus: FocusHandle,
+}
+
+impl Render for SideControlPanel {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let focus = self.focus.clone();
+        div()
+            .id("side-control")
+            .track_focus(&self.focus)
+            .debug_selector(|| "SIDE-CONTROL".to_string())
+            .size(px(120.))
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                focus.focus(window, cx);
+                cx.stop_propagation();
+            })
+            .child("Side")
+    }
+}
+
+type EntityCell<T> = Rc<std::cell::RefCell<Option<gpui::Entity<T>>>>;
+type HandleCell = Rc<std::cell::RefCell<Option<FocusHandle>>>;
+
+fn open_plain_layout(
+    cx: &mut TestAppContext,
+    place: impl FnOnce(&mut gpui::App, &Extension),
+) -> (Extension, WindowHandle<Shell>, VisualTestContext) {
+    let ext = cx.update(|cx| {
+        yard_ui::init(cx);
+        let host = Extension::new(cx, "tour").unwrap();
+        host.register(cx, "tour.plain", &[], |node, _, _, cx| {
+            let focus = yard_shell::focus_handle(cx, node.as_str())
+                .expect("node focus handle")
+                .tab_index(0)
+                .tab_stop(true);
+            let node = node.to_string();
+            cx.new(|_| PlainCard { node, focus }).into()
+        });
+        place(cx, &host);
+        host
+    });
+    let window = cx.update(|cx| {
+        cx.open_window(WindowOptions::default(), yard_shell::new_shell)
+            .unwrap()
+    });
+    cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
+    draw(window, cx);
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    (ext, window, visual)
+}
+
+fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
+    let center = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} bounds"))
+        .center();
+    visual.simulate_click(center, Default::default());
+}
+
 #[gpui::test]
-fn removing_the_whole_focused_node_still_returns_to_the_window(cx: &mut TestAppContext) {
-    for container in ["yard.row", "yard.column", "yard.tabs"] {
+fn hiding_a_focused_node_moves_focus_to_its_neighbour_or_container(cx: &mut TestAppContext) {
+    // Middle/start in a row -> next shown sibling.
+    {
         let mut app = cx.new_app();
-        let ext = app.update(|cx| {
+        let (_, window, mut visual) = open_plain_layout(&mut app, |cx, host| {
+            host.place_root(cx, "root", "yard.row");
+            for node in ["a", "b", "c"] {
+                host.place(cx, node, "tour.plain", "root", "children");
+            }
+        });
+        click_selector(&mut visual, "CARD-a");
+        draw(window, &mut app);
+        visual.dispatch_action(Hide);
+        draw(window, &mut app);
+        assert!(app.update(|cx| yard_shell::is_hidden(cx, "a")));
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+            Some(id("b")),
+            "hiding the first node in a row moves focus to the next node"
+        );
+    }
+
+    // End of a row -> previous shown sibling.
+    {
+        let mut app = cx.new_app();
+        let (_, window, mut visual) = open_plain_layout(&mut app, |cx, host| {
+            host.place_root(cx, "root", "yard.row");
+            for node in ["a", "b", "c"] {
+                host.place(cx, node, "tour.plain", "root", "children");
+            }
+        });
+        click_selector(&mut visual, "CARD-c");
+        draw(window, &mut app);
+        visual.dispatch_action(Hide);
+        draw(window, &mut app);
+        assert!(app.update(|cx| yard_shell::is_hidden(cx, "c")));
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+            Some(id("b")),
+            "hiding the last node in a row moves focus to the previous node"
+        );
+    }
+
+    // Only child in a nested row -> nearest shown node around, passing into a row's first child.
+    {
+        let mut app = cx.new_app();
+        let (_, window, mut visual) = open_plain_layout(&mut app, |cx, host| {
+            host.place_root(cx, "root", "yard.row");
+            host.place(cx, "mid", "yard.row", "root", "children");
+            host.place(cx, "a", "tour.plain", "mid", "children");
+            host.place(cx, "side_row", "yard.row", "root", "children");
+            host.place(cx, "x", "tour.plain", "side_row", "children");
+            host.place(cx, "y", "tour.plain", "side_row", "children");
+        });
+        click_selector(&mut visual, "CARD-a");
+        draw(window, &mut app);
+        visual.dispatch_action(Hide);
+        draw(window, &mut app);
+        assert!(app.update(|cx| yard_shell::is_hidden(cx, "a")));
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+            Some(id("x")),
+            "hiding the only child climbs to the nearest sibling and enters a row"
+        );
+    }
+
+    // Inside a tabs container -> the tabs container takes focus itself.
+    {
+        let mut app = cx.new_app();
+        let (_, window, mut visual) = open_plain_layout(&mut app, |cx, host| {
+            host.place_root(cx, "tabs", "yard.tabs");
+            host.place(cx, "a", "tour.plain", "tabs", "children");
+            host.place(cx, "b", "tour.plain", "tabs", "children");
+        });
+        click_selector(&mut visual, "CARD-a");
+        draw(window, &mut app);
+        visual.dispatch_action(Hide);
+        draw(window, &mut app);
+        assert!(app.update(|cx| yard_shell::is_hidden(cx, "a")));
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+            Some(id("tabs")),
+            "hiding a tab inside yard.tabs moves focus to the tabs container"
+        );
+    }
+}
+
+#[gpui::test]
+fn removing_the_focused_node_moves_focus_the_same_way(cx: &mut TestAppContext) {
+    // Row start -> next, then row end -> previous.
+    {
+        let mut app = cx.new_app();
+        let (ext, window, mut visual) = open_plain_layout(&mut app, |cx, host| {
+            host.place_root(cx, "root", "yard.row");
+            for node in ["a", "b", "c"] {
+                host.place(cx, node, "tour.plain", "root", "children");
+            }
+        });
+        click_selector(&mut visual, "CARD-a");
+        draw(window, &mut app);
+        app.update(|cx| ext.remove(cx, "a"));
+        draw(window, &mut app);
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+            Some(id("b")),
+            "removing the first node in a row moves focus to the next node"
+        );
+
+        click_selector(&mut visual, "CARD-c");
+        draw(window, &mut app);
+        app.update(|cx| ext.remove(cx, "c"));
+        draw(window, &mut app);
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+            Some(id("b")),
+            "removing the last node in a row moves focus to the previous node"
+        );
+    }
+
+    // Column -> next shown sibling.
+    {
+        let mut app = cx.new_app();
+        let (ext, window, mut visual) = open_plain_layout(&mut app, |cx, host| {
+            host.place_root(cx, "root", "yard.column");
+            host.place(cx, "a", "tour.plain", "root", "children");
+            host.place(cx, "b", "tour.plain", "root", "children");
+        });
+        click_selector(&mut visual, "CARD-a");
+        draw(window, &mut app);
+        app.update(|cx| ext.remove(cx, "a"));
+        draw(window, &mut app);
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+            Some(id("b")),
+            "removing the first node in a column moves focus to the next node"
+        );
+    }
+
+    // Only child in a nested column -> climbs to sibling row and passes to its first shown child.
+    {
+        let mut app = cx.new_app();
+        let (ext, window, mut visual) = open_plain_layout(&mut app, |cx, host| {
+            host.place_root(cx, "root", "yard.row");
+            host.place(cx, "mid", "yard.column", "root", "children");
+            host.place(cx, "a", "tour.plain", "mid", "children");
+            host.place(cx, "side_col", "yard.column", "root", "children");
+            host.place(cx, "x", "tour.plain", "side_col", "children");
+            host.place(cx, "y", "tour.plain", "side_col", "children");
+        });
+        click_selector(&mut visual, "CARD-a");
+        draw(window, &mut app);
+        app.update(|cx| ext.remove(cx, "a"));
+        draw(window, &mut app);
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+            Some(id("x")),
+            "removing the only child climbs to the nearest sibling and enters a column"
+        );
+    }
+
+    // Inside a tabs container -> the tabs container takes focus itself.
+    {
+        let mut app = cx.new_app();
+        let (ext, window, mut visual) = open_plain_layout(&mut app, |cx, host| {
+            host.place_root(cx, "tabs", "yard.tabs");
+            host.place(cx, "a", "tour.plain", "tabs", "children");
+            host.place(cx, "b", "tour.plain", "tabs", "children");
+        });
+        click_selector(&mut visual, "CARD-a");
+        draw(window, &mut app);
+        app.update(|cx| ext.remove(cx, "a"));
+        draw(window, &mut app);
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+            Some(id("tabs")),
+            "removing a tab inside yard.tabs moves focus to the tabs container"
+        );
+    }
+}
+
+#[gpui::test]
+fn pressing_hide_twice_hides_two_nodes(cx: &mut TestAppContext) {
+    let (_, window, mut visual) = open_plain_layout(cx, |cx, host| {
+        host.place_root(cx, "root", "yard.row");
+        for node in ["a", "b", "c"] {
+            host.place(cx, node, "tour.plain", "root", "children");
+        }
+    });
+    click_selector(&mut visual, "CARD-a");
+    draw(window, cx);
+    visual.dispatch_action(Hide);
+    draw(window, cx);
+    visual.dispatch_action(Hide);
+    draw(window, cx);
+    assert!(cx.update(|cx| yard_shell::is_hidden(cx, "a")));
+    assert!(cx.update(|cx| yard_shell::is_hidden(cx, "b")));
+    assert!(!cx.update(|cx| yard_shell::is_hidden(cx, "c")));
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+        Some(id("c"))
+    );
+}
+
+#[gpui::test]
+fn closing_a_focused_side_bar_returns_focus_to_the_body_control(cx: &mut TestAppContext) {
+    let pings = Rc::new(Cell::new(0));
+    let card_entity: EntityCell<ListCard> = Default::default();
+    let side_focus: HandleCell = Default::default();
+    let window = {
+        let pings = pings.clone();
+        let card_entity = card_entity.clone();
+        let side_focus = side_focus.clone();
+        cx.update(|cx| {
             yard_ui::init(cx);
+            configure_bars(cx, Bars::default().open_at_first(SideBar::Left));
             let host = Extension::new(cx, "tour").unwrap();
-            host.register(cx, "tour.plain", &[], |node, _, _, cx| {
+            host.register(cx, "tour.list", &[], move |node, _, _, cx| {
                 let focus = yard_shell::focus_handle(cx, node.as_str())
                     .expect("node focus handle")
                     .tab_index(0)
                     .tab_stop(true);
-                let node = node.to_string();
-                cx.new(|_| PlainCard { node, focus }).into()
+                let entity = cx.new(|cx| ListCard::new(node.to_string(), focus, pings.clone(), cx));
+                *card_entity.borrow_mut() = Some(entity.clone());
+                entity.into()
             });
-            host.place_root(cx, "root", container);
-            host.place(cx, "a", "tour.plain", "root", "children");
-            host.place(cx, "b", "tour.plain", "root", "children");
-            host
-        });
-        let window = app.update(|cx| {
+            host.register_view(
+                cx,
+                View::new("explorer").at(SideBar::Left).title("Explorer"),
+                move |_, cx| {
+                    let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                    *side_focus.borrow_mut() = Some(focus.clone());
+                    cx.new(|_| SideControlPanel { focus }).into()
+                },
+            );
+            host.place_root(cx, "root", "yard.row");
+            host.place(cx, "a", "tour.list", "root", "children");
             cx.open_window(WindowOptions::default(), yard_shell::new_shell)
                 .unwrap()
-        });
-        app.simulate_window_resize(window.into(), size(px(800.), px(600.)));
-        draw(window, &mut app);
-        let mut visual = VisualTestContext::from_window(window.into(), &app);
+        })
+    };
+    cx.simulate_window_resize(window.into(), size(px(900.), px(600.)));
+    draw(window, cx);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
 
-        let container_handle = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "root"));
-        let card_a = visual
-            .debug_bounds("CARD-a")
-            .expect("CARD-a bounds")
-            .center();
-        visual.simulate_click(card_a, Default::default());
-        draw(window, &mut app);
-        assert_eq!(
-            visual.update(|window, cx| yard_shell::focused_node(window, cx)),
-            Some(id("a")),
-            "{container}"
-        );
+    let row1_handle = cx.read(|cx| {
+        card_entity.borrow().as_ref().unwrap().read(cx).buttons[1]
+            .1
+            .clone()
+    });
+    let side_handle = side_focus.borrow().clone().unwrap();
 
-        app.update(|cx| ext.remove(cx, "a"));
-        draw(window, &mut app);
-        let (focused_node, focused_handle) =
-            visual.update(|window, cx| (yard_shell::focused_node(window, cx), window.focused(cx)));
-        assert_eq!(
-            focused_node, None,
-            "removing whole node from {container} must return focus to the window root"
-        );
-        assert!(focused_handle.is_some(), "{container}");
-        if let Some(container_handle) = container_handle {
-            assert_ne!(
-                focused_handle.as_ref(),
-                Some(&container_handle),
-                "focus must never be put on the {container} container"
-            );
-        }
-    }
+    // Focus the second control in the body node.
+    click_selector(&mut visual, "row-1");
+    draw(window, cx);
+    assert_eq!(
+        visual.update(|window, cx| window.focused(cx)),
+        Some(row1_handle.clone())
+    );
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+        Some(id("a"))
+    );
+
+    // Move focus into the left side bar.
+    click_selector(&mut visual, "SIDE-CONTROL");
+    draw(window, cx);
+    assert_eq!(
+        visual.update(|window, cx| window.focused(cx)),
+        Some(side_handle)
+    );
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+        None
+    );
+
+    // Closing the side bar restores focus to the control that last had it in the body.
+    click_selector(&mut visual, "yard-toggle-left");
+    draw(window, cx);
+    assert_eq!(
+        visual.update(|_, cx| side_bar_state(cx, SideBar::Left).map(|state| state.open)),
+        Some(false)
+    );
+    assert_eq!(
+        visual.update(|window, cx| window.focused(cx)),
+        Some(row1_handle),
+        "closing a focused side bar must restore focus to the body's last focused control"
+    );
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::focused_node(window, cx)),
+        Some(id("a"))
+    );
 }
 
 // Guard: while a modal is open, removing a focused control inside it keeps focus in the modal.

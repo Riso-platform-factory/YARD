@@ -657,9 +657,13 @@ fn is_bar(parent: &NodeId) -> bool {
 }
 
 fn is_in_body(tree: &Tree, id: &NodeId) -> bool {
+    has_ancestor(tree, id, "body")
+}
+
+fn has_ancestor(tree: &Tree, id: &NodeId, ancestor: &str) -> bool {
     let mut current = id.clone();
     while let Some((parent, _, _, _)) = current_location(tree, &current) {
-        if parent.as_str() == "body" {
+        if parent.as_str() == ancestor {
             return true;
         }
         current = parent;
@@ -1019,21 +1023,64 @@ impl Render for BodyFrame {
         let zoomed_view = try_window_state(cx).and_then(|state_handle| {
             let state = state_handle.borrow();
             let node = state.zoomed.as_ref()?;
-            state.views.borrow().get(node).cloned()
+            let view = state.views.borrow().get(node)?.clone();
+            let layers = state.tree.borrow();
+            let tabs = component_of(layers.current(), node)?.as_str() == "yard.tabs";
+            Some((node.clone(), view, tabs))
         });
-        let views = match zoomed_view {
-            Some(view) => vec![view],
-            None => self.slots.views("children"),
-        };
-        div()
-            .size_full()
-            .grid()
-            .grid_cols(1)
-            .grid_rows(1)
-            .children(views)
-            .children(transition)
-            .into_any_element()
+        let body = div().size_full().grid().grid_cols(1).grid_rows(1);
+        let body =
+            if let Some((node, view, tabs)) = zoomed_view {
+                let card =
+                    yard_ui::raised_frame(yard_ui::v_flex(), cx)
+                        .size_full()
+                        .bg(yard_ui::palette(cx).background)
+                        .overflow_hidden()
+                        .when(!tabs, |card| {
+                            card.child(
+                                yard_ui::h_flex()
+                                    .flex_none()
+                                    .h(yard_ui::tab_bar_height(cx))
+                                    .px(yard_ui::Space::S8.rems(cx))
+                                    .gap(yard_ui::Space::S4.rems(cx))
+                                    .child(div().flex_1().min_w_0().child(
+                                        yard_ui::Label::new(tab_title(&node, cx).0).truncate(),
+                                    ))
+                                    .child(zoom_out_button(&node, cx)),
+                            )
+                        })
+                        .child(div().flex_1().min_h_0().child(view));
+                body.p(yard_ui::Space::S8.rems(cx)).child(card)
+            } else {
+                body.children(self.slots.views("children"))
+            };
+        body.children(transition).into_any_element()
     }
+}
+
+fn zoom_out_button(node: &NodeId, cx: &App) -> impl IntoElement + use<> {
+    let label = yard_i18n::t(cx, "yard_shell.zoom_out");
+    let node = node.clone();
+    let exit = move |window: &mut Window, cx: &mut App| {
+        let _scope = window_scope(window, cx);
+        if window_state(cx).borrow().zoomed.as_ref() == Some(&node) {
+            layout_action(LayoutAction::ToggleZoom, Some(&node), window, cx);
+            if let Some(handle) = node_focus_handle(cx, node.as_str()) {
+                handle.focus(window, cx);
+            }
+        }
+    };
+    let shortcut = exit.clone();
+    div()
+        .flex_none()
+        .on_action(move |_: &ToggleZoom, window, cx| shortcut(window, cx))
+        .child(
+            yard_ui::IconButton::new("zoom-out", yard_ui::IconName::Minimize)
+                .aria_label(label.clone())
+                .icon_size(yard_ui::IconSize::Small)
+                .tooltip(yard_ui::Tooltip::text(label))
+                .on_click(exit),
+        )
 }
 
 /// The node a toggle shows and hides, read from its `node` prop.
@@ -3331,6 +3378,7 @@ impl Render for TabsView {
         };
         let mut bar = bar;
         let items = items::elements(cx, Bar::tabs(self.node.to_string()));
+        let zoom_out_index = items.len() as isize + 2;
         if !items.is_empty() {
             let append_parent = self.node.clone();
             let padding = yard_ui::Space::S6.rems(cx);
@@ -3355,6 +3403,11 @@ impl Render for TabsView {
                             tab_region(index as isize + 2, div()).child(item)
                         })),
                 );
+        }
+        if window_state(cx).borrow().zoomed.as_ref() == Some(&self.node) {
+            bar = bar.end_child(
+                tab_region(zoom_out_index, div()).child(zoom_out_button(&self.node, cx)),
+            );
         }
         let content = div().flex().flex_col().size_full();
         content
@@ -4116,18 +4169,9 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
         }
         LayoutAction::Hide => {
             set_hidden("yard", Some(window), cx, node.as_str(), true);
-            if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
-                false
-            } else if is_hidden(cx, node.as_str()) {
-                let state = window_state(cx);
-                let state = state.borrow();
-                if let Some(handle) = state.root_focus_handle.clone() {
-                    handle.focus(window, cx);
-                }
-                true
-            } else {
-                false
-            }
+            !is_copy_id(node.as_str())
+                && !live_copy(cx, node.as_str())
+                && is_hidden(cx, node.as_str())
         }
         LayoutAction::FocusLeft
         | LayoutAction::FocusRight
@@ -4324,19 +4368,10 @@ fn select_adjacent_tab(
             let tree_handle = layout_state.tree.clone();
             let layers = tree_handle.borrow();
             let tree = layers.current();
-            let mut current = layout_state.zoomed.clone();
-            let mut inside = false;
-            while let Some(node) = current {
-                let Some((parent, _, _, _)) = current_location(tree, &node) else {
-                    break;
-                };
-                if parent == tabs.node {
-                    inside = true;
-                    break;
-                }
-                current = Some(parent);
-            }
-            inside
+            layout_state
+                .zoomed
+                .as_ref()
+                .is_some_and(|node| has_ancestor(tree, node, tabs.node.as_str()))
         };
         if zoom_inside {
             shell.zoom_out(cx);
@@ -4766,9 +4801,111 @@ fn defer_props(node: &NodeId, cx: &mut App, span: tracing::Span) {
     });
 }
 
+// Keep the old position across removal. After reconciliation its index is the
+// next sibling's index, or the hidden node's own index (skipped as not drawn).
+struct FocusAfterHide {
+    source: FocusHandle,
+    parent: NodeId,
+    slot: SlotName,
+    index: usize,
+}
+
+impl FocusAfterHide {
+    fn before(node: &NodeId, cx: &App) -> Option<Self> {
+        let state = window_state(cx);
+        let state = state.borrow();
+        let layers = state.tree.borrow();
+        let tree = layers.current();
+        let (parent, slot, index, _) = current_location(tree, node)?;
+        // A zoomed descendant is drawn directly in the body, outside its ancestors.
+        let source = state
+            .zoomed
+            .as_ref()
+            .filter(|zoom| has_ancestor(tree, zoom, node.as_str()))
+            .unwrap_or(node);
+        let source = state.focus_handles.get(source)?.handle.clone();
+        Some(Self {
+            source,
+            parent,
+            slot,
+            index,
+        })
+    }
+
+    fn restore(self, window: &mut Window, cx: &mut App) {
+        if !self.source.contains_focused(window, cx) {
+            return;
+        }
+        let state = window_state(cx);
+        let state = state.borrow();
+        let mut drawn = BTreeSet::new();
+        find_in_drawn(cx.global::<Registry>(), &state, cx, |node| {
+            drawn.insert(node.clone());
+            None::<()>
+        });
+        let layers = state.tree.borrow();
+        let tree = layers.current();
+        let items = state.item_children.borrow();
+        let target = self.neighbour(tree, &items, &drawn);
+        if let Some(handle) = target
+            .as_ref()
+            .and_then(|node| state.focus_handles.get(node).map(|focus| &focus.handle))
+            .or(state.root_focus_handle.as_ref())
+        {
+            tracing::debug!(
+                target = target.as_ref().map_or("window", NodeId::as_str),
+                "focus moved"
+            );
+            handle.focus(window, cx);
+        }
+    }
+
+    fn neighbour(
+        self,
+        tree: &Tree,
+        items: &ItemChildren,
+        drawn: &BTreeSet<NodeId>,
+    ) -> Option<NodeId> {
+        fn enter(
+            tree: &Tree,
+            items: &ItemChildren,
+            drawn: &BTreeSet<NodeId>,
+            node: &NodeId,
+        ) -> Option<NodeId> {
+            if !drawn.contains(node) {
+                return None;
+            }
+            match component_of(tree, node)?.as_str() {
+                "yard.row" | "yard.column" => slot_nodes(tree, items, node, "children")
+                    .iter()
+                    .find_map(|child| enter(tree, items, drawn, child)),
+                _ => Some(node.clone()),
+            }
+        }
+
+        let (mut parent, mut slot, mut index) = (self.parent, self.slot, self.index);
+        while !is_frame_node(&parent) {
+            if drawn.contains(&parent) && component_of(tree, &parent)?.as_str() == "yard.tabs" {
+                return Some(parent);
+            }
+            let siblings = slot_nodes(tree, items, &parent, slot.as_str());
+            let (before, after) = siblings.split_at(index.min(siblings.len()));
+            if let Some(target) = after
+                .iter()
+                .chain(before.iter().rev())
+                .find_map(|node| enter(tree, items, drawn, node))
+            {
+                return Some(target);
+            }
+            (parent, slot, index, _) = current_location(tree, &parent)?;
+        }
+        None
+    }
+}
+
 fn run_op(
     extension: &str,
-    window: Option<&mut Window>,
+    mut window: Option<&mut Window>,
     cx: &mut App,
     op: &'static str,
     node: &str,
@@ -4810,6 +4947,12 @@ fn run_op(
         Operation::Add { node, .. } => Some(node.clone()),
         _ => None,
     };
+    let focus = match &operation {
+        Operation::Remove { node } | Operation::SetHidden { node, hidden: true } => {
+            FocusAfterHide::before(node, cx)
+        }
+        _ => None,
+    };
     let applied = {
         let tree = window_state(cx).borrow().tree.clone();
         let mut tree = tree.borrow_mut();
@@ -4818,9 +4961,10 @@ fn run_op(
     let Ok(applied) = applied else {
         return;
     };
+    let mut removed_views = Vec::new();
     match applied {
         Applied::Added => {
-            if let (Some(node), Some(window)) = (added, window) {
+            if let (Some(node), Some(window)) = (added, window.as_deref_mut()) {
                 let location = {
                     let state_handle = window_state(cx);
                     let layout_state = state_handle.borrow();
@@ -4858,8 +5002,8 @@ fn run_op(
                     layout_state.pending_states.remove(id.as_str());
                     layout_state.forget_node(&id)
                 };
-                if dropped.is_some() {
-                    drop(dropped);
+                if let Some(view) = dropped {
+                    removed_views.push(view);
                     tracing::debug!(node = %id, "view dropped");
                 }
             }
@@ -4904,6 +5048,24 @@ fn run_op(
         }
     }
     reconcile_containers(cx);
+    if let Some(focus) = focus {
+        if let Some(window) = window {
+            focus.restore(window, cx);
+        } else if let Some((handle, _)) = window_state(cx).borrow().item_window.as_ref() {
+            // An extension may already be updating this window. Keep its old
+            // controls alive until we can check the last drawn focus path.
+            let handle = *handle;
+            let span = props_span.clone();
+            cx.defer(move |cx| {
+                let _group = span.enter();
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _scope = window_context(window, cx);
+                    focus.restore(window, cx);
+                });
+                drop(removed_views);
+            });
+        }
+    }
     cx.refresh_windows();
     save(cx);
     schedule_items(cx, true);

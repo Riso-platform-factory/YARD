@@ -93,7 +93,7 @@ fn toggle_zoom_on_a_focused_card_zooms_it_then_zooms_out(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn hide_on_a_focused_card_hides_it_and_leaves_no_node_focused(cx: &mut TestAppContext) {
+fn hide_on_a_focused_card_hides_it_and_focuses_the_next_card(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
     let (_, window) = open_cards_app(cx, row_of_three);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -103,7 +103,7 @@ fn hide_on_a_focused_card_hides_it_and_leaves_no_node_focused(cx: &mut TestAppCo
     visual.dispatch_action(Hide);
     draw(window, cx);
     assert!(cx.update(|cx| yard_shell::is_hidden(cx, "b")));
-    assert_eq!(focused(&mut visual), None);
+    assert_eq!(focused(&mut visual).as_deref(), Some("c"));
 }
 
 #[gpui::test]
@@ -284,7 +284,7 @@ fn a_tabs_container_with_no_shown_tab_changes_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_action_right_after_hide_changes_nothing(cx: &mut TestAppContext) {
+fn an_action_right_after_hide_acts_on_the_next_card(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
     let (_, window) = open_cards_app(cx, row_of_three);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -295,8 +295,8 @@ fn an_action_right_after_hide_changes_nothing(cx: &mut TestAppContext) {
     visual.dispatch_action(ToggleZoom);
     draw(window, cx);
     assert!(cx.update(|cx| yard_shell::is_hidden(cx, "b")));
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
-    assert_eq!(focused(&mut visual), None);
+    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)).as_deref(), Some("c"));
+    assert_eq!(focused(&mut visual).as_deref(), Some("c"));
 }
 
 #[gpui::test]

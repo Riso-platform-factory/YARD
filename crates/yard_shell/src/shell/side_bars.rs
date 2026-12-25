@@ -26,6 +26,15 @@ impl SideBar {
             Self::Right => Region::RightSideBar,
         }
     }
+
+    fn contains_focus(self, window: &Window, cx: &App) -> bool {
+        region_focus(
+            cx,
+            window.window_handle().window_id(),
+            self.region() as usize,
+        )
+        .is_some_and(|region| region.contains_focused(window, cx))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -479,6 +488,15 @@ fn change(
             )
             .entered()
         });
+        if previous.open && !state.open && side.contains_focus(window, cx) {
+            if let Some(handle) = pages::remembered_body_focus(window, cx) {
+                tracing::debug!(target = "body", "focus moved");
+                handle.focus(window, cx);
+            } else if let Some(handle) = &window_state(cx).borrow().root_focus_handle {
+                tracing::debug!(target = "window", "focus moved");
+                handle.focus(window, cx);
+            }
+        }
         let bars = cx
             .default_global::<BarRegistry>()
             .windows
@@ -561,6 +579,7 @@ pub(super) fn toggle_control(cx: &mut App, side: SideBar) -> Option<gpui::Statef
             yard_i18n::t(cx, label),
             icon.into(),
             open,
+            open.then_some(side),
             None,
             cx,
         )
@@ -650,6 +669,7 @@ fn control(
     title: SharedString,
     icon: IconId,
     selected: bool,
+    closes: Option<SideBar>,
     badge: Option<(&str, u32)>,
     cx: &mut App,
 ) -> gpui::Stateful<Div> {
@@ -750,7 +770,11 @@ fn control(
             // stops before the bar starts a window drag.
             move |_, window, cx| {
                 if !window.default_prevented() {
-                    handle.focus(window, cx);
+                    // Leave focus in a closing panel until the click restores
+                    // the body's control. A cancelled press keeps the panel.
+                    if !closes.is_some_and(|side| side.contains_focus(window, cx)) {
+                        handle.focus(window, cx);
+                    }
                     window.prevent_default();
                 }
                 cx.stop_propagation();
@@ -820,6 +844,7 @@ pub(super) fn icons(cx: &mut App, side: SideBar, place: ViewIcons) -> Vec<gpui::
                 title,
                 icon,
                 selected,
+                (selected && place == ViewIcons::ActivityBar).then_some(side),
                 entry.badge.map(|badge| (id.as_str(), badge)),
                 cx,
             )

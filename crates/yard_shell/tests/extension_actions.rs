@@ -195,10 +195,10 @@ fn handling_a_shell_action_is_refused_and_it_still_hides_the_focused_card(cx: &m
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
     visual.dispatch_action(yard_shell::Hide);
     draw(window, cx);
-    // `Hide` stays the shell's action: it hides the focused card as before.
+    // `Hide` stays the shell's action: it hides the focused card and moves focus to `b`.
     assert!(cx.update(|cx| yard_shell::is_hidden(cx, "a")));
     assert!(!cx.update(|cx| yard_shell::is_hidden(cx, "b")));
-    assert_eq!(focused(&mut visual), None);
+    assert_eq!(focused(&mut visual).as_deref(), Some("b"));
 }
 
 #[gpui::test]

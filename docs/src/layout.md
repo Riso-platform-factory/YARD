@@ -58,14 +58,14 @@ Children in a row or column can be either **flexible** (sharing remaining space 
 
 ## Zoom
 
-Focusing any node inside the window body and running `yard::ToggleZoom` (`shift-escape` or **View > Zoom**) expands that node to fill the entire body while keeping the title bar and status bar visible. Running `yard::ToggleZoom` again restores the full layout.
+Focusing any node inside the window body and running `yard::ToggleZoom` (`shift-escape` or **View > Zoom**) expands that node over the entire body while keeping the title bar and status bar visible. The zoomed node is drawn as a card with a margin, a border, and a shadow, so it is clear that other nodes are hidden. A **Zoom Out** button is at the end of its tab bar, or, for a node without a tab bar, in a strip above it with the node's title. The button, or running `yard::ToggleZoom` again, restores the full layout; the focus stays in the node.
 
 - A zoom target must be a shown body node with an existing view. Zooming a node in the title bar or status bar, the body's root node, a hidden node, or an item-slot copy is refused.
 - Zoom automatically ends if the zoomed node is hidden, removed, or becomes empty, on a layout reset, or when switching named layouts.
 
 ## Hiding, Showing, and Toggle Buttons
 
-- `yard::Hide` (**View > Hide Node** or via the Command Palette) hides the focused node. Hidden nodes retain their view and in-memory state, take no space in splits, preserve their split share or fixed size, and drop their tab from tab bars. Hiding a container hides its entire subtree without altering descendants' own hidden flags.
+- `yard::Hide` (**View > Hide Node** or via the Command Palette) hides the focused node. Hidden nodes retain their view and in-memory state, take no space in splits, preserve their split share or fixed size, and drop their tab from tab bars. Hiding a container hides its entire subtree without altering descendants' own hidden flags. When the hidden node had the focus, the focus moves to the next shown node beside it, else the one before it, else the nearest shown node around them; a row or a column passes it to its first shown child, and a tabs container takes it itself. So pressing Hide again hides that node too. Removing the focused node moves the focus the same way.
 - Required nodes (and any ancestor containing a required node) cannot be hidden or removed.
 - Extensions can place `yard.toggle` buttons (commonly in the status bar) that show or hide a target node on click. A toggle configured with `alone: true` hides other visible siblings in the same slot before showing its target.
 - Components that report themselves empty take no space in splits and tabs automatically without recording a hide operation; they reappear as soon as they have content again.

@@ -58,7 +58,7 @@ When keyboard focus sits inside nested components, YARD resolves the **innermost
 - `yard_shell::node_bounds(cx, node) -> Option<Bounds<Pixels>>`: last drawn bounds of a shown node.
 - `yard_shell::selected_tab(cx, tabs) -> Option<NodeId>`: currently selected child of a `yard.tabs` container.
 
-When the focused control goes away, the focus moves to the nearest part around it that is still drawn and can take it, within the same node, page, or side bar view. So the node's keys keep working after a row or a button is removed. When the whole node, page, or view is gone, the focus returns to the window. While a modal is open, the focus stays inside it.
+When the focused control goes away, the focus moves to the nearest part around it that is still drawn and can take it, within the same node, page, or side bar view. So the node's keys keep working after a row or a button is removed. When the whole node is hidden or removed, the focus moves to the node beside it; when a side bar closes, to the control that last had it in the body; otherwise to the window. While a modal is open, the focus stays inside it.
 
 Expected refusals inside `layout-action` log at `INFO` without changing focus or layout:
 

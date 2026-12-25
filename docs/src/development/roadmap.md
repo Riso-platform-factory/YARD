@@ -42,6 +42,6 @@ Items noted across engine roadmaps that are not yet scheduled:
 - **Layout:** single-operation undo; replacing a node's component; wrapping a node; edit mode with outlines and slots; collapsible accordion container; per-extension mutation permissions; per-project layouts; dragging non-tab nodes; animations.
 - **Settings:** comments and trailing commas in `settings.json` (stability roadmap S11); per-project override files; key migration on rename.
 - **Theme:** per-color `theme_overrides` in settings; additional bundled theme families (Ayu, Gruvbox); named syntax colors; file-type icon themes.
-- **Keymap:** base keymaps for other editors and Vim modes; keymap editor UI; key-chord continuation popup; keyboard commands to resize splits and move nodes.
+- **Keymap:** base keymaps for other editors and Vim modes; key-chord continuation popup; keyboard commands to resize splits and move nodes.
 - **Window:** macOS window tabs; dragging nodes between windows.
 - **Packaging and platform:** a command-line launcher opening files or folders in the running instance. Platform features are in the [Platform Roadmap](./platform-roadmap.md).

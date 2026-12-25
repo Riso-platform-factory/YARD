@@ -10,10 +10,11 @@ path = "src/settings_editor.rs"
 
 [features]
 default = ["dev"]
-dev = ["yard_i18n/dev", "yard_settings/dev", "yard_shell/dev", "yard_ui/dev"]
+dev = ["yard_i18n/dev", "yard_keymap/dev", "yard_settings/dev", "yard_shell/dev", "yard_ui/dev", "yard_test/dev"]
 
 [dependencies]
 yard_i18n = { workspace = true, default-features = false }
+yard_keymap = { workspace = true, default-features = false }
 gpui.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -26,3 +27,4 @@ gpui = { workspace = true, features = ["test-support"] }
 log.workspace = true
 schemars.workspace = true
 serde.workspace = true
+yard_test = { workspace = true, default-features = false }

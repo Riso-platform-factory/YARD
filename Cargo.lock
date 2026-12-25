@@ -6692,8 +6692,10 @@ dependencies = [
  "serde_json",
  "tracing",
  "yard_i18n",
+ "yard_keymap",
  "yard_settings",
  "yard_shell",
+ "yard_test",
  "yard_ui",
 ]
 

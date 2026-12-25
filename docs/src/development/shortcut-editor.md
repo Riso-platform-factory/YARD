@@ -28,10 +28,10 @@ Item 1 of [YARD#188](https://github.com/Riso-platform-factory/YARD/issues/188). 
 
 ## Part B: the Shortcuts page (`settings_editor`)
 
-- **A page of Settings:** "Shortcuts" / "Phím tắt", in the side bar after the settings pages, reached with the keyboard like them.
+- **A page of Settings:** "Shortcuts" / "Phím tắt", in the side bar's Preferences group after its settings pages, reached with the keyboard like them. It writes the file whose path `yard_keymap::user_keymap_path(cx)` gives, which `watch_user_keymap` records; an application without a user keymap has no Shortcuts page.
 - **Search** over the action's title, its name, and its keys (case- and accent-insensitive, in the current language). An empty result shows "No shortcuts match".
 - **One row per action:** its title, its keys as the menus show them, its context when it has one, and its source. A row with a conflict shows a warning naming the other action.
-- **Change:** a "Change" button opens key capture in the row. The next key or chord (up to two keystrokes, as the keymap allows) is shown while it is typed and **never runs the shortcut it records**. `enter` saves, `escape` leaves capture without closing the page or saving. "Remove" and "Restore" are buttons in the row; Restore shows only when the file changes that action.
+- **Change:** a "Change" button opens key capture in the row. The next key or chord (up to two keystrokes, as the keymap allows) is shown while it is typed and **never runs the shortcut it records**. `enter` saves, `escape` leaves capture without closing the page or saving. "Remove" and "Restore" are buttons in the row; Restore shows only when the file changes that action. An action that needs an input has no "Change" button.
 - **When `keymap.json` cannot be read,** a callout at the top of the page says so with its problems ([key-bindings](../key-bindings.md)), and the page's change buttons are disabled.
 - **Accessibility:** the rows are a list; each button's name includes the action's title ("Change shortcut for Save"); capture announces "Press the new shortcut".
 

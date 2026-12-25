@@ -30,6 +30,7 @@ YARD's editor (`extensions/settings_editor/src/editor.rs`) shows a flat list of 
      | Preferences | General | Language (`language.locale`); Updates (`updates.*`) |
      | Preferences | Appearance | Theme (`theme.mode`, `theme.light`, `theme.dark`, `theme.product_icon_theme`); Font and spacing (`theme.ui_font_family`, `theme.ui_font_size`, `theme.ui_density`); Advanced (`theme.color_customizations`, collapsed) |
      | Preferences | Accessibility | Accessibility (`accessibility.high_contrast`, `accessibility.reduce_motion`, `accessibility.text_scale`) |
+     | Preferences | Shortcuts | Every action's shortcuts, written to `keymap.json` ([shortcut-editor](./shortcut-editor.md)); shown when the application has a user keymap |
      | System | Network | Proxy (`network.*`) |
      | System | Extensions | Extensions (`extensions.*`) |
 

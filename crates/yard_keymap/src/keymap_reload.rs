@@ -4,13 +4,22 @@ mod layout;
 pub use layout::*;
 
 use crate::read_user_keymap;
-use gpui::App;
+use gpui::{App, Global};
 use std::{path::PathBuf, time::Duration};
 use tracing::Instrument;
 use yard_paths::FileCheck;
 
+struct UserKeymapPath(PathBuf);
+impl Global for UserKeymapPath {}
+
+/// The file watched for user shortcuts, if the application has one.
+pub fn user_keymap_path(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<UserKeymapPath>().map(|path| path.0.clone())
+}
+
 /// Checks `path` once a second and binds the user's keys again when it changes.
 pub fn watch_user_keymap(cx: &mut App, path: PathBuf) {
+    cx.set_global(UserKeymapPath(path.clone()));
     let span = tracing::info_span!("keymap-watch", path = %path.display());
     let _group = span.enter();
     let mut check = FileCheck::new(path.clone());

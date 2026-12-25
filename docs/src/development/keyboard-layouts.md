@@ -93,5 +93,4 @@ The card updates when the layout changes.
 ## Not in this slice
 
 - Remapping shortcuts per layout by hand.
-- A keymap editor.
 - Showing the physical key in a key-binding UI.

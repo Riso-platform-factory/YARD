@@ -74,6 +74,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
 
 mod fields;
 mod labels;
+mod shortcuts;
 mod structured;
 use fields::{FieldControl, field_control};
 pub use fields::{FieldKind, NumberError, field_kind, field_title, parse_number};
@@ -184,6 +185,8 @@ pub struct SettingsEditor {
     section_scroll: ScrollHandle,
     field_scroll: ScrollHandle,
     selected: Option<String>,
+    shortcut_capture: Option<shortcuts::Capture>,
+    shortcut_error: Option<(String, yard_keymap::ShortcutError)>,
     advanced: HashMap<String, AdvancedState>,
     field_values: HashMap<String, Value>,
     inputs: HashMap<Rc<str>, FieldInput>,
@@ -199,9 +202,17 @@ impl SettingsEditor {
         let _group = tracing::info_span!("settings-editor-open").entered();
         let sections = yard_settings::described_sections(cx);
         let view = cx.weak_entity();
-        let observe = yard_settings::observe_described_sections(cx, move |cx| {
+        let mut observe = yard_settings::observe_described_sections(cx, move |cx| {
             let _ = view.update(cx, |_, cx| cx.notify());
         });
+        observe.push(
+            cx.observe_global::<yard_keymap::KeymapProblems>(|this, cx| {
+                if yard_keymap::keymap_problems(cx).file.is_some() {
+                    this.shortcut_capture = None;
+                }
+                cx.notify();
+            }),
+        );
         let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
         let theme_subscription =
             cx.observe_global::<yard_ui::ThemeListChanged>(|_, cx| cx.notify());
@@ -242,7 +253,9 @@ impl SettingsEditor {
             focus: cx.focus_handle(),
             section_scroll: ScrollHandle::new(),
             field_scroll: ScrollHandle::new(),
-            selected: settings_pages(&sections)
+            shortcut_capture: None,
+            shortcut_error: None,
+            selected: settings_pages(&sections, cx)
                 .first()
                 .map(SettingsPage::identity),
             advanced: HashMap::new(),
@@ -1135,7 +1148,7 @@ struct SettingsPage {
     sections: Vec<&'static str>,
 }
 
-fn settings_pages(sections: &[DescribedSection]) -> Vec<SettingsPage> {
+fn settings_pages(sections: &[DescribedSection], cx: &App) -> Vec<SettingsPage> {
     use yard_ui::IconName;
     let mut pages = Vec::new();
     for (key, group, icon, keys) in [
@@ -1157,6 +1170,7 @@ fn settings_pages(sections: &[DescribedSection]) -> Vec<SettingsPage> {
             IconName::PersonArmsSpread,
             &["accessibility"][..],
         ),
+        ("shortcuts", "preferences", IconName::Keyboard, &[][..]),
         ("network", "system", IconName::Globe, &["network"][..]),
         ("extensions", "system", IconName::Plug, &["extensions"][..]),
     ] {
@@ -1169,7 +1183,9 @@ fn settings_pages(sections: &[DescribedSection]) -> Vec<SettingsPage> {
                 })
             })
             .collect();
-        if !registered.is_empty() {
+        if !registered.is_empty()
+            || (key == "shortcuts" && yard_keymap::user_keymap_path(cx).is_some())
+        {
             pages.push(SettingsPage {
                 key,
                 group,
@@ -1258,15 +1274,17 @@ impl Render for SettingsEditor {
                 }
             }
         }
-        let pages = settings_pages(&sections);
+        let pages = settings_pages(&sections, cx);
         if !pages
             .iter()
             .any(|p| Some(p.identity().as_str()) == self.selected.as_deref())
         {
             self.selected = pages.first().map(SettingsPage::identity);
         }
+        let shortcuts_open = self.selected.as_deref() == Some("shortcuts");
+        let search_settings = !shortcuts_open && !query.is_empty();
         let mut matched = std::collections::HashSet::new();
-        for section in &sections {
+        for section in sections.iter().filter(|_| !shortcuts_open) {
             if let Some(properties) = section.schema["properties"].as_object() {
                 for (name, schema) in properties {
                     if query.is_empty()
@@ -1292,10 +1310,10 @@ impl Render for SettingsEditor {
         let mut result_count = 0;
         let mut row_index = 0;
         for page in &pages {
-            if query.is_empty() && Some(page.identity().as_str()) != self.selected.as_deref() {
+            if !search_settings && Some(page.identity().as_str()) != self.selected.as_deref() {
                 continue;
             }
-            if !query.is_empty()
+            if search_settings
                 && !sections
                     .iter()
                     .filter(|section| page.sections.contains(&section.key))
@@ -1312,7 +1330,7 @@ impl Render for SettingsEditor {
                 continue;
             }
             let title = page_title(page, &sections, cx);
-            if query.is_empty() {
+            if !search_settings {
                 fields.push(
                     div()
                         .debug_selector(|| "settings-breadcrumb".into())
@@ -1355,6 +1373,10 @@ impl Render for SettingsEditor {
                             .into_any_element(),
                     );
                 }
+            }
+            if shortcuts_open {
+                result_count = self.render_shortcuts(&query, &mut fields, window, cx);
+                break;
             }
             for section in sections.iter().filter(|s| page.sections.contains(&s.key)) {
                 fields.extend(self.repair_controls(section, window, cx));
@@ -1556,7 +1578,8 @@ impl Render for SettingsEditor {
                 self.controls.insert(id.clone(), focus.clone());
                 let identity = page.identity();
                 let selected = Some(identity.as_str()) == self.selected.as_deref();
-                let dimmed = !query.is_empty()
+                let dimmed = search_settings
+                    && !page.sections.is_empty()
                     && !sections
                         .iter()
                         .filter(|s| page.sections.contains(&s.key))
@@ -1597,6 +1620,8 @@ impl Render for SettingsEditor {
                                 focus.focus(window, cx);
                             }
                             if this.selected.as_deref() != Some(identity.as_str()) {
+                                this.shortcut_capture = None;
+                                this.shortcut_error = None;
                                 this.field_scroll.set_offset(gpui::Point::default());
                                 this.selected = Some(identity.clone());
                             }
@@ -1739,8 +1764,11 @@ impl Render for SettingsEditor {
                     .gap(yard_ui::Space::S16.rems(cx))
                     .pr_2()
                     .track_scroll(&self.field_scroll)
+                    .children(fields)
                     .when(result_count == 0, |panel| {
-                        let message = if query.is_empty() {
+                        let message = if shortcuts_open {
+                            t(cx, "settings_editor.shortcuts.no_matches")
+                        } else if query.is_empty() {
                             t(cx, "settings_editor.empty")
                         } else {
                             t(cx, "settings_editor.no_matches")
@@ -1755,8 +1783,7 @@ impl Render for SettingsEditor {
                                 .child(Label::new(message)),
                             |_, _, _, _| Vec::new(),
                         ))
-                    })
-                    .children(fields),
+                    }),
             );
         yard_ui::production_a11y_element(root, |_, _, _, _| Vec::new())
     }

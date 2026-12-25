@@ -131,6 +131,8 @@ YARD checks `keymap.json` once every second while the application runs. When the
 
 An application changes `keymap.json` for its user with `yard_keymap::shortcuts` (every action with its keys in effect, their source, their conflicts, and the defaults the user removed) and `yard_keymap::change_shortcut` (set, remove, or restore one action's shortcut). The file keeps its sections, their order, their contexts, and their unknown keys; a removed default gets an `unbind` with the default's own keys, so it still matches after a layout change. The change takes effect through the same reload as an edit by hand ([Shortcut Editor](./development/shortcut-editor.md)).
 
+The user does this on the **Shortcuts** page of Settings: search by title, name, or keys, press **Change** and then the new key or chord (it does not run while it is captured), `enter` to save or `escape` to cancel, and **Remove** or **Restore** a shortcut. When `keymap.json` cannot be read, the page says so and its buttons are disabled.
+
 ## Reference
 
 ### Lifecycle Trace Groups

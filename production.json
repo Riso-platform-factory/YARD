@@ -8,12 +8,13 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "f2a4e16fba85556d",
+      "extensions/settings_editor/src/editor.rs": "c06989628e5e9e1c",
       "extensions/settings_editor/src/editor/fields.rs": "31b44e2aedc43db0",
       "extensions/settings_editor/src/editor/labels.rs": "b3b1a2f72315cea7",
+      "extensions/settings_editor/src/editor/shortcuts.rs": "6feaef60831637cf",
       "extensions/settings_editor/src/editor/structured.rs": "5615c16229bc2195"
     },
-    "promoted": "2026-12-22"
+    "promoted": "2026-12-25"
   },
   "yard/menus": {
     "files": {
@@ -107,7 +108,7 @@
   },
   "yard_keymap/keymap_reload": {
     "files": {
-      "crates/yard_keymap/src/keymap_reload.rs": "6667e796b82ac7b5",
+      "crates/yard_keymap/src/keymap_reload.rs": "2dc49475b0136ef4",
       "crates/yard_keymap/src/keymap_reload/bindings.rs": "88d4b548867f5eb8",
       "crates/yard_keymap/src/keymap_reload/layout.rs": "ab86473c75a3f305"
     },

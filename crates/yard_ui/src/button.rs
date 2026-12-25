@@ -2,6 +2,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+use crate::feedback::Spinner;
 use crate::{Icon, IconId, IconName, IconSize, TextColor, icon::resolved_svg};
 use gpui::{
     A11ySubtreeBuilder, AnyView, App, Bounds, Div, Element, ElementId, FocusHandle,
@@ -199,7 +200,9 @@ pub struct Button {
     size: ButtonSize,
     layer: Option<ElevationIndex>,
     disabled: bool,
-    clickable: bool,
+    truncate: bool,
+    full_width: bool,
+    loading: bool,
     click_handler: Option<ClickHandler>,
     toggled: bool,
     focus: Option<FocusHandle>,
@@ -221,7 +224,9 @@ impl Button {
             size: ButtonSize::default(),
             layer: None,
             disabled: false,
-            clickable: false,
+            truncate: false,
+            full_width: false,
+            loading: false,
             click_handler: None,
             toggled: false,
             focus: None,
@@ -292,6 +297,25 @@ impl Button {
         self
     }
 
+    /// Cut a long, dynamic label at the end with an ellipsis.
+    pub fn truncate(mut self, value: bool) -> Self {
+        self.truncate = value;
+        self
+    }
+
+    /// Fill the width of a bounded column.
+    pub fn full_width(mut self, value: bool) -> Self {
+        self.full_width = value;
+        self
+    }
+
+    /// Show a spinner and refuse activation while retaining focus and the tab stop.
+    /// Use the label to describe the pending operation to assistive technology.
+    pub fn loading(mut self, value: bool) -> Self {
+        self.loading = value;
+        self
+    }
+
     pub fn start_icon(mut self, icon: impl Into<IconId>) -> Self {
         self.start_icon = Some(icon.into());
         self
@@ -313,15 +337,32 @@ impl Button {
     }
 
     pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.clickable = true;
-        let callback = Rc::new(callback);
-        self.click_handler = Some(callback.clone());
-        let id = self.id.clone();
-        self.inner = self.inner.on_click(move |_, window, cx| {
-            let _group = tracing::debug_span!("button-click", id = %id).entered();
-            callback(window, cx)
-        });
+        self.click_handler = Some(Rc::new(callback));
         self
+    }
+
+    // GPUI routes pointer, Enter and Space to on_click. Accessibility Click
+    // must take the same path even if loading was set after on_click.
+    fn activation(&self) -> impl Fn(&mut Window, &mut App) + Clone + use<> {
+        let handler = self.click_handler.clone();
+        let id = self.id.clone();
+        let loading = self.loading;
+        let disabled = self.disabled;
+        move |window, cx| {
+            if loading {
+                tracing::trace!(reason = "loading", "button action refused");
+            } else if disabled {
+                tracing::trace!(reason = "disabled", "button action refused");
+            } else if let Some(handler) = &handler {
+                let _group = tracing::debug_span!("button-click", id = %id).entered();
+                handler(window, cx);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn a11y_click_for_test(&self, window: &mut Window, cx: &mut App) {
+        self.activation()(window, cx);
     }
 
     /// Uses a caller-owned handle for this control's keyboard focus.
@@ -348,19 +389,21 @@ impl Button {
             size = ?self.size,
             layer = self.layer.map(tracing::field::debug),
             disabled = self.disabled,
+            loading = self.loading,
             toggled = self.toggled,
             "rendering button",
         );
+        let clickable = self.click_handler.is_some() || self.loading;
         let (focus, toolbar) = crate::toolbar::toolbar_control(
             self.control_focus(window, cx),
-            self.clickable && !self.disabled,
+            clickable && !self.disabled,
             window,
             cx,
         );
         let row_control = crate::virtual_list::controls::register(
             &self.id,
             &focus,
-            self.clickable && !self.disabled,
+            clickable && !self.disabled,
             true,
             window,
             || {
@@ -380,16 +423,31 @@ impl Button {
         } else {
             TextColor::Default
         };
-        let content = button_content(
+        let inner = if clickable {
+            let click = self.activation();
+            let a11y_click = click.clone();
+            self.inner
+                .on_click(move |_, window, cx| click(window, cx))
+                .on_a11y_action(Action::Click, move |_, window, cx| a11y_click(window, cx))
+        } else {
+            self.inner
+        };
+        let spinner = self
+            .loading
+            .then(|| Spinner::new((self.id, "loading"), self.label.clone()).decorative());
+        let content = labelled_content(
             self.label,
             label_color,
             self.start_icon.map(|id| Icon::new(id).color(icon_color)),
             self.end_icon.map(|id| Icon::new(id).color(icon_color)),
+            self.truncate,
+            spinner,
             cx,
         );
         let control = ButtonControl {
             field: self.field,
-            inner: a11y_click(self.inner, self.click_handler, self.disabled, self.id)
+            inner: inner
+                .when(self.full_width, |button| button.full_width())
                 .track_focus(&focus)
                 .child(content),
             disabled: self.disabled,
@@ -398,6 +456,10 @@ impl Button {
         };
         toolbar.wrap(
             with_focus_ring(decorate(control, window, cx), &focus, window, cx)
+                .when(self.full_width, |element| element.w_full())
+                .when(self.truncate, |element| {
+                    element.flex_initial().min_w_0().max_w_full()
+                })
                 .when_some(row_control, |element, wrap| wrap(element)),
         )
     }
@@ -565,25 +627,59 @@ pub(crate) fn button_content(
     end: Option<Icon>,
     cx: &App,
 ) -> Div {
-    ui::h_flex()
-        .gap(ui::DynamicSpacing::Base04.rems(cx))
-        .children(start)
-        .child(
+    labelled_content(label, color, start, end, false, None, cx)
+}
+
+fn labelled_content(
+    label: SharedString,
+    color: ui::Color,
+    start: Option<Icon>,
+    end: Option<Icon>,
+    truncate: bool,
+    spinner: Option<Spinner>,
+    cx: &App,
+) -> Div {
+    let label = if crate::forced_colors_active(cx) {
+        crate::Label::new(label)
+            .color(if color == ui::Color::Disabled {
+                TextColor::Disabled
+            } else {
+                TextColor::Default
+            })
+            .when(truncate, |label| label.truncate())
+            .into_any_element()
+    } else {
+        ui::Label::new(label)
+            .color(color)
+            .when(truncate, |label| label.single_line().truncate())
+            .into_any_element()
+    };
+    let label = ui::h_flex()
+        .when(truncate, |row| row.min_w_0().overflow_hidden())
+        .justify_between()
+        .child(label);
+    let row = ui::h_flex()
+        .when(truncate, |row| row.min_w_0().overflow_hidden())
+        .gap(ui::DynamicSpacing::Base04.rems(cx));
+    let row = match (spinner, start) {
+        (Some(spinner), Some(_)) => row.child(spinner).child(label),
+        // Without an icon slot, preserve the label's intrinsic width under the spinner.
+        (Some(spinner), None) => row.child(
             ui::h_flex()
-                .justify_between()
-                .child(if crate::forced_colors_active(cx) {
-                    crate::Label::new(label)
-                        .color(if color == ui::Color::Disabled {
-                            TextColor::Disabled
-                        } else {
-                            TextColor::Default
-                        })
-                        .into_any_element()
-                } else {
-                    ui::Label::new(label).color(color).into_any_element()
-                }),
-        )
-        .children(end)
+                .relative()
+                .when(truncate, |slot| slot.min_w_0())
+                .child(label.invisible())
+                .child(
+                    ui::h_flex()
+                        .absolute()
+                        .inset_0()
+                        .justify_center()
+                        .child(spinner),
+                ),
+        ),
+        (None, start) => row.children(start).child(label),
+    };
+    row.children(end)
 }
 
 /// A compact icon button in Zed's styles and sizes.

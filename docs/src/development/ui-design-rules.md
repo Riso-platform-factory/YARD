@@ -102,7 +102,7 @@ Zed draws every icon from one set: `assets/icons/*.svg` with `IconName` in `crat
      - Filled marks the one principal action of a group;
      - Transparent is for quiet utility chrome;
      - Tinted shows a selected emphasis or a meaning.
-   - **Button sizes:** 22 px by default, 18 compact, 28 medium, 32 large. Buttons take their content's width unless a bounded column calls for full width.
+   - **Button sizes:** 22 px by default, 18 compact, 28 medium, 32 large. Buttons take their content's width unless a bounded column calls for full width (`full_width(true)`). A label that can be long (a name from data) is `truncate(true)`, cut at its end with an ellipsis; a fixed label never is. A button that waits for a result is `loading(true)`: it keeps its width, its focus, and its tab stop, shows a spinner in place of its start icon (a button without one shows the spinner in place of its label, which keeps its space), and takes no clicks; the caller says what it waits for in the label ("Saving…"), which stays the accessible name, since busy is not announced as a state.
 7. **Repeated rows are lists.** Selectable entries use `ListItem` with its start and end slots, `ListHeader`, and `ListSeparator`; never hand-built rows in `div`s.
 8. **Menus share one row specification.** The context menu, the app menu bar's menus, and the dropdown use the same entry, header, and separator metrics, scaled with density and UI font. That single specification serves drawing, hit testing, scrolling, accessibility bounds, and submenu placement.
    - Rows are dense, with an inset hover treatment, and have reserved leading and trailing slots.

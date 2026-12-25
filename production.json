@@ -627,9 +627,9 @@
   },
   "yard_ui/button": {
     "files": {
-      "crates/yard_ui/src/button.rs": "a877e2d0c1fc78be"
+      "crates/yard_ui/src/button.rs": "b49cff07ebf0db9f"
     },
-    "promoted": "2026-12-24"
+    "promoted": "2026-12-25"
   },
   "yard_ui/card": {
     "files": {

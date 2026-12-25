@@ -317,3 +317,98 @@ fn a_view_toggling_an_icon_button_sees_its_state_flip(cx: &mut gpui::TestAppCont
     click_center(cx, "TOGGLE");
     assert!(!view.read_with(cx, |this, _| this.on));
 }
+
+struct Blank;
+
+impl gpui::Render for Blank {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[derive(Default)]
+struct TraceFields(String);
+
+impl tracing::field::Visit for TraceFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        use std::fmt::Write;
+        write!(self.0, " {}={value}", field.name()).unwrap();
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write;
+        write!(self.0, " {}={value:?}", field.name()).unwrap();
+    }
+}
+
+#[derive(Clone, Default)]
+struct TraceCapture(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for TraceCapture {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = TraceFields::default();
+        event.record(&mut fields);
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{}{}", event.metadata().level(), fields.0));
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+// YARD#165 item 5a: accessibility Click part of test 3 (kept in-crate so Button needs no
+// public test API; expects `#[cfg(test)] pub(crate) fn a11y_click_for_test(&self, &mut Window, &mut App)`).
+#[gpui::test]
+fn a_loading_buttons_accessibility_click_does_nothing_and_logs_refusal(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::init);
+    let clicks = Rc::new(Cell::new(0usize));
+    let counted = clicks.clone();
+    let button = Button::new("loading-a11y", "Saving…")
+        .loading(true)
+        .on_click(move |_, _| {
+            counted.set(counted.get() + 1);
+        });
+    let trace = TraceCapture::default();
+    let (_view, cx) = cx.add_window_view(|_, _| Blank);
+    tracing::subscriber::with_default(trace.clone(), || {
+        cx.update(|window, cx| {
+            button.a11y_click_for_test(window, cx);
+        });
+    });
+    assert_eq!(
+        clicks.get(),
+        0,
+        "accessibility Click on a loading button must not call on_click"
+    );
+    let lines = trace.0.lock().unwrap();
+    assert!(
+        lines.iter().any(|line| {
+            line.starts_with("TRACE ")
+                && line.contains("button action refused")
+                && (line.contains("reason=loading") || line.contains("reason=\"loading\""))
+        }),
+        "expected TRACE 'button action refused' with reason=\"loading\", got: {lines:?}"
+    );
+}

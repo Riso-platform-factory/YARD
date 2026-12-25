@@ -70,6 +70,14 @@ impl gpui::Render for Page {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .child(Button::new("loading-label", "Saving…").loading(true)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .child(IconButton::new("toggle-icon", IconName::Check).toggle_state(true)),
             )
     }
@@ -178,6 +186,7 @@ fn a_draw_logs_each_buttons_id_and_a_click_groups_the_owners_line(cx: &mut TestA
             "quiet",
             "icon-button",
             "toggle-label",
+            "loading-label",
             "toggle-icon",
         ] {
             let draws: Vec<_> = captured
@@ -205,6 +214,10 @@ fn a_draw_logs_each_buttons_id_and_a_click_groups_the_owners_line(cx: &mut TestA
             greeting.contains("disabled=false"),
             "the draw line says the button is enabled: {greeting}"
         );
+        assert!(
+            greeting.contains("loading=false"),
+            "the draw line says the button is not loading: {greeting}"
+        );
         let quiet = captured
             .lines
             .iter()
@@ -213,6 +226,21 @@ fn a_draw_logs_each_buttons_id_and_a_click_groups_the_owners_line(cx: &mut TestA
         assert!(
             quiet.contains("disabled=true"),
             "the draw line says the button is disabled: {quiet}"
+        );
+        assert!(
+            quiet.contains("loading=false"),
+            "the draw line says the disabled button is not loading: {quiet}"
+        );
+        let loading_label = captured
+            .lines
+            .iter()
+            .find(|line| line.contains("loading-label"))
+            .unwrap();
+        assert!(
+            loading_label.contains("loading=true")
+                && loading_label.contains("style=Subtle")
+                && loading_label.contains("size=Default"),
+            "the draw line says the button is loading, with its style and size: {loading_label}"
         );
         for id in ["toggle-label", "toggle-icon"] {
             let line = captured
@@ -226,6 +254,12 @@ fn a_draw_logs_each_buttons_id_and_a_click_groups_the_owners_line(cx: &mut TestA
                     && line.contains("size=Default"),
                 "the draw line says the button is toggled, with its style and size: {line}"
             );
+            if id == "toggle-label" {
+                assert!(
+                    line.contains("loading=false"),
+                    "the draw line says the toggled button is not loading: {line}"
+                );
+            }
         }
         captured.lines.clear();
         captured.entered.clear();

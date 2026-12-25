@@ -12,7 +12,7 @@ Zed has no keyboard path into its list rows' buttons: its pickers act on the sel
 
 ### 1. What a row may hold
 
-- A row's content may hold YARD's focusable controls: `Button`, `IconButton`, `Checkbox`, `Switch`, and `RadioGroup`. They are the same controls as anywhere else, with their looks, states, and focus rings ([ui-design-rules](./ui-design-rules.md)).
+- A row's content may hold YARD's focusable controls: `Button`, `IconButton`, `Checkbox`, `Switch`, `RadioGroup`, and a control the application writes with `CustomControl` ([keyboard-navigation](./keyboard-navigation.md)). They are the same controls as anywhere else, with their looks, states, and focus rings ([ui-design-rules](./ui-design-rules.md)).
 - Each control has an id unique in the list. The application derives it from the row's id (for example `(row_id, "approve")`). Two controls with one id share their state, as two rows do; the list logs it as it logs duplicate row ids.
 - Text inputs in rows are not in this slice.
 - Nothing changes for a row without controls.

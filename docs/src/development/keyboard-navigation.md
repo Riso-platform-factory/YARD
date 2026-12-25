@@ -88,6 +88,20 @@ Tab bars and lists are one tab stop each: the arrows move inside them ("roving t
   - **Each enabled control inside it is its own tab stop,** in drawing order, where the toolbar is drawn. This includes controls drawn by descendant views and by views GPUI caches and replays. `Tab` and `Shift+Tab` go through them like any other controls.
   - **`Left` and `Right` move between its controls** (`Button`, `IconButton`, `Switch`, `Dropdown` trigger) and stop at the ends. A `TextInput` inside keeps its arrows for its text.
   - **Why not one stop for the whole toolbar,** as WAI-ARIA recommends: GPUI at the pinned revision replays a cached view's tab stops privately, so a toolbar cannot make its members' stops depend on which member was used last without changing GPUI. A first attempt, which redirected the focus with a keystroke hook, broke accessibility focus and `Tab`-prefixed shortcuts. `TODO(keyboard-navigation): make a toolbar one tab stop. Unblocked when GPUI lets an element set the tab stops of cached descendants.`
+- **A control the application writes itself** (#165) joins a toolbar and a list row as YARD's own controls do, through `yard_ui::CustomControl`:
+
+  ```rust
+  CustomControl::new("pin", focus_handle.clone(), "Pin")
+      .disabled(!can_pin)
+      .on_click(|window, cx| { /* pin */ })
+      .child(Icon::new(IconName::Pin))
+  ```
+
+  - It is a container: `ParentElement` and `Styled`, drawn as the application styles it. It draws the focus ring after keyboard input, as every control does, and never after the mouse.
+  - Inside a `Toolbar` it is a tab stop of its own, and `Left` and `Right` move to and from it as between `Button`s. Inside a list row it is one of the row's controls ([list-row-controls](./list-row-controls.md)).
+  - `enter`, `space`, a click, and the accessibility `Click` call `on_click` once. It is `Role::Button` with the label as its name.
+  - Disabled: no tab stop, no click, no key, no accessibility action, and `Disabled` on its node.
+  - It adds no log group of its own: the toolbar's and the row's traces are kept, and its click runs in a `custom-control-click{id}` span at `debug`.
 - **Arrows never leak:** arrows inside a `TextInput` keep their text meaning, because the input's context is deeper.
 
 ## Logging
@@ -131,6 +145,7 @@ The lead drives it from the keyboard and checks the rings, the order, and VoiceO
 
 ## Stages
 
+- **`yard_ui/custom_control`** (#165) is a new production part, stamped after review. `Button`, `Switch`, and `Dropdown` keep their own code; moving them onto it is not in this change.
 - **Production parts are changed in place** and stamped again after each part's review, by the standing approval:
   - `yard_ui`: `button`, `switch`, `dropdown`, `text_input`, `list`, `tabs`, `title_bar`, `status_bar`, `modal_layer`, `theming`;
   - `yard_shell/shell`;

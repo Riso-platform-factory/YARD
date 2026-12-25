@@ -657,6 +657,12 @@
     },
     "promoted": "2026-12-15"
   },
+  "yard_ui/custom_control": {
+    "files": {
+      "crates/yard_ui/src/custom_control.rs": "5ea33782db654ed1"
+    },
+    "promoted": "2026-12-25"
+  },
   "yard_ui/data_table": {
     "files": {
       "crates/yard_ui/src/data_table.rs": "b3ffbf76e6a0392f"

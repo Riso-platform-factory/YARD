@@ -17,6 +17,7 @@ mod card;
 mod checkbox;
 mod client_decorations;
 mod colors;
+mod custom_control;
 mod data_table;
 mod date_pickers;
 mod divider;
@@ -81,6 +82,7 @@ pub use colors::{
     close_color_namespace_claims, color, color_namespace_status, forced_colors_active,
     high_contrast, register_colors, register_window_bar_colors, set_high_contrast,
 };
+pub use custom_control::CustomControl;
 pub use data_table::*;
 pub use date_pickers::{
     DateConstraints, DatePicker, DateRange, DateRangePicker, TimeConstraints, TimePicker,

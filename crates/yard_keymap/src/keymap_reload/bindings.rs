@@ -79,29 +79,36 @@ impl BindingSpec {
     /// Builds the binding with the current keyboard mapper, or with `mapper`
     /// when one is given. A binding that cannot be built is skipped with an
     /// `INFO` naming it.
-    pub(crate) fn build(&self, cx: &App, mapper: Option<KeystrokeMapper>) -> Option<KeyBinding> {
-        let refuse = |reason: &str| {
-            tracing::info!(
-                keys = self.keystrokes.as_str(),
-                action = self.action_name,
-                context = self.context.as_deref().unwrap_or(""),
-                reason,
-                "binding refused"
-            );
-            None
-        };
+    fn build(&self, cx: &App, mapper: Option<KeystrokeMapper>) -> Option<KeyBinding> {
+        self.try_build(cx, mapper)
+            .inspect_err(|reason| {
+                tracing::info!(
+                    keys = self.keystrokes.as_str(),
+                    action = self.action_name,
+                    context = self.context.as_deref().unwrap_or(""),
+                    reason = reason.as_str(),
+                    "binding refused"
+                );
+            })
+            .ok()
+    }
+
+    /// Inspect a binding without logging a refusal again when listing shortcuts.
+    pub(crate) fn try_build(
+        &self,
+        cx: &App,
+        mapper: Option<KeystrokeMapper>,
+    ) -> Result<KeyBinding, String> {
         if self.keystrokes.split_whitespace().next().is_none() {
-            return refuse("empty key sequence");
+            return Err("empty key sequence".into());
         }
-        let context = match self
+        let context = self
             .context
             .as_deref()
             .map(KeyBindingContextPredicate::parse)
-        {
-            None => None,
-            Some(Ok(predicate)) => Some(Rc::new(predicate)),
-            Some(Err(error)) => return refuse(&error.to_string()),
-        };
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .map(Rc::new);
         let loaded = match mapper {
             None => KeyBinding::load(
                 &self.keystrokes,
@@ -118,12 +125,9 @@ impl BindingSpec {
                 let os = cx.platform_info().os;
                 let mut mapped = Vec::new();
                 for source in self.keystrokes.split_whitespace() {
-                    match Keystroke::parse_with_os(source, os) {
-                        Ok(keystroke) => {
-                            mapped.push(mapper(keystroke, self.use_key_equivalents).unparse(os))
-                        }
-                        Err(error) => return refuse(&error.to_string()),
-                    }
+                    let keystroke =
+                        Keystroke::parse_with_os(source, os).map_err(|error| error.to_string())?;
+                    mapped.push(mapper(keystroke, self.use_key_equivalents).unparse(os));
                 }
                 KeyBinding::load(
                     &mapped.join(" "),
@@ -134,19 +138,12 @@ impl BindingSpec {
                     cx,
                 )
             }
-        };
-        match loaded {
-            Ok(binding)
-                if binding
-                    .keystrokes()
-                    .iter()
-                    .any(|keystroke| keystroke.key().is_empty()) =>
-            {
-                refuse("missing key after `-`")
-            }
-            Ok(binding) => Some(binding),
-            Err(error) => refuse(&error.to_string()),
         }
+        .map_err(|error| error.to_string())?;
+        if loaded.keystrokes().iter().any(|key| key.key().is_empty()) {
+            return Err("missing key after `-`".into());
+        }
+        Ok(loaded)
     }
 }
 

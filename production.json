@@ -108,10 +108,17 @@
   "yard_keymap/keymap_reload": {
     "files": {
       "crates/yard_keymap/src/keymap_reload.rs": "6667e796b82ac7b5",
-      "crates/yard_keymap/src/keymap_reload/bindings.rs": "6bc125aa35767b9a",
+      "crates/yard_keymap/src/keymap_reload/bindings.rs": "88d4b548867f5eb8",
       "crates/yard_keymap/src/keymap_reload/layout.rs": "ab86473c75a3f305"
     },
-    "promoted": "2026-12-24"
+    "promoted": "2026-12-25"
+  },
+  "yard_keymap/shortcuts": {
+    "files": {
+      "crates/yard_keymap/src/shortcuts.rs": "ea6b7ecdb647de9b",
+      "crates/yard_keymap/src/shortcuts/edit.rs": "baa6f7d8a3f2dd56"
+    },
+    "promoted": "2026-12-25"
   },
   "yard_keymap/user_keymap": {
     "files": {

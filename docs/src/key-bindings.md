@@ -129,6 +129,8 @@ See [keyboard-layouts](./development/keyboard-layouts.md) for every rule.
 
 YARD checks `keymap.json` once every second while the application runs. When the file changes (or is created or deleted), YARD reads it first. When the file can be used, YARD clears all active key bindings, re-applies the saved shell and extension defaults, and binds the file's shortcuts. When it cannot, nothing changes. A deleted file can be used: it has no shortcuts.
 
+An application changes `keymap.json` for its user with `yard_keymap::shortcuts` (every action with its keys in effect, their source, their conflicts, and the defaults the user removed) and `yard_keymap::change_shortcut` (set, remove, or restore one action's shortcut). The file keeps its sections, their order, their contexts, and their unknown keys; a removed default gets an `unbind` with the default's own keys, so it still matches after a layout change. The change takes effect through the same reload as an edit by hand ([Shortcut Editor](./development/shortcut-editor.md)).
+
 ## Reference
 
 ### Lifecycle Trace Groups

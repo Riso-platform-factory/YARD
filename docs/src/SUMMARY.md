@@ -84,6 +84,7 @@
   - [Window Bars](./development/window-bars.md)
   - [Cache Directory](./development/cache-dir.md)
   - [Keyboard Layouts](./development/keyboard-layouts.md)
+  - [Shortcut Editor](./development/shortcut-editor.md)
   - [Text Area](./development/text-area.md)
   - [Form Controls](./development/form-controls.md)
   - [Context Menu](./development/context-menu.md)

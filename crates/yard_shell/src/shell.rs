@@ -960,6 +960,10 @@ impl Render for StatusBarFrame {
         for item in center {
             bar = bar.center(item);
         }
+        if let Some(keys) = window.pending_input_keystrokes() {
+            let text = yard_ui::text_for_keystrokes(keys, cx);
+            bar = bar.right(yard_ui::Label::caption(text));
+        }
         for item in right {
             bar = bar.right(item);
         }
@@ -1877,9 +1881,13 @@ impl Default for Registry {
                     SlotName::parse("center").unwrap(),
                     SlotName::parse("right").unwrap(),
                 ],
-                create: Rc::new(|node, _, _, cx| {
-                    cx.new(|_| StatusBarFrame {
-                        node: node.id.clone(),
+                create: Rc::new(|node, _, window, cx| {
+                    cx.new(|cx| {
+                        cx.observe_pending_input(window, |_, _, cx| cx.notify())
+                            .detach();
+                        StatusBarFrame {
+                            node: node.id.clone(),
+                        }
                     })
                     .into()
                 }),

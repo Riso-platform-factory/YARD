@@ -843,14 +843,28 @@ fn shortcut(item: &Item, window: &Window, cx: &App) -> Option<String> {
         Some(focus) => window.highest_precedence_binding_for_action_in(action.as_ref(), focus),
         None => window.highest_precedence_binding_for_action(action.as_ref()),
     }?;
-    Some(
-        binding
-            .keystrokes()
-            .iter()
-            .map(|key| key.display(cx.platform_info().os).to_string())
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
+    Some(shortcut_text(
+        binding.keystrokes(),
+        cx,
+        gpui::KeybindingKeystroke::display,
+    ))
+}
+
+/// Formats the keys pressed so far using the same platform labels as menu shortcuts.
+pub fn text_for_keystrokes(keys: &[gpui::Keystroke], cx: &App) -> String {
+    shortcut_text(keys, cx, gpui::Keystroke::display)
+}
+
+fn shortcut_text<K>(
+    keys: &[K],
+    cx: &App,
+    display: fn(&K, gpui::OperatingSystem) -> gpui::KeystrokeDisplay<'_>,
+) -> String {
+    let os = cx.platform_info().os;
+    keys.iter()
+        .map(|key| display(key, os).to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn item_node(item: &Item, expanded: bool, submenu: bool, window: &Window, cx: &App) -> Node {

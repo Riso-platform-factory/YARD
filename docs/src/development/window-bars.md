@@ -67,7 +67,7 @@ The extension draws none of these.
 - **Blank space** anywhere in the bar drags the window, and a double-click maximizes or restores it.
 - **YARD moves the window itself on macOS and Linux,** whether the bar is `Plain` or `Joined`: a press on blank space followed by a move with the button down starts it. On macOS the window options say that the application owns the title bar's drag, so AppKit neither moves the window from a control nor delays a click in the bar. In fullscreen, dragging the bar does nothing. On Windows the system moves the window.
 
-The status bar has the same three groups, without toggles, view icons, or window controls.
+The status bar has the same three groups, without toggles, view icons, or window controls. While a shortcut waits for its next key, the shell shows the keys pressed so far at the start of the right group, in that window, written as in menus. This never makes a hidden status bar appear.
 
 ## The body's page and the middle of the bars
 

@@ -38,7 +38,7 @@ Every visible layout node can take keyboard focus, and actions run against the f
 | `yard::FocusNextRegion` | `f6` | `f6` | *(global)* | Move the focus to the next [region](./layout.md#focus) that holds something focusable |
 | `yard::FocusPreviousRegion` | `shift-f6` | `shift-f6` | *(global)* | Move the focus to the previous region |
 
-Directional focus chords (`cmd-k cmd-left`, etc.) wait up to one second for the second keystroke. Focus moves by `4px` probes from the midpoint of the focused node's edge, crossing container chrome such as tab bars, and stops without wrapping when no leaf node lies in that direction.
+Directional focus chords (`cmd-k cmd-left`, etc.) wait for the second keystroke until another key is pressed or the focus moves. The status bar, when it is visible, shows the keys pressed so far. Focus moves by `4px` probes from the midpoint of the focused node's edge, crossing container chrome such as tab bars, and stops without wrapping when no leaf node lies in that direction.
 
 The page actions do nothing while a modal is open. `yard::SelectNextTab` and `yard::SelectPreviousTab` are not page actions: they target the nearest ancestor `yard.tabs` container of the focused node, wrap around past the first or last tab, exit zoom if a zoomed node lives inside that container, and move keyboard focus to that tabs container.
 

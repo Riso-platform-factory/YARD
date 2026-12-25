@@ -12,7 +12,7 @@ Both share the same style, size, surface layer, state, and interaction builders:
 - **States:** `.disabled(bool)`, `.toggle_state(bool)`, and `.selected_style(ButtonStyle)`.
 - **Interaction:** `.on_click(|window, cx| ...)` and `.tooltip(...)` (tooltips also display when a button is disabled).
 
-`Button` adds `.start_icon(icon)` and `.end_icon(icon)`, each taking a built-in `IconName` or a registered `IconId`. `IconButton` adds `.icon_size(IconSize)`, `.icon_color(TextColor)`, and `.shape(IconButtonShape)` (`Wide` by default, or `Square`).
+`Button` adds `.start_icon(icon)` and `.end_icon(icon)`, each taking a built-in `IconName` or a registered `IconId`. It also has `.truncate(bool)` for a label that can be long (a name from data: it is cut at its end with an ellipsis, and the button shrinks in a bounded container; a fixed label is never truncated), `.full_width(bool)` to fill a bounded column, and `.loading(bool)` for a button that waits for a result: it keeps its width, focus, and tab stop, shows a spinner in place of its start icon (or of its label when it has none), and takes no clicks. Say what it waits for in the label ("Saving…"); busy is not announced as a state. `IconButton` adds `.icon_size(IconSize)`, `.icon_color(TextColor)`, and `.shape(IconButtonShape)` (`Wide` by default, or `Square`).
 
 Clicking a `Button` or `IconButton` wraps its callback in `tracing::debug_span!("button-click", id = %id)`.
 

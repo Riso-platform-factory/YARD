@@ -7,6 +7,8 @@ use gpui::{App, TestAppContext};
 use yard_shell::Extension;
 use yard_test::{TestApp, capture_logs};
 
+yard_test::install_before_main!();
+
 fn init(_: &mut App, _: &Extension) {}
 
 #[gpui::test]
@@ -28,6 +30,7 @@ fn boots(cx: &mut TestAppContext) {
 ## Checking Logs
 
 - `capture_logs(|trace| …)` captures the lifecycle trace and the diagnostic log; `capture_trace` the trace only. `trace.group(name)`, `groups()`, `lines_in(group)`, `errors()`, `warnings()`, and `assert_no_errors()` check them.
+- A test file that captures logs writes `yard_test::install_before_main!();` once, at its top: it installs the kit's logger before GPUI's test runner sets up one of its own. A file that installs its own `log` logger does it in a `#[ctor::ctor(unsafe)]` function, not inside a test.
 - Captures take a shared lock and cannot nest, so tests that use them can share a test binary. A test of work on other threads uses `capture_logs_on_all_threads`, alone in its own test file.
 - Run new logging tests many times (for example 20) before trusting them.
 

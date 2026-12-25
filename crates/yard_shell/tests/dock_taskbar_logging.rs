@@ -43,6 +43,8 @@ use yard_shell::{
 };
 use yard_test::{Trace, TraceGroup, capture_logs, capture_logs_on_all_threads};
 
+yard_test::install_before_main!();
+
 const CANARY_BADGE_COUNT: u32 = 42_719;
 const CANARY_BADGE_COUNT_STR: &str = "42719";
 const CANARY_BADGE_FAIL_COUNT: u32 = 88_317;
@@ -845,5 +847,26 @@ fn windows_failed_progress_rollback_logs_one_diagnostic_warn_and_repairs() {
             );
         }
         trace.assert_no_errors();
+    });
+}
+
+#[test]
+fn logger_is_installed_before_main_and_routes_to_capture() {
+    let _lock = all_threads_lock::lock_binary();
+    assert!(
+        yard_test::logs::installed_before_main(),
+        "yard_test logger must be installed before main"
+    );
+    capture_logs(|trace| {
+        log::warn!(target: "yard_shell::guard", "installed before main");
+        assert!(
+            trace.records().iter().any(|record| {
+                record.level == log::Level::Warn
+                    && record.target == "yard_shell::guard"
+                    && record.message == "installed before main"
+            }),
+            "log::logger() must route to yard_test capture: {:?}",
+            trace.records()
+        );
     });
 }

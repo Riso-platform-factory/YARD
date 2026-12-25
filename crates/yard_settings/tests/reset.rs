@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -17,9 +17,20 @@ use yard_settings::{
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static LOGGER_INIT: OnceLock<()> = OnceLock::new();
+static TRACING_INIT: OnceLock<()> = OnceLock::new();
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 static TRACE_EVENTS: Mutex<Vec<(tracing::Level, String)>> = Mutex::new(Vec::new());
+static INSTALLED_BEFORE_MAIN: AtomicBool = AtomicBool::new(false);
+
+// Runs before `main` so harnesses that call `try_init` per test cannot claim the log slot.
+// Only installs the static logger and sets the atomic max-level filter (no panics/TLS/threads).
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    if log::set_logger(&Diagnostics).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+        INSTALLED_BEFORE_MAIN.store(true, Ordering::Release);
+    }
+}
 
 fn test_lock() -> MutexGuard<'static, ()> {
     TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -104,10 +115,8 @@ struct CapturedLogs {
 }
 
 fn capture_logs<R>(f: impl FnOnce() -> R) -> (R, CapturedLogs) {
-    LOGGER_INIT.get_or_init(|| {
+    TRACING_INIT.get_or_init(|| {
         tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
     });
     DIAGNOSTICS.lock().unwrap().clear();
     TRACE_EVENTS.lock().unwrap().clear();
@@ -781,5 +790,22 @@ fn register_describe_type_mismatch_refuses_with_no_warn(cx: &mut TestAppContext)
             .all(|(level, _)| *level > tracing::Level::WARN),
         "register::<Sample>/reset::<Impostor> mismatch must log no trace warn/error, got: {:?}",
         reset_logs.traces
+    );
+}
+
+#[test]
+fn logger_is_installed_before_main_and_routes_to_diagnostics() {
+    let _guard = test_lock();
+    assert!(
+        INSTALLED_BEFORE_MAIN.load(Ordering::Acquire),
+        "Diagnostics logger must be installed before main"
+    );
+    let ((), captured) = capture_logs(|| {
+        log::warn!(target: "yard_settings::guard", "installed before main");
+    });
+    assert_eq!(
+        captured.diagnostics,
+        vec![(log::Level::Warn, "installed before main".to_owned())],
+        "log::logger() must route to Diagnostics capture"
     );
 }

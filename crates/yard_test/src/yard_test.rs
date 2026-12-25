@@ -5,6 +5,6 @@ pub mod logs;
 
 pub use harness::{TestApp, TestAppBuilder, press_key};
 pub use logs::{
-    DiagnosticRecord, Trace, TraceGroup, TraceLine, capture_logs, capture_logs_on_all_threads,
-    capture_trace,
+    __ctor, __install_before_main, DiagnosticRecord, Trace, TraceGroup, TraceLine, capture_logs,
+    capture_logs_on_all_threads, capture_trace,
 };

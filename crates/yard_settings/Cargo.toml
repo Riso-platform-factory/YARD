@@ -34,4 +34,5 @@ objc2-core-foundation = { workspace = true, features = ["CFPreferences", "CFProp
 windows = { workspace = true, features = ["Win32_System_Registry", "Win32_Foundation"] }
 
 [dev-dependencies]
+ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

@@ -4,7 +4,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, ThreadId},
 };
@@ -23,6 +23,44 @@ static INSTALL_ROUTER: OnceLock<Result<(), tracing::dispatcher::SetGlobalDefault
 static NEXT_GROUP_ID: AtomicU64 = AtomicU64::new(1);
 static INSTALL_LOGGER: OnceLock<Result<(), log::SetLoggerError>> = OnceLock::new();
 static LOGGER: DiagnosticLogger = DiagnosticLogger(Mutex::new(None));
+static INSTALLED_BEFORE_MAIN: AtomicBool = AtomicBool::new(false);
+
+#[doc(hidden)]
+pub use ctor as __ctor;
+
+/// Installs `yard_test`'s static diagnostic logger before `main`.
+///
+/// Must stay free of panics, thread spawning, TLS, heap allocation, and `std::env` access.
+/// The tracing router is still installed lazily on the first capture inside a test body.
+#[doc(hidden)]
+pub fn __install_before_main() {
+    if INSTALL_LOGGER
+        .get_or_init(|| log::set_logger(&LOGGER))
+        .is_ok()
+    {
+        INSTALLED_BEFORE_MAIN.store(true, Ordering::Release);
+    }
+}
+
+/// Reports whether `yard_test`'s diagnostic logger was installed before `main`.
+#[doc(hidden)]
+pub fn installed_before_main() -> bool {
+    INSTALLED_BEFORE_MAIN.load(Ordering::Acquire)
+}
+
+/// Installs `yard_test`'s diagnostic logger before `main` runs so test harnesses
+/// that call `try_init` before each test body cannot claim the global `log` slot.
+#[macro_export]
+macro_rules! install_before_main {
+    () => {
+        $crate::__ctor::declarative::ctor! {
+            #[ctor(unsafe, anonymous, crate_path = $crate::__ctor)]
+            fn __yard_test_install_before_main() {
+                $crate::__install_before_main();
+            }
+        }
+    };
+}
 
 thread_local! {
     static RECORDING: RefCell<Option<Recorder>> = const { RefCell::new(None) };

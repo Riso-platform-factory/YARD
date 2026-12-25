@@ -96,6 +96,8 @@ fn saving_logs_its_group() {
   - It installs one process-wide `log` logger the first time. That logger records only on the thread running `capture_logs`, and only while it runs.
   - It raises the global maximum `log` level for the capture and puts the previous one back after.
   - If the binary already has a `log` logger, the first `capture_logs` panics and says so.
+- **`install_before_main!()`**, written once at the top of a test file, installs the kit's `log` logger before `main`, with `ctor`, so a test runner that sets up its own logger before each test body (GPUI's `#[gpui::test]` does, with `env_logger`'s `try_init`) finds the slot taken and leaves it. The function it runs only installs the static logger: it does not panic, spawn, or touch thread locals or the environment. The `tracing` router is still installed by the first capture. `yard_test::logs::installed_before_main()` tells a test whether it ran.
+  - Every test file with `#[gpui::test]` that uses a capture writes it. A file that installs its own `log` logger does so in a `#[ctor::ctor(unsafe)]` function, never inside a test. `cargo test -p yard --test test_loggers_before_main` checks every test file of the workspace for both.
 - **What a capture sees is what ran on its own thread.** GPUI's test dispatcher runs the app's foreground and background work on the test thread, so that is all of a `TestApp`'s work. Work on threads the test starts itself is not captured.
 - **`Trace`:**
   - `groups() -> Vec<TraceGroup>`, `lines() -> Vec<TraceLine>`, `records() -> Vec<DiagnosticRecord>`;

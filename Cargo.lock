@@ -9680,6 +9680,7 @@ dependencies = [
 name = "yard_settings"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "gpui",
  "http_client",
  "libc",
@@ -9765,6 +9766,7 @@ dependencies = [
 name = "yard_test"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "gpui",
  "log",
  "serde",

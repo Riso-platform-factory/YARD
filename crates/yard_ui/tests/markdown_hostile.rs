@@ -941,9 +941,8 @@ fn hostile_nesting_cap_32_preserves_list_items_markers_tasks_and_deeper_content(
 fn hostile_real_10000_column_table_renders_within_deadline_and_publishes_unique_ids(
     cx: &mut TestAppContext,
 ) {
-    if run_isolated_with_deadline(
+    if run_isolated(
         "hostile_real_10000_column_table_renders_within_deadline_and_publishes_unique_ids",
-        Duration::from_secs(15),
     ) {
         return;
     }

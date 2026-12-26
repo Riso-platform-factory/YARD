@@ -18,6 +18,7 @@ The research behind this contract is kept by the lead. Its sources:
 - On X11 at the pin, a full-screen window reports ordinary bounds; YARD asks `is_fullscreen()` itself when it saves placement.
 - On X11, YARD queries the selected screen's monitors (RandR) and `_NET_WORKAREA` itself, because GPUI's display is the whole X screen; an initial window is fitted inside the work area of the monitor that contains it. An empty `WAYLAND_DISPLAY` with `DISPLAY` set counts as X11, as GPUI decides.
 - The edited marker is drawn only by macOS (the dot in the close button); other systems show none, as today.
+- On Windows the mouse pointer stays visible while the user types. GPUI hides it during key handling, and on Windows that re-enters its own hit test and logs a borrow error, so YARD sets `CursorHideMode::Never` there. `TODO(gpui-windows-cursor-hit-test)`, [YARD#218](https://github.com/Riso-platform-factory/YARD/issues/218).
 
 ## Sizes
 

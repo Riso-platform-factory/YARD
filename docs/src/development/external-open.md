@@ -157,6 +157,7 @@ The checks read the file system on the UI thread: `canonicalize`, then `metadata
 ## Known limits
 
 - **What the operating system does after the hand-off is not reported.** Examples: no default browser, a broken `xdg-open`, a file type with no application. GPUI logs some of these failures itself, and on Windows its line carries the URL or path. The checks above keep GPUI from logging on the failures they can foresee, such as an `NSURL` parse failure or a missing file.
+- **Inside a Flatpak, behind an older `xdg-dbus-proxy` (Ubuntu 24.04's), `reveal_path` opens the folder instead of showing it in its parent.** GPUI's direct D-Bus call fails with one `ERROR` line, and it falls back to the OpenURI portal's `OpenFile` with the folder's descriptor. [YARD#219](https://github.com/Riso-platform-factory/YARD/issues/219).
 - **On a Unix mount that gives every file an execute bit (FAT, exFAT, NTFS), `open_path` refuses every file.** `reveal_path` still works.
 - **The checks and the hand-off are not atomic.** Another local process could swap the file between them. This is a guard against mistakes and hostile links, not a sandbox.
 - **URLs up to 8192 bytes pass the checks.** Some older Windows handlers stop at 2083 characters.

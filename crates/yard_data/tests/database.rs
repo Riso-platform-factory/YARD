@@ -627,6 +627,82 @@ fn lock_contention_returns_busy_then_recovers() {
 }
 
 #[test]
+fn flush_timeout_returns_false_while_writer_is_blocked_and_true_after_drain() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("data.sqlite");
+    let db = Database::new(file.clone());
+    assert!(
+        db.flush_timeout(Duration::from_millis(50)),
+        "flush_timeout must return true immediately when nothing is queued"
+    );
+
+    db.migrate("a", A_ONE_STEP).wait().unwrap();
+    db.write("a", |tx| {
+        tx.execute(r#"INSERT INTO "a.t" (text) VALUES (?1)"#, ["before-lock"])?;
+        Ok(())
+    })
+    .wait()
+    .unwrap();
+    assert!(db.flush_timeout(Duration::from_secs(2)));
+
+    let locker = rusqlite::Connection::open(&file).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let blocked = db.write("a", |tx| {
+        tx.execute(r#"INSERT INTO "a.t" (text) VALUES (?1)"#, ["during-lock"])?;
+        Ok(())
+    });
+    assert!(
+        !db.flush_timeout(Duration::from_millis(120)),
+        "flush_timeout must return false while the writer is still blocked behind another lock"
+    );
+
+    // Release well inside SQLite's 1 s busy timeout so the queued write commits.
+    locker.execute_batch("ROLLBACK").unwrap();
+    drop(locker);
+
+    assert!(
+        db.flush_timeout(Duration::from_secs(2)),
+        "flush_timeout must return true once every queued request has run"
+    );
+    blocked
+        .wait()
+        .expect("the queued write succeeds after the lock is released");
+
+    let rows = db
+        .read("a", |conn| {
+            let mut stmt = conn.prepare(r#"SELECT text FROM "a.t" ORDER BY id"#)?;
+            let mapped = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .wait()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec!["before-lock".to_owned(), "during-lock".to_owned()]
+    );
+
+    // A zero count only means every request ran, even when a request's Reply reports Busy.
+    let locker = rusqlite::Connection::open(&file).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let failed = db.write("a", |tx| {
+        tx.execute(r#"INSERT INTO "a.t" (text) VALUES (?1)"#, ["busy-write"])?;
+        Ok(())
+    });
+    assert!(
+        db.flush_timeout(Duration::from_secs(2)),
+        "flush_timeout returns true once the Busy request finishes running"
+    );
+    assert!(
+        matches!(failed.wait(), Err(DataError::Busy)),
+        "each request's own outcome still comes from its Reply"
+    );
+    locker.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
 fn queued_writes_run_in_order_and_flush_waits() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("data.sqlite");

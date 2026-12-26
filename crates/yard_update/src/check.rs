@@ -245,8 +245,13 @@ async fn check(
                 .localized_action(
                     |cx| yard_i18n::t(cx, "yard_update.restart"),
                     |_, cx| {
-                        tracing::debug!("restart");
-                        cx.restart();
+                        cx.defer(|cx| {
+                            yard_shell::prepare_to_quit(cx, |cx| {
+                                yard_shell::commit_saves(cx);
+                                tracing::debug!("restart");
+                                cx.restart();
+                            })
+                        });
                     },
                 );
                 if show_toast(cx, extension, toast) {

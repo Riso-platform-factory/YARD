@@ -443,6 +443,52 @@ fn two_window_session_json() -> String {
 }
 
 #[test]
+fn a_failed_quit_without_windows_warns_once_on_reopen() {
+    let _guard = lock();
+    let temp = TempDir::new();
+    let paths = Paths::under(temp.path());
+    write_settings(&paths, "en");
+    let (mut cx, recorder, window, _, _) = boot_and_draw(&paths);
+    cx.update(|cx| yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::KeepAlive));
+    window
+        .update(&mut cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+
+    let state = paths.state_file();
+    if state.exists() {
+        fs::remove_file(&state).unwrap();
+    }
+    fs::create_dir_all(&state).unwrap();
+    cx.update(|cx| {
+        yard_shell::prepare_to_quit(cx, |_| panic!("failed save must keep the app open"))
+    });
+    cx.run_until_parked();
+    fs::remove_dir(&state).unwrap();
+
+    let trace = ToastTrace::default();
+    tracing::subscriber::with_default(trace.clone(), || {
+        for first in [true, false] {
+            let open = cx.update(|cx| yard_app::open_window(cx, test_app(), None, None));
+            let window = cx.foreground_executor().block_test(open);
+            cx.run_until_parked();
+            cx.simulate_window_resize(window, size(px(900.), px(600.)));
+            let lines = redraw(&mut cx, &recorder, window);
+            assert_eq!(
+                lines
+                    .iter()
+                    .any(|line| line
+                        == "Some changes may be lost if you quit before saving finishes."),
+                first,
+                "{lines:#?}"
+            );
+        }
+    });
+    assert_eq!(trace.toast_shows(), [Some("warning".to_owned())]);
+}
+
+#[test]
 fn two_newer_files_show_one_warning_toast_in_english() {
     let _guard = lock();
     let trace = ToastTrace::default();

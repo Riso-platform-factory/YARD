@@ -986,18 +986,40 @@ fn last_window_closed(cx: &mut App) {
     }
     let policy = yard_shell::last_window_policy(cx);
     let keep_alive = yard_shell::has_keep_alive(cx);
-    let _group = tracing::info_span!("last-window-closed", ?policy, keep_alive).entered();
-    let stay_alive = keep_alive
-        || match policy {
-            yard_shell::LastWindowPolicy::PlatformDefault => cfg!(target_os = "macos"),
-            yard_shell::LastWindowPolicy::Quit => false,
-            yard_shell::LastWindowPolicy::KeepAlive => true,
-        };
+    let group = tracing::info_span!("last-window-closed", ?policy, keep_alive);
+    let _entered = group.enter();
+    let stay_alive = !yard_shell::last_window_policy_quits(cx);
     if !stay_alive && yard_shell::wait_for_pending_window_open(cx, last_window_closed) {
         tracing::debug!("quit waits for a window being opened");
         return;
     }
-    if !yard_shell::finish_last_window_close(!stay_alive, cx, |cx| {
+    // A normal close drained while the host was alive. Finish its job hold
+    // synchronously. Direct platform removal has no hold or preflight.
+    if stay_alive || yard_shell::last_window_close_pending(cx) {
+        finish_last_window(!stay_alive, cx);
+    } else if !yard_shell::finish_last_window_close(true, cx, |cx| {
+        let group = group.clone();
+        yard_shell::prepare_to_quit(cx, move |cx| {
+            group.in_scope(|| {
+                if yard_shell::wait_for_pending_window_open(cx, last_window_closed) {
+                    tracing::debug!("quit waits for a window being opened");
+                    return;
+                }
+                finish_last_window(
+                    cx.windows().is_empty() && yard_shell::last_window_policy_quits(cx),
+                    cx,
+                );
+            });
+        });
+    }) {
+        tracing::debug!("staying alive");
+        yard_shell::save_closed_window_state(cx);
+    }
+}
+
+fn finish_last_window(will_quit: bool, cx: &mut App) {
+    if !yard_shell::finish_last_window_close(will_quit, cx, |cx| {
+        yard_shell::commit_saves(cx);
         tracing::debug!("quitting");
         cx.quit();
     }) {

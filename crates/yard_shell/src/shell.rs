@@ -4606,7 +4606,7 @@ fn save(cx: &App) {
     };
     check_layout_file(cx, &path);
     let save_group = || tracing::info_span!("layout-save", operations = ops.len());
-    if skip_saved_file(cx, &path, save_group) {
+    if skip_saved_file(cx, &path, crate::save_queue::SaveReason::Change, save_group) {
         return;
     }
     let _group = save_group().entered();
@@ -6452,6 +6452,7 @@ pub(super) fn saved_file_checked(cx: &App, path: &Path) -> bool {
 pub(super) fn skip_saved_file(
     cx: &App,
     path: &Path,
+    reason: crate::save_queue::SaveReason,
     save_group: impl FnOnce() -> tracing::Span,
 ) -> bool {
     let Some(files) = cx.try_global::<SavedFiles>() else {
@@ -6465,8 +6466,12 @@ pub(super) fn skip_saved_file(
     drop(permissions);
     if first {
         let _group = save_group().entered();
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        tracing::info!(%file, "save skipped");
+        if reason == crate::save_queue::SaveReason::Drain {
+            tracing::info!("save skipped");
+        } else {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            tracing::info!(%file, "save skipped");
+        }
     }
     true
 }
@@ -8673,24 +8678,7 @@ fn request_window_close(window: &mut Window, cx: &mut App) {
         return;
     }
 
-    let group = tracing::info_span!("window-close-request", window = handle.window_id().as_u64());
-    group.in_scope(|| tracing::debug!("close requested"));
-    window
-        .spawn(cx, async move |cx| {
-            async move {
-                let removed = cx.update(|window, cx| {
-                    tracing::debug!("removing the window");
-                    pages::close_window(window, cx);
-                    window.remove_window();
-                });
-                if removed.is_err() {
-                    tracing::debug!("already closed");
-                }
-            }
-            .instrument(group)
-            .await
-        })
-        .detach();
+    crate::close_guard::close_window(handle, cx);
 }
 
 /// The shell of a window recreated from the session: as `new_shell`, but
@@ -9706,6 +9694,13 @@ impl Render for Shell {
     }
 }
 
+pub(super) fn quit_after_saving(cx: &mut App) {
+    crate::commit_saves(cx);
+    tracing::debug!("quitting");
+    pages::close_all_windows(cx);
+    cx.quit();
+}
+
 /// Handles `yard::Quit` for the whole application.
 pub fn handle_quit(cx: &mut App) {
     // TODO(close-guard-session-end): the Dock's Quit, logout, and shutdown end the application without running the close guards. Unblocked by a GPUI hook on each system (applicationShouldTerminate:, WM_QUERYENDSESSION, a session-end hook on Linux). See https://github.com/Riso-platform-factory/YARD/issues/17.
@@ -9715,13 +9710,8 @@ pub fn handle_quit(cx: &mut App) {
             (hook.quit)(cx);
             return;
         }
-        let _group = tracing::info_span!("app-quit", windows = cx.windows().len()).entered();
-        tracing::debug!("quitting");
         // Action dispatch still holds the active window until it returns.
-        cx.defer(|cx| {
-            pages::close_all_windows(cx);
-            cx.quit();
-        });
+        cx.defer(|cx| crate::prepare_to_quit(cx, quit_after_saving));
     });
 }
 

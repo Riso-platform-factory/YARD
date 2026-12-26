@@ -6,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use yard_migrate::LoadStatus;
-use yard_paths::write_atomic;
 use yard_state::{StoreValues, encode_store, load_store};
 
 use super::node_state::{STATE_SAVE_DELAY, STATE_SAVE_MAX_WAIT};
@@ -113,14 +112,14 @@ fn capture_store(cx: &App, name: &str, reason: SaveReason) -> Option<Write> {
     let keys = values.len();
     let save_group =
         move || tracing::info_span!("store-save", extension, keys, reason = reason.as_str());
-    if skip_saved_file(cx, &path, &save_group) {
+    if skip_saved_file(cx, &path, reason, &save_group) {
         return None;
     }
     let group = (reason == SaveReason::Change).then(&save_group);
     Some(Box::new(move || {
         let _group = group.unwrap_or_else(save_group).entered();
         let text = encode_store(&values);
-        if write_atomic(&path, text.as_bytes()).is_err() {
+        if reason.write(&path, text.as_bytes()).is_err() {
             return false;
         }
         tracing::debug!("saved");

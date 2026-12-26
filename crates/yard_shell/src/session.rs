@@ -16,7 +16,6 @@ use std::{
 };
 use yard_layout::{Operation, decode, encode};
 use yard_migrate::{Format, LoadStatus};
-use yard_paths::write_atomic;
 
 use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
 use super::shell::{
@@ -292,13 +291,11 @@ pub fn track_session(cx: &mut App, file: PathBuf) {
         saved_session(cx, &file);
     }
     tracing::debug!(file = %file.display(), "session file set");
-    cx.default_global::<Session>();
-    {
-        let mut state = cx.global::<Session>().0.borrow_mut();
-        state.file = Some(file);
-        state
-            .saves
-            .get_or_insert_with(|| SaveQueue::new(cx, SAVE_DELAY, None, OnQuit::Snapshot, capture));
+    let state = cx.default_global::<Session>().0.get_mut();
+    state.file = Some(file);
+    if state.saves.is_none() {
+        let saves = SaveQueue::new(cx, SAVE_DELAY, None, OnQuit::Snapshot, capture);
+        cx.global_mut::<Session>().0.get_mut().saves = Some(saves);
     }
     queue_save(cx);
 }
@@ -374,7 +371,11 @@ pub(super) fn window_closed(cx: &mut App, id: WindowId) -> bool {
         });
         kept = true;
     }
-    queue_save(cx);
+    // The preflight already captured this window. If startup vetoes the
+    // close it schedules the kept session then.
+    if !crate::close_guard::closing_after_drain(cx, id) {
+        queue_save(cx);
+    }
     kept
 }
 
@@ -454,7 +455,7 @@ fn left_out(cx: &App, id: WindowId, reason: &str) {
 /// Capture every open window before GPUI releases it on quit.
 fn capture(cx: &mut App, reason: SaveReason) -> Option<Write> {
     let file = cx.try_global::<Session>()?.0.borrow().file.clone()?;
-    if skip_saved_file(cx, &file, || tracing::info_span!("session-save")) {
+    if skip_saved_file(cx, &file, reason, || tracing::info_span!("session-save")) {
         return None;
     }
     let (handles, kept) = {
@@ -481,7 +482,7 @@ fn capture(cx: &mut App, reason: SaveReason) -> Option<Write> {
             let (bounds, display) = {
                 let state = cx.global::<Session>().0.borrow();
                 match state.bounds.get(&id) {
-                    Some(saved) if reason != SaveReason::Quit || !window.is_window_active() => {
+                    Some(saved) if reason == SaveReason::Change || !window.is_window_active() => {
                         saved.clone()
                     }
                     _ => placement(window, cx),
@@ -521,12 +522,12 @@ fn capture(cx: &mut App, reason: SaveReason) -> Option<Write> {
         if let Some(original) = backup.as_ref() {
             let mut name = file.file_name().unwrap_or_default().to_os_string();
             name.push(".failed.bak");
-            if write_atomic(&file.with_file_name(name), original).is_err() {
+            if reason.write(&file.with_file_name(name), original).is_err() {
                 return false;
             }
             backup.take();
         }
-        if write_atomic(&file, &bytes).is_err() {
+        if reason.write(&file, &bytes).is_err() {
             return false;
         }
         tracing::debug!("saved");

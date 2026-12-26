@@ -13,7 +13,6 @@ use std::{
     time::Duration,
 };
 use yard_migrate::{Format, LoadStatus};
-use yard_paths::write_atomic;
 
 use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
 use super::shell::{
@@ -278,7 +277,7 @@ impl BoundsTracker {
 fn capture_bounds(cx: &App, file: &Path, reason: SaveReason) -> Option<Write> {
     let (bounds, display) = cx.global::<BoundsFiles>().0[file].latest.borrow().clone()?;
     let save_group = move || tracing::info_span!("window-bounds-save", state = bounds.state.name());
-    if skip_saved_file(cx, file, save_group) {
+    if skip_saved_file(cx, file, reason, save_group) {
         return None;
     }
     let Some(display) = display else {
@@ -295,7 +294,7 @@ fn capture_bounds(cx: &App, file: &Path, reason: SaveReason) -> Option<Write> {
     let group = (reason == SaveReason::Change).then(save_group);
     Some(Box::new(move || {
         let _group = group.unwrap_or_else(save_group).entered();
-        if write_atomic(&file, &bytes).is_err() {
+        if reason.write(&file, &bytes).is_err() {
             return false;
         }
         tracing::debug!("saved");

@@ -485,6 +485,27 @@ impl Database {
         }
     }
 
+    /// Returns whether all requests have run. Their results belong to their replies.
+    pub fn is_idle(&self) -> bool {
+        *self.outstanding.0.lock().unwrap() == 0
+    }
+
+    /// Waits up to `timeout` for the outstanding requests, including failed ones.
+    /// A timeout leaves them running and never resubmits a request.
+    pub fn flush_timeout(&self, timeout: Duration) -> bool {
+        let started = Instant::now();
+        let (count, done) = &*self.outstanding;
+        let mut count = count.lock().unwrap();
+        while *count != 0 {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return false;
+            }
+            (count, _) = done.wait_timeout(count, remaining).unwrap();
+        }
+        true
+    }
+
     fn request<T: Send + 'static>(
         &self,
         extension: &str,

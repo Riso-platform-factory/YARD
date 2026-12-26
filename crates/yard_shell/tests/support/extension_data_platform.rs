@@ -439,7 +439,7 @@ pub fn run_with_real_worker(
         gate: gate.clone(),
         done: done.clone(),
     };
-    let _worker_guard = WorkerGuard {
+    let worker_guard = WorkerGuard {
         dispatcher: dispatcher.clone(),
         gate,
         handle: Some(handle),
@@ -463,5 +463,7 @@ pub fn run_with_real_worker(
         body(cx, control);
     });
 
+    // A task can wake its UI waiter before the worker records the final probe.
+    drop(worker_guard);
     runs.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }

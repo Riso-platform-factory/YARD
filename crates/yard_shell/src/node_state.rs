@@ -11,7 +11,6 @@ use std::{
 };
 use yard_layout::{ComponentId, Node, NodeId};
 use yard_migrate::LoadStatus;
-use yard_paths::write_atomic;
 use yard_state::{self as state_format, SavedNode, WindowStates};
 
 use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
@@ -195,22 +194,15 @@ pub(super) fn close_session_window(cx: &mut App, id: gpui::WindowId) {
 
 fn capture_state(cx: &mut App, reason: SaveReason) -> Option<Write> {
     let path = cx.global::<StateFile>().path.clone();
-    if skip_saved_file(cx, &path, || {
+    if skip_saved_file(cx, &path, reason, || {
         tracing::info_span!("state-save", reason = reason.as_str())
     }) {
         return None;
     }
-    let state_file = cx.global_mut::<StateFile>();
-    let handles = if reason == SaveReason::Quit {
-        std::mem::take(&mut state_file.windows)
-    } else {
-        state_file.windows.clone()
-    };
-    let last_closed = if reason == SaveReason::Quit {
-        state_file.last_closed.get_mut().take()
-    } else {
-        state_file.last_closed.borrow().clone()
-    };
+    // Capture is provisional. A failed save or a cancelled quit can need both again.
+    let state_file = cx.global::<StateFile>();
+    let handles = state_file.windows.clone();
+    let last_closed = state_file.last_closed.borrow().clone();
     let (group, states) = if let Some(saved) = last_closed {
         let group = tracing::info_span!(
             "state-save",
@@ -250,7 +242,7 @@ fn capture_state(cx: &mut App, reason: SaveReason) -> Option<Write> {
     Some(Box::new(move || {
         let _group = group.entered();
         let text = state_format::encode(&states);
-        if write_atomic(&path, text.as_bytes()).is_err() {
+        if reason.write(&path, text.as_bytes()).is_err() {
             return false;
         }
         tracing::debug!("saved");

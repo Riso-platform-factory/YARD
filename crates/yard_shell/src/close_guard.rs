@@ -1,6 +1,6 @@
 //! Extension policy for closing a window or quitting the application.
 
-use crate::{Extension, LastWindowPolicy, Prompt, shell::CloseRequestHook};
+use crate::{Extension, LastWindowPolicy, Prompt, save_queue::Drain, shell::CloseRequestHook};
 use futures::{
     FutureExt,
     channel::oneshot,
@@ -289,9 +289,11 @@ fn window_close_ready(id: WindowId, ready: Option<&WindowCloseReady>, cx: &App) 
     }
 }
 
+// The window drained while it was still a prompt host. A job hook may
+// additionally hold admission until startup decides whether to quit.
 struct PendingLastWindow {
-    commit: QuitCommit,
-    guarded: bool,
+    window: WindowId,
+    commit: Option<QuitCommit>,
 }
 
 impl Global for PendingLastWindow {}
@@ -464,6 +466,11 @@ pub fn last_window_close_pending(cx: &App) -> bool {
     cx.has_global::<PendingLastWindow>()
 }
 
+pub(super) fn closing_after_drain(cx: &App, id: WindowId) -> bool {
+    cx.try_global::<PendingLastWindow>()
+        .is_some_and(|pending| pending.window == id)
+}
+
 /// Resolves the admission hold at the application's deferred last-window decision.
 pub fn finish_last_window_close(
     will_quit: bool,
@@ -476,13 +483,18 @@ pub fn finish_last_window_close(
     }
     let will_quit = will_quit && !host_lost;
     if last_window_close_pending(cx) {
-        let PendingLastWindow { commit, guarded } = cx.remove_global();
-        let allowed = will_quit && (commit.ready)();
+        let PendingLastWindow { commit, .. } = cx.remove_global();
+        let allowed = will_quit
+            && commit
+                .as_ref()
+                .map_or_else(|| !has_quit_work(cx), |commit| (commit.ready)());
         if allowed {
             quit(cx);
+        } else {
+            crate::session::layout_changed(cx);
         }
-        (commit.finish)(allowed);
-        if guarded {
+        if let Some(commit) = commit {
+            (commit.finish)(allowed);
             cx.global_mut::<CloseGuards>().quitting = false;
         }
         allowed
@@ -501,7 +513,8 @@ fn is_last_window_quit(window: AnyWindowHandle, cx: &App) -> bool {
     cx.windows() == [window] && last_window_policy_quits(cx)
 }
 
-fn last_window_policy_quits(cx: &App) -> bool {
+/// Whether closing the last window currently requests an application quit.
+pub fn last_window_policy_quits(cx: &App) -> bool {
     !crate::has_keep_alive(cx)
         && match crate::last_window_policy(cx) {
             LastWindowPolicy::PlatformDefault => !cfg!(target_os = "macos"),
@@ -620,7 +633,8 @@ fn window_group(window: AnyWindowHandle, intent: CloseIntent) -> tracing::Span {
     )
 }
 
-fn close_window(window: AnyWindowHandle, cx: &mut App) {
+pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
+    cx.default_global::<CloseGuards>();
     let id = window.window_id();
     let intent = CloseIntent::CloseWindow;
     let guarded = check_window_edited(id, cx)
@@ -675,6 +689,7 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
                     GuardResult::Allowed(ready) => ready,
                     _ => break,
                 };
+                let mut drained = false;
                 let check = loop {
                     let step = cx.update(|cx| {
                         allowances.revalidate(&guards, round, cx);
@@ -684,15 +699,16 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
                         if !window_close_ready(id, ready.as_ref(), cx) {
                             return QuitStep::Cancelled;
                         }
-                        if is_last_window_quit(window, cx) && check_finished.is_none() {
-                            if cx.global::<CloseGuards>().quitting {
+                        if is_last_window_quit(window, cx) {
+                            if check_finished.is_none() && cx.global::<CloseGuards>().quitting {
                                 return QuitStep::Cancelled;
                             }
                             if let Some(wait) = pending_window_opens_settled(cx) {
                                 return QuitStep::WaitOpens(wait);
                             }
-                            if let Some((allowed, commit)) =
-                                begin_quit_check(Some(window), true, cx)
+                            if check_finished.is_none()
+                                && let Some((allowed, commit)) =
+                                    begin_quit_check(Some(window), true, cx)
                             {
                                 cx.global_mut::<CloseGuards>().quitting = true;
                                 if let Some(allowed) = allowed {
@@ -700,24 +716,59 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
                                 }
                                 check_finished = Some(commit);
                             }
+                            if check_finished
+                                .as_ref()
+                                .is_some_and(|commit| !commit.ready(cx))
+                            {
+                                return QuitStep::Cancelled;
+                            }
+                            if !drained
+                                && (check_finished.is_some() || crate::save_queue::has_saves(cx))
+                            {
+                                return QuitStep::Drain;
+                            }
                         }
                         QuitStep::Committed
                     });
-                    if let QuitStep::WaitOpens(wait) = step {
-                        // Keep `window` alive while already-requested opens settle,
-                        // then re-evaluate whether this close is still the last window.
-                        let _ = wait.await;
-                        continue;
+                    // Keep the last window available for prompts and recheck after each wait.
+                    match step {
+                        QuitStep::WaitOpens(wait) => {
+                            let _ = wait.await;
+                            drained = false;
+                        }
+                        QuitStep::CheckApp(allowed, commit) => {
+                            let allowed = commit.while_host_open(allowed).await == Some(true);
+                            check_finished = Some(commit);
+                            if !allowed {
+                                break QuitStep::Cancelled;
+                            }
+                        }
+                        QuitStep::Drain => {
+                            let Some(drain) = cx.update(Drain::begin) else {
+                                break QuitStep::Cancelled;
+                            };
+                            // Even without a job hook, keep the last window available
+                            // for Retry until the drain or its prompt settles.
+                            let host = cx.update(|cx| {
+                                cx.global_mut::<CloseGuards>().quitting = true;
+                                PromptHost::new(window, cx)
+                            });
+                            let saved = matches!(
+                                select(host.closed.clone(), Box::pin(drain.run(cx))).await,
+                                Either::Right((true, _))
+                            );
+                            if check_finished.is_none() {
+                                cx.update(|cx| cx.global_mut::<CloseGuards>().quitting = false);
+                            }
+                            if !saved {
+                                break QuitStep::Cancelled;
+                            }
+                            drained = true;
+                        }
+                        _ => break step,
                     }
-                    break step;
                 };
-                if let QuitStep::CheckApp(allowed, commit) = check {
-                    let allowed = commit.while_host_open(allowed).await == Some(true);
-                    check_finished = Some(commit);
-                    if !allowed {
-                        break;
-                    }
-                } else if matches!(check, QuitStep::Cancelled) {
+                if matches!(check, QuitStep::Cancelled) {
                     break;
                 }
                 let complete = cx.update(|cx| {
@@ -732,11 +783,13 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
                     cx.global_mut::<CloseGuards>().pending.remove(&id);
                     if let Some(commit) = check_finished.take() {
                         if commit.ready(cx) && window_close_ready(id, ready.as_ref(), cx) {
-                            remove_last_window(window, ready.take(), commit, true, cx);
+                            remove_last_window(window, ready.take(), Some(commit), cx);
                         } else {
                             (commit.finish)(false);
                             cx.global_mut::<CloseGuards>().quitting = false;
                         }
+                    } else if drained && is_last_window_quit(window, cx) {
+                        remove_last_window(window, ready.take(), None, cx);
                     } else {
                         remove_window(window, ready.take(), cx);
                     }
@@ -774,14 +827,18 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
 fn remove_last_window(
     window: AnyWindowHandle,
     ready: Option<WindowCloseReady>,
-    mut commit: QuitCommit,
-    guarded: bool,
+    mut commit: Option<QuitCommit>,
     cx: &mut App,
 ) {
     // The deliberate removal ends the host obligation. Startup owns the
     // admission hold until its deferred last-window decision.
-    commit.host = None;
-    cx.set_global(PendingLastWindow { commit, guarded });
+    if let Some(commit) = &mut commit {
+        commit.host = None;
+    }
+    cx.set_global(PendingLastWindow {
+        window: window.window_id(),
+        commit,
+    });
     if !remove_window(window, ready, cx) {
         finish_last_window_close(false, cx, |_| {});
     }
@@ -807,26 +864,22 @@ fn remove_window(handle: AnyWindowHandle, ready: Option<WindowCloseReady>, cx: &
 
 fn quit(cx: &mut App) {
     let mut windows = cx.windows();
-    let group = tracing::info_span!("app-quit", windows = windows.len());
     let guards = cx.global::<CloseGuards>();
-    if guards.quitting {
-        group.in_scope(|| tracing::info!("already in progress"));
-        return;
-    }
-    if guards.guards.is_empty()
+    if !guards.quitting
+        && guards.guards.is_empty()
+        && !crate::save_queue::has_saves(cx)
         && !has_quit_work(cx)
         && !windows
             .iter()
             .any(|window| check_window_edited(window.window_id(), cx))
     {
-        group.in_scope(|| {
-            tracing::debug!("quitting");
-            // Release the dispatching window before visiting every window.
-            cx.defer(|cx| {
-                crate::shell::pages::close_all_windows(cx);
-                cx.quit();
-            });
-        });
+        // Release the dispatching window before visiting every window.
+        cx.defer(|cx| crate::prepare_to_quit(cx, crate::shell::quit_after_saving));
+        return;
+    }
+    let group = tracing::info_span!("app-quit", windows = windows.len());
+    if guards.quitting {
+        group.in_scope(|| tracing::info!("already in progress"));
         return;
     }
     if !guards.closing.is_empty() {
@@ -834,6 +887,10 @@ fn quit(cx: &mut App) {
         return;
     }
     let guards: Vec<_> = guards.guards.values().cloned().collect();
+    let Some(drain) = Drain::begin(cx) else {
+        group.in_scope(|| tracing::info!("already in progress"));
+        return;
+    };
     cx.global_mut::<CloseGuards>().quitting = true;
     let active = cx.active_window();
     windows.sort_by_key(|&window| Some(window) != active);
@@ -843,6 +900,7 @@ fn quit(cx: &mut App) {
             let mut checked = BTreeMap::new();
             let mut allowances = Allowances::default();
             let mut round = 1;
+            let mut drained = false;
             let mut check_finished: Option<QuitCommit> = None;
             'pass: loop {
                 tracing::debug!(round, windows = windows.len(), "checking windows");
@@ -861,6 +919,9 @@ fn quit(cx: &mut App) {
                     checked.insert(window.window_id(), ready);
                 }
                 let next = cx.update(|cx| {
+                    if let Some(wait) = pending_window_opens_settled(cx) {
+                        return QuitStep::WaitOpens(wait);
+                    }
                     let mut windows = cx.windows();
                     let active = cx.active_window();
                     windows.sort_by_key(|&window| Some(window) != active);
@@ -891,9 +952,10 @@ fn quit(cx: &mut App) {
                     {
                         return QuitStep::Cancelled;
                     }
-                    tracing::debug!("quitting");
-                    crate::shell::pages::close_all_windows(cx);
-                    cx.quit();
+                    if !drained {
+                        return QuitStep::Drain;
+                    }
+                    crate::shell::quit_after_saving(cx);
                     if let Some(commit) = check_finished.take() {
                         (commit.finish)(true);
                     }
@@ -908,7 +970,15 @@ fn quit(cx: &mut App) {
                         return;
                     }
                     QuitStep::Cancelled => break,
+                    QuitStep::Drain => {
+                        if !drain.run(cx).await {
+                            break;
+                        }
+                        drained = true;
+                        windows = Vec::new();
+                    }
                     QuitStep::CheckWindows(unchecked) => {
+                        drained = false;
                         if round == MAX_QUIT_ROUNDS {
                             if unchecked
                                 .iter()
@@ -925,6 +995,7 @@ fn quit(cx: &mut App) {
                     }
                     QuitStep::WaitOpens(wait) => {
                         let _ = wait.await;
+                        drained = false;
                         windows = Vec::new();
                     }
                     QuitStep::CheckApp(allowed, commit) => {
@@ -933,6 +1004,7 @@ fn quit(cx: &mut App) {
                         if !allowed {
                             break;
                         }
+                        drained = false;
                         // A new window may have opened while the app check was waiting.
                         windows = Vec::new();
                     }
@@ -953,6 +1025,7 @@ fn quit(cx: &mut App) {
 }
 
 enum QuitStep {
+    Drain,
     CheckWindows(Vec<AnyWindowHandle>),
     CheckApp(Task<bool>, QuitCommit),
     WaitOpens(oneshot::Receiver<()>),

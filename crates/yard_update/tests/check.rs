@@ -486,3 +486,254 @@ fn quitting_the_app_stops_periodic_checks(cx: &mut TestAppContext) {
     assert!(warnings().is_empty(), "{:?}", warnings());
     assert!(errors().is_empty(), "{:?}", errors());
 }
+
+// 9. The updater's Restart button drains pending saves and database writes before calling restart.
+#[test]
+fn restart_button_drains_pending_saves_before_restarting() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::Command;
+
+    const NAME: &str = "yard-check";
+    const IDENTIFIER: &str = "vn.risotech.yard";
+    const INSIDE_BUNDLE: &str = "YARD_UPDATE_CHECK_RESTART_DRAIN_INSIDE_BUNDLE";
+
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join(format!("{NAME}.app"));
+    let macos = app.join("Contents/MacOS");
+    std::fs::create_dir_all(&macos).unwrap();
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             \t<key>CFBundleIdentifier</key>\n\
+             \t<string>{IDENTIFIER}</string>\n\
+             \t<key>CFBundleShortVersionString</key>\n\
+             \t<string>0.1.0</string>\n\
+             \t<key>CFBundleExecutable</key>\n\
+             \t<string>{NAME}</string>\n\
+             </dict>\n\
+             </plist>\n"
+        ),
+    )
+    .unwrap();
+    let executable = macos.join(NAME);
+    std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let signed = Command::new("codesign")
+        .args(["--force", "--deep", "--sign", "-"])
+        .arg(&app)
+        .status()
+        .unwrap();
+    assert!(signed.success(), "codesign failed: {signed}");
+
+    let status = Command::new(&executable)
+        .args([
+            "--exact",
+            "inside_a_bundle_restart_button_drains_before_restarting",
+            "--nocapture",
+        ])
+        .env(INSIDE_BUNDLE, "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "bundle child test failed: {status}");
+}
+
+#[gpui::test]
+fn inside_a_bundle_restart_button_drains_before_restarting(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::Command;
+    use std::sync::mpsc;
+
+    const NAME: &str = "yard-check";
+    const IDENTIFIER: &str = "vn.risotech.yard";
+    const ZIP_URL: &str = "https://releases.example.com/download/yard-check-0.2.0.zip";
+    const INSIDE_BUNDLE: &str = "YARD_UPDATE_CHECK_RESTART_DRAIN_INSIDE_BUNDLE";
+    const NOTES_STEPS: &[&str] =
+        &[r#"CREATE TABLE "notes.items" (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"#];
+
+    if std::env::var_os(INSIDE_BUNDLE).is_none() {
+        return;
+    }
+    let _lock = lock();
+    cx.executor().allow_parking();
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let data_file = data_dir.path().join("data.sqlite");
+    let store_dir = data_dir.path().join("store");
+    let (extension, window) = open_app(cx);
+    let notes = cx.update(|cx| {
+        yard_shell::set_data_file(cx, data_file.clone());
+        yard_shell::set_store_dir(cx, store_dir.clone());
+        let ext = Extension::new(cx, "notes").unwrap();
+        ext.migrate_data(cx, NOTES_STEPS);
+        ext
+    });
+
+    // Build a signed 0.2.0 release zip matching `install.rs`.
+    let rel_dir = tempfile::tempdir().unwrap();
+    let rel_app = rel_dir.path().join(format!("{NAME}.app"));
+    let rel_macos = rel_app.join("Contents/MacOS");
+    std::fs::create_dir_all(&rel_macos).unwrap();
+    std::fs::write(
+        rel_app.join("Contents/Info.plist"),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             \t<key>CFBundleIdentifier</key>\n\
+             \t<string>{IDENTIFIER}</string>\n\
+             \t<key>CFBundleShortVersionString</key>\n\
+             \t<string>0.2.0</string>\n\
+             \t<key>CFBundleExecutable</key>\n\
+             \t<string>{NAME}</string>\n\
+             </dict>\n\
+             </plist>\n"
+        ),
+    )
+    .unwrap();
+    let rel_exe = rel_macos.join(NAME);
+    std::fs::write(&rel_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&rel_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        Command::new("codesign")
+            .args(["--force", "--deep", "--sign", "-"])
+            .arg(&rel_app)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let zip_path = rel_dir.path().join(format!("{NAME}-0.2.0.zip"));
+    assert!(
+        Command::new("ditto")
+            .args(["-c", "-k", "--keepParent"])
+            .arg(&rel_app)
+            .arg(&zip_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let zip_bytes = std::fs::read(&zip_path).unwrap();
+    let sha_out = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(&zip_path)
+        .output()
+        .unwrap();
+    assert!(sha_out.status.success());
+    let sha256 = String::from_utf8(sha_out.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    let release_json =
+        format!("{{\"version\":\"0.2.0\",\"url\":\"{ZIP_URL}\",\"sha256\":\"{sha256}\"}}");
+    let client = FakeHttpClient::create(move |request| {
+        let uri = request.uri().to_string();
+        let release_json = release_json.clone();
+        let zip_bytes = zip_bytes.clone();
+        async move {
+            if uri == ZIP_URL {
+                Ok(Response::builder()
+                    .status(200)
+                    .body(AsyncBody::from(zip_bytes))
+                    .unwrap())
+            } else {
+                Ok(Response::builder()
+                    .status(200)
+                    .body(AsyncBody::from(release_json))
+                    .unwrap())
+            }
+        }
+    });
+
+    cx.update(move |cx| yard_update::start(cx, &extension, product(), URL, client));
+    advance(cx, FIRST_CHECK);
+    let mut toast_ready = false;
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if has_toast(window, cx) {
+            toast_ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(toast_ready, "expected installed toast with Restart button");
+
+    // Hold both a file save and a database write before clicking Restart.
+    let gate = cx
+        .update(yard_shell::hold_save_writes)
+        .expect("save write gate in test");
+    let (db_started_tx, db_started_rx) = mpsc::channel();
+    let (db_release_tx, db_release_rx) = mpsc::channel();
+    cx.update(|cx| {
+        notes.store(cx, "pending", serde_json::json!(42));
+        notes
+            .write_data(cx, move |db: &yard_shell::Db| {
+                let _ = db_started_tx.send(());
+                let _ = db_release_rx.recv();
+                db.execute(
+                    r#"INSERT INTO "notes.items" (text) VALUES (?1)"#,
+                    ["before-restart"],
+                )?;
+                Ok(())
+            })
+            .detach();
+    });
+    db_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    draw(window, cx);
+    let action = visual
+        .debug_bounds("TOAST-ACTION")
+        .expect("the toast offers `Restart`");
+    let mut restarted = cx.expect_restart();
+    visual.simulate_click(action.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(
+        matches!(restarted.try_recv(), Ok(None)),
+        "Restart must wait for pending saves and database writes before calling restart"
+    );
+
+    let _ = db_release_tx.send(());
+    cx.update(|cx| gate.release(cx));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut restart_requested = false;
+    loop {
+        cx.run_until_parked();
+        match restarted.try_recv() {
+            Ok(Some(_)) => {
+                restart_requested = true;
+                break;
+            }
+            Ok(None) => {}
+            Err(error) => panic!("restart channel closed before restart was requested: {error}"),
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(
+        restart_requested,
+        "Restart must proceed once pending saves and database writes finish draining"
+    );
+
+    let store_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(store_dir.join("notes.json")).unwrap()).unwrap();
+    assert_eq!(store_json["values"]["pending"], serde_json::json!(42));
+
+    let raw = yard_shell::rusqlite::Connection::open(&data_file).unwrap();
+    let rows: Vec<String> = raw
+        .prepare(r#"SELECT text FROM "notes.items" ORDER BY id"#)
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<yard_shell::rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(rows, vec!["before-restart".to_owned()]);
+}

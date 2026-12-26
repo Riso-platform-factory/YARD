@@ -53,7 +53,7 @@ let items = ext.read_data(cx, |db| {
   - a write waits for its earlier reads. It waits in that extension's own queue, so a slow read of one extension never holds back another extension's writes, migrations, or reads that go through the writer.
   
   A read after an extension created `TEMP` objects runs on the writer's connection, read-only, because those objects live only in that connection. Each request runs in a transaction; a `write_data` closure's transaction that is committed when it returns `Ok` and rolled back when it returns `Err` or panics. The file is in WAL mode with a busy timeout. Only one process opens it: every start takes the profile lock before opening it ([data-folder-lock](./data-folder-lock.md)). On Linux and Windows a second launch first hands its arguments to the running copy and exits; a second copy that cannot do that says it is already running and exits.
-- **Quitting** waits for the requests already queued, as the store flushes on quit, within GPUI's 200 ms limit for quit work (see the known limits below).
+- **Quitting** through the application (`yard::Quit`, closing the last window when it quits, or restarting after an update) waits off the UI thread for the requests already queued, and for all pending file saves, at most 3 seconds in all, before it exits. A wait that times out or fails keeps the application open and asks the user to **Retry** or **Quit Anyway** ([close-guard](./close-guard.md)). Retry waits again; it never runs a request a second time.
 - **A closure that panics** returns `DataError::Panicked`, and its transaction is rolled back. The panic hook logs only where the panic happened, never its message, which may hold SQL text or values.
 - **The key-value store stays as it is.** `store/<extension>.json` keeps its synchronous reads for small values; the database is for data that is queried.
 
@@ -86,7 +86,7 @@ These are accepted for this slice. Each one that is deferred work has a `TODO` a
 - **A trigger `UPDATE OF` only generated columns is refused.** It could never fire, and the check cannot see its body.
 - **A slow write, or a slow read with `TEMP` objects, holds back every writer.** SQLite has one writer, and a `TEMP` read runs on its connection.
 - **Four slow reads at once hold back every other read.** The reader pool has four threads for all extensions.
-- **Quitting waits at most 200 ms** for the queued requests, as GPUI waits for quit work. A write queued behind another process's lock can be cut off. `TODO(data-store-quit-timeout)`, [YARD#3](https://github.com/Riso-platform-factory/YARD/issues/3).
+- **System-initiated quits (Dock Quit, logout, shutdown)** do not go through the application's quit path and still wait at most 200 ms inside GPUI's `on_app_quit`. A write queued behind another process's lock can be cut off there. `TODO(data-store-quit-timeout)`, [YARD#17](https://github.com/Riso-platform-factory/YARD/issues/17).
 
 ## With extension-toggle
 

@@ -36,6 +36,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Replaces a file atomically without logging its name or path. The caller
+/// reports any failure without exposing the destination.
+pub fn write_atomic_without_logging_path(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    checked_write(path, bytes, None, None, || Ok(true)).map(drop)
+}
+
 /// Replaces a file only if the check succeeds immediately before its rename.
 /// Returns whether the file was replaced. The caller logs any returned error.
 pub fn write_atomic_if(

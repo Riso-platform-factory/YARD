@@ -38,15 +38,20 @@ pub fn set_data_file(cx: &mut App, file: PathBuf) {
         database: database.clone(),
     });
     cx.on_app_quit(move |cx| {
+        // TODO(data-store-quit-timeout): Dock Quit, logout and shutdown still have only GPUI's 200 ms until native session-end hooks can run the drain.
+        // https://github.com/Riso-platform-factory/YARD/issues/17
+        if database.is_idle() {
+            return Task::ready(());
+        }
         let database = database.clone();
-        // TODO(data-store-quit-timeout): GPUI waits at most 200 ms for on_app_quit, so a write
-        // queued behind another process's lock can be cut off at quit. Unblocked by joining the
-        // database thread after the application's run returns, in yard_app/startup.
-        // See https://github.com/Riso-platform-factory/YARD/issues/3.
-        // https://github.com/Riso-platform-factory/YARD/issues/3
         cx.background_spawn(async move { database.flush() })
     })
     .detach();
+}
+
+pub(super) fn pending_database(cx: &App) -> Option<Database> {
+    let db = &cx.try_global::<AppDatabase>()?.database;
+    (!db.is_idle()).then(|| db.clone())
 }
 
 fn database(cx: &App) -> Option<&Database> {

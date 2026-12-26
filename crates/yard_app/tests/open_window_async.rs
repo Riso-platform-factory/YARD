@@ -268,6 +268,86 @@ fn last_window_close_waits_for_pending_extension_open_and_quits_when_refused(
 }
 
 #[gpui::test]
+fn removing_the_last_window_waits_for_sqlite_before_quitting(root: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+    use yard_shell::rusqlite::Connection;
+
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let mut cx = root.new_app();
+    cx.executor().allow_parking();
+    let app = application();
+    let notes = cx.update(|cx| {
+        fixture.init(cx, app);
+        yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::Quit);
+        let notes = yard_shell::Extension::new(cx, "notes").unwrap();
+        notes.migrate_data(
+            cx,
+            &[r#"CREATE TABLE "notes.items" (id INTEGER PRIMARY KEY)"#],
+        );
+        notes
+    });
+    let ready = cx.read(|cx| notes.read_data(cx, |_| Ok(())));
+    cx.foreground_executor().block_test(ready).unwrap();
+    let open = cx.update(|cx| yard_app::open_window(cx, app, None, None));
+    cx.run_until_parked();
+    let window = open.now_or_never().unwrap();
+    let locker = Connection::open(fixture.paths.data_file()).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    cx.read(|cx| {
+        for id in 1..=6 {
+            notes
+                .write_data(cx, move |db| {
+                    db.execute(r#"INSERT INTO "notes.items" (id) VALUES (?1)"#, [id])
+                })
+                .detach();
+        }
+    });
+
+    let trace = capture::Trace::default();
+    let started = Instant::now();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(350));
+        locker.execute_batch("ROLLBACK").unwrap();
+    });
+    tracing::subscriber::with_default(trace.clone(), || {
+        window
+            .update(&mut cx, |_, window, _| window.remove_window())
+            .unwrap();
+        loop {
+            cx.run_until_parked();
+            if trace
+                .0
+                .lock()
+                .unwrap()
+                .lines
+                .iter()
+                .any(|line| line.fields.get("message").is_some_and(|m| m == "quitting"))
+            {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "last window never quit"
+            );
+            std::thread::yield_now();
+        }
+    });
+    assert!(cx.windows().is_empty());
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    let db = Connection::open(fixture.paths.data_file()).unwrap();
+    let rows = db
+        .prepare(r#"SELECT id FROM "notes.items" ORDER BY id"#)
+        .unwrap()
+        .query_map([], |row| row.get::<_, i32>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows, [1, 2, 3, 4, 5, 6]);
+    release.join().unwrap();
+}
+
+#[gpui::test]
 fn open_recent_with_one_refusal_retries_and_total_refusal_reports_unavailable(
     root: &mut TestAppContext,
 ) {
@@ -1080,5 +1160,126 @@ fn new_window_action_records_real_parentage_through_yard_app_opener(root: &mut T
         is_ancestor(&shell_create, &window_new),
         "shell-create must descend from window-new: {:#?}",
         captured.groups
+    );
+}
+
+// 10. A window whose open is still pending when the last window closes is settled first,
+// and the last-window rule is checked again after it (staying alive on success, then
+// quitting via `prepare_to_quit` once that replacement window also closes).
+#[gpui::test]
+fn last_window_close_settles_pending_open_and_rechecks_last_window_rule(root: &mut TestAppContext) {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let mut cx = root.new_app();
+    let app = application();
+    let trace = capture::Trace::default();
+    let (release_tx, release_rx) = futures::channel::oneshot::channel::<()>();
+
+    let ext = cx.update(|cx| {
+        let ext = fixture.init(cx, app);
+        yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::Quit);
+        yard_app::install_options_opener(cx, app, &fixture.paths);
+        let wait = Cell::new(Some(release_rx));
+        yard_shell::set_window_options_opener(cx, move |cx, _| {
+            let wait = wait.take().expect("single held replacement open");
+            Ok(cx.spawn(async move |cx| {
+                let _ = wait.await;
+                cx.update(|cx| yard_app::try_open_window(cx, app, None, None))
+                    .await
+                    .map_err(|_| yard_shell::WindowOpenError::Platform)
+            }))
+        });
+        ext
+    });
+
+    let initial = cx.update(|cx| yard_app::open_window(cx, app, None, None));
+    cx.run_until_parked();
+    let old = initial.now_or_never().expect("initial window opened");
+
+    let replacement_task = tracing::subscriber::with_default(trace.clone(), || {
+        // Start a replacement window open that stays pending across the last-window close.
+        let replacement = cx.update(|cx| ext.open_window(cx, Default::default()).unwrap());
+        cx.run_until_parked();
+        assert!(cx.read(yard_shell::has_pending_window_open));
+
+        old.update(&mut cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        replacement
+    });
+
+    assert!(
+        cx.windows().is_empty(),
+        "old window is closed while replacement is pending"
+    );
+    assert!(
+        cx.read(yard_shell::has_pending_window_open),
+        "replacement open is still pending"
+    );
+    {
+        let captured = trace.0.lock().unwrap();
+        assert!(
+            captured
+                .groups
+                .iter()
+                .any(|g| g.name == "last-window-closed"),
+            "last-window-closed must run and wait for the pending open"
+        );
+        assert!(
+            !captured.groups.iter().any(|g| g.name == "app-quit"),
+            "must not start app-quit while a window open is still pending: {:#?}",
+            captured.groups
+        );
+    }
+
+    // Settle the pending open: it succeeds, so the last-window rule must re-evaluate and stay alive.
+    let replacement = tracing::subscriber::with_default(trace.clone(), || {
+        release_tx.send(()).unwrap();
+        cx.run_until_parked();
+        replacement_task
+            .now_or_never()
+            .expect("replacement settled")
+            .expect("replacement window opened")
+    });
+    assert_eq!(cx.windows(), vec![replacement]);
+    assert!(!cx.read(yard_shell::has_pending_window_open));
+    {
+        let captured = trace.0.lock().unwrap();
+        assert!(
+            !captured.groups.iter().any(|g| g.name == "app-quit"),
+            "when the settled open succeeds, the app must stay alive and not quit: {:#?}",
+            captured.groups
+        );
+    }
+
+    // Closing the replacement with no pending opens drains in the close request.
+    tracing::subscriber::with_default(trace.clone(), || {
+        let mut visual = gpui::VisualTestContext::from_window(replacement, &cx);
+        assert!(!visual.simulate_close());
+        cx.run_until_parked();
+    });
+    assert!(cx.windows().is_empty());
+    let captured = trace.0.lock().unwrap();
+    let close_request_ids: Vec<_> = captured
+        .groups
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| group.name == "window-close-request")
+        .map(|(idx, _)| tracing::span::Id::from_u64(idx as u64 + 1))
+        .collect();
+    assert_eq!(
+        close_request_ids.len(),
+        1,
+        "closing the replacement must drain in one window-close-request group: {:#?}",
+        captured.groups
+    );
+    assert!(
+        captured.lines.iter().any(|line| {
+            line.group.as_ref() == Some(&close_request_ids[0])
+                && line.level == tracing::Level::DEBUG
+                && line.fields.get("result").is_some_and(|r| r == "ok")
+        }),
+        "expected debug!(result = \"ok\") in window-close-request: {:#?}",
+        captured.lines
     );
 }

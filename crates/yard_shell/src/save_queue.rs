@@ -1,25 +1,39 @@
 //! Delayed saves for one file. Capture on the main thread, write in the
 //! background, and keep the result until the next change or flush.
 
+mod quit;
+pub(super) use quit::Drain;
+pub use quit::{commit_saves, prepare_to_quit};
+
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use gpui::{App, AsyncApp, Global, Task};
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SaveReason {
     Change,
+    Drain,
     Quit,
 }
 
 impl SaveReason {
+    // The interactive drain reports errors once, without exposing paths in diagnostics.
+    pub(super) fn write(self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+        if self == Self::Drain {
+            yard_paths::write_atomic_without_logging_path(path, bytes)
+        } else {
+            yard_paths::write_atomic(path, bytes)
+        }
+    }
+
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Change => "change",
-            Self::Quit => "quit",
+            Self::Drain | Self::Quit => "quit",
         }
     }
 }
@@ -39,11 +53,46 @@ type Saved = Shared<Task<bool>>;
 
 pub(super) struct SaveQueue(Rc<Queue>);
 
+#[derive(Default)]
+struct SaveQueues {
+    queues: Vec<Weak<Queue>>,
+    draining: Weak<()>,
+    database_wait: Option<Shared<oneshot::Receiver<bool>>>,
+    warning: Option<gpui::Subscription>,
+}
+
+impl Global for SaveQueues {}
+
+pub(super) fn has_saves(cx: &App) -> bool {
+    !queues(cx).is_empty() || crate::data::pending_database(cx).is_some()
+}
+
+fn queues(cx: &App) -> Vec<SaveQueue> {
+    cx.try_global::<SaveQueues>()
+        .into_iter()
+        .flat_map(|state| &state.queues)
+        .filter_map(Weak::upgrade)
+        .map(SaveQueue)
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveStatus {
+    Changed,
+    // Captured for the current pass, but the save or a guard may still fail.
+    Captured,
+    // The fallback can skip this version. A late open can still cancel quit.
+    Prepared,
+    // Only GPUI's final shutdown stops accepting changes.
+    Quitting,
+}
+
 struct Queue {
+    on_quit: OnQuit,
+    status: Cell<SaveStatus>,
     delay: Duration,
     max_wait: Option<Duration>,
     capture: Box<Capture>,
-    quitting: Cell<bool>,
     timer: RefCell<Option<Task<()>>>,
     burst: Cell<Option<Burst>>,
     continuation: Cell<Option<Burst>>,
@@ -67,32 +116,37 @@ impl Burst {
 
 impl SaveQueue {
     pub(super) fn new(
-        cx: &App,
+        cx: &mut App,
         delay: Duration,
         max_wait: Option<Duration>,
         on_quit: OnQuit,
         capture: impl Fn(&mut App, SaveReason) -> Option<Write> + 'static,
     ) -> Self {
         let queue = Rc::new(Queue {
+            on_quit,
+            status: Cell::new(SaveStatus::Changed),
             delay,
             max_wait,
             capture: Box::new(capture),
-            quitting: Cell::new(false),
             timer: RefCell::default(),
             burst: Cell::default(),
             continuation: Cell::default(),
             last_write: RefCell::default(),
         });
         let weak = Rc::downgrade(&queue);
+        let queues = &mut cx.default_global::<SaveQueues>().queues;
+        queues.retain(|queue| queue.strong_count() > 0);
+        queues.push(weak.clone());
         cx.on_app_quit(move |cx| {
             // GPUI drops the windows before it polls the quit futures.
             let flush = weak.upgrade().and_then(|queue| {
-                queue.quitting.set(true);
-                let saves = SaveQueue(queue);
-                let required = saves.waiting() || matches!(on_quit, OnQuit::Snapshot);
-                saves.cancel();
-                saves.0.start_write(cx, SaveReason::Quit, required);
-                saves.0.last_write.take()
+                if matches!(
+                    queue.status.replace(SaveStatus::Quitting),
+                    SaveStatus::Quitting | SaveStatus::Prepared
+                ) {
+                    return None;
+                }
+                SaveQueue(queue).flush(cx, SaveReason::Quit)
             });
             async move {
                 if let Some(flush) = flush {
@@ -104,8 +158,18 @@ impl SaveQueue {
         Self(queue)
     }
 
+    fn flush(&self, cx: &mut App, reason: SaveReason) -> Option<Saved> {
+        let required = self.waiting() || matches!(self.0.on_quit, OnQuit::Snapshot);
+        self.cancel();
+        if reason == SaveReason::Drain {
+            self.0.status.set(SaveStatus::Captured);
+        }
+        self.0.start_write(cx, reason, required);
+        self.0.last_write.borrow().clone()
+    }
+
     pub(super) fn quitting(&self) -> bool {
-        self.0.quitting.get()
+        self.0.status.get() == SaveStatus::Quitting
     }
 
     pub(super) fn waiting(&self) -> bool {
@@ -125,6 +189,7 @@ impl SaveQueue {
         if self.quitting() {
             return;
         }
+        queue.status.set(SaveStatus::Changed);
         let now = cx.background_executor().now();
         let quiet_until = now + queue.delay;
         if let Some(mut burst) = queue.burst.get() {

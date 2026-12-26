@@ -625,6 +625,10 @@ fn init_app(
     let client = {
         let _group = tracing::info_span!("app-init").entered();
         yard_log::init_app(cx);
+        // TODO(gpui-windows-cursor-hit-test): WindowFromPoint reenters WM_NCHITTEST during keyboard dispatch. Restore automatic hiding when GPUI defers the Windows cursor refresh.
+        // https://github.com/Riso-platform-factory/YARD/issues/218
+        #[cfg(windows)]
+        cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
         if !packaging.is_packaged() {
             let product = app.product;
             cx.set_app_identity(product.identifier, product.name);
@@ -1055,11 +1059,14 @@ pub fn window_options(app: Application, cx: &App) -> WindowOptions {
 
 /// Decodes the application's PNG for this window.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn app_icon(png: &[u8]) -> Option<Arc<image::RgbaImage>> {
-    image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map(|icon| Arc::new(icon.into_rgba8()))
+fn app_icon(png: &[u8]) -> Option<Arc<gpui::BgraImage>> {
+    let icon = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         // `build.rs` wrote this PNG with the same crate, so a failure is a bug.
         .inspect_err(|error| tracing::error!("the window icon does not decode: {error}"))
+        .ok()?;
+    gpui::BgraImage::from_rgba(icon.into_rgba8())
+        .map(Arc::new)
+        .inspect_err(|error| tracing::error!("cannot convert the window icon to BGRA: {error}"))
         .ok()
 }
 

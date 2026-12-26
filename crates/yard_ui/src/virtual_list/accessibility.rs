@@ -46,7 +46,7 @@ impl RowAccessibility {
         let row = row
             .role(Role::ListItem)
             .aria_label(self.label.clone())
-            .aria_position_in_set(self.index);
+            .aria_position_in_set(self.index + 1);
         if let Some(description) = &self.description {
             let row = row.aria_description(description.clone());
             if control_focused {

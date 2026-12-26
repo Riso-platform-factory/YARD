@@ -63,16 +63,19 @@ fn north_star(window_icon: Option<&'static [u8]>) -> Application {
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn test_icon(blue: u8) -> (&'static [u8], image::RgbaImage) {
-    let expected = image::RgbaImage::from_fn(4, 4, |x, y| {
+fn test_icon(blue: u8) -> (&'static [u8], gpui::BgraImage) {
+    let rgba = image::RgbaImage::from_fn(4, 4, |x, y| {
         image::Rgba([(x * 60) as u8, (y * 60) as u8, blue, 255])
     });
     let mut bytes = std::io::Cursor::new(Vec::new());
-    expected
-        .write_to(&mut bytes, image::ImageFormat::Png)
+    rgba.write_to(&mut bytes, image::ImageFormat::Png)
         .expect("test icon encodes as PNG");
     let png: &'static [u8] = Box::leak(bytes.into_inner().into_boxed_slice());
-    (png, expected)
+    let pixels = rgba
+        .pixels()
+        .flat_map(|&image::Rgba([r, g, b, a])| [b, g, r, a])
+        .collect();
+    (png, gpui::BgraImage::from_bgra(4, 4, pixels).unwrap())
 }
 
 #[derive(Default)]
@@ -240,6 +243,14 @@ fn init_runs_the_extension_once_sets_menus_and_uses_the_applications_url_scheme(
             "the test extension's init runs once"
         );
 
+        assert_eq!(
+            cx.cursor_hide_mode(),
+            if cfg!(windows) {
+                gpui::CursorHideMode::Never
+            } else {
+                gpui::CursorHideMode::default()
+            }
+        );
         let shown = cx.get_menus().expect("the test platform keeps the menus");
         let names: Vec<&str> = shown.iter().map(|menu| menu.name.as_ref()).collect();
         assert_eq!(names, ["North Star", "File"]);

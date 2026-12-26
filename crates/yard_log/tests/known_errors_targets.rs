@@ -6,6 +6,7 @@ use std::{path::Path, sync::OnceLock, time::Duration};
 const X11_MESSAGE: &str = "Found no xinput mouse pointers.";
 const WINDOWS_REDRAW_MESSAGE: &str = "Invalid window handle. (0x80070578)";
 const WINDOWS_REDRAW_LINE: u32 = 153;
+const WINDOWS_INPUT_HIT_TEST: &str = r"hit-testing window controls for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\gpui\src\window.rs:2526:22; existing mutable borrow group began at crates\gpui\src\window.rs:2514:22";
 
 fn wait_for(path: &Path, marker: &str) -> String {
     for _ in 0..200 {
@@ -59,6 +60,14 @@ fn lifecycle() -> &'static str {
                         .build(),
                 );
             }
+            log::logger().log(
+                &log::Record::builder()
+                    .level(log::Level::Error)
+                    .target("gpui::window")
+                    .line(Some(2540))
+                    .args(format_args!("{WINDOWS_INPUT_HIT_TEST}"))
+                    .build(),
+            );
             log::info!("known-errors-targets-finished");
             Logs {
                 lifecycle: wait_for(
@@ -83,6 +92,12 @@ fn line_for(target: &str, message: &str) -> Value {
                 && record["message"] == message
         })
         .unwrap_or_else(|| panic!("missing record for {target:?} / {message:?} in:\n{content}"))
+}
+
+#[test]
+fn windows_input_hit_test_is_not_a_known_toast_error() {
+    let record = line_for("gpui::window", WINDOWS_INPUT_HIT_TEST);
+    assert!(record.get("known").is_none(), "{record}");
 }
 
 #[test]

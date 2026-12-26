@@ -571,11 +571,12 @@ impl PlatformTextSystem for MixedBidiTextSystem {
             }
         }
         if !rtl_spans.is_empty() {
-            let mut glyphs: Vec<&mut gpui::ShapedGlyph> = line
+            let mut buffers: Vec<_> = line
                 .runs
                 .iter_mut()
-                .flat_map(|run| run.glyphs.iter_mut())
+                .map(|run| std::mem::take(&mut run.glyphs).into_vec())
                 .collect();
+            let mut glyphs: Vec<_> = buffers.iter_mut().flatten().collect();
             for span in rtl_spans {
                 if span.end <= glyphs.len() {
                     let reversed: Vec<usize> =
@@ -584,6 +585,9 @@ impl PlatformTextSystem for MixedBidiTextSystem {
                         glyphs[slot].index = offset;
                     }
                 }
+            }
+            for (run, buffer) in line.runs.iter_mut().zip(buffers) {
+                run.glyphs = gpui::ShapedGlyphs::from_vec(buffer);
             }
         }
         line

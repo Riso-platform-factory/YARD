@@ -595,7 +595,7 @@ fn button_element(
                         .tooltip(yard_ui::Tooltip::text(label.clone()))
                         .child(Icon::new(IconName::Menu))
                 })
-                .aria_position_in_set(index)
+                .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
                 .aria_expanded(open)
                 .when(selected, |button| button.aria_active_descendant())

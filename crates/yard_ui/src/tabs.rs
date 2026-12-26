@@ -245,7 +245,7 @@ impl Tab {
             .role(Role::Tab)
             .aria_label(self.label.clone())
             .aria_selected(self.selected)
-            .aria_position_in_set(index)
+            .aria_position_in_set(index + 1)
             .position(position)
             .toggle_state(self.selected)
             .child(content);

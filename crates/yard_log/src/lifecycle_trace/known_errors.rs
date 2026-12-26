@@ -125,10 +125,6 @@ const GPUI_WINDOWS_TOAST_REENTRANCY: KnownError = KnownError {
             lines: (2339, 2339),
             message_starts_with: Some("scheduling follow-up frame"),
         },
-        Source {
-            lines: (2540, 2540),
-            message_starts_with: Some("hit-testing window controls"),
-        },
     ],
     reason: "Before GPUI ae352876, gpui_windows called WinRT CreateToastNotifierWithId, ToastNotifier::Show, and ToastNotifier::Hide synchronously on the UI thread (OleInitialize), allowing COM's modal loop to dispatch WM_PAINT and WM_NCHITTEST while the App was borrowed. At ae352876, gpui_platform_windows/src/system_notifications.rs moves toast calls onto a dedicated COINIT_MULTITHREADED thread. Keep this entry until the Windows runner verifies it can be removed.",
     tracking: Some("zed-industries/zed#65799; Riso-platform-factory/YARD#1"),
@@ -318,10 +314,6 @@ mod tests {
             Some(2339),
             "scheduling follow-up frame for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:2339:22; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
         ),
-        (
-            Some(2540),
-            "hit-testing window controls for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:2540:22; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
-        ),
     ];
 
     #[cfg(target_os = "windows")]
@@ -339,6 +331,16 @@ mod tests {
 
     #[test]
     fn rejects_unrelated_refcell_errors_for_windows_toast_reentrancy() {
+        let hit_test = r"hit-testing window controls for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\gpui\src\window.rs:2526:22; existing mutable borrow group began at crates\gpui\src\window.rs:2514:22";
+        assert!(
+            find(
+                &[GPUI_WINDOWS_TOAST_REENTRANCY],
+                WINDOWS_TOAST_REENTRANCY_TARGET,
+                Some(2540),
+                hit_test
+            )
+            .is_none()
+        );
         let (line, valid_message) = WINDOWS_TOAST_REENTRANCY_CASES[0];
         let single_entry = &[GPUI_WINDOWS_TOAST_REENTRANCY];
         for (fixture, entries) in [

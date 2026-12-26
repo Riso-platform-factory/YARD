@@ -51,6 +51,31 @@ fn open(cx: &mut TestAppContext, bar: Bar) -> VisualTestContext {
     cx
 }
 
+#[gpui::test]
+fn rendered_tabs_expose_zero_based_accesskit_positions(cx: &mut TestAppContext) {
+    let mut visual = open(
+        cx,
+        Bar {
+            handle: ScrollHandle::new(),
+            tabs: 2,
+            end: false,
+        },
+    );
+    visual.simulate_accessibility_activation();
+    draw_a_frame(&mut visual);
+    visual.update(|window, _| {
+        let tree = window.last_a11y_tree_update().unwrap();
+        for (index, name) in ["t01", "t02"].into_iter().enumerate() {
+            let (_, tab) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == gpui::Role::Tab && node.label() == Some(name))
+                .expect("rendered tab");
+            assert_eq!(tab.position_in_set(), Some(index), "{name}");
+        }
+    });
+}
+
 // An `end_child` is drawn after the tab row, at the bar's end, in view.
 #[gpui::test]
 fn an_end_child_draws_at_the_bars_end_after_the_tabs(cx: &mut TestAppContext) {

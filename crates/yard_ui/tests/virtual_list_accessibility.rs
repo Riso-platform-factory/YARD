@@ -60,8 +60,18 @@ fn accesskit_tree_exposes_list_items_labels_positions_and_active_descendant(
         })
     });
     let mut visual = open_list(cx, list.clone(), 320., 360.);
+    visual.simulate_accessibility_activation();
     draw(&mut visual);
     focus_list(&mut visual, &list);
+
+    visual.update(|window, _| {
+        let tree = window.last_a11y_tree_update().unwrap();
+        let (_, root) = list_node(tree);
+        assert_eq!(root.children().len(), 10);
+        for (index, &id) in root.children().iter().enumerate() {
+            assert_eq!(node(tree, id).position_in_set(), Some(index));
+        }
+    });
 
     let update = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
     let (_, root) = list_node(&update);

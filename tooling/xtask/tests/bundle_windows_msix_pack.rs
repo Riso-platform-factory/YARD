@@ -2511,7 +2511,7 @@ mod real_windows_tools {
         let mut names: BTreeSet<String> = BTreeSet::new();
         for index in 0..archive.len() {
             let entry = archive.by_index(index).unwrap();
-            names.insert(entry.name().replace('\\', "/"));
+            names.insert(entry.name().expect("MSIX entry name").replace('\\', "/"));
         }
         for required in [
             "AppxManifest.xml",

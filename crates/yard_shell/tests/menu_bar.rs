@@ -1118,6 +1118,7 @@ fn accessibility_exposes_top_level_menu_set_size_through_its_container(cx: &mut 
         );
     });
 
+    harness.visual.simulate_accessibility_activation();
     let mut container_sizes = Vec::new();
     for (width, expected_names) in [
         (1000., &["File", "Edit", "View"][..]),
@@ -1125,6 +1126,17 @@ fn accessibility_exposes_top_level_menu_set_size_through_its_container(cx: &mut 
     ] {
         cx.simulate_window_resize(harness.window.into(), size(px(width), px(600.)));
         draw(&mut harness.visual);
+        harness.visual.update(|window, _| {
+            let tree = window.last_a11y_tree_update().unwrap();
+            for (index, name) in expected_names.iter().enumerate() {
+                let (_, item) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::MenuItem && node.label() == Some(*name))
+                    .expect("rendered menu item");
+                assert_eq!(item.position_in_set(), Some(index), "{name}");
+            }
+        });
         let (_, root, items) = bar_a11y(&mut harness.visual);
         assert_eq!(items.len(), expected_names.len());
         for (index, ((id, node), name)) in items.iter().zip(expected_names).enumerate() {

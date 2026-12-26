@@ -2,7 +2,10 @@
 #![cfg(unix)]
 use std::{
     fs,
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::{net::UnixStream, process::ExitStatusExt},
+    },
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -59,10 +62,11 @@ fn refused_copy_panic_cannot_write_the_owners_logs() {
                 start.elapsed() >= Duration::from_secs(2),
                 "refusal skipped the lock wait"
             );
-            assert_eq!(
-                status.code(),
-                Some(101),
-                "closed stderr must panic before refusal installs its exit hook"
+            // SIGABRT is 6 on Unix; yard_log's panic hook aborts, while an
+            // earlier panic before hook installation unwinds with exit 101.
+            assert!(
+                status.signal() == Some(6) || status.code() == Some(101),
+                "closed stderr must panic before refusal installs its exit hook, got {status}"
             );
             break;
         }

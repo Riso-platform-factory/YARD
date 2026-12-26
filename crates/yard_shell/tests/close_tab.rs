@@ -394,6 +394,8 @@ fn a_closed_tab_stays_closed_when_the_layout_is_restored_and_comes_back_on_reset
             "the closed tab is gone"
         );
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
         assert_eq!(
             ops,

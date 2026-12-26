@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_shell as shell;
 
@@ -216,6 +216,12 @@ fn draw(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext, show
         .unwrap();
 }
 
+fn settle(app: &TestAppContext) {
+    app.run_until_parked();
+    app.executor().advance_clock(Duration::from_millis(150));
+    app.run_until_parked();
+}
+
 fn setup_default(
     app: &mut TestAppContext,
 ) -> (shell::Extension, shell::Extension, Shown, CardViews) {
@@ -298,6 +304,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                     host.reset_layout(window, cx);
                 })
                 .unwrap();
+            settle(&app);
             let captured = trace.0.lock().unwrap();
             assert!(
                 !captured
@@ -348,6 +355,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 .unwrap();
             draw(window, &mut app, &shown);
             assert_eq!(*shown.borrow(), ["c", "d", "extra", "nested"]);
+            settle(&app);
 
             let saved_text = fs::read_to_string(&layout_path).unwrap();
             let decoded = yard_layout::decode(&saved_text).unwrap();
@@ -364,8 +372,6 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             assert!(captured.span_stacks.iter().any(|stack| {
                 stack
                     == &[
-                        "window id=4294967297".to_string(),
-                        r#"layout-op op="show" node="d" extension="guest""#.to_string(),
                         "layout-save operations=6".to_string(),
                         "file-write path=layout.json".to_string(),
                     ]
@@ -427,6 +433,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 .unwrap();
             draw(window, &mut app, &shown);
             assert_eq!(*shown.borrow(), ["a", "inner", "b", "c"]);
+            settle(&app);
             let after_reset = fs::read_to_string(&layout_path).unwrap();
             assert_eq!(yard_layout::decode(&after_reset), Ok(Vec::new()));
             assert!(
@@ -435,8 +442,6 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                     .any(|stack| {
                         stack
                             == &[
-                                "window id=4294967297".to_string(),
-                                r#"layout-reset extension="tour""#.to_string(),
                                 "layout-save operations=0".to_string(),
                                 "file-write path=layout.json".to_string(),
                             ]
@@ -452,6 +457,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                     host.reset_layout(window, cx);
                 })
                 .unwrap();
+            settle(&app);
             let captured = trace.0.lock().unwrap();
             assert!(
                 !captured.span_stacks[stacks_before_empty_reset..]
@@ -570,6 +576,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             // Next recorded operation rewrites the file without any skipped operation.
             app.update(|cx| guest.set_hidden(cx, "b", true));
             draw(window, &mut app, &shown);
+            settle(&app);
             let rewritten = fs::read_to_string(&layout_path).unwrap();
             let decoded = yard_layout::decode(&rewritten).unwrap();
             assert_eq!(decoded.len(), 3);
@@ -622,6 +629,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let warnings_after_restore = WARNINGS.lock().unwrap().len();
             app.update(|cx| guest.set_hidden(cx, "b", true));
             draw(window, &mut app, &shown);
+            settle(&app);
             assert_eq!(*shown.borrow(), ["a", "inner", "c"]);
             assert_eq!(WARNINGS.lock().unwrap().len(), warnings_after_restore);
         }
@@ -645,6 +653,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             fs::create_dir_all(&blocked_path).unwrap();
             app.update(|cx| guest.set_hidden(cx, "b", true));
             draw(window, &mut app, &shown);
+            settle(&app);
             assert_eq!(*shown.borrow(), ["a", "inner", "c"]);
             assert!(blocked_path.is_dir());
 

@@ -333,7 +333,9 @@ fn last_button(trace: &Trace, before: usize) -> Option<String> {
     icon_buttons(&trace.since(before)).last().cloned()
 }
 
-fn saved_ops(layout_path: &std::path::Path) -> Vec<Operation> {
+fn saved_ops(app: &TestAppContext, layout_path: &std::path::Path) -> Vec<Operation> {
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     decode(&fs::read_to_string(layout_path).unwrap()).unwrap()
 }
 
@@ -460,7 +462,7 @@ fn with_alone_showing_a_node_hides_the_other_shown_nodes_of_its_slot_first(
         click_toggle(&mut visual, "toggle_extra");
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
         // The `hide` of `left` is recorded before the `show` of `extra`.
-        let ops = saved_ops(&layout_path);
+        let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(is_hide(&ops[0], "left"), "{ops:?}");
         assert!(is_show(&ops[1], "extra"), "{ops:?}");
@@ -737,7 +739,7 @@ fn the_toggles_operations_are_saved_and_restored(cx: &mut TestAppContext) {
             click_toggle(&mut visual, "toggle_extra");
             assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
             // The `hide` of `left` is saved before the `show` of `extra`.
-            let ops = saved_ops(&layout_path);
+            let ops = saved_ops(&app, &layout_path);
             assert_eq!(ops.len(), 2, "{ops:?}");
             assert!(is_hide(&ops[0], "left"), "{ops:?}");
             assert!(is_show(&ops[1], "extra"), "{ops:?}");

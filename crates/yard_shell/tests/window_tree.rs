@@ -367,7 +367,9 @@ fn shown(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> 
         .unwrap()
 }
 
-fn saved_ops(layout_path: &std::path::Path) -> Vec<Operation> {
+fn saved_ops(app: &TestAppContext, layout_path: &std::path::Path) -> Vec<Operation> {
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     decode(&fs::read_to_string(layout_path).unwrap()).unwrap()
 }
 
@@ -634,7 +636,7 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
             hidden(&mut app, "b"),
             "the second window's own operation did not apply"
         );
-        let ops = saved_ops(&layout_path);
+        let ops = saved_ops(&app, &layout_path);
         assert_eq!(
             ops.len(),
             1,
@@ -645,7 +647,7 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
         // The first window's operations are saved.
         activate(first, &mut app);
         app.update(|cx| host.set_hidden(cx, "c", true));
-        let ops = saved_ops(&layout_path);
+        let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
         assert!(is_hide(&ops[1], "c"), "{ops:?}");
@@ -655,7 +657,7 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
         activate(second, &mut app);
         app.update(|cx| host.set_hidden(cx, "a", true));
         assert!(hidden(&mut app, "a"));
-        let ops = saved_ops(&layout_path);
+        let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 2, "the second window's hide was saved: {ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
         assert!(is_hide(&ops[1], "c"), "{ops:?}");
@@ -666,7 +668,7 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
             host.show_layout(window, cx, "tour.swap")
         });
         app.update(|cx| host.set_hidden(cx, "c", true));
-        let ops = saved_ops(&swap_path);
+        let ops = saved_ops(&app, &swap_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
         assert!(is_hide(&ops[0], "c"), "{ops:?}");
 
@@ -675,7 +677,7 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
             host.show_layout(window, cx, "tour.swap")
         });
         app.update(|cx| host.set_hidden(cx, "a", true));
-        let ops = saved_ops(&swap_path);
+        let ops = saved_ops(&app, &swap_path);
         assert_eq!(
             ops.len(),
             1,
@@ -688,7 +690,7 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
             hidden(&mut app, "a"),
             "the second window's in-memory layer lost the hide"
         );
-        let ops = saved_ops(&layout_path);
+        let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
         assert!(is_hide(&ops[1], "c"), "{ops:?}");
@@ -721,7 +723,7 @@ fn closing_the_main_window_keeps_its_files_and_writes_nothing_more(cx: &mut Test
         // The main window's operation is saved.
         activate(main, &mut app);
         app.update(|cx| host.set_hidden(cx, "a", true));
-        let ops = saved_ops(&layout_path);
+        let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
 
@@ -742,7 +744,7 @@ fn closing_the_main_window_keeps_its_files_and_writes_nothing_more(cx: &mut Test
             !hidden(&mut app, "a"),
             "the surviving window took the main window's layer"
         );
-        let ops = saved_ops(&layout_path);
+        let ops = saved_ops(&app, &layout_path);
         assert_eq!(
             ops.len(),
             1,
@@ -760,7 +762,7 @@ fn closing_the_main_window_keeps_its_files_and_writes_nothing_more(cx: &mut Test
         );
         app.update(|cx| host.set_hidden(cx, "b", true));
         assert!(hidden(&mut app, "b"));
-        let ops = saved_ops(&layout_path);
+        let ops = saved_ops(&app, &layout_path);
         assert_eq!(
             ops.len(),
             1,

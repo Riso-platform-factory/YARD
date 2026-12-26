@@ -520,6 +520,8 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
             Some(SharedString::from("dee"))
         );
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(
             fs::read_to_string(&layout_path).unwrap(),
             layout_on_disk,
@@ -571,6 +573,8 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
             );
         }
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(
             fs::read_to_string(&layout_path).unwrap(),
             layout_on_disk,
@@ -615,6 +619,8 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
             );
         }
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(
             fs::read_to_string(&layout_path).unwrap(),
             layout_on_disk,

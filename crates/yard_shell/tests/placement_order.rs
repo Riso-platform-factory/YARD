@@ -464,6 +464,8 @@ fn place_with_and_add_with_place_a_node_with_props_at_a_position(cx: &mut TestAp
         Some(CardProps::new("Added", "success", 0))
     );
     // Each position is recorded as it was asked; a plain `add` records last.
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
     assert_eq!(ops.len(), 3);
     match &ops[0] {
@@ -553,6 +555,8 @@ fn move_to_with_first_moves_a_tab_to_the_front_of_its_bar(cx: &mut TestAppContex
         visual.debug_bounds("TAB-a").unwrap().origin.x
             < visual.debug_bounds("TAB-c").unwrap().origin.x
     );
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
     assert_eq!(ops.len(), 3);
     for (op, node, at) in [

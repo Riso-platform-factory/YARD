@@ -634,6 +634,8 @@ fn the_four_operations_are_recorded_in_order_saved_restored_and_reset(cx: &mut T
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 4);
         // In order: add the new split at the target's index, move the target
         // into it, add the new tabs on the edge's side, move the tab into it.
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
         assert_eq!(ops.len(), 4, "{ops:?}");
         match &ops[0] {

@@ -460,7 +460,7 @@ fn closing_main_after_a_save_discards_deferred_model_sync(cx: &mut TestAppContex
     let model = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
     main.update(&mut app, |_, window, cx| {
         extension.set_hidden(cx, "a", true);
-        assert!(file.exists(), "the shell saves synchronously before close");
+        assert!(!file.exists(), "the main window's save is still pending");
         model.update(cx, |model, cx| {
             model.0.push("pending".into());
             cx.notify();
@@ -472,6 +472,8 @@ fn closing_main_after_a_save_discards_deferred_model_sync(cx: &mut TestAppContex
     activate(survivor, &mut app);
     assert!(!app.update(|cx| shell::is_hidden(cx, "a")));
     assert!(!ids(&mut app).contains(&"name@pending".into()));
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     let operations = yard_layout::decode(&std::fs::read_to_string(file).unwrap()).unwrap();
     assert_eq!(operations.len(), 1);
     assert!(

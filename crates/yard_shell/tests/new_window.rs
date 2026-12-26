@@ -236,7 +236,9 @@ fn shown(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> 
         .unwrap()
 }
 
-fn saved_ops(layout_path: &std::path::Path) -> Vec<Operation> {
+fn saved_ops(app: &TestAppContext, layout_path: &std::path::Path) -> Vec<Operation> {
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     decode(&fs::read_to_string(layout_path).unwrap()).unwrap()
 }
 
@@ -338,7 +340,7 @@ fn a_window_opened_by_new_window_keeps_its_own_layer_out_of_the_saved_file(
     assert!(!hidden(&mut app, "a"));
 
     // The saved file holds only the main window's operations.
-    let ops = saved_ops(&layout_path);
+    let ops = saved_ops(&app, &layout_path);
     assert_eq!(ops.len(), 1, "{ops:?}");
     assert!(is_hide(&ops[0], "a"), "{ops:?}");
 
@@ -346,7 +348,7 @@ fn a_window_opened_by_new_window_keeps_its_own_layer_out_of_the_saved_file(
     // operations still never reach the file.
     activate(main, &mut app);
     app.update(|cx| host.set_hidden(cx, "c", true));
-    let ops = saved_ops(&layout_path);
+    let ops = saved_ops(&app, &layout_path);
     assert_eq!(ops.len(), 2, "{ops:?}");
     assert!(is_hide(&ops[0], "a"), "{ops:?}");
     assert!(is_hide(&ops[1], "c"), "{ops:?}");

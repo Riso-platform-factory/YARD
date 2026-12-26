@@ -5,6 +5,7 @@ use super::node_state::{
     close_session_window, register_shell_states, restore_view_state, state_changed,
     state_window_opened,
 };
+use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
 use super::session::SessionWindow;
 use super::window_bounds::WindowPlacement;
 
@@ -75,7 +76,6 @@ use yard_layout::Layers;
 use yard_layout::{Applied, ComponentId, Node, NodeId, Operation, Position, Props, SlotName, Tree};
 use yard_layout::{encode, load_saved};
 use yard_migrate::{LoadStatus, Loaded};
-use yard_paths::write_atomic;
 use yard_state::WindowStates;
 pub use yard_ui::{CloseWindow, text_input};
 
@@ -331,6 +331,7 @@ impl NamedLayout {
 pub fn set_named_layout_files(cx: &mut App, file: impl Fn(&str) -> PathBuf + 'static) {
     cx.default_global::<SavedFiles>();
     cx.default_global::<Registry>().named_layout_files = Some(Rc::new(file));
+    check_open_layout_file(cx);
     tracing::debug!("named layout files set");
 }
 
@@ -3839,6 +3840,7 @@ pub fn set_layout_file(cx: &mut App, path: PathBuf) {
     tracing::debug!(path = %path.display(), "layout file set");
     cx.default_global::<SavedFiles>();
     cx.default_global::<Registry>().layout_file = Some(path);
+    check_open_layout_file(cx);
 }
 
 /// Sets the default title for windows that inherit the application's title.
@@ -4591,7 +4593,21 @@ fn find_in_drawn<T>(
     )
 }
 
-fn save(cx: &App) {
+// A layout can be switched away from, or its window closed, before its
+// debounce or write finishes. Keep the snapshot and queue with the path.
+#[derive(Default)]
+struct LayoutFiles(BTreeMap<PathBuf, LayoutFile>);
+
+impl Global for LayoutFiles {}
+
+struct LayoutFile {
+    saves: SaveQueue,
+    latest: Arc<Vec<Operation>>,
+}
+
+fn save(cx: &mut App) {
+    use gpui::BorrowAppContext as _;
+
     super::session::layout_changed(cx);
     let Some((path, ops)) = cx.try_global::<Registry>().and_then(|registry| {
         let state_handle = window_state(cx);
@@ -4604,15 +4620,43 @@ fn save(cx: &App) {
     }) else {
         return;
     };
-    check_layout_file(cx, &path);
-    let save_group = || tracing::info_span!("layout-save", operations = ops.len());
-    if skip_saved_file(cx, &path, crate::save_queue::SaveReason::Change, save_group) {
-        return;
+    cx.update_default_global::<LayoutFiles, _>(|files, cx| {
+        let file = files.0.entry(path).or_insert_with_key(|path| {
+            let path = path.clone();
+            let saves = SaveQueue::new(
+                cx,
+                Duration::from_millis(100),
+                Some(Duration::from_secs(2)),
+                OnQuit::Pending,
+                move |cx, reason| capture_layout(cx, &path, reason),
+            );
+            LayoutFile {
+                saves,
+                latest: Arc::default(),
+            }
+        });
+        file.latest = Arc::new(ops);
+        file.saves.changed(cx);
+    });
+}
+
+fn capture_layout(cx: &App, path: &Path, reason: SaveReason) -> Option<Write> {
+    check_layout_file(cx, path);
+    let ops = cx.global::<LayoutFiles>().0[path].latest.clone();
+    let operations = ops.len();
+    let save_group = move || tracing::info_span!("layout-save", operations);
+    if skip_saved_file(cx, path, reason, save_group) {
+        return None;
     }
-    let _group = save_group().entered();
-    if write_atomic(&path, encode(&ops).as_bytes()).is_ok() {
+    let path = path.to_owned();
+    Some(Box::new(move || {
+        let _group = save_group().entered();
+        if reason.write(&path, encode(&ops).as_bytes()).is_err() {
+            return false;
+        }
         tracing::debug!("saved");
-    }
+        true
+    }))
 }
 
 fn is_shown(tree: &Tree, node: &NodeId) -> bool {
@@ -7012,6 +7056,9 @@ impl Extension {
             .filter(|(_, given)| given.contains(name))
             .map(|(file, _)| file.clone());
         if let Some(file) = session_file {
+            if let Some(path) = layout_path(cx.global::<Registry>(), &window_state(cx).borrow()) {
+                check_layout_file(cx, &path);
+            }
             window_state(cx).borrow_mut().item_new_pending.clear();
             let saved = window_state(cx)
                 .borrow()
@@ -8939,7 +8986,14 @@ fn restore(cx: &mut App, retired: &mut RetiredReplay) -> bool {
         return false;
     };
     let _group = tracing::info_span!("layout-restore", file = %path.display()).entered();
-    read_layout_file(cx, &path).is_some_and(|operations| apply_restored(cx, operations, retired))
+    let pending = cx
+        .try_global::<LayoutFiles>()
+        .and_then(|files| files.0.get(&path))
+        .filter(|file| file.saves.pending())
+        .map(|file| (*file.latest).clone());
+    pending
+        .or_else(|| read_layout_file(cx, &path))
+        .is_some_and(|operations| apply_restored(cx, operations, retired))
 }
 
 fn read_layout_file(cx: &App, path: &Path) -> Option<Vec<Operation>> {
@@ -8949,6 +9003,20 @@ fn read_layout_file(cx: &App, path: &Path) -> Option<Vec<Operation>> {
         tracing::debug!("no saved layout");
     }
     loaded.value
+}
+
+// Ordinarily restore checks the file. If the host sets the path after
+// opening the window, check it here so a save need not read it first.
+fn check_open_layout_file(cx: &App) {
+    let registry = cx.global::<Registry>();
+    if let Some(path) = registry
+        .windows
+        .values()
+        .filter_map(Weak::upgrade)
+        .find_map(|state| layout_path(registry, &state.borrow()))
+    {
+        check_layout_file(cx, &path);
+    }
 }
 
 fn check_layout_file(cx: &App, path: &Path) {

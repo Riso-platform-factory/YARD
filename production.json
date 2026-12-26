@@ -502,7 +502,7 @@
   },
   "yard_shell/save_queue": {
     "files": {
-      "crates/yard_shell/src/save_queue.rs": "981816454e6f9467",
+      "crates/yard_shell/src/save_queue.rs": "1c0acb8bec37371a",
       "crates/yard_shell/src/save_queue/quit.rs": "d98d21a8b6682489"
     },
     "promoted": "2026-12-26"
@@ -521,7 +521,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "d3f3499bffb76829",
+      "crates/yard_shell/src/shell.rs": "166879f8cf4a4b4b",
       "crates/yard_shell/src/shell/debug.rs": "e535fdadfb0b7254",
       "crates/yard_shell/src/shell/items.rs": "75d33fb8c0fa1102",
       "crates/yard_shell/src/shell/pages.rs": "78f7f914b48526d3",

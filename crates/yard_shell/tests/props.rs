@@ -563,6 +563,8 @@ fn a_saved_set_props_is_restored_at_the_next_start(cx: &mut TestAppContext) {
             created_props(&created, "addedplain"),
             Some(CardProps::default())
         );
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         let saved = fs::read_to_string(&layout_path).unwrap();
         let ops = decode(&saved).unwrap();
         assert_eq!(ops.len(), 3);
@@ -645,6 +647,8 @@ fn a_saved_set_props_is_restored_at_the_next_start(cx: &mut TestAppContext) {
         );
         // The next save drops the skipped operation.
         app.update(|cx| host.set_hidden(cx, "alpha", true));
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
         assert_eq!(
             ops,

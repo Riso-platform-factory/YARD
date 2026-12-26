@@ -198,7 +198,9 @@ fn collapsed_line(
     gpui::point(bounds.left(), bounds.center().y)
 }
 
-fn saved_ops(layout_path: &std::path::Path) -> Vec<Operation> {
+fn saved_ops(app: &TestAppContext, layout_path: &std::path::Path) -> Vec<Operation> {
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     decode(&fs::read_to_string(layout_path).unwrap()).unwrap()
 }
 
@@ -279,7 +281,7 @@ fn a_side_card_dragged_shut_is_hidden_with_one_hide_and_keeps_its_size(cx: &mut 
     );
     // One `hide` operation; the only other operation a snap may record is the
     // split's resize `set-props`, which keeps `side`'s entry in `sizes`.
-    let ops = saved_ops(&layout_path);
+    let ops = saved_ops(&app, &layout_path);
     assert_eq!(
         ops.iter().filter(|op| is_hide(op, "side")).count(),
         1,
@@ -365,7 +367,7 @@ fn the_collapsed_line_dragged_out_shows_the_child_with_one_show(cx: &mut TestApp
         (side - 240.).abs() < 1. || (side - 300.).abs() < 1.,
         "side is {side}"
     );
-    let ops = saved_ops(&layout_path);
+    let ops = saved_ops(&app, &layout_path);
     assert_eq!(
         ops.iter().filter(|op| is_show(op, "side")).count(),
         1,
@@ -414,7 +416,7 @@ fn a_required_node_is_never_snapped_shut(cx: &mut TestAppContext) {
     );
     // A plain resize happened: a set-props records the size at the minimum,
     // and no `hide` is among the operations.
-    let ops = saved_ops(&layout_path);
+    let ops = saved_ops(&app, &layout_path);
     assert!(
         !ops.iter()
             .any(|op| is_hide(op, "side") || is_show(op, "side")),
@@ -475,7 +477,7 @@ fn a_child_hidden_by_set_hidden_shows_a_collapsed_line_that_brings_it_back(
         (side - 240.).abs() < 1. || (side - 300.).abs() < 1.,
         "side is {side}"
     );
-    let ops = saved_ops(&layout_path);
+    let ops = saved_ops(&app, &layout_path);
     assert_eq!(
         ops.iter().filter(|op| is_hide(op, "side")).count(),
         1,
@@ -517,7 +519,7 @@ fn a_snap_is_saved_and_restored_and_a_reset_shows_the_child_again(cx: &mut TestA
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
         assert!(app.update(|cx| shell::is_hidden(cx, "side")));
-        let ops = saved_ops(&layout_path);
+        let ops = saved_ops(&app, &layout_path);
         assert_eq!(
             ops.iter().filter(|op| is_hide(op, "side")).count(),
             1,

@@ -395,6 +395,8 @@ fn the_close_button_and_a_middle_click_ask_the_model_to_close_the_item_once(
         0,
         "nothing is recorded"
     );
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(
         fs::read_to_string(&layout_path).unwrap(),
         layout_on_disk,
@@ -448,6 +450,8 @@ fn clicking_the_new_button_asks_the_model_for_an_item_and_selects_its_tab(cx: &m
         0,
         "nothing is recorded"
     );
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(
         fs::read_to_string(&layout_path).unwrap(),
         layout_on_disk,

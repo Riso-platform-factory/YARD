@@ -176,6 +176,17 @@ impl SaveQueue {
         self.0.burst.get().is_some()
     }
 
+    /// A pending snapshot is newer than disk, including after a failed write.
+    pub(super) fn pending(&self) -> bool {
+        self.waiting()
+            || self
+                .0
+                .last_write
+                .borrow()
+                .as_ref()
+                .is_some_and(|write| write.clone().now_or_never() != Some(true))
+    }
+
     pub(super) fn writing(&self) -> bool {
         self.0
             .last_write
@@ -193,8 +204,8 @@ impl SaveQueue {
         let now = cx.background_executor().now();
         let quiet_until = now + queue.delay;
         if let Some(mut burst) = queue.burst.get() {
-            // Session and bounds join the first 100 ms wait. State and
-            // stores extend the quiet period up to the cap.
+            // Session and bounds join the first 100 ms wait. Layouts,
+            // state and stores extend the quiet period up to the cap.
             if burst.cap.is_some() {
                 burst.quiet_until = quiet_until;
                 queue.burst.set(Some(burst));

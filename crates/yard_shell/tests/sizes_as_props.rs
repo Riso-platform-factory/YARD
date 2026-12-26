@@ -223,6 +223,8 @@ fn a_drag_records_one_set_props_with_the_shares_by_node_id(cx: &mut TestAppConte
         widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
         [px(450.), px(150.), px(300.)]
     );
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
     assert_eq!(ops.len(), 1);
     match &ops[0] {
@@ -374,6 +376,8 @@ fn the_shares_are_saved_and_restored_at_the_next_start(cx: &mut TestAppContext) 
             [px(180.), px(540.), px(180.)]
         );
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
     }
     {
         let mut app = cx.new_app();
@@ -469,6 +473,8 @@ fn a_double_click_records_null_shares_and_gives_equal_shares(cx: &mut TestAppCon
         [px(300.), px(300.), px(300.)]
     );
     assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
     assert_eq!(ops.len(), 2);
     match &ops[1] {

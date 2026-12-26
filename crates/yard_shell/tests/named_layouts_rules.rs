@@ -537,6 +537,10 @@ fn restart_uses_only_the_default_file_even_when_a_named_file_has_operations(
             app.update(|cx| host.set_hidden(cx, "a", true));
             show(window, &mut app, &host, "tour.saved");
             app.update(|cx| host.set_hidden(cx, "b", true));
+            app.run_until_parked();
+            app.executor()
+                .advance_clock(std::time::Duration::from_millis(150));
+            app.run_until_parked();
         }
         let named = layouts.join("tour.saved.json");
         let saved_named = std::fs::read_to_string(&named).unwrap();

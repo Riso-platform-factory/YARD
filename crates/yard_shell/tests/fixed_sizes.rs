@@ -266,6 +266,8 @@ fn a_drag_of_a_fixed_childs_handle_records_one_set_props_with_its_size(cx: &mut 
         widths(&mut visual, &["CARD-side", "CARD-main"]),
         [px(340.), px(560.)]
     );
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
     assert_eq!(ops.len(), 1);
     match &ops[0] {
@@ -316,6 +318,8 @@ fn sizes_are_saved_and_restored_and_a_reset_gives_the_default_sizes(cx: &mut Tes
             [px(340.), px(560.)]
         );
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
     }
     {
         let mut app = cx.new_app();
@@ -388,6 +392,8 @@ fn a_double_click_leaves_sizes_alone(cx: &mut TestAppContext) {
         [px(240.), px(960.)]
     );
     assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
     assert_eq!(ops.len(), 1);
     match &ops[0] {

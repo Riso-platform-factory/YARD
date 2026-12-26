@@ -818,6 +818,8 @@ fn items_leave_the_layout_file_unchanged(cx: &mut TestAppContext) {
                     cx.notify();
                 })
             });
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(150));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
             assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
         }
@@ -835,6 +837,8 @@ fn restore_has_copies_and_item_keys_before_the_first_draw(cx: &mut TestAppContex
         cx.update(|cx| shell::set_layout_file(cx, path.clone()));
         // Save a real operation after choosing the file.
         cx.update(|cx| f.host.set_hidden(cx, "right", true));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(!saved.contains('@'));
         let fresh = cx.new_app();

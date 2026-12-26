@@ -675,6 +675,7 @@ fn windows_with_bounds_display_layouts_and_layers_are_written_and_read_back_the_
         // reach `layout.json`; the second window's stay in the session.
         activate(first, &mut restart);
         restart.update(|cx| host.set_hidden(cx, "b", true));
+        settle(&mut restart);
         let ops = saved_ops(&layout);
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
@@ -682,6 +683,7 @@ fn windows_with_bounds_display_layouts_and_layers_are_written_and_read_back_the_
         activate(second, &mut restart);
         restart.update(|cx| host.set_hidden(cx, "a", true));
         assert!(hidden(&mut restart, "a"));
+        settle(&mut restart);
         let ops = saved_ops(&layout);
         assert_eq!(
             ops.len(),

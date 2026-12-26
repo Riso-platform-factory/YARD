@@ -76,6 +76,7 @@ Layout changes made by the user (moves, splits, resizes, hides, shows, closed ta
 
 - The main window saves its default layout's user layer to `layout.json` in the application's data directory.
 - Other [named layouts](./layout/named-layouts.md) save their user layers to `layouts/<name>.json`.
+- Layout files are written in the background after a short pause (100 ms, capped at 2 s of continuous edits), and pending changes are written when the application quits. Several changes in one burst write the file once. Switching to another layout and back before a write finishes shows the pending changes.
 - Multi-window sessions store each window's per-layout user layers in `session.json` (see [Windows](./windows.md#window-bounds-and-session-restore)).
 - Selected tabs (`yard.tabs`) and zoom state (`yard.window`) are saved in `state.json` and restored on startup.
 - Resetting the layout discards the current layout's user layer, clears zoom (also when there is no layout change to discard), and restores the default layout (or the active named layout's definition).

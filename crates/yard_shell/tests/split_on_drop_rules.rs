@@ -243,6 +243,8 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         let tab = visual.debug_bounds("TAB-b").unwrap().center();
         visual.simulate_click(tab, Default::default());
         draw(window, cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         let before = std::fs::read(path).unwrap();
         let b = cards.borrow()["b"].clone();
         let source = cx.update(|cx| shell::node_bounds(cx, "b")).unwrap();
@@ -250,6 +252,8 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         // The fourth operation lacks the model supplied only by provider.
         drag(window, cx, "TAB-b", "c", "top");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(std::fs::read(path).unwrap(), before);
         assert_eq!(
             cx.update(|cx| shell::selected_tab(cx, "left"))
@@ -267,6 +271,8 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         // The very first add is refused in frame's slot for one.
         drag(window, cx, "TAB-a", "e", "bottom");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(std::fs::read(path).unwrap(), before);
         assert_eq!(
             cx.update(|cx| shell::selected_tab(cx, "inside"))
@@ -280,6 +286,8 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         drag(window, cx, "TAB-b", "b", "top");
         drag(window, cx, "TAB-b", "b", "center");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(std::fs::read(path).unwrap(), before);
     });
 }
@@ -386,11 +394,15 @@ fn center_context_refusal_records_nothing(cx: &mut TestAppContext) {
     draw(window, cx);
     cx.update(|cx| extension.set_hidden(cx, "d", true));
     draw(window, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     let before = std::fs::read(&saved.0).unwrap();
     let bounds =
         ["a", "c", "left", "right"].map(|node| cx.update(|cx| shell::node_bounds(cx, node)));
     drag(window, cx, "TAB-b", "c", "center");
     assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(std::fs::read(&saved.0).unwrap(), before);
     assert_eq!(
         cx.update(|cx| shell::selected_tab(cx, "left"))
@@ -447,6 +459,8 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
         let tab = visual.debug_bounds("TAB-nested").unwrap().center();
         visual.simulate_click(tab, Default::default());
         draw(window, cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         let before = std::fs::read(&saved.0).unwrap();
         let nodes = [
             "root", "provider", "left", "a", "right", "nested", "leaf", "frame", "inside", "e",
@@ -456,6 +470,8 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
         let mark = trace.0.lock().unwrap().spans.len();
         drag(window, cx, "TAB-nested", "leaf", "top");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(std::fs::read(&saved.0).unwrap(), before);
         assert_eq!(
             bounds,

@@ -10,7 +10,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_layout::{Operation, decode};
 use yard_shell as shell;
@@ -324,6 +324,12 @@ fn shown(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> 
         .unwrap()
 }
 
+fn settle(app: &TestAppContext) {
+    app.run_until_parked();
+    app.executor().advance_clock(Duration::from_millis(150));
+    app.run_until_parked();
+}
+
 fn saved_ops(layout_path: &std::path::Path) -> Vec<Operation> {
     decode(&fs::read_to_string(layout_path).unwrap()).unwrap()
 }
@@ -529,6 +535,7 @@ fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_re
 
         // `b` hidden is the default layout's user layer, saved to layout.json.
         app.update(|cx| host.set_hidden(cx, "b", true));
+        settle(&app);
         let ops = saved_ops(&layout_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
         assert!(is_hide(&ops[0], "b"), "{ops:?}");
@@ -537,6 +544,7 @@ fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_re
         draw(window, &mut app);
         // `c` hidden is the swap's user layer, saved to its file only.
         app.update(|cx| host.set_hidden(cx, "c", true));
+        settle(&app);
         let ops = saved_ops(&swap_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
         assert!(is_hide(&ops[0], "c"), "{ops:?}");
@@ -565,6 +573,7 @@ fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_re
         // and the default's file still holds its own hide.
         reset_layout(window, &mut app, &host);
         draw(window, &mut app);
+        settle(&app);
         assert_eq!(shown(window, &mut app), "tour.swap");
         assert_order(&mut visual, &["c", "a", "b"]);
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
@@ -901,6 +910,7 @@ fn a_broken_named_layout_file_warns_and_applies_no_user_layer(cx: &mut TestAppCo
 
         // The next operation rewrites the file.
         app.update(|cx| host.set_hidden(cx, "c", true));
+        settle(&app);
         let ops = saved_ops(&swap_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
         assert!(is_hide(&ops[0], "c"), "{ops:?}");

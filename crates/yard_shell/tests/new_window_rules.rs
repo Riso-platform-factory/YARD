@@ -103,6 +103,8 @@ fn after_main_closes_new_windows_keep_their_layers_in_memory(cx: &mut TestAppCon
     app.update(|cx| shell::set_layout_file(cx, file.clone()));
     let main = open(&mut app);
     app.update(|cx| extension.set_hidden(cx, "other", true));
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     let saved = std::fs::read(&file).unwrap();
     app.dispatch_action(main.into(), shell::NewWindow);
     let second = opened.borrow()[0];
@@ -119,6 +121,8 @@ fn after_main_closes_new_windows_keep_their_layers_in_memory(cx: &mut TestAppCon
         extension.set_hidden(cx, "leaf", true);
         assert_eq!(shell::user_layer_len(cx), 1);
     });
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(std::fs::read(&file).unwrap(), saved);
     assert_eq!(app.update(|cx| cx.windows().len()), 2);
     std::fs::remove_dir_all(directory).unwrap();

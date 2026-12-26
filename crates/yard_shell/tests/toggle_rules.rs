@@ -607,6 +607,8 @@ fn each_toggle_follows_its_node_after_restore_and_reset(cx: &mut TestAppContext)
             click_toggle(&mut visual, "toggle_extra");
             click_toggle(&mut visual, "toggle_right");
             assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
+            app.executor()
+                .advance_clock(std::time::Duration::from_millis(150));
         }
         {
             let mut app = cx.new_app();

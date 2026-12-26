@@ -476,15 +476,19 @@ fn a_session_written_while_a_save_waits_matches_the_main_window_files(cx: &mut T
             gpui::size(px(700.), px(500.)),
         );
         app.run_until_parked();
-        // `layout.json` is written at once; the session waits.
-        let ops: Vec<Operation> = decode(&fs::read_to_string(&layout).unwrap()).unwrap();
-        assert_eq!(ops.len(), 1);
+        // Both the layout and the session are waiting when quit begins.
+        assert!(!layout.exists());
         assert_eq!(
             session_json(&file)["windows"][0]["layers"]["yard.default"],
             json!([])
         );
 
         app.quit();
+        let ops: Vec<Operation> = decode(&fs::read_to_string(&layout).unwrap()).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert!(
+            matches!(&ops[0], Operation::SetHidden { node, hidden: true } if node.as_str() == "b")
+        );
         let session = session_json(&file);
         let saved_window = session_json(&window_file);
         assert_eq!(session["windows"][0]["bounds"], saved_window["bounds"]);

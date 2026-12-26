@@ -114,7 +114,7 @@ Every loader below goes through `yard_migrate::load`, with `current = 1` and no 
 
 ### Telling the user
 
-When any file loaded at startup is `Newer`, `MigrationFailed`, or `Unreadable`, the first window shows one warning toast, whatever the number of files. Its text is "Some saved files are from a newer version or could not be read. They were left untouched." (`yard_shell` catalogs, English and Vietnamese). Its action is "Show folder", which reveals the data folder with `reveal_path`.
+When any file loaded at startup is `Newer`, `MigrationFailed`, or `Unreadable`, the first window shows one warning toast, whatever the number of files. `data.sqlite` counts as one of these files when it cannot be opened ([data-store](./data-store.md)). It is opened at the first request, so its notice can come after the window is shown. There is one notice a run for all files together. Its text is "Some saved files are from a newer version or could not be read. They were left untouched." (`yard_shell` catalogs, English and Vietnamese). Its action is "Show folder", which reveals the data folder with `reveal_path`.
 
 A migration that succeeded and a corrupt file set aside show nothing in the UI. They are in the logs.
 

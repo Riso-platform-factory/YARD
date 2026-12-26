@@ -274,7 +274,15 @@ impl Drop for ReadCompletion {
 impl Database {
     /// Starts the database thread. The file is opened at the first request.
     pub fn new(file: PathBuf) -> Self {
+        Self::with_open_failure(file, || {})
+    }
+
+    /// Like [`Self::new`], but reports once from a database thread if the writer
+    /// cannot open the file (except when busy) or any connection detects corruption.
+    pub fn with_open_failure(file: PathBuf, report: impl Fn() + Send + Sync + 'static) -> Self {
         install_panic_hook();
+        let once = Once::new();
+        let report_open_failure = Arc::new(move || once.call_once(&report));
         let (requests, queue) = mpsc::channel::<Request>();
         let readiness = Arc::new(Mutex::new(HashMap::new()));
         let outstanding = Arc::new((Mutex::new(0), Condvar::new()));
@@ -285,6 +293,7 @@ impl Database {
             let queue = read_queue.clone();
             let file = file.clone();
             let schema_cache = schema_cache.clone();
+            let report_open_failure = report_open_failure.clone();
             if let Err(error) = thread::Builder::new()
                 .name(format!("yard-data-read-{index}"))
                 .spawn(move || {
@@ -293,6 +302,7 @@ impl Database {
                         connection: None,
                         next_open: None,
                         open_logged: false,
+                        report_open_failure,
                         schema_cache,
                         pending_migrations: HashMap::new(),
                         refusals: HashMap::new(),
@@ -317,6 +327,7 @@ impl Database {
                     connection: None,
                     next_open: None,
                     open_logged: false,
+                    report_open_failure,
                     schema_cache,
                     pending_migrations: HashMap::new(),
                     refusals: HashMap::new(),
@@ -593,6 +604,7 @@ struct DatabaseThread {
     connection: Option<Result<Connection, ()>>,
     next_open: Option<Instant>,
     open_logged: bool,
+    report_open_failure: Arc<dyn Fn() + Send + Sync>,
     schema_cache: SchemaCache,
     pending_migrations: HashMap<String, MigrationSteps>,
     refusals: HashMap<String, MigrationRefusal>,
@@ -631,6 +643,9 @@ impl DatabaseThread {
             log::error!("could not use database {}", database_file_name(&self.file));
             tracing::error!("could not use database");
             self.open_logged = true;
+        }
+        if !self.read_only || permanent {
+            (self.report_open_failure)();
         }
         if permanent {
             self.connection = Some(Err(()));

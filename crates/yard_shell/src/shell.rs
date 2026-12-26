@@ -6492,6 +6492,28 @@ pub fn show_saved_files_warning(
             StartupNotice::Clear | StartupNotice::Delivered => return,
         }
     }
+    try_saved_files_warning(cx, windows);
+}
+
+/// Shares the startup warning even when the database first opens after startup.
+pub fn data_file_unusable(cx: &mut App, data_dir: PathBuf) {
+    {
+        let files = cx.default_global::<SavedFiles>();
+        let mut notice = files.startup_notice.borrow_mut();
+        match *notice {
+            StartupNotice::Collecting => {
+                *notice = StartupNotice::Required;
+                return;
+            }
+            StartupNotice::Clear => *notice = StartupNotice::Queued(data_dir),
+            StartupNotice::Required | StartupNotice::Queued(_) | StartupNotice::Delivered => return,
+        }
+    }
+    let active = cx.active_window();
+    try_saved_files_warning(cx, active.as_slice());
+}
+
+fn try_saved_files_warning(cx: &mut App, windows: &[gpui::AnyWindowHandle]) {
     let other_windows = cx
         .windows()
         .into_iter()

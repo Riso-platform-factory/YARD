@@ -812,3 +812,374 @@ fn no_saved_files_show_no_toast() {
         assert!(visual.debug_bounds("TOAST").is_none());
     });
 }
+
+// ---------------------------------------------------------------------------------------------
+// Unusable database notice (YARD#169, item 4)
+// ---------------------------------------------------------------------------------------------
+
+const DB_MIGRATION_STEPS: &[&str] =
+    &[r#"CREATE TABLE "probe.items" (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"#];
+
+struct ProbeExtension(Extension);
+
+impl Global for ProbeExtension {}
+
+fn db_probe_extension(cx: &mut App, ext: &Extension) {
+    cx.set_global(ProbeExtension(ext.clone()));
+}
+
+fn db_migrating_probe_extension(cx: &mut App, ext: &Extension) {
+    cx.set_global(ProbeExtension(ext.clone()));
+    ext.migrate_data(cx, DB_MIGRATION_STEPS);
+}
+
+fn non_database_bytes(len: usize) -> Vec<u8> {
+    (0u32..len as u32)
+        .map(|index| (index.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect()
+}
+
+type BootedApp = (
+    TestAppContext,
+    RecordingTextSystem,
+    AnyWindowHandle,
+    VisualTestContext,
+    Vec<String>,
+);
+
+fn boot_with_parking(paths: &Paths, extensions: &[ExtensionRegistration]) -> BootedApp {
+    let recorder = RecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        Arc::new(recorder.clone()),
+    );
+    cx.executor().allow_parking();
+    let cfg = test_app();
+    let pending = RefCell::new(OpenUrls::default());
+    cx.update(|cx| {
+        cx.set_app_identity(cfg.product.identifier, cfg.product.name);
+        yard_app::init_with_backends(
+            cx,
+            cfg,
+            paths,
+            extensions,
+            no_menus,
+            &pending,
+            memory_backends(),
+        );
+        yard_app::open_initial_windows(cx, cfg, paths);
+    });
+    cx.run_until_parked();
+
+    let window = cx.read(|cx| *cx.windows().first().expect("startup opened a window"));
+    cx.simulate_window_resize(window, size(px(900.), px(600.)));
+    let lines = redraw(&mut cx, &recorder, window);
+    let visual = VisualTestContext::from_window(window, &cx);
+    (cx, recorder, window, visual, lines)
+}
+
+fn redraw(
+    cx: &mut TestAppContext,
+    recorder: &RecordingTextSystem,
+    window: AnyWindowHandle,
+) -> Vec<String> {
+    recorder.clear(cx);
+    window
+        .update(cx, |_, window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    recorder.snapshot()
+}
+
+fn send_unusable_requests(cx: &mut TestAppContext, reads: usize, writes: usize) {
+    let ext = cx.read(|cx| cx.global::<ProbeExtension>().0.clone());
+    for index in 0..reads {
+        let task = cx.read(|cx| ext.read_data(cx, |_| Ok(())));
+        let result = cx.foreground_executor().block_test(task);
+        assert!(
+            matches!(result, Err(yard_shell::DataError::Unavailable)),
+            "read {index} against broken database must return Unavailable, got {result:?}",
+        );
+    }
+    for index in 0..writes {
+        let task = cx.read(|cx| ext.write_data(cx, |_| Ok(())));
+        let result = cx.foreground_executor().block_test(task);
+        assert!(
+            matches!(result, Err(yard_shell::DataError::Unavailable)),
+            "write {index} against broken database must return Unavailable, got {result:?}",
+        );
+    }
+    cx.run_until_parked();
+}
+
+struct ExpectedToast<'a> {
+    locale: &'a str,
+    text: &'a str,
+    action: &'a str,
+}
+
+fn assert_database_warning_toast(
+    trace: &ToastTrace,
+    visual: &mut VisualTestContext,
+    lines: &[String],
+    expected: ExpectedToast<'_>,
+    data_file: &Path,
+    original_bytes: &[u8],
+) {
+    let locale = expected.locale;
+    assert_eq!(
+        trace.toast_shows(),
+        vec![Some("warning".to_owned())],
+        "{locale}: unusable database must show exactly one warning toast",
+    );
+    assert!(
+        visual.update(|window, cx| yard_shell::has_toast(window, cx)),
+        "{locale}: window must show the warning toast",
+    );
+    assert!(
+        visual.debug_bounds("TOAST").is_some(),
+        "{locale}: toast element must be rendered",
+    );
+    assert!(
+        visual.debug_bounds("TOAST-ACTION").is_some(),
+        "{locale}: toast must include the folder action button",
+    );
+    assert!(
+        lines.iter().any(|line| line == expected.text),
+        "{locale}: expected toast text {:?} in rendered lines: {lines:#?}",
+        expected.text,
+    );
+    assert!(
+        lines.iter().any(|line| line == expected.action),
+        "{locale}: expected action label {:?} in rendered lines: {lines:#?}",
+        expected.action,
+    );
+    if locale == "vi" {
+        assert!(
+            !lines.iter().any(|line| line == ENGLISH_TOAST_TEXT),
+            "Vietnamese toast must not fall back to English text: {lines:#?}",
+        );
+        assert!(
+            !lines.iter().any(|line| line == ENGLISH_ACTION_LABEL),
+            "Vietnamese action button must not fall back to English label: {lines:#?}",
+        );
+        assert!(
+            !lines.iter().any(|line| line.starts_with("yard_shell.")),
+            "Vietnamese toast must not render raw yard_shell catalog keys: {lines:#?}",
+        );
+    }
+    assert!(
+        trace.missing_translations().is_empty(),
+        "{locale}: missing translations: {:?}",
+        trace.missing_translations(),
+    );
+    assert!(
+        i18n_warnings().is_empty(),
+        "{locale}: unexpected yard_i18n warnings: {:?}",
+        i18n_warnings(),
+    );
+    assert_eq!(
+        fs::read(data_file).unwrap(),
+        original_bytes,
+        "{locale}: broken database file must remain byte for byte unchanged",
+    );
+}
+
+fn run_unusable_database_toast_case(expected: ExpectedToast<'_>) {
+    let trace = ToastTrace::default();
+    tracing::subscriber::with_default(trace.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+
+        let temp = TempDir::new();
+        let paths = Paths::under(temp.path());
+        write_settings(&paths, expected.locale);
+        let broken = non_database_bytes(4096);
+        write_bytes(&paths.data_file(), &broken);
+
+        let (mut cx, recorder, window, mut visual, _) =
+            boot_with_parking(&paths, &[("probe", db_migrating_probe_extension)]);
+
+        assert_eq!(
+            cx.read(|cx| yard_i18n::locale(cx).as_str().to_owned()),
+            expected.locale,
+        );
+        send_unusable_requests(&mut cx, 3, 2);
+        let lines = redraw(&mut cx, &recorder, window);
+
+        assert_database_warning_toast(
+            &trace,
+            &mut visual,
+            &lines,
+            expected,
+            &paths.data_file(),
+            &broken,
+        );
+    });
+}
+
+#[test]
+fn a_database_that_cannot_be_opened_shows_one_warning_toast() {
+    let _guard = lock();
+    run_unusable_database_toast_case(ExpectedToast {
+        locale: "en",
+        text: ENGLISH_TOAST_TEXT,
+        action: ENGLISH_ACTION_LABEL,
+    });
+    run_unusable_database_toast_case(ExpectedToast {
+        locale: "vi",
+        text: VIETNAMESE_TOAST_TEXT,
+        action: VIETNAMESE_ACTION_LABEL,
+    });
+}
+
+#[test]
+fn a_newer_state_file_and_a_broken_database_show_one_toast_together() {
+    let _guard = lock();
+    let trace = ToastTrace::default();
+
+    tracing::subscriber::with_default(trace.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+
+        let temp = TempDir::new();
+        let paths = Paths::under(temp.path());
+        write_settings(&paths, "en");
+        let newer_state = br#"{"version": 99, "windows": []}"#;
+        write_bytes(&paths.state_file(), newer_state);
+        let broken = non_database_bytes(4096);
+        write_bytes(&paths.data_file(), &broken);
+
+        let (mut cx, recorder, window, mut visual, _) =
+            boot_with_parking(&paths, &[("probe", db_migrating_probe_extension)]);
+
+        send_unusable_requests(&mut cx, 2, 1);
+        let lines = redraw(&mut cx, &recorder, window);
+
+        assert_eq!(
+            fs::read(paths.state_file()).unwrap(),
+            newer_state,
+            "newer state.json must remain untouched",
+        );
+        assert_database_warning_toast(
+            &trace,
+            &mut visual,
+            &lines,
+            ExpectedToast {
+                locale: "en",
+                text: ENGLISH_TOAST_TEXT,
+                action: ENGLISH_ACTION_LABEL,
+            },
+            &paths.data_file(),
+            &broken,
+        );
+    });
+}
+
+#[test]
+fn a_database_that_fails_after_startup_shows_the_toast_in_the_open_window() {
+    let _guard = lock();
+    let trace = ToastTrace::default();
+
+    tracing::subscriber::with_default(trace.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+
+        let temp = TempDir::new();
+        let paths = Paths::under(temp.path());
+        write_settings(&paths, "en");
+        let broken = non_database_bytes(4096);
+        write_bytes(&paths.data_file(), &broken);
+
+        let (mut cx, recorder, window, mut visual, _) =
+            boot_with_parking(&paths, &[("probe", db_probe_extension)]);
+
+        // Startup succeeded with no data request yet: no warning toast may be shown yet.
+        assert!(
+            trace.toast_shows().is_empty(),
+            "no toast before the first data request fails, got: {:?}",
+            trace.toast_shows(),
+        );
+        assert!(
+            !visual.update(|window, cx| yard_shell::has_toast(window, cx)),
+            "open window must not show a toast before the database request fails",
+        );
+        assert!(visual.debug_bounds("TOAST").is_none());
+
+        send_unusable_requests(&mut cx, 2, 1);
+        let lines = redraw(&mut cx, &recorder, window);
+
+        assert_database_warning_toast(
+            &trace,
+            &mut visual,
+            &lines,
+            ExpectedToast {
+                locale: "en",
+                text: ENGLISH_TOAST_TEXT,
+                action: ENGLISH_ACTION_LABEL,
+            },
+            &paths.data_file(),
+            &broken,
+        );
+    });
+}
+
+#[test]
+fn with_no_window_the_next_window_shows_it() {
+    let _guard = lock();
+    let trace = ToastTrace::default();
+
+    tracing::subscriber::with_default(trace.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+
+        let temp = TempDir::new();
+        let paths = Paths::under(temp.path());
+        write_settings(&paths, "en");
+        let broken = non_database_bytes(4096);
+        write_bytes(&paths.data_file(), &broken);
+
+        let (mut cx, recorder, first_window, mut first_visual, _) =
+            boot_with_parking(&paths, &[("probe", db_probe_extension)]);
+
+        // Transition to zero open windows while keeping the app alive (startup notice is Clear).
+        cx.update(|cx| {
+            yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::KeepAlive);
+        });
+        assert!(!first_visual.simulate_close());
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| cx.windows().is_empty()),
+            "all windows must be closed before the database fails",
+        );
+        drop(first_visual);
+        let _ = first_window;
+
+        send_unusable_requests(&mut cx, 2, 1);
+        assert!(
+            trace.toast_shows().is_empty(),
+            "no toast may be shown while no window is open, got: {:?}",
+            trace.toast_shows(),
+        );
+
+        let open_task = cx.update(|cx| yard_app::open_window(cx, test_app(), None, None));
+        let next_window = cx.foreground_executor().block_test(open_task);
+        cx.run_until_parked();
+        cx.simulate_window_resize(next_window, size(px(900.), px(600.)));
+        let lines = redraw(&mut cx, &recorder, next_window);
+        let mut next_visual = VisualTestContext::from_window(next_window, &cx);
+
+        assert_database_warning_toast(
+            &trace,
+            &mut next_visual,
+            &lines,
+            ExpectedToast {
+                locale: "en",
+                text: ENGLISH_TOAST_TEXT,
+                action: ENGLISH_ACTION_LABEL,
+            },
+            &paths.data_file(),
+            &broken,
+        );
+    });
+}

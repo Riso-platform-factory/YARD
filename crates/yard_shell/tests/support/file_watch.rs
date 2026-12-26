@@ -342,6 +342,14 @@ impl FakeWatchBackend {
             );
     }
 
+    pub fn clear_watch_result(&self, folder: &Path) {
+        let (lock, _) = &*self.shared;
+        lock.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .watch_results
+            .remove(folder);
+    }
+
     /// Blocks the next `before_worker_start` call until the returned release channel fires.
     pub fn block_next_worker_start(&self) -> (mpsc::Receiver<ThreadId>, mpsc::SyncSender<()>) {
         let (entered_tx, entered_rx) = mpsc::sync_channel(1);

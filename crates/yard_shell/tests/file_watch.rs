@@ -1979,7 +1979,7 @@ async fn polling_detects_replacement_with_same_size_and_mtime_but_different_iden
 }
 
 #[gpui::test]
-async fn registration_failure_ends_subscription_and_leaves_no_active_watch(
+async fn transient_registration_failure_keeps_subscription_alive_and_retries(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -1996,23 +1996,360 @@ async fn registration_failure_ends_subscription_and_leaves_no_active_watch(
     );
 
     let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
-    wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
-    assert!(
-        matches!(
-            batches.borrow()[0].1.as_slice(),
-            [FileWatchEvent::Rescan] | [FileWatchEvent::Refused(FileWatchRefusal::Unavailable)]
-        ),
-        "registration failure must end subscription with terminal Rescan or Refused(Unavailable), got {:?}",
-        batches.borrow()[0].1
-    );
+    backend.wait_for_watch_count(&dir, 1, WAIT);
     assert!(!backend.is_watching(&dir));
+    assert_stays(&mut app, QUIET_WAIT, || batches.borrow().is_empty());
 
-    // Subscription is terminated: later events deliver nothing and worker shuts down cleanly.
-    backend.emit(RawWatchEvent::Changed(file));
-    clock.advance(Duration::from_secs(6));
-    assert_stays(&mut app, QUIET_WAIT, || batches.borrow().len() == 1);
+    // First retry at 5 s still fails: subscription stays alive with no terminal event.
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(5));
+    backend.wait_for_watch_count(&dir, 2, WAIT);
+    assert!(!backend.is_watching(&dir));
+    assert_stays(&mut app, QUIET_WAIT, || batches.borrow().is_empty());
+
+    // Recovery on the next retry (10 s pause) emits one live Rescan.
+    backend.clear_watch_result(&dir);
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(10));
+    backend.wait_for_watch_count(&dir, 3, WAIT);
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
+    assert_eq!(batches.borrow()[0].1, vec![FileWatchEvent::Rescan]);
+    assert!(backend.is_watching(&dir));
+    wait_until_ready(&mut app, &sub, WAIT);
 
     drop(sub);
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn failed_native_registration_keeps_checking_and_registers_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut app = cx.new_app();
+    let (backend, clock, ext) = app.update(setup_fake_watch);
+
+    let dir = abs_path(&["reg-recover"]);
+    let file = dir.join("recovering.note");
+    backend.set_probe(&file, present(10, 1));
+    backend.fail_watch_with_notify_error(
+        &dir,
+        FileWatchRefusal::Unavailable,
+        "transient watch registration failure",
+    );
+
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    backend.wait_for_watch_count(&dir, 1, WAIT);
+    assert!(!backend.is_watching(&dir));
+    assert_stays(&mut app, QUIET_WAIT, || batches.borrow().is_empty());
+
+    // File changes while native registration is still failing (retry #1 at 5 s also fails so
+    // the 5 s check's Changed is not coalesced into recovery's Rescan by Delivery::publish).
+    backend.set_probe(&file, present(20, 2));
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(5));
+    backend.wait_for_watch_count(&dir, 2, WAIT);
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
+    assert_eq!(batches.borrow()[0].1, vec![FileWatchEvent::Changed]);
+    assert!(!backend.is_watching(&dir));
+
+    // File removal is also detected by the 5 s check before retry #2 (at t = 15 s).
+    backend.set_probe(&file, FileWatchProbe::Missing);
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(5));
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 2);
+    assert_eq!(batches.borrow()[1].1, vec![FileWatchEvent::Removed]);
+    assert_eq!(backend.watch_count(&dir), 2);
+    assert!(!backend.is_watching(&dir));
+
+    // Next retry (5 s later, t = 15 s total) succeeds and sends exactly one Rescan.
+    backend.set_probe(&file, present(30, 3));
+    backend.clear_watch_result(&dir);
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(5));
+    backend.wait_for_watch_count(&dir, 3, WAIT);
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 3);
+    assert_eq!(batches.borrow()[2].1, vec![FileWatchEvent::Rescan]);
+    assert!(backend.is_watching(&dir));
+    wait_until_ready(&mut app, &sub, WAIT);
+
+    // Later native event arrives after the 100 ms batch window without waiting 5 s.
+    backend.set_probe(&file, present(40, 4));
+    backend.emit(RawWatchEvent::Changed(file));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d == Duration::from_millis(100));
+    clock.advance(Duration::from_millis(100));
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 4);
+    assert_eq!(batches.borrow()[3].1, vec![FileWatchEvent::Changed]);
+    assert_eq!(backend.watch_count(&dir), 3);
+
+    drop(sub);
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn registration_retry_pauses_grow_and_cap_at_60_seconds(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut app = cx.new_app();
+    let (backend, clock, ext) = app.update(setup_fake_watch);
+
+    let dir = abs_path(&["reg-backoff"]);
+    let file = dir.join("backoff.note");
+    backend.set_probe(&file, present(10, 1));
+    backend.fail_watch_with_notify_error(
+        &dir,
+        FileWatchRefusal::Unavailable,
+        "persistent transient error",
+    );
+
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file, false));
+    backend.wait_for_watch_count(&dir, 1, WAIT);
+
+    let pauses_secs = [5_u64, 10, 20, 40, 60, 60];
+    for (index, pause_secs) in pauses_secs.into_iter().enumerate() {
+        let expected_before = index + 1;
+        clock.wait_for_polled_sleep(WAIT);
+        clock.advance(Duration::from_secs(pause_secs - 1));
+        assert_stays(&mut app, QUIET_WAIT, || {
+            backend.watch_count(&dir) == expected_before
+        });
+
+        clock.advance(Duration::from_secs(1));
+        backend.wait_for_watch_count(&dir, expected_before + 1, WAIT);
+        assert_eq!(backend.watch_count(&dir), expected_before + 1);
+    }
+
+    assert!(!backend.is_watching(&dir));
+    assert!(batches.borrow().is_empty());
+
+    drop(sub);
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn dropping_the_watch_during_a_retry_pause_stops_retries(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut app = cx.new_app();
+    let (backend, clock, _ext) = app.update(setup_fake_watch);
+    let extensions = app.update(|cx| {
+        [
+            Extension::new(cx, "retry-drop-1").unwrap(),
+            Extension::new(cx, "retry-drop-2").unwrap(),
+            Extension::new(cx, "retry-drop-3").unwrap(),
+            Extension::new(cx, "retry-drop-4").unwrap(),
+        ]
+    });
+
+    let dir = abs_path(&["reg-drop-during-pause"]);
+    let file = dir.join("dropped.note");
+    backend.set_probe(&file, present(10, 1));
+    backend.fail_watch_with_notify_error(
+        &dir,
+        FileWatchRefusal::Unavailable,
+        "transient error before drop",
+    );
+
+    let (sub, batches) = app.update(|cx| watch_recording(&extensions[0], cx, file, false));
+    backend.wait_for_watch_count(&dir, 1, WAIT);
+    clock.wait_for_polled_sleep(WAIT);
+
+    drop(sub);
+    backend.wait_for_worker_exit(WAIT);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        app.run_until_parked();
+        if !app.read(shell::file_watch_worker_running_for_tests) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for file-watch worker to stop"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    clock.wait_for_zero_active_timers(WAIT);
+
+    clock.advance(Duration::from_secs(120));
+    assert_stays(&mut app, QUIET_WAIT, || {
+        backend.watch_count(&dir) == 1 && batches.borrow().is_empty()
+    });
+
+    // All 256 distinct folder slots must still be available (no leaked reservation).
+    let mut held: Vec<FileWatchSubscription> = Vec::with_capacity(256);
+    app.update(|cx| {
+        for (ext_idx, ext) in extensions.iter().enumerate() {
+            for slot in 0..64 {
+                let path = abs_path(&[&format!("drop-quota-{ext_idx}-{slot}"), "doc.note"]);
+                held.push(
+                    ext.watch_file(cx, path, |_, _| {})
+                        .expect("all 256 folder slots must be free after dropping retrying watch"),
+                );
+            }
+        }
+    });
+    wait_until_all_ready(&mut app, &held, WAIT);
+
+    drop(held);
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_failed_initial_probe_retries_instead_of_ending(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut app = cx.new_app();
+    let (backend, clock, ext) = app.update(setup_fake_watch);
+
+    let dir = abs_path(&["reg-initial-probe-fail"]);
+    let file = dir.join("late-probe.note");
+    backend.set_probe(&file, FileWatchProbe::Unavailable);
+
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
+    backend.wait_for_probe_count(&file, 1, WAIT);
+    assert_eq!(backend.watch_count(&dir), 0);
+    assert!(!app.read(|cx| shell::file_watch_ready_for_tests(cx, &sub)));
+    assert_stays(&mut app, QUIET_WAIT, || batches.borrow().is_empty());
+
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(4));
+    assert_stays(&mut app, QUIET_WAIT, || {
+        backend.probe_count(&file) == 1 && backend.watch_count(&dir) == 0
+    });
+
+    backend.set_probe(&file, present(24, 2));
+    clock.advance(Duration::from_secs(1));
+    backend.wait_for_probe_count(&file, 2, WAIT);
+    backend.wait_for_watch_count(&dir, 1, WAIT);
+    wait_until_ready(&mut app, &sub, WAIT);
+    assert!(backend.is_watching(&dir));
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
+    assert_eq!(batches.borrow()[0].1, vec![FileWatchEvent::Rescan]);
+
+    backend.set_probe(&file, present(32, 3));
+    backend.emit(RawWatchEvent::Changed(file));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d == Duration::from_millis(100));
+    clock.advance(Duration::from_millis(100));
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 2);
+    assert_eq!(batches.borrow()[1].1, vec![FileWatchEvent::Changed]);
+
+    drop(sub);
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn retrying_watches_do_not_double_count_the_folder_limit(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut app = cx.new_app();
+    let (backend, clock, _ext) = app.update(setup_fake_watch);
+    let extensions = app.update(|cx| {
+        [
+            Extension::new(cx, "retry-cap-1").unwrap(),
+            Extension::new(cx, "retry-cap-2").unwrap(),
+            Extension::new(cx, "retry-cap-3").unwrap(),
+            Extension::new(cx, "retry-cap-4").unwrap(),
+            Extension::new(cx, "retry-cap-5").unwrap(),
+        ]
+    });
+
+    // Start the failing watch first (total = 1) so its initial timer is armed before other
+    // watches share the clock.
+    let retry_dir = abs_path(&["retry-cap-failing"]);
+    let retry_file = retry_dir.join("doc.note");
+    backend.set_probe(&retry_file, present(10, 1));
+    backend.fail_watch_with_notify_error(
+        &retry_dir,
+        FileWatchRefusal::Unavailable,
+        "transient quota test error",
+    );
+    let (retry_sub, retry_batches) =
+        app.update(|cx| watch_recording(&extensions[4], cx, retry_file, false));
+    backend.wait_for_watch_count(&retry_dir, 1, WAIT);
+    clock.wait_for_polled_sleep(WAIT);
+
+    // Reserve 254 healthy distinct folders (64 + 64 + 64 + 62) -> total = 255.
+    let mut held: Vec<FileWatchSubscription> = Vec::with_capacity(254);
+    app.update(|cx| {
+        for (ext_idx, ext) in extensions[..4].iter().enumerate() {
+            let count = if ext_idx == 3 { 62 } else { 64 };
+            for slot in 0..count {
+                let path = abs_path(&[&format!("retry-cap-folder-{ext_idx}-{slot}"), "doc.note"]);
+                held.push(ext.watch_file(cx, path, |_, _| {}).unwrap());
+            }
+        }
+    });
+    wait_until_all_ready(&mut app, &held, WAIT);
+
+    // Let the failing watch retry at least 3 times (4 total watch_folder calls).
+    for _ in 0..16 {
+        if backend.watch_count(&retry_dir) >= 4 {
+            break;
+        }
+        clock.advance(Duration::from_secs(5));
+        app.run_until_parked();
+        thread::sleep(Duration::from_millis(5));
+    }
+    backend.wait_for_watch_count(&retry_dir, 4, WAIT);
+    assert!(retry_batches.borrow().is_empty());
+
+    // A 256th distinct folder must still succeed (no double counting across retries).
+    let (folder_256, folder_256_batches) = app.update(|cx| {
+        watch_recording(
+            &extensions[4],
+            cx,
+            abs_path(&["retry-cap-256", "doc.note"]),
+            false,
+        )
+    });
+    wait_until_ready(&mut app, &folder_256, WAIT);
+    assert!(folder_256_batches.borrow().is_empty());
+
+    // A 257th distinct folder must be refused (the retrying watch keeps its single reservation).
+    expect_folder_limit_refused(
+        &mut app,
+        &extensions[4],
+        abs_path(&["retry-cap-257", "doc.note"]),
+        false,
+    );
+
+    // Recovery does not add a second reservation either.
+    backend.clear_watch_result(&retry_dir);
+    for _ in 0..16 {
+        if backend.is_watching(&retry_dir) {
+            break;
+        }
+        clock.advance(Duration::from_secs(5));
+        app.run_until_parked();
+        thread::sleep(Duration::from_millis(5));
+    }
+    wait_until(&mut app, WAIT, || retry_batches.borrow().len() == 1);
+    assert_eq!(retry_batches.borrow()[0].1, vec![FileWatchEvent::Rescan]);
+    assert!(backend.is_watching(&retry_dir));
+
+    expect_folder_limit_refused(
+        &mut app,
+        &extensions[4],
+        abs_path(&["retry-cap-258", "doc.note"]),
+        false,
+    );
+
+    // Dropping the recovered watch frees its single reservation.
+    drop(retry_sub);
+    backend.wait_for_unwatch_count(&retry_dir, 1, WAIT);
+    let (folder_259, folder_259_batches) = app.update(|cx| {
+        watch_recording(
+            &extensions[4],
+            cx,
+            abs_path(&["retry-cap-259", "doc.note"]),
+            false,
+        )
+    });
+    wait_until_ready(&mut app, &folder_259, WAIT);
+    assert!(folder_259_batches.borrow().is_empty());
+
+    drop(folder_259);
+    drop(folder_256);
+    drop(held);
     app.quit();
     app.run_until_parked();
 }

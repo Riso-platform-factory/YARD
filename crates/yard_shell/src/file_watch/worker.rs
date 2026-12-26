@@ -24,6 +24,7 @@ const EXTENSION_LIMIT: usize = 64;
 const FOLDER_LIMIT: usize = 256;
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const NATIVE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_REGISTRATION_BACKOFF: Duration = Duration::from_secs(60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 const CHECK_RETRY: Duration = Duration::from_millis(10);
 const CONCURRENT_CHECKS: usize = 32;
@@ -224,17 +225,6 @@ impl Service {
         });
     }
 
-    fn registration_failed(&self, watches: &[Arc<Watch>], reason: FileWatchRefusal) {
-        shared_warning(
-            watches,
-            &format!("file watch registration failed ({})", reason.reason()),
-        );
-        for watch in watches {
-            watch.in_scope(|| reason.report(&watch.span));
-            self.publish(watch, vec![FileWatchEvent::Rescan], true);
-        }
-    }
-
     fn run(&self) {
         let test = self.driver.as_ref().map(|(backend, _)| backend.clone());
         if let Some(backend) = &test {
@@ -345,61 +335,111 @@ fn shared_warning(watches: &[Arc<Watch>], message: &str) {
 
 type EntryKey = (PathBuf, bool);
 
+struct RegistrationRetry {
+    at: Instant,
+    delay: Duration,
+}
+
 struct Entry {
     watches: Vec<Arc<Watch>>,
+    // Keep the resolved identity and baseline even if native registration fails.
     folder: Option<backend::Folder>,
     previous: Option<FileWatchProbe>,
+    retry: Option<RegistrationRetry>,
     next: Instant,
     change: Option<Change>,
     check: Option<PendingCheck>,
 }
 
 impl Entry {
+    fn next_deadline(&self) -> Instant {
+        self.retry
+            .as_ref()
+            .map_or(self.next, |retry| self.next.min(retry.at))
+    }
+
+    fn registration_failed(&mut self, service: &Service, reason: FileWatchRefusal, now: Instant) {
+        let Some(first) = self.watches.first() else {
+            return;
+        };
+        if self.retry.is_none() {
+            shared_warning(
+                &self.watches,
+                &format!("file watch registration failed ({})", reason.reason()),
+            );
+        }
+        if reason != FileWatchRefusal::Unavailable {
+            for watch in &self.watches {
+                watch.in_scope(|| reason.report(&watch.span));
+                service.publish(watch, vec![FileWatchEvent::Refused(reason)], true);
+            }
+            return;
+        }
+        let delay = if first.polling {
+            POLL_INTERVAL
+        } else {
+            let delay = self.retry.as_ref().map_or(NATIVE_CHECK_INTERVAL, |retry| {
+                (retry.delay * 2).min(MAX_REGISTRATION_BACKOFF)
+            });
+            let backoff_s = delay.as_secs();
+            for watch in &self.watches {
+                watch.in_scope(|| tracing::debug!(backoff_s, "native watch retry scheduled"));
+            }
+            delay
+        };
+        self.retry = Some(RegistrationRetry {
+            at: now + delay,
+            delay,
+        });
+    }
+
     fn finish(
         &mut self,
         service: &Service,
         result: Result<Check, FileWatchProbe>,
         change: Option<Change>,
+        now: Instant,
     ) -> Option<Check> {
+        let retry_due = self.retry.as_ref().is_some_and(|retry| retry.at <= now);
         match result {
-            Ok(check) if self.folder.is_none() => Some(check),
-            Ok(check) => {
-                let present = check.probe.is_present();
-                let events = if let Some(change) = change
-                    && !matches!(change, Change::CheckFolder)
-                {
-                    change.events(present)
-                } else if self.previous.as_ref() != Some(&check.probe) {
-                    vec![if present {
-                        FileWatchEvent::Changed
-                    } else {
-                        FileWatchEvent::Removed
-                    }]
-                } else {
-                    Vec::new()
-                };
-                self.previous = Some(check.probe);
-                if !events.is_empty() {
-                    for watch in &self.watches {
-                        watch.in_scope(|| service.publish(watch, events.clone(), false));
-                    }
+            Ok(check) if self.folder.is_none() || retry_due => return Some(check),
+            Ok(check) => self.observe(service, check.probe, change),
+            Err(FileWatchProbe::FolderMissing) => self.folder_removed(service),
+            Err(_) if self.folder.is_none() || self.retry.is_some() => {
+                if self.retry.is_none() || retry_due {
+                    self.registration_failed(service, FileWatchRefusal::Unavailable, now);
                 }
-                None
-            }
-            Err(FileWatchProbe::FolderMissing) => {
-                self.folder_removed(service);
-                None
-            }
-            Err(_) if self.folder.is_none() => {
-                service.registration_failed(&self.watches, FileWatchRefusal::Unavailable);
-                None
             }
             Err(_) => {
                 shared_warning(&self.watches, "file watch probe failed (unavailable)");
                 for watch in &self.watches {
                     watch.in_scope(|| service.publish(watch, vec![FileWatchEvent::Rescan], false));
                 }
-                None
+            }
+        }
+        None
+    }
+
+    fn observe(&mut self, service: &Service, probe: FileWatchProbe, change: Option<Change>) {
+        let present = probe.is_present();
+        let changed = self.previous.as_ref().is_some_and(|old| *old != probe);
+        self.previous = Some(probe);
+        let events = if let Some(change) = change
+            && !matches!(change, Change::CheckFolder)
+        {
+            change.events(present)
+        } else if changed {
+            vec![if present {
+                FileWatchEvent::Changed
+            } else {
+                FileWatchEvent::Removed
+            }]
+        } else {
+            return;
+        };
+        if !events.is_empty() {
+            for watch in &self.watches {
+                watch.in_scope(|| service.publish(watch, events.clone(), false));
             }
         }
     }
@@ -469,13 +509,26 @@ impl Worker {
                 watches: Vec::new(),
                 folder: None,
                 previous: None,
+                retry: None,
                 next: self.inbox.now(),
                 change: None,
                 check: None,
             });
             if let Some(folder) = &entry.folder {
                 service.reserve_folder(&mut watches, &folder.key);
-                service.mark_ready(&watches);
+                if entry.retry.is_none() {
+                    service.mark_ready(&watches);
+                }
+            }
+            if entry.retry.is_some() {
+                let joined = watches
+                    .iter()
+                    .filter(|watch| !entry.watches.iter().any(|old| old.id == watch.id))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if !joined.is_empty() {
+                    shared_warning(&joined, "file watch registration failed (unavailable)");
+                }
             }
             entry.watches = watches;
         }
@@ -486,6 +539,7 @@ impl Worker {
         let mut watches = HashMap::<_, (bool, Vec<_>)>::new();
         for ((_, polling), entry) in &self.entries {
             if !polling
+                && entry.retry.is_none()
                 && !entry.watches.is_empty()
                 && let Some(folder) = &entry.folder
             {
@@ -512,12 +566,18 @@ impl Worker {
     }
 
     fn register(&mut self, service: &Service, key: &EntryKey, check: Check) {
+        // Subsequent checks only verify identity. Retain the original canonical
+        // path and case sensitivity for the native handle.
+        let current = &self.entries[key];
+        if current.watches.is_empty() {
+            return;
+        }
+        let folder = current.folder.as_ref().unwrap_or(&check.folder);
         // A freshly registered folder can occupy the old spelling of an
         // existing watch before its next identity check.
         if !key.1
             && let Some(old) = self.native.iter().find_map(|(identity, path)| {
-                (check.folder.path == *path && check.folder.key != *identity)
-                    .then(|| identity.clone())
+                (folder.path == *path && folder.key != *identity).then(|| identity.clone())
             })
         {
             for entry in self.entries.values_mut() {
@@ -538,21 +598,45 @@ impl Worker {
         let Some(first) = entry.watches.first() else {
             return;
         };
-        if !key.1 && !self.native.contains_key(&check.folder.key) {
-            let path = &check.folder.path;
+        let folder = entry.folder.get_or_insert(check.folder);
+        // A safety check may establish the first baseline between retry attempts.
+        if entry
+            .retry
+            .as_ref()
+            .is_some_and(|retry| retry.at > self.inbox.now())
+        {
+            entry.observe(service, check.probe, None);
+            return;
+        }
+        if !key.1 && !self.native.contains_key(&folder.key) {
+            let path = &folder.path;
             self.inbox
-                .set_watches(path, check.folder.case_sensitive, entry.watches.clone());
+                .set_watches(path, folder.case_sensitive, entry.watches.clone());
             if let Err(reason) = first.in_scope(|| self.backend.watch(path)) {
                 self.inbox.unregister(path);
-                service.registration_failed(&entry.watches, reason);
+                entry.registration_failed(service, reason, self.inbox.now());
+                if reason == FileWatchRefusal::Unavailable {
+                    // A successful retry sends only Rescan, even if this probe
+                    // also detected a change. A failed retry still reports it.
+                    entry.observe(service, check.probe, None);
+                }
                 return;
             }
-            self.native.insert(check.folder.key.clone(), path.clone());
+            self.native.insert(folder.key.clone(), path.clone());
         }
-        entry.folder = Some(check.folder);
         entry.previous = Some(check.probe);
         entry.next = self.inbox.now() + check_interval(key.1);
         service.mark_ready(&entry.watches);
+        if entry.retry.take().is_some() {
+            for watch in &entry.watches {
+                watch.in_scope(|| {
+                    if !watch.polling {
+                        tracing::debug!("native watch resumed");
+                    }
+                    service.publish(watch, vec![FileWatchEvent::Rescan], false);
+                });
+            }
+        }
     }
 
     fn process(&mut self, service: &Service, now: Instant) -> (Option<Instant>, Option<Instant>) {
@@ -570,6 +654,7 @@ impl Worker {
                 continue;
             };
             if !key.1
+                && entry.retry.is_none()
                 && let Some(folder) = &entry.folder
                 && let Some(path) = self.native.get(&folder.key)
                 && let Some(batch) = batches.get(path)
@@ -597,16 +682,15 @@ impl Worker {
                 };
                 if let Some(result) = result {
                     let pending = entry.check.take().unwrap();
+                    let completed = self.inbox.now();
+                    entry.next = completed + check_interval(key.1);
                     if pending.deadline.is_some()
-                        && let Some(check) = entry.finish(service, result, pending.change)
+                        && let Some(check) =
+                            entry.finish(service, result, pending.change, completed)
                     {
                         registrations.push((key.clone(), check));
-                    }
-                    if entry.folder.is_none() {
-                        // Registration will install the first baseline or end the entry.
                         continue;
                     }
-                    entry.next = self.inbox.now() + check_interval(key.1);
                 } else {
                     if let Some(deadline) = pending.deadline {
                         if deadline <= Instant::now() {
@@ -614,7 +698,12 @@ impl Worker {
                             // scheduling another call while the first is blocked.
                             pending.deadline = None;
                             let change = pending.change.take();
-                            entry.finish(service, Err(FileWatchProbe::Unavailable), change);
+                            entry.finish(
+                                service,
+                                Err(FileWatchProbe::Unavailable),
+                                change,
+                                self.inbox.now(),
+                            );
                         } else {
                             earliest(&mut real_deadline, deadline);
                         }
@@ -622,7 +711,7 @@ impl Worker {
                     continue;
                 }
             }
-            if entry.change.is_none() && entry.next > now {
+            if entry.change.is_none() && entry.next_deadline() > now {
                 continue;
             }
             let Some(permit) = CheckPermit::acquire() else {
@@ -663,8 +752,9 @@ impl Worker {
                 });
                 earliest(&mut real_deadline, deadline);
             } else {
-                entry.finish(service, Err(FileWatchProbe::Unavailable), change);
-                entry.next = self.inbox.now() + check_interval(key.1);
+                let completed = self.inbox.now();
+                entry.finish(service, Err(FileWatchProbe::Unavailable), change, completed);
+                entry.next = completed + check_interval(key.1);
             }
         }
         for (key, check) in registrations {
@@ -681,10 +771,9 @@ impl Worker {
             .chain(
                 self.entries
                     .values()
-                    .filter(|entry| {
-                        entry.folder.is_some() && entry.check.is_none() && entry.next > now
-                    })
-                    .map(|entry| entry.next),
+                    .filter(|entry| entry.check.is_none())
+                    .map(Entry::next_deadline)
+                    .filter(|deadline| *deadline > now),
             )
             .min();
         (next, real_deadline)

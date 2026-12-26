@@ -9,8 +9,12 @@
 //! - a failure touching two subscriptions (both shared probe failure and shared
 //!   backend failure) produces exactly one diagnostic `WARN` and one lifecycle
 //!   trace `WARN` in each affected `file-watch` group;
-//! - a registration failure with planted path and system error text ends the
-//!   subscription with a fixed reason (`unavailable`) and leaks neither;
+//! - a transient registration failure (`unavailable`) with planted path and
+//!   system error text keeps the subscription alive, logs one `WARN` and the
+//!   retry/recovery `DEBUG` lines, recovers with one `Rescan`, and leaks neither;
+//! - a non-transient registration failure (`folder-limit`) ends the
+//!   subscription with `Refused(FolderLimitReached)`, one `WARN`, and the fixed
+//!   refusal `INFO` reason, leaking neither;
 //! - no planted path, folder name, file name, or system error text appears in
 //!   either `sample.log` or `lifecycle.jsonl`, and zero `ERROR` records occur.
 //!
@@ -52,9 +56,12 @@ const CANARY_SHARED_DIR: &str = "canary-shared-fail-dir-4f1d";
 const CANARY_SHARED_FILE: &str = "canary-shared-fail-file-8a5c.note";
 const CANARY_REG_DIR: &str = "canary-reg-fail-dir-2e9b";
 const CANARY_REG_FILE: &str = "canary-reg-fail-file-1c7a.note";
+const CANARY_REFUSED_DIR: &str = "canary-reg-refused-dir-3f8c";
+const CANARY_REFUSED_FILE: &str = "canary-reg-refused-file-4d6b.note";
 const CANARY_SYS_ERR_PROBE: &str = "CANARY_OS_ERR_EIO_DISK_UNREACHABLE_9182";
 const CANARY_SYS_ERR_BACKEND: &str = "CANARY_OS_ERR_FSEVENTS_STREAM_BROKEN_6309";
 const CANARY_SYS_ERR_REG: &str = "CANARY_OS_ERR_READDIRCHANGES_REJECTED_4721";
+const CANARY_SYS_ERR_REFUSED: &str = "CANARY_OS_ERR_INOTIFY_LIMIT_5832";
 
 struct TempDir(PathBuf);
 
@@ -198,20 +205,30 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
     yard_log::startup_finished();
 
     let mut app = cx.new_app();
-    let (backend, clock, ext_fail, ext_ok, ext_shared_a, ext_shared_b, ext_unrelated, ext_reg) =
-        app.update(|cx| {
-            let (backend, clock) = init_shell_app(cx);
-            (
-                backend,
-                clock,
-                Extension::new(cx, "check-fail-ext").unwrap(),
-                Extension::new(cx, "healthy-ext").unwrap(),
-                Extension::new(cx, "shared-a").unwrap(),
-                Extension::new(cx, "shared-b").unwrap(),
-                Extension::new(cx, "unrelated-c").unwrap(),
-                Extension::new(cx, "reg-fail-ext").unwrap(),
-            )
-        });
+    let (
+        backend,
+        clock,
+        ext_fail,
+        ext_ok,
+        ext_shared_a,
+        ext_shared_b,
+        ext_unrelated,
+        ext_reg,
+        ext_refused,
+    ) = app.update(|cx| {
+        let (backend, clock) = init_shell_app(cx);
+        (
+            backend,
+            clock,
+            Extension::new(cx, "check-fail-ext").unwrap(),
+            Extension::new(cx, "healthy-ext").unwrap(),
+            Extension::new(cx, "shared-a").unwrap(),
+            Extension::new(cx, "shared-b").unwrap(),
+            Extension::new(cx, "unrelated-c").unwrap(),
+            Extension::new(cx, "reg-fail-ext").unwrap(),
+            Extension::new(cx, "reg-refused-ext").unwrap(),
+        )
+    });
 
     let single_dir = abs_canary_path(&[CANARY_SINGLE_DIR]);
     let single_file = single_dir.join(CANARY_SINGLE_FILE);
@@ -221,11 +238,14 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
     let shared_file = shared_dir.join(CANARY_SHARED_FILE);
     let reg_dir = abs_canary_path(&[CANARY_REG_DIR]);
     let reg_file = reg_dir.join(CANARY_REG_FILE);
+    let refused_dir = abs_canary_path(&[CANARY_REFUSED_DIR]);
+    let refused_file = refused_dir.join(CANARY_REFUSED_FILE);
 
     backend.set_probe(&single_file, present(10, 1));
     backend.set_probe(&healthy_file, present(10, 1));
     backend.set_probe(&shared_file, present(10, 1));
     backend.set_probe(&reg_file, present(10, 1));
+    backend.set_probe(&refused_file, present(10, 1));
 
     // --- Phase 1: Single check failure lands its WARN in its own `file-watch` group ---
     log::info!("marker-phase-1-start");
@@ -346,7 +366,7 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
     backend.wait_for_unwatch_count(&healthy_dir, 2, WAIT);
     log::info!("marker-phase-2b-end");
 
-    // --- Phase 3: Registration failure with planted path & error text ---
+    // --- Phase 3: Transient registration failure stays alive, retries, and recovers ---
     log::info!("marker-phase-3-start");
     backend.fail_watch_with_notify_error(
         &reg_dir,
@@ -362,25 +382,65 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
             })
             .unwrap()
     });
-    wait_until(&mut app, WAIT, || reg_batches.borrow().len() == 1);
-    assert!(
-        matches!(
-            reg_batches.borrow()[0].as_slice(),
-            [FileWatchEvent::Rescan] | [FileWatchEvent::Refused(FileWatchRefusal::Unavailable)]
-        ),
-        "registration failure must end subscription with terminal Rescan or Refused(Unavailable), got {:?}",
-        reg_batches.borrow()[0]
-    );
+    backend.wait_for_watch_count(&reg_dir, 1, WAIT);
     assert!(
         !backend.is_watching(&reg_dir),
         "failed registration must not leave folder watched"
     );
-    // Confirm subscription ended: further events produce nothing.
-    backend.emit(RawWatchEvent::Changed(reg_file.clone()));
-    clock.advance(Duration::from_millis(200));
-    assert_stays(&mut app, QUIET_WAIT, || reg_batches.borrow().len() == 1);
+    assert_stays(&mut app, QUIET_WAIT, || reg_batches.borrow().is_empty());
+
+    // Recover on the 5 s retry and deliver one live Rescan.
+    backend.clear_watch_result(&reg_dir);
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(5));
+    backend.wait_for_watch_count(&reg_dir, 2, WAIT);
+    wait_until(&mut app, WAIT, || reg_batches.borrow().len() == 1);
+    assert_eq!(
+        reg_batches.borrow()[0].as_slice(),
+        &[FileWatchEvent::Rescan],
+        "recovery after transient failure must emit one Rescan"
+    );
+    assert!(
+        backend.is_watching(&reg_dir),
+        "recovered registration must watch the folder"
+    );
     drop(reg_sub);
+    backend.wait_for_unwatch_count(&reg_dir, 1, WAIT);
     log::info!("marker-phase-3-end");
+
+    // --- Phase 3b: Non-transient refusal ends the subscription with Refused(..) ---
+    log::info!("marker-phase-3b-start");
+    backend.fail_watch_with_notify_error(
+        &refused_dir,
+        FileWatchRefusal::FolderLimitReached,
+        format!("{CANARY_SYS_ERR_REFUSED} on {}", refused_file.display()),
+    );
+    let refused_batches: Rc<RefCell<Vec<Vec<FileWatchEvent>>>> = Rc::new(RefCell::new(Vec::new()));
+    let refused_sink = refused_batches.clone();
+    let refused_sub = app.update(|cx| {
+        ext_refused
+            .watch_file(cx, refused_file.clone(), move |events, _| {
+                refused_sink.borrow_mut().push(events.to_vec());
+            })
+            .unwrap()
+    });
+    wait_until(&mut app, WAIT, || refused_batches.borrow().len() == 1);
+    assert_eq!(
+        refused_batches.borrow()[0].as_slice(),
+        &[FileWatchEvent::Refused(
+            FileWatchRefusal::FolderLimitReached
+        )],
+        "terminal registration failure must emit Refused(..), never Rescan"
+    );
+    assert!(
+        !backend.is_watching(&refused_dir),
+        "refused registration must not leave folder watched"
+    );
+    backend.emit(RawWatchEvent::Changed(refused_file.clone()));
+    clock.advance(Duration::from_millis(200));
+    assert_stays(&mut app, QUIET_WAIT, || refused_batches.borrow().len() == 1);
+    drop(refused_sub);
+    log::info!("marker-phase-3b-end");
 
     app.quit();
     app.run_until_parked();
@@ -505,7 +565,7 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
     );
     assert!(!phase2b_groups.contains(&unrelated_group));
 
-    // Verify Phase 3: registration failure logs fixed reason in its file-watch group and diagnostic log.
+    // Verify Phase 3: transient failure warns once and logs retry/resume DEBUG lines.
     let reg_group = find_watch_group_id(&records, "reg-fail-ext");
     let phase3_diag = slice_between_markers(
         &diagnostic_log,
@@ -519,7 +579,7 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
     assert_eq!(
         phase3_diag_warns.len(),
         1,
-        "registration failure must emit 1 diagnostic WARN:\n{phase3_diag}"
+        "transient registration failure must emit 1 diagnostic WARN:\n{phase3_diag}"
     );
     assert!(
         phase3_diag_warns[0].contains("unavailable"),
@@ -528,25 +588,93 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
     );
     let phase3_records =
         records_between_markers(&records, "marker-phase-3-start", "marker-phase-3-end");
+    let phase3_warns: Vec<&Value> = phase3_records
+        .iter()
+        .filter(|r| r["kind"] == "line" && r["level"] == "WARN")
+        .collect();
+    assert_eq!(
+        phase3_warns.len(),
+        1,
+        "transient registration failure must emit 1 lifecycle WARN: {phase3_warns:#?}"
+    );
+    assert_eq!(phase3_warns[0]["group"].as_u64(), Some(reg_group));
     assert!(
-        phase3_records.iter().any(|r| {
-            r["kind"] == "line"
-                && r["group"].as_u64() == Some(reg_group)
-                && r["level"] == "WARN"
-                && r["message"]
-                    .as_str()
-                    .is_some_and(|msg| msg.contains("unavailable"))
-        }),
+        phase3_warns[0]["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("unavailable")),
         "registration failure WARN with fixed reason must land in reg-fail-ext group ({reg_group}): {phase3_records:#?}"
     );
     assert!(
         phase3_records.iter().any(|r| {
             r["kind"] == "line"
                 && r["group"].as_u64() == Some(reg_group)
+                && r["level"] == "DEBUG"
+                && r["message"] == "native watch retry scheduled"
+                && r["fields"]["backoff_s"] == 5
+        }),
+        "expected DEBUG 'native watch retry scheduled' with backoff_s=5 in reg-fail-ext group ({reg_group}): {phase3_records:#?}"
+    );
+    assert!(
+        phase3_records.iter().any(|r| {
+            r["kind"] == "line"
+                && r["group"].as_u64() == Some(reg_group)
+                && r["level"] == "DEBUG"
+                && r["message"] == "native watch resumed"
+        }),
+        "expected DEBUG 'native watch resumed' in reg-fail-ext group ({reg_group}): {phase3_records:#?}"
+    );
+    assert!(
+        !phase3_records.iter().any(|r| {
+            r["kind"] == "line"
+                && r["group"].as_u64() == Some(reg_group)
                 && r["level"] == "INFO"
                 && r["fields"]["reason"] == "unavailable"
         }),
-        "registration failure must record fixed refusal reason=\"unavailable\" in reg-fail-ext group ({reg_group}): {phase3_records:#?}"
+        "transient failure must not emit terminal refusal INFO: {phase3_records:#?}"
+    );
+
+    // Verify Phase 3b: terminal refusal logs one WARN and fixed refusal INFO reason.
+    let refused_group = find_watch_group_id(&records, "reg-refused-ext");
+    let phase3b_diag = slice_between_markers(
+        &diagnostic_log,
+        "marker-phase-3b-start",
+        "marker-phase-3b-end",
+    );
+    let phase3b_diag_warns: Vec<&str> = phase3b_diag
+        .lines()
+        .filter(|line| line.contains("WARN"))
+        .collect();
+    assert_eq!(
+        phase3b_diag_warns.len(),
+        1,
+        "terminal refusal must emit 1 diagnostic WARN:\n{phase3b_diag}"
+    );
+    assert!(
+        phase3b_diag_warns[0].contains("folder-limit"),
+        "terminal refusal diagnostic WARN must carry fixed reason `folder-limit`: {}",
+        phase3b_diag_warns[0]
+    );
+    let phase3b_records =
+        records_between_markers(&records, "marker-phase-3b-start", "marker-phase-3b-end");
+    assert!(
+        phase3b_records.iter().any(|r| {
+            r["kind"] == "line"
+                && r["group"].as_u64() == Some(refused_group)
+                && r["level"] == "WARN"
+                && r["message"]
+                    .as_str()
+                    .is_some_and(|msg| msg.contains("folder-limit"))
+        }),
+        "terminal refusal WARN with fixed reason must land in reg-refused-ext group ({refused_group}): {phase3b_records:#?}"
+    );
+    assert!(
+        phase3b_records.iter().any(|r| {
+            r["kind"] == "line"
+                && r["group"].as_u64() == Some(refused_group)
+                && r["level"] == "INFO"
+                && r["fields"]["reason"] == "folder-limit"
+        }),
+        "terminal refusal must record fixed refusal reason=\"folder-limit\" in reg-refused-ext group ({refused_group}): {phase3b_records:#?}"
     );
 
     // Zero ERROR lines anywhere in either sink.
@@ -566,6 +694,7 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
     let healthy_str = healthy_file.display().to_string();
     let shared_str = shared_file.display().to_string();
     let reg_str = reg_file.display().to_string();
+    let refused_str = refused_file.display().to_string();
     for secret in [
         CANARY_ROOT,
         CANARY_SINGLE_DIR,
@@ -576,13 +705,17 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
         CANARY_SHARED_FILE,
         CANARY_REG_DIR,
         CANARY_REG_FILE,
+        CANARY_REFUSED_DIR,
+        CANARY_REFUSED_FILE,
         CANARY_SYS_ERR_PROBE,
         CANARY_SYS_ERR_BACKEND,
         CANARY_SYS_ERR_REG,
+        CANARY_SYS_ERR_REFUSED,
         single_str.as_str(),
         healthy_str.as_str(),
         shared_str.as_str(),
         reg_str.as_str(),
+        refused_str.as_str(),
     ] {
         assert!(
             !diagnostic_log.contains(secret),

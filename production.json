@@ -409,12 +409,12 @@
   },
   "yard_shell/file_watch": {
     "files": {
-      "crates/yard_shell/src/file_watch.rs": "ec4981f5f98b6e24",
+      "crates/yard_shell/src/file_watch.rs": "7cbbadd27c7b1a66",
       "crates/yard_shell/src/file_watch/backend.rs": "babc3a0130e99e0c",
-      "crates/yard_shell/src/file_watch/worker.rs": "d45ce6ea3d58f835",
+      "crates/yard_shell/src/file_watch/worker.rs": "60f71fed10721250",
       "crates/yard_shell/src/file_watch/worker/batches.rs": "5387ed4bbdd8f242"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-26"
   },
   "yard_shell/global_shortcuts": {
     "files": {

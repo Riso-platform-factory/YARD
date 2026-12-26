@@ -3,13 +3,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        LazyLock, Mutex, MutexGuard, OnceLock,
+        Arc, LazyLock, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     thread::{self, ThreadId},
@@ -87,6 +87,38 @@ struct DiagnosticRecord {
     message: String,
 }
 
+#[derive(Clone, Debug)]
+struct CheckedEvent {
+    path: String,
+    on_main_thread: Option<bool>,
+}
+
+type DispatcherSlot = RefCell<Option<Arc<dyn gpui::PlatformDispatcher>>>;
+
+thread_local! {
+    static ACTIVE_DISPATCHER: DispatcherSlot = const { RefCell::new(None) };
+}
+
+struct DispatcherGuard;
+
+impl DispatcherGuard {
+    fn install(executor: &gpui::BackgroundExecutor) -> Self {
+        let dispatcher = executor.dispatcher().clone();
+        ACTIVE_DISPATCHER.with(|slot| {
+            *slot.borrow_mut() = Some(dispatcher);
+        });
+        Self
+    }
+}
+
+impl Drop for DispatcherGuard {
+    fn drop(&mut self) {
+        ACTIVE_DISPATCHER.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
+}
+
 struct Captured {
     next_id: u64,
     span_targets: BTreeMap<u64, &'static str>,
@@ -95,6 +127,7 @@ struct Captured {
     entered_groups: BTreeSet<u64>,
     groups: Vec<Group>,
     events: Vec<EventRecord>,
+    checked: Vec<CheckedEvent>,
     diagnostics: Vec<DiagnosticRecord>,
 }
 
@@ -108,6 +141,7 @@ impl Captured {
             entered_groups: BTreeSet::new(),
             groups: Vec::new(),
             events: Vec::new(),
+            checked: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -254,12 +288,25 @@ impl tracing::Subscriber for Trace {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard") {
+        let target = event.metadata().target();
+        if !target.starts_with("yard") {
             return;
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
-        lock_captured().events.push(EventRecord {
+        let mut captured = lock_captured();
+        if target.starts_with("yard_paths")
+            && fields.message.as_deref() == Some("checked")
+            && let Some(path) = fields.values.get("path")
+        {
+            let on_main_thread =
+                ACTIVE_DISPATCHER.with(|slot| slot.borrow().as_ref().map(|d| d.is_main_thread()));
+            captured.checked.push(CheckedEvent {
+                path: path.clone(),
+                on_main_thread,
+            });
+        }
+        captured.events.push(EventRecord {
             message: fields.message,
             fields: fields.values,
         });
@@ -700,5 +747,331 @@ fn external_restore_logs_one_reload_without_leaking_values(cx: &mut TestAppConte
         drop(captured);
 
         cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, SENTINEL_A));
+    });
+}
+
+fn path_matches(recorded: &str, path: &Path) -> bool {
+    let display_path = path.display().to_string();
+    let debug_path = format!("{path:?}");
+    recorded == display_path || recorded == debug_path
+}
+
+fn step_until_file_checked(cx: &mut TestAppContext, path: &Path) -> CheckedEvent {
+    let before = lock_captured().checked.len();
+    for _ in 0..64 {
+        if !cx.executor().tick() {
+            break;
+        }
+        let captured = lock_captured();
+        if let Some(found) = captured.checked[before..]
+            .iter()
+            .find(|event| path_matches(&event.path, path))
+        {
+            return found.clone();
+        }
+    }
+    panic!(
+        "expected a yard_paths `checked` event for {}",
+        path.display()
+    );
+}
+
+#[gpui::test]
+fn an_old_read_finishing_after_a_write_does_not_reload_the_old_bytes(cx: &mut TestAppContext) {
+    let _guard = test_lock();
+    let _dispatcher = DispatcherGuard::install(&cx.executor());
+    let temp = TempDir::new();
+    let path = temp.path().join("settings.json");
+    let bytes_a = br#"{"sample": {"greeting": "alpha", "size": 10}}"#;
+    let bytes_x = br#"{"sample": {"greeting": "external", "size": 10}}"#;
+    fs::write(&path, bytes_a).unwrap();
+
+    capture_trace(|| {
+        let (calls, _subscription) = cx.update(|cx| {
+            init(cx);
+            load(cx, path.clone());
+            register::<Sample>(cx);
+            let observed = observe_counter::<Sample>(cx);
+            watch(cx);
+            observed
+        });
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 0);
+
+        // An external write puts X on disk before the poll starts.
+        fs::write(&path, bytes_x).unwrap();
+        assert!(
+            cx.executor()
+                .dispatcher()
+                .as_test()
+                .unwrap()
+                .advance_clock_to_next_timer()
+        );
+
+        // Let the background read capture X, stopping before the foreground commit.
+        let checked = step_until_file_checked(cx, &path);
+        assert_eq!(
+            checked.on_main_thread,
+            Some(false),
+            "settings.json read must run off the UI thread"
+        );
+        cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "alpha"));
+
+        // An in-app write lands before the stale read commits.
+        cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
+        cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "beta"));
+        assert_eq!(calls.get(), 1);
+        calls.set(0);
+        let groups_after_write = lock_captured().groups.len();
+
+        // Now let the stale read finish committing.
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert_eq!(
+                get::<Sample>(cx),
+                &Sample {
+                    greeting: "beta".into(),
+                    size: 10,
+                }
+            );
+        });
+        assert_eq!(
+            calls.get(),
+            0,
+            "the stale read must not notify observers after a write"
+        );
+        {
+            let captured = lock_captured();
+            let stale_reloads: Vec<_> = captured.groups[groups_after_write..]
+                .iter()
+                .filter(|group| group.name == "settings-reload")
+                .collect();
+            assert!(
+                stale_reloads.is_empty(),
+                "expected no settings-reload for the stale read, got {stale_reloads:#?}"
+            );
+        }
+
+        // An idle period confirms the written value stays put with no reload.
+        tick(cx);
+        cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "beta"));
+        assert_eq!(calls.get(), 0);
+
+        // Writing X again externally must still be seen, proving the baseline stayed at B.
+        fs::write(&path, bytes_x).unwrap();
+        tick(cx);
+        cx.read(|cx| {
+            assert_eq!(
+                get::<Sample>(cx),
+                &Sample {
+                    greeting: "external".into(),
+                    size: 10,
+                }
+            );
+        });
+        assert_eq!(
+            calls.get(),
+            1,
+            "baseline must have stayed at the written bytes so X is seen as a change"
+        );
+    });
+}
+
+#[gpui::test]
+fn an_external_change_right_after_a_write_is_still_seen(cx: &mut TestAppContext) {
+    let _guard = test_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("settings.json");
+    let bytes_a = br#"{"sample": {"greeting": "alpha", "size": 10}}"#;
+    let bytes_c = br#"{"sample": {"greeting": "gamma", "size": 30}}"#;
+    fs::write(&path, bytes_a).unwrap();
+
+    capture_trace(|| {
+        let (calls, _subscription) = cx.update(|cx| {
+            init(cx);
+            load(cx, path.clone());
+            register::<Sample>(cx);
+            let observed = observe_counter::<Sample>(cx);
+            watch(cx);
+            observed
+        });
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 0);
+
+        // App writes B, and an external change writes C immediately before any tick.
+        cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
+        assert_eq!(calls.get(), 1);
+        calls.set(0);
+        let groups_cursor = lock_captured().groups.len();
+
+        fs::write(&path, bytes_c).unwrap();
+        tick(cx);
+
+        cx.read(|cx| {
+            assert_eq!(
+                get::<Sample>(cx),
+                &Sample {
+                    greeting: "gamma".into(),
+                    size: 30,
+                }
+            );
+        });
+        assert_eq!(calls.get(), 1);
+        {
+            let captured = lock_captured();
+            let reloads = captured.groups[groups_cursor..]
+                .iter()
+                .filter(|group| group.name == "settings-reload")
+                .count();
+            assert_eq!(reloads, 1);
+        }
+        calls.set(0);
+
+        // App writes D, and an external process immediately puts back the exact bytes C.
+        cx.update(|cx| write::<Sample>(cx, "greeting", json!("delta")));
+        cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "delta"));
+        assert_eq!(calls.get(), 1);
+        calls.set(0);
+        let groups_cursor = lock_captured().groups.len();
+
+        fs::write(&path, bytes_c).unwrap();
+        tick(cx);
+
+        cx.read(|cx| {
+            assert_eq!(
+                get::<Sample>(cx),
+                &Sample {
+                    greeting: "gamma".into(),
+                    size: 30,
+                }
+            );
+        });
+        assert_eq!(
+            calls.get(),
+            1,
+            "putting back the old bytes right after a write must still be seen"
+        );
+        {
+            let captured = lock_captured();
+            let reloads = captured.groups[groups_cursor..]
+                .iter()
+                .filter(|group| group.name == "settings-reload")
+                .count();
+            assert_eq!(reloads, 1);
+        }
+        calls.set(0);
+
+        // A following idle tick reloads nothing.
+        let groups_cursor = lock_captured().groups.len();
+        tick(cx);
+        assert_eq!(calls.get(), 0);
+        assert_eq!(
+            lock_captured().groups[groups_cursor..]
+                .iter()
+                .filter(|group| group.name == "settings-reload")
+                .count(),
+            0
+        );
+    });
+}
+
+#[gpui::test]
+fn the_read_runs_off_the_ui_thread(cx: &mut TestAppContext) {
+    let _guard = test_lock();
+    let _dispatcher = DispatcherGuard::install(&cx.executor());
+    let temp = TempDir::new();
+    let path = temp.path().join("settings.json");
+    let bytes_a = br#"{"sample": {"greeting": "alpha", "size": 10}}"#;
+    let bytes_b = br#"{"sample": {"greeting": "beta", "size": 20}}"#;
+    fs::write(&path, bytes_a).unwrap();
+
+    capture_trace(|| {
+        cx.update(|cx| {
+            init(cx);
+            load(cx, path.clone());
+            register::<Sample>(cx);
+            watch(cx);
+        });
+        cx.run_until_parked();
+
+        let watch_id = lock_captured()
+            .groups
+            .iter()
+            .find(|group| group.name == "settings-watch")
+            .expect("watch must open a settings-watch group")
+            .id;
+
+        // Changed tick: the file read runs on the background executor before commit.
+        fs::write(&path, bytes_b).unwrap();
+        let checked_before = lock_captured().checked.len();
+        let groups_before = lock_captured().groups.len();
+        assert!(
+            cx.executor()
+                .dispatcher()
+                .as_test()
+                .unwrap()
+                .advance_clock_to_next_timer()
+        );
+
+        let checked = step_until_file_checked(cx, &path);
+        assert_eq!(
+            checked.on_main_thread,
+            Some(false),
+            "settings.json poll read must run off the UI thread"
+        );
+        // The foreground reload has not run yet.
+        cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "alpha"));
+
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                get::<Sample>(cx),
+                &Sample {
+                    greeting: "beta".into(),
+                    size: 20,
+                }
+            );
+        });
+        {
+            let captured = lock_captured();
+            assert_eq!(
+                captured.checked[checked_before..]
+                    .iter()
+                    .filter(|event| path_matches(&event.path, &path))
+                    .count(),
+                1,
+                "expected one read per changed tick"
+            );
+            let reloads: Vec<_> = captured.groups[groups_before..]
+                .iter()
+                .filter(|group| group.name == "settings-reload")
+                .collect();
+            assert_eq!(reloads.len(), 1);
+            assert_eq!(reloads[0].level, tracing::Level::INFO);
+            assert_eq!(reloads[0].parent, Some(watch_id));
+            assert!(captured.entered_groups.contains(&reloads[0].id));
+        }
+
+        // Unchanged tick: the read still runs off the UI thread and opens no reload.
+        let checked_before = lock_captured().checked.len();
+        let groups_before = lock_captured().groups.len();
+        tick(cx);
+        let captured = lock_captured();
+        let checks: Vec<_> = captured.checked[checked_before..]
+            .iter()
+            .filter(|event| path_matches(&event.path, &path))
+            .collect();
+        assert_eq!(checks.len(), 1, "expected one read per unchanged tick");
+        assert_eq!(
+            checks[0].on_main_thread,
+            Some(false),
+            "unchanged poll read must also run off the UI thread"
+        );
+        assert!(
+            captured.groups[groups_before..]
+                .iter()
+                .all(|group| group.name != "settings-reload")
+        );
     });
 }

@@ -1,15 +1,19 @@
 use gpui::{InteractiveElement, IntoElement, Styled, TestAppContext};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_keymap::{
-    BindingSource, BindingSpec, layout_changed_with, load_user_keymap, register_bindings,
-    watch_keyboard_layout, watch_user_keymap,
+    BindingSource, BindingSpec, ChangeOutcome, ShortcutChange, change_shortcut, keymap_problems,
+    layout_changed_with, load_user_keymap, register_bindings, watch_keyboard_layout,
+    watch_user_keymap,
 };
 
 /// A default binding of the shell, kept by the keymap so that a reload builds
@@ -56,6 +60,7 @@ struct WithPayload {
 
 #[gpui::test]
 fn reload_distinguishes_foreign_and_user_bindings_by_action_payload(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
     let temp = TempDir::new();
     let path = temp.path().join("keymap.json");
     fs::write(
@@ -177,6 +182,7 @@ fn a_second_passes(executor: &gpui::BackgroundExecutor, visual: &mut gpui::Visua
 
 #[gpui::test]
 fn a_binding_the_file_gains_runs_its_action_a_second_later(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
     let temp = TempDir::new();
     let path = temp.path().join("keymap.json");
     assert!(!path.exists());
@@ -223,6 +229,7 @@ fn a_binding_the_file_gains_runs_its_action_a_second_later(cx: &mut TestAppConte
 
 #[gpui::test]
 fn a_binding_the_file_loses_runs_nothing_and_the_default_keys_still_work(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
     let temp = TempDir::new();
     let path = temp.path().join("keymap.json");
     fs::write(
@@ -258,6 +265,7 @@ fn a_binding_the_file_loses_runs_nothing_and_the_default_keys_still_work(cx: &mu
 
 #[gpui::test]
 fn a_broken_edit_keeps_the_last_good_shortcuts_until_a_good_edit(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
     let temp = TempDir::new();
     let path = temp.path().join("keymap.json");
     fs::write(
@@ -300,6 +308,7 @@ fn a_broken_edit_keeps_the_last_good_shortcuts_until_a_good_edit(cx: &mut TestAp
 
 #[gpui::test]
 fn a_file_that_becomes_a_json_object_keeps_the_last_good_shortcuts(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
     let temp = TempDir::new();
     let path = temp.path().join("keymap.json");
     fs::write(
@@ -349,6 +358,8 @@ fn a_file_that_becomes_a_json_object_keeps_the_last_good_shortcuts(cx: &mut Test
 fn a_file_that_cannot_be_read_keeps_the_last_good_shortcuts(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
 
+    let _guard = trace_lock();
+
     struct RestoreMode(PathBuf);
     impl Drop for RestoreMode {
         fn drop(&mut self) {
@@ -392,6 +403,7 @@ fn a_file_that_cannot_be_read_keeps_the_last_good_shortcuts(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_layout_change_while_the_file_is_broken_keeps_the_last_good_shortcuts(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
     let temp = TempDir::new();
     let path = temp.path().join("keymap.json");
     fs::write(
@@ -429,6 +441,7 @@ fn a_layout_change_while_the_file_is_broken_keeps_the_last_good_shortcuts(cx: &m
 
 #[gpui::test]
 fn deleting_the_file_leaves_the_defaults_alone(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
     let temp = TempDir::new();
     let path = temp.path().join("keymap.json");
     fs::write(
@@ -461,6 +474,7 @@ fn deleting_the_file_leaves_the_defaults_alone(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_check_that_finds_nothing_new_binds_nothing_again(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
     let temp = TempDir::new();
     let path = temp.path().join("keymap.json");
     fs::write(
@@ -492,4 +506,426 @@ fn a_check_that_finds_nothing_new_binds_nothing_again(cx: &mut TestAppContext) {
     assert_eq!(counts.pongs.get(), 1);
     visual.simulate_keystrokes("ctrl-a");
     assert_eq!(counts.pings.get(), 1);
+}
+
+// Serializes all tests in this binary so thread-local tracing capture never
+// races with uncaptured callsites or interest-cache rebuilds.
+static TRACE_LOCK: Mutex<()> = Mutex::new(());
+
+fn trace_lock() -> MutexGuard<'static, ()> {
+    TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone, Debug)]
+struct CheckedPoll {
+    path: String,
+    on_main_thread: Option<bool>,
+}
+
+#[derive(Default)]
+struct PollEvents {
+    checked: Vec<CheckedPoll>,
+    reloads: usize,
+}
+
+type SharedPollEvents = Arc<Mutex<PollEvents>>;
+type DispatcherSlot = RefCell<Option<Arc<dyn gpui::PlatformDispatcher>>>;
+
+thread_local! {
+    static ACTIVE_DISPATCHER: DispatcherSlot = const { RefCell::new(None) };
+}
+
+struct DispatcherGuard;
+
+impl DispatcherGuard {
+    fn install(executor: &gpui::BackgroundExecutor) -> Self {
+        let dispatcher = executor.dispatcher().clone();
+        ACTIVE_DISPATCHER.with(|slot| {
+            *slot.borrow_mut() = Some(dispatcher);
+        });
+        Self
+    }
+}
+
+impl Drop for DispatcherGuard {
+    fn drop(&mut self) {
+        ACTIVE_DISPATCHER.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
+}
+
+#[derive(Default)]
+struct PathVisitor {
+    message: Option<String>,
+    path: Option<String>,
+}
+
+impl tracing::field::Visit for PathVisitor {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "message" => self.message = Some(value.to_owned()),
+            "path" => self.path = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "message" => self.message = Some(format!("{value:?}")),
+            "path" => self.path = Some(format!("{value:?}")),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct PollTrace {
+    events: SharedPollEvents,
+}
+
+impl PollTrace {
+    fn checked_count(&self, path: &Path) -> usize {
+        self.events
+            .lock()
+            .unwrap()
+            .checked
+            .iter()
+            .filter(|event| path_matches(&event.path, path))
+            .count()
+    }
+
+    fn checked_len(&self) -> usize {
+        self.events.lock().unwrap().checked.len()
+    }
+
+    fn reloads(&self) -> usize {
+        self.events.lock().unwrap().reloads
+    }
+}
+
+impl tracing::Subscriber for PollTrace {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        if attributes.metadata().target().starts_with("yard_keymap")
+            && attributes.metadata().name() == "keymap-reload"
+        {
+            self.events.lock().unwrap().reloads += 1;
+        }
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if !event.metadata().target().starts_with("yard_paths") {
+            return;
+        }
+        let mut visitor = PathVisitor::default();
+        event.record(&mut visitor);
+        if visitor.message.as_deref() == Some("checked")
+            && let Some(path) = visitor.path
+        {
+            let on_main_thread =
+                ACTIVE_DISPATCHER.with(|slot| slot.borrow().as_ref().map(|d| d.is_main_thread()));
+            self.events.lock().unwrap().checked.push(CheckedPoll {
+                path,
+                on_main_thread,
+            });
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+fn path_matches(recorded: &str, path: &Path) -> bool {
+    let display_path = path.display().to_string();
+    let debug_path = format!("{path:?}");
+    recorded == display_path || recorded == debug_path
+}
+
+fn step_until_file_checked(
+    executor: &gpui::BackgroundExecutor,
+    trace: &PollTrace,
+    path: &Path,
+) -> CheckedPoll {
+    let before = trace.checked_len();
+    for _ in 0..64 {
+        if !executor.tick() {
+            break;
+        }
+        let events = trace.events.lock().unwrap();
+        if let Some(found) = events.checked[before..]
+            .iter()
+            .find(|event| path_matches(&event.path, path))
+        {
+            return found.clone();
+        }
+    }
+    panic!(
+        "expected a yard_paths `checked` event for {}",
+        path.display()
+    );
+}
+
+#[gpui::test]
+fn a_shortcut_edit_racing_a_poll_is_applied_once(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(&path, "[]").unwrap();
+
+    let counts = Counts::new();
+    let executor = cx.executor();
+    let _dispatcher = DispatcherGuard::install(&executor);
+    let (visual, _) = watch_user_keys(
+        cx,
+        &counts,
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
+        &path,
+    );
+    visual.run_until_parked();
+
+    let trace = PollTrace::default();
+    tracing::subscriber::with_default(trace.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+
+        // An external change is on disk when the poll begins reading.
+        fs::write(
+            &path,
+            r#"[{"context": "Shell", "bindings": {"cmd-shift-z": "keymap_test::Pong"}}]"#,
+        )
+        .unwrap();
+        let reloads_before = trace.reloads();
+        let checked_before = trace.checked_count(&path);
+
+        assert!(
+            executor
+                .dispatcher()
+                .as_test()
+                .unwrap()
+                .advance_clock_to_next_timer()
+        );
+        let checked = step_until_file_checked(&executor, &trace, &path);
+        assert_eq!(
+            checked.on_main_thread,
+            Some(false),
+            "keymap.json poll read must run off the UI thread"
+        );
+
+        // Before the stale poll commits, a shortcut edit writes over the file.
+        let outcome = visual.update(|_, cx| {
+            change_shortcut(
+                cx,
+                &path,
+                ShortcutChange::Set {
+                    action: "keymap_test::Ping".to_owned(),
+                    context: Some("Shell".to_owned()),
+                    keys: "ctrl-y".to_owned(),
+                    replacing: None,
+                },
+            )
+        });
+        assert_eq!(outcome, Ok(ChangeOutcome::Written));
+
+        // The stale poll finishes and must be discarded without reloading.
+        visual.run_until_parked();
+        assert_eq!(
+            trace.reloads(),
+            reloads_before,
+            "the stale read must be discarded after change_shortcut"
+        );
+        assert_eq!(trace.checked_count(&path), checked_before + 1);
+        visual.simulate_keystrokes("cmd-shift-z");
+        visual.simulate_keystrokes("ctrl-y");
+        assert_eq!(counts.pongs.get(), 0);
+        assert_eq!(counts.pings.get(), 0);
+
+        // The next tick applies both the external edit and the shortcut edit once.
+        a_second_passes(&executor, visual);
+        assert_eq!(
+            trace.reloads(),
+            reloads_before + 1,
+            "the shortcut edit must be applied on the next tick without being marked already applied"
+        );
+        visual.simulate_keystrokes("cmd-shift-z");
+        assert_eq!(counts.pongs.get(), 1);
+        visual.simulate_keystrokes("ctrl-y");
+        assert_eq!(counts.pings.get(), 1);
+        visual.simulate_keystrokes("ctrl-a");
+        assert_eq!(counts.pings.get(), 2);
+
+        // An idle tick afterwards does not reload again.
+        a_second_passes(&executor, visual);
+        assert_eq!(trace.reloads(), reloads_before + 1);
+    });
+}
+
+#[gpui::test]
+fn a_broken_edit_then_a_valid_edit_applies_the_valid_one(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    let valid_a = r#"[{"context": "Shell", "bindings": {"cmd-shift-z": "keymap_test::Pong"}}]"#;
+    let valid_b = r#"[{"context": "Shell", "bindings": {"cmd-shift-z": "keymap_test::Ping"}}]"#;
+    fs::write(&path, valid_a).unwrap();
+
+    let counts = Counts::new();
+    let executor = cx.executor();
+    cx.update(|cx| {
+        cx.bind_keys([gpui::KeyBinding::new("ctrl-f", Pong, Some("Shell"))]);
+    });
+    let (visual, bound) = watch_user_keys(
+        cx,
+        &counts,
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
+        &path,
+    );
+    assert_eq!(bound, 1);
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pongs.get(), 1);
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pings.get(), 1);
+    visual.simulate_keystrokes("ctrl-f");
+    assert_eq!(counts.pongs.get(), 2);
+    visual.read(|cx| assert!(keymap_problems(cx).file.is_none()));
+
+    // A broken edit keeps the last good, default, and foreign bindings and reports the error.
+    fs::write(&path, "not json").unwrap();
+    a_second_passes(&executor, visual);
+    visual.read(|cx| assert!(keymap_problems(cx).file.is_some()));
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pongs.get(), 3);
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pings.get(), 2);
+    visual.simulate_keystrokes("ctrl-f");
+    assert_eq!(counts.pongs.get(), 4);
+
+    // A second idle tick with the same broken file keeps the same state.
+    a_second_passes(&executor, visual);
+    visual.read(|cx| assert!(keymap_problems(cx).file.is_some()));
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pongs.get(), 5);
+
+    // A valid edit replaces the bindings, keeps default and foreign, and clears the error.
+    fs::write(&path, valid_b).unwrap();
+    a_second_passes(&executor, visual);
+    visual.read(|cx| {
+        let problems = keymap_problems(cx);
+        assert!(problems.file.is_none(), "{problems:#?}");
+        assert!(problems.entries.is_empty(), "{problems:#?}");
+    });
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pings.get(), 3);
+    assert_eq!(counts.pongs.get(), 5);
+    visual.simulate_keystrokes("ctrl-a");
+    assert_eq!(counts.pings.get(), 4);
+    visual.simulate_keystrokes("ctrl-f");
+    assert_eq!(counts.pongs.get(), 6);
+
+    // Restoring the exact previous valid bytes after another broken edit clears the error too.
+    fs::write(&path, "{").unwrap();
+    a_second_passes(&executor, visual);
+    visual.read(|cx| assert!(keymap_problems(cx).file.is_some()));
+
+    fs::write(&path, valid_b).unwrap();
+    a_second_passes(&executor, visual);
+    visual.read(|cx| assert!(keymap_problems(cx).file.is_none()));
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(counts.pings.get(), 5);
+    visual.simulate_keystrokes("ctrl-f");
+    assert_eq!(counts.pongs.get(), 7);
+}
+
+#[gpui::test]
+fn the_keymap_is_read_once_per_changed_tick(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(&path, "[]").unwrap();
+
+    let counts = Counts::new();
+    let executor = cx.executor();
+    let _dispatcher = DispatcherGuard::install(&executor);
+    let (visual, _) = watch_user_keys(
+        cx,
+        &counts,
+        vec![default_key("ctrl-a", Ping, Some("Shell"))],
+        &path,
+    );
+    visual.run_until_parked();
+
+    let trace = PollTrace::default();
+    tracing::subscriber::with_default(trace.clone(), || {
+        tracing::callsite::rebuild_interest_cache();
+
+        let bytes_b = r#"[{"context": "Shell", "bindings": {"cmd-shift-z": "keymap_test::Pong"}}]"#;
+        let bytes_c = r#"[{"context": "Shell", "bindings": {"cmd-alt-q": "keymap_test::Ping"}}]"#;
+        fs::write(&path, bytes_b).unwrap();
+        let checked_before = trace.checked_count(&path);
+        let reloads_before = trace.reloads();
+
+        assert!(
+            executor
+                .dispatcher()
+                .as_test()
+                .unwrap()
+                .advance_clock_to_next_timer()
+        );
+        let checked = step_until_file_checked(&executor, &trace, &path);
+        assert_eq!(
+            checked.on_main_thread,
+            Some(false),
+            "keymap.json poll read must run off the UI thread"
+        );
+
+        // Overwrite the file after the poll's read and before keymap-reload runs.
+        // If reload reads the file a second time, it will bind C instead of B.
+        fs::write(&path, bytes_c).unwrap();
+        visual.run_until_parked();
+
+        assert_eq!(
+            trace.checked_count(&path),
+            checked_before + 1,
+            "expected exactly one read on a changed tick"
+        );
+        assert_eq!(trace.reloads(), reloads_before + 1);
+        visual.simulate_keystrokes("cmd-shift-z");
+        assert_eq!(
+            counts.pongs.get(),
+            1,
+            "keymap-reload must bind the bytes captured by the background read, not re-read the file"
+        );
+        visual.simulate_keystrokes("cmd-alt-q");
+        assert_eq!(
+            counts.pings.get(),
+            0,
+            "bytes written after the poll read must wait for the next tick"
+        );
+
+        // The next tick reads and applies C.
+        a_second_passes(&executor, visual);
+        assert_eq!(trace.checked_count(&path), checked_before + 2);
+        assert_eq!(trace.reloads(), reloads_before + 2);
+        visual.simulate_keystrokes("cmd-alt-q");
+        assert_eq!(counts.pings.get(), 1);
+        visual.simulate_keystrokes("cmd-shift-z");
+        assert_eq!(counts.pongs.get(), 1);
+        visual.simulate_keystrokes("ctrl-a");
+        assert_eq!(counts.pings.get(), 2);
+    });
 }

@@ -215,7 +215,10 @@ pub fn change_shortcut(
     let _group = tracing::info_span!("shortcut-change", kind).entered();
     let result = write_change(cx, path, &change);
     match &result {
-        Ok(ChangeOutcome::Written) => tracing::debug!("written"),
+        Ok(ChangeOutcome::Written) => {
+            crate::keymap_reload::invalidate_pending_read(cx);
+            tracing::debug!("written");
+        }
         Ok(ChangeOutcome::Unchanged) => tracing::debug!("unchanged"),
         Err(error) => {
             let reason = match error {

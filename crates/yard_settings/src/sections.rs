@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 use tracing::Instrument;
-use yard_paths::{FileCheck, FileState};
+use yard_paths::{FileCheck, FileState, read_file_state};
 
 /// A section whose defaults provide every setting's initial value.
 pub trait Settings: serde::de::DeserializeOwned + Default + 'static {
@@ -483,12 +483,24 @@ pub fn watch(cx: &mut App) {
         async move {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
+                let generation = cx.read_global::<Store, _>(|store, _| {
+                    store
+                        .check
+                        .as_ref()
+                        .expect("the settings file is loaded before watching")
+                        .generation()
+                });
+                let read_path = path.clone();
+                let state = cx
+                    .background_executor()
+                    .spawn(async move { read_file_state(&read_path) }.in_current_span())
+                    .await;
                 cx.update(|cx| {
                     let state = cx
                         .global_mut::<Store>()
                         .check
                         .as_mut()
-                        .and_then(FileCheck::check);
+                        .and_then(|check| check.commit_if_current(generation, state));
                     if let Some(state) = state {
                         reload(cx, &path, state);
                     }

@@ -53,7 +53,7 @@ The `extensions` section turns off an extension that the application was built w
 
 ## Live Reload and Programmatic Writes
 
-YARD checks `settings.json` once every second while the application runs. When the file changes, YARD re-reads it and notifies observers only for sections whose parsed JSON value actually changed. Removing `settings.json` resets sections back to their defaults.
+YARD checks `settings.json` once every second while the application runs; the file is read off the UI thread. A read that was still running when the application wrote the file is dropped, so an in-app write never reloads itself, and a change made right after it (even putting back the old contents) is still seen. When the file changes, YARD re-reads it and notifies observers only for sections whose parsed JSON value actually changed. Removing `settings.json` resets sections back to their defaults.
 
 Changes made from inside the application (such as choosing a theme through a picker) update `settings.json` through `yard_settings::write`:
 

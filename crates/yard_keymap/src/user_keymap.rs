@@ -3,7 +3,8 @@
 use crate::{BindingSource, BindingSpec, bind_user_specs, keep_user_bindings};
 use gpui::{Action, App, Global, KeyBindingContextPredicate, Keystroke, NoAction, Unbind};
 use serde_json::{Map, Value};
-use std::{fs, io, path::Path, rc::Rc};
+use std::{path::Path, rc::Rc};
+use yard_paths::{FileState, read_file_state};
 
 /// The problems reported by the last attempt to load the user's shortcuts.
 #[derive(Clone, Debug, Default)]
@@ -109,7 +110,7 @@ fn build_action(value: &Value, unbind: bool, cx: &App) -> Result<Box<dyn Action>
 /// bindings were bound.
 pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
     let _group = tracing::info_span!("keymap-load", path = %path.display()).entered();
-    match read_user_keymap(cx, path) {
+    match parse_user_keymap(cx, read_file_state(path)) {
         Ok(keymap) => keymap.bind(cx),
         Err(error) => {
             error.report(cx);
@@ -118,12 +119,12 @@ pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
     }
 }
 
-/// Reads and validates the file without changing any live or kept bindings.
-pub(crate) fn read_user_keymap(cx: &App, path: &Path) -> Result<UserKeymap, KeymapFileError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(UserKeymap::Missing),
-        Err(error) => return Err(KeymapFileError(error.to_string())),
+/// Validates a snapshot without changing any live or kept bindings.
+pub(crate) fn parse_user_keymap(cx: &App, state: FileState) -> Result<UserKeymap, KeymapFileError> {
+    let bytes = match state {
+        FileState::Bytes(bytes) => bytes,
+        FileState::Missing => return Ok(UserKeymap::Missing),
+        FileState::Unreadable(reason) => return Err(KeymapFileError(reason)),
     };
     let sections = match serde_json::from_slice::<Value>(&bytes) {
         Ok(Value::Array(sections)) => sections,

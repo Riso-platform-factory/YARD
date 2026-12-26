@@ -50,6 +50,28 @@ impl Settings for First {
     const KEY: &'static str = "first";
 }
 
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema, PartialEq, Debug)]
+#[serde(default)]
+struct OptedInFirst {
+    greeting: String,
+    size: u32,
+    enabled: bool,
+}
+
+impl Default for OptedInFirst {
+    fn default() -> Self {
+        Self {
+            greeting: "hello".into(),
+            size: 14,
+            enabled: true,
+        }
+    }
+}
+
+impl Settings for OptedInFirst {
+    const KEY: &'static str = "first";
+}
+
 #[derive(serde::Deserialize, PartialEq, Debug)]
 #[serde(default)]
 struct Second {
@@ -863,7 +885,9 @@ fn a_broken_file_keeps_the_values_and_calls_nothing(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
-fn a_broken_section_keeps_its_value_while_another_section_updates(cx: &mut gpui::TestAppContext) {
+fn a_broken_field_uses_its_default_while_valid_sibling_and_other_section_update(
+    cx: &mut gpui::TestAppContext,
+) {
     let temp = TempDir::new();
     let path = temp.path().join("settings.json");
     std::fs::write(
@@ -874,9 +898,9 @@ fn a_broken_section_keeps_its_value_while_another_section_updates(cx: &mut gpui:
     let ((first_calls, _first), (second_calls, _second)) = cx.update(|cx| {
         init(cx);
         load(cx, path.clone());
-        register::<First>(cx);
+        crate::register_described::<OptedInFirst>(cx);
         register::<Second>(cx);
-        let first = observe_counter::<First>(cx);
+        let first = observe_counter::<OptedInFirst>(cx);
         let second = observe_counter::<Second>(cx);
         watch(cx);
         (first, second)
@@ -884,17 +908,17 @@ fn a_broken_section_keeps_its_value_while_another_section_updates(cx: &mut gpui:
 
     std::fs::write(
         &path,
-        r#"{"first": {"size": "big"}, "second": {"label": "new"}}"#,
+        r#"{"first": {"greeting": "file", "size": "big"}, "second": {"label": "new"}}"#,
     )
     .unwrap();
     tick(cx);
 
     cx.read(|cx| {
         assert_eq!(
-            get::<First>(cx),
-            &First {
+            get::<OptedInFirst>(cx),
+            &OptedInFirst {
                 greeting: "file".into(),
-                size: 20,
+                size: 14,
                 enabled: true,
             }
         );
@@ -906,7 +930,7 @@ fn a_broken_section_keeps_its_value_while_another_section_updates(cx: &mut gpui:
             }
         );
     });
-    assert_eq!(first_calls.get(), 0);
+    assert_eq!(first_calls.get(), 1);
     assert_eq!(second_calls.get(), 1);
 }
 
@@ -922,55 +946,57 @@ fn a_broken_section_counts_as_seen_until_its_content_changes(cx: &mut gpui::Test
     let ((first_calls, _first), (second_calls, _second)) = cx.update(|cx| {
         init(cx);
         load(cx, path.clone());
-        register::<First>(cx);
+        crate::register_described::<OptedInFirst>(cx);
         register::<Second>(cx);
-        let first = observe_counter::<First>(cx);
+        let first = observe_counter::<OptedInFirst>(cx);
         let second = observe_counter::<Second>(cx);
         watch(cx);
         (first, second)
     });
 
-    // The first section breaks; the second is valid.
+    // One field in the first section breaks while its valid sibling stays; the second is valid.
     std::fs::write(
         &path,
-        r#"{"first": {"size": "big"}, "second": {"label": "new"}}"#,
+        r#"{"first": {"greeting": "file", "size": "big"}, "second": {"label": "new"}}"#,
     )
     .unwrap();
     tick(cx);
     cx.read(|cx| {
         assert_eq!(
-            get::<First>(cx),
-            &First {
+            get::<OptedInFirst>(cx),
+            &OptedInFirst {
                 greeting: "file".into(),
-                size: 20,
+                size: 14,
                 enabled: true,
             }
         );
         assert_eq!(get::<Second>(cx).label, "new");
     });
-    assert_eq!(first_calls.get(), 0);
+    assert_eq!(first_calls.get(), 1);
     assert_eq!(second_calls.get(), 1);
 
     // The same broken content counts as seen while the second keeps changing.
     for label in ["newer", "newest"] {
         std::fs::write(
             &path,
-            format!(r#"{{"first": {{"size": "big"}}, "second": {{"label": "{label}"}}}}"#),
+            format!(
+                r#"{{"first": {{"greeting": "file", "size": "big"}}, "second": {{"label": "{label}"}}}}"#
+            ),
         )
         .unwrap();
         tick(cx);
         cx.read(|cx| {
             assert_eq!(
-                get::<First>(cx),
-                &First {
+                get::<OptedInFirst>(cx),
+                &OptedInFirst {
                     greeting: "file".into(),
-                    size: 20,
+                    size: 14,
                     enabled: true,
                 }
             );
             assert_eq!(get::<Second>(cx).label, label);
         });
-        assert_eq!(first_calls.get(), 0);
+        assert_eq!(first_calls.get(), 1);
     }
     assert_eq!(second_calls.get(), 3);
 
@@ -983,8 +1009,8 @@ fn a_broken_section_counts_as_seen_until_its_content_changes(cx: &mut gpui::Test
     tick(cx);
     cx.read(|cx| {
         assert_eq!(
-            get::<First>(cx),
-            &First {
+            get::<OptedInFirst>(cx),
+            &OptedInFirst {
                 greeting: "file".into(),
                 size: 20,
                 enabled: true,
@@ -992,7 +1018,7 @@ fn a_broken_section_counts_as_seen_until_its_content_changes(cx: &mut gpui::Test
         );
         assert_eq!(get::<Second>(cx).label, "newest");
     });
-    assert_eq!(first_calls.get(), 1);
+    assert_eq!(first_calls.get(), 2);
     assert_eq!(second_calls.get(), 3);
 }
 

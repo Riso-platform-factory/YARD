@@ -236,11 +236,34 @@ fn tab_into_long_page_fields_keeps_them_in_view(cx: &mut TestAppContext) {
     tab_until_visible(&mut f, "item:sample.folders:0");
 }
 
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(untagged)]
+enum ColorEntry {
+    Hex(String),
+    Scope(std::collections::BTreeMap<String, String>),
+}
+
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(default)]
+struct TypedColorTheme {
+    color_customizations: std::collections::BTreeMap<String, ColorEntry>,
+}
+
+impl yard_settings::Settings for TypedColorTheme {
+    const KEY: &'static str = "theme";
+}
+
 fn assert_nested_invalid_color(cx: &mut TestAppContext, invalid: serde_json::Value) {
-    let mut f = fixture(
-        cx,
-        &serde_json::json!({"theme":{"color_customizations":invalid}}).to_string(),
-    );
+    let raw = serde_json::json!({"theme":{"color_customizations":invalid}}).to_string();
+    let mut f = Fixture::with(cx, &raw, |cx| {
+        cx.set_app_identity("test.settings.groups", "S44 Product");
+        yard_shell::set_window_title(cx, "S44 Product");
+        yard_settings::register_described::<TypedColorTheme>(cx);
+    });
     f.open();
     click(&mut f, "settings-nav:appearance");
     let tree = f.tree();
@@ -265,6 +288,27 @@ fn invalid_nested_color_opens_advanced_and_offers_repair(cx: &mut TestAppContext
 #[gpui::test]
 fn invalid_theme_scope_opens_advanced_and_offers_repair(cx: &mut TestAppContext) {
     assert_nested_invalid_color(cx, serde_json::json!({"[One Dark]":42}));
+}
+
+#[gpui::test]
+fn serde_valid_color_customizations_is_not_reported_invalid(cx: &mut TestAppContext) {
+    let mut f = fixture(
+        cx,
+        &serde_json::json!({"theme":{"color_customizations":{"background":42}}}).to_string(),
+    );
+    f.open();
+    click(&mut f, "settings-nav:appearance");
+    f.visual.read(|cx| {
+        assert!(
+            yard_settings::invalid_fields(cx, "theme").is_empty(),
+            "theme.color_customizations is serde_json::Value so serde accepts it (D2)"
+        );
+    });
+    assert!(
+        f.visual
+            .debug_bounds("repair-field:theme.color_customizations")
+            .is_none()
+    );
 }
 
 fn press_key(visual: &mut gpui::VisualTestContext, key: &str) {

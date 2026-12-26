@@ -217,7 +217,24 @@ fn setup_memory(cx: &mut TestAppContext, ext_name: &str) -> (GlobalShortcutBacke
 }
 
 fn open_shell_window(cx: &mut TestAppContext) -> WindowHandle<Shell> {
-    let window = cx.update(|cx| cx.open_window(WindowOptions::default(), new_shell).unwrap());
+    let window = {
+        let __yard_open = cx.update(|cx| cx.open_window(WindowOptions::default(), new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     cx.simulate_window_resize(window.into(), size(px(640.), px(480.)));
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
@@ -1070,7 +1087,11 @@ fn window_independence_keep_alive_residency_reopen_and_view_owned_card_close(
     cx.update(|cx| {
         set_reopen_handler(cx, move |cx| {
             reopened_in_handler.set(reopened_in_handler.get() + 1);
-            let _ = cx.open_window(WindowOptions::default(), new_shell).unwrap();
+            let task = cx.open_window(WindowOptions::default(), new_shell);
+            cx.spawn(async move |_| {
+                task.await.unwrap();
+            })
+            .detach();
         });
     });
 

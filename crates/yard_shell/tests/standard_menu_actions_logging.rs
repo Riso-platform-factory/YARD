@@ -250,7 +250,24 @@ fn open_window(app: &mut TestAppContext) -> WindowHandle<Shell> {
         bind_default_keys(cx);
         handle_quit(cx);
     });
-    let window = app.update(|cx| cx.open_window(WindowOptions::default(), new_shell).unwrap());
+    let window = {
+        let __yard_open = app.update(|cx| cx.open_window(WindowOptions::default(), new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     app.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     AnyWindowHandle::from(window)
         .update(app, |_, window, cx| {

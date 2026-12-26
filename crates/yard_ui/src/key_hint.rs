@@ -68,5 +68,9 @@ impl RenderOnce for KeyHint {
 
 /// The keys bound to an action as platform-specific words.
 pub fn key_hint_text(action: &dyn Action, window: &Window, cx: &App) -> Option<String> {
-    ui::text_for_action(action, window, cx)
+    let key_binding = window.highest_precedence_binding_for_action(action)?;
+    Some(ui::text_for_keybinding_keystrokes(
+        key_binding.keystrokes(),
+        cx,
+    ))
 }

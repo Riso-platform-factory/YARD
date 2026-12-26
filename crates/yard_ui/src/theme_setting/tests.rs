@@ -366,7 +366,7 @@ fn fonts_app(cx: &gpui::TestAppContext) -> gpui::TestAppContext {
     gpui::TestAppContext::build_with_text_system(
         cx.dispatcher.clone(),
         None,
-        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     )
 }
 

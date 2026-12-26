@@ -268,26 +268,58 @@ fn extension(app: &mut TestAppContext) -> shell::Extension {
 }
 
 fn open(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
-    app.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+    {
+        let __yard_open =
+            app.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    })
+    }
 }
 
 // The window the startup opens for `saved`: a root built by
 // `new_session_shell` on a window with the saved bounds and display.
 fn reopen(app: &mut TestAppContext, saved: &SessionWindow) -> gpui::WindowHandle<shell::Shell> {
-    app.update(|cx| {
-        cx.open_window(
-            gpui::WindowOptions {
-                window_bounds: saved.bounds,
-                display_id: saved.display,
-                ..Default::default()
-            },
-            |window, cx| new_session_shell(window, cx, saved),
-        )
-        .unwrap()
-    })
+    {
+        let __yard_open = app.update(|cx| {
+            let saved = saved.clone();
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: saved.bounds,
+                    display_id: saved.display,
+                    ..Default::default()
+                },
+                move |window, cx| new_session_shell(window, cx, &saved),
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    }
 }
 
 // The window with the keyboard focus is the one calls act on.

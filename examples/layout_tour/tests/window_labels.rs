@@ -29,15 +29,30 @@ fn each_window_draws_its_own_user_layer_count(cx: &mut TestAppContext) {
         layout_tour::init(cx, &ext);
         ext
     });
-    let (first, second) = cx.update(|cx| {
-        let first = cx
-            .open_window(WindowOptions::default(), shell::new_shell)
-            .unwrap();
-        let second = cx
-            .open_window(WindowOptions::default(), shell::new_shell)
-            .unwrap();
-        (first, second)
+    let (first_slot, second_slot) = cx.update(|cx| {
+        let first_task = cx.open_window(WindowOptions::default(), shell::new_shell);
+        let second_task = cx.open_window(WindowOptions::default(), shell::new_shell);
+        let first_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let second_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (f, s) = (first_slot.clone(), second_slot.clone());
+        cx.spawn(async move |_| {
+            *f.borrow_mut() = Some(first_task.await);
+            *s.borrow_mut() = Some(second_task.await);
+        })
+        .detach();
+        (first_slot, second_slot)
     });
+    cx.run_until_parked();
+    let first = first_slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
+    let second = second_slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
     first
         .update(cx, |_, window, cx| {
             extension.add(window, cx, "extra", "layout_tour.card", "left", "children");

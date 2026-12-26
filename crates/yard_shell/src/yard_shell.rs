@@ -81,6 +81,7 @@ mod rich_text;
 pub use rich_text::init;
 
 mod save_queue;
+pub use save_queue::{SaveWriteGate, hold_save_writes};
 
 mod secrets;
 pub use secrets::*;

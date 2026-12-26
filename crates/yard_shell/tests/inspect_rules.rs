@@ -84,10 +84,24 @@ fn host(app: &mut TestAppContext) -> shell::Extension {
 }
 
 fn open(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
-    app.update(|cx| {
-        cx.open_window(Default::default(), shell::new_shell)
+    {
+        let __yard_open = app.update(|cx| cx.open_window(Default::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    })
+    }
 }
 
 #[gpui::test]
@@ -594,7 +608,7 @@ fn startup_components_have_the_same_restore_ancestry_as_production(cx: &mut Test
         )
         .unwrap();
         let production = cx.new_app();
-        production.update(|cx| {
+        let slot = production.update(|cx| {
             yard_ui::init(cx);
             yard_shell::set_layout_file(cx, path.clone());
             let host = yard_shell::Extension::new(cx, "tour").unwrap();
@@ -604,9 +618,21 @@ fn startup_components_have_the_same_restore_ancestry_as_production(cx: &mut Test
             host.place_root(cx, "root", "yard.row");
             host.place(cx, "a", "tour.card", "root", "children");
             host.place(cx, "b", "tour.card", "root", "children");
-            cx.open_window(Default::default(), yard_shell::new_shell)
-                .unwrap()
+            let task = cx.open_window(Default::default(), yard_shell::new_shell);
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+            slot
         });
+        production.run_until_parked();
+        let _ = slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap();
         let expected = trace
             .0
             .lock()

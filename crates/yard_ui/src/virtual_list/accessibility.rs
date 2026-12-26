@@ -71,6 +71,8 @@ impl RowAccessibility {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[cfg(any(debug_assertions, feature = "test-support"))]
 impl super::VirtualList {
     #[doc(hidden)]
@@ -79,6 +81,8 @@ impl super::VirtualList {
         window: &gpui::Window,
         _: &App,
     ) -> gpui::accesskit::TreeUpdate {
+        // TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+        #[allow(deprecated)]
         use gpui::accesskit::{NodeId, Tree, TreeId, TreeUpdate};
         use std::hash::{DefaultHasher, Hash, Hasher};
 

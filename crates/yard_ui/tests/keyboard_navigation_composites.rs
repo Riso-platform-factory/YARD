@@ -471,14 +471,6 @@ struct A11yProbe<E> {
     result: Rc<RefCell<A11yProbeResult>>,
 }
 
-impl<E: Element> IntoElement for A11yProbe<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl<E: Element> Element for A11yProbe<E> {
     type RequestLayoutState = E::RequestLayoutState;
     type PrepaintState = E::PrepaintState;

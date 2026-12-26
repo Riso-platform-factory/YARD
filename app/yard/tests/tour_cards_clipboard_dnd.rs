@@ -321,6 +321,8 @@ fn assert_results(trace: &Trace, name: &str, count: usize) {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[test]
 fn only_copy_writes_and_only_paste_reads() {
     let _lock = lock_tests();

@@ -158,14 +158,6 @@ impl RenderOnce for ScrollArea {
 
 struct ScrollViewport(Stateful<Div>);
 
-impl IntoElement for ScrollViewport {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ScrollViewport {
     type RequestLayoutState = <Div as Element>::RequestLayoutState;
     type PrepaintState = <Div as Element>::PrepaintState;

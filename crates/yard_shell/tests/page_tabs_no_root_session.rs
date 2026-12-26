@@ -101,13 +101,26 @@ fn restore_window(
         assert_eq!(windows.len(), 1);
         windows.into_iter().next().unwrap()
     });
-    let window: AnyWindowHandle = cx
-        .update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), |window, cx| {
-                new_session_shell(window, cx, &saved)
-            })
-            .unwrap()
+    let task = cx.update(|cx| {
+        let saved = saved.clone();
+        cx.open_window(gpui::WindowOptions::default(), move |window, cx| {
+            new_session_shell(window, cx, &saved)
         })
+    });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    let window: AnyWindowHandle = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap()
         .into();
     cx.simulate_window_resize(window, size(px(1200.), px(800.)));
     draw(window, cx);
@@ -127,11 +140,22 @@ fn session_round_trips_open_pages_order_and_selection(cx: &mut TestAppContext) {
             track_session(cx, file.clone());
             ext
         });
-        let window: AnyWindowHandle = run
-            .update(|cx| {
-                cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
-                    .unwrap()
+        let task =
+            run.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        run.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
             })
+            .detach();
+        });
+        run.run_until_parked();
+        let window: AnyWindowHandle = slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
             .into();
         run.simulate_window_resize(window, size(px(1200.), px(800.)));
         draw(window, &mut run);

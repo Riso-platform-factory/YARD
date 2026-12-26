@@ -49,7 +49,24 @@ fn setup_memory(cx: &mut TestAppContext, ext_name: &str) -> (DockTaskbarBackend,
 }
 
 fn open_shell_window(cx: &mut TestAppContext) -> WindowHandle<Shell> {
-    let window = cx.update(|cx| cx.open_window(WindowOptions::default(), new_shell).unwrap());
+    let window = {
+        let __yard_open = cx.update(|cx| cx.open_window(WindowOptions::default(), new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     cx.simulate_window_resize(window.into(), size(px(640.), px(480.)));
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
@@ -923,7 +940,24 @@ fn open_shell_window_with_focus(cx: &mut TestAppContext, focus: bool) -> WindowH
         focus,
         ..WindowOptions::default()
     };
-    let window = cx.update(|cx| cx.open_window(options, new_shell).unwrap());
+    let window = {
+        let __yard_open = cx.update(|cx| cx.open_window(options, new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     cx.simulate_window_resize(window.into(), size(px(640.), px(480.)));
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
@@ -940,10 +974,25 @@ fn open_utility_window(cx: &mut TestAppContext, focus: bool) -> WindowHandle<Uti
         focus,
         ..WindowOptions::default()
     };
-    let window = cx.update(|cx| {
-        cx.open_window(options, |_, cx| cx.new(|_| UtilityWindowRoot))
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(options, |_, cx| cx.new(|_| UtilityWindowRoot)));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(320.), px(240.)));
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {

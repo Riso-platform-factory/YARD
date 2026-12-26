@@ -1,8 +1,9 @@
 use gpui::{
-    App, AssetSource, AsyncApp, Bounds, DisplayId, Pixels, SharedString, Size, WindowBounds,
+    App, AssetSource, AsyncApp, Bounds, DisplayId, Pixels, SharedString, Size, Task, WindowBounds,
     WindowOptions, point, px,
 };
 use std::{borrow::Cow, cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
+use tracing::Instrument as _;
 use yard_shell::yard_http::{self, HttpClient, NetworkSettings};
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
 pub use yard_shell::{
@@ -371,18 +372,18 @@ fn run_application(
             let app = cx.to_async();
             move |action| app.update(|cx| yard_shell::dispatch_action(cx, action))
         }));
-        open_initial_windows(cx, app, &paths);
-        start_update_check(cx, app, updater);
-        yard_log::startup_finished();
+        open_initial_windows_with_completion(cx, app, &paths, move |cx| {
+            start_update_check(cx, app, updater);
+            yard_log::startup_finished();
+        });
     });
 }
 
 /// A refusal has no shell, profile settings, extensions, or session observers.
 fn already_running(app: Application) -> ! {
-    use gpui::AppContext;
     eprintln!("{} is already running", app.product.name);
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    if std::env::var_os("ZED_HEADLESS").is_some()
+    if std::env::var_os("GPUI_HEADLESS").is_some()
         || ["DISPLAY", "WAYLAND_DISPLAY"]
             .iter()
             .all(|name| std::env::var_os(name).is_none_or(|value| value.is_empty()))
@@ -400,63 +401,87 @@ fn already_running(app: Application) -> ! {
         if cx.compositor_name() == "headless" {
             yard_log::exit(1);
         }
-        // Only an in-memory settings store is needed for system-language lookup.
-        yard_settings::init(cx);
-        yard_i18n::init(cx);
-        for (locale, catalog) in [
-            ("en", include_str!("../locales/en.json")),
-            ("vi", include_str!("../locales/vi.json")),
-        ] {
-            let _ = yard_i18n::register(cx, "yard_app", locale, catalog);
-        }
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            yard_ui::init(cx);
-            yard_shell::install_prompt_renderer(cx);
-        }
-        let args = [("name", app.product.name)];
-        let title = yard_i18n::t_with(cx, "yard_app.already_running", &args);
-        let detail = yard_i18n::t_with(cx, "yard_app.already_running_detail", &args);
-        let ok = yard_i18n::t(cx, "yard_app.ok");
         cx.on_window_closed(|_, _| yard_log::exit(1)).detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                gpui::size(px(420.), px(160.)),
-                cx,
-            ))),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(title.clone()),
-                ..Default::default()
-            }),
-            app_id: Some(app.product.identifier.to_owned()),
-            ..Default::default()
-        };
-        let window = cx.open_window(options, |_, cx| cx.new(|_| gpui::EmptyView));
-        let Ok(window) = window else {
-            yard_log::exit(1);
-        };
-        let result = window.update(cx, |_, window, cx| {
-            window.activate_window();
-            window.prompt(
-                gpui::PromptLevel::Warning,
-                &title,
-                Some(&detail),
-                &[gpui::PromptButton::ok(ok)],
-                cx,
-            )
-        });
-        let Ok(answer) = result else {
-            yard_log::exit(1);
-        };
-        cx.activate(true);
-        cx.spawn(async move |_| {
-            let _ = answer.await;
-            yard_log::exit(1);
-        })
-        .detach();
+        open_already_running_window(cx, app, |code| yard_log::exit(code)).detach();
     });
     yard_log::exit(1)
+}
+
+/// Opens the already-running refusal prompt window and calls `on_exit(1)` on
+/// refusal, open failure, or after the prompt is answered.
+#[doc(hidden)]
+pub fn open_already_running_window(
+    cx: &mut App,
+    app: Application,
+    on_exit: impl FnOnce(i32) + 'static,
+) -> Task<()> {
+    use gpui::AppContext;
+    // Only an in-memory settings store is needed for system-language lookup.
+    yard_settings::init(cx);
+    yard_i18n::init(cx);
+    for (locale, catalog) in [
+        ("en", include_str!("../locales/en.json")),
+        ("vi", include_str!("../locales/vi.json")),
+    ] {
+        let _ = yard_i18n::register(cx, "yard_app", locale, catalog);
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        yard_ui::init(cx);
+        yard_shell::install_prompt_renderer(cx);
+    }
+    let args = [("name", app.product.name)];
+    let title = yard_i18n::t_with(cx, "yard_app.already_running", &args);
+    let detail = yard_i18n::t_with(cx, "yard_app.already_running_detail", &args);
+    let ok = yard_i18n::t(cx, "yard_app.ok");
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            gpui::size(px(420.), px(160.)),
+            cx,
+        ))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.clone()),
+            ..Default::default()
+        }),
+        app_id: Some(app.product.identifier.to_owned()),
+        ..Default::default()
+    };
+    if let Some(hook) = cx.try_global::<WindowCreationHook>()
+        && (hook.0)(&options).is_err()
+    {
+        on_exit(1);
+        return Task::ready(());
+    }
+    let pending = cx.open_window(options, |_, cx| cx.new(|_| gpui::EmptyView));
+    let span = tracing::Span::current();
+    cx.spawn(async move |cx| {
+        async move {
+            let Ok(window) = pending.await else {
+                on_exit(1);
+                return;
+            };
+            let result = window.update(cx, |_, window, cx| {
+                window.activate_window();
+                window.prompt(
+                    gpui::PromptLevel::Warning,
+                    &title,
+                    Some(&detail),
+                    &[gpui::PromptButton::ok(ok)],
+                    cx,
+                )
+            });
+            let Ok(answer) = result else {
+                on_exit(1);
+                return;
+            };
+            cx.update(|cx| cx.activate(true));
+            let _ = answer.await;
+            on_exit(1);
+        }
+        .instrument(span)
+        .await
+    })
 }
 
 /// Starts both logs and opens their files in the product's logs directory,
@@ -844,22 +869,40 @@ fn init_app(
     yard_keymap::watch_keyboard_layout(cx);
     let reopen_paths = paths.clone();
     yard_shell::set_reopen_handler(cx, move |cx| {
-        let app = startup_window_defaults(app);
-        if let Some(saved) = yard_shell::kept_session_window(cx) {
-            tracing::debug!("restoring last window");
-            if open_session_window(cx, app, &saved, Some(reopen_paths.window_file())).is_err() {
-                let window = match try_open_window(cx, app, None, None) {
-                    Ok(window) => window,
-                    Err(error) => return report_open_failure(cx, error),
-                };
-                let _ = window.update(cx, |_, window, cx| {
-                    yard_shell::track_window_bounds(window, cx, reopen_paths.window_file());
-                });
-            }
-        } else {
-            tracing::debug!("opening default window");
-            open_default_window(cx, app, &reopen_paths);
+        if yard_shell::has_pending_window_open(cx) {
+            tracing::debug!("window open pending");
+            return;
         }
+        let app = startup_window_defaults(app);
+        let Some(saved) = yard_shell::kept_session_window(cx) else {
+            tracing::debug!("opening default window");
+            return open_default_window(cx, app, &reopen_paths);
+        };
+        tracing::debug!("restoring last window");
+        let file = reopen_paths.window_file();
+        yard_shell::with_main_window_reservation(cx, move |cx, main| {
+            let reopen_span = tracing::Span::current();
+            let task = open_session_window(cx, app, &saved, main.then(|| file.clone()), None);
+            cx.spawn(async move |cx| {
+                async move {
+                    if task.await.is_err() {
+                        let fallback = cx.update(|cx| try_open_window(cx, app, None, None));
+                        match fallback.await {
+                            Ok(window) if main => {
+                                let _ = window.update(cx, |_, window, cx| {
+                                    yard_shell::track_window_bounds(window, cx, file);
+                                });
+                            }
+                            Ok(_) => {}
+                            Err(error) => cx.update(|cx| report_open_failure(cx, error)),
+                        }
+                    }
+                }
+                .instrument(reopen_span)
+                .await;
+            })
+        })
+        .detach();
     });
     let paths = paths.clone();
     yard_shell::set_window_opener(cx, move |cx| {
@@ -869,9 +912,21 @@ fn init_app(
 }
 
 fn open_default_window(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
-    if let Err(error) = open_new_window(cx, app, paths, WindowDefaults::DEFAULT, None) {
-        report_open_failure(cx, error);
-    }
+    let caller_span = tracing::Span::current();
+    let paths = paths.clone();
+    let task = yard_shell::with_main_window_reservation(cx, move |cx, main| {
+        open_new_window(cx, app, &paths, main, WindowDefaults::DEFAULT, None)
+    });
+    cx.spawn(async move |cx| {
+        async move {
+            if let Err(error) = task.await {
+                cx.update(|cx| report_open_failure(cx, error));
+            }
+        }
+        .instrument(caller_span)
+        .await;
+    })
+    .detach();
 }
 
 fn report_open_failure(cx: &mut App, error: WindowOpenError) {
@@ -887,26 +942,37 @@ pub(crate) fn open_new_window(
     cx: &mut App,
     app: Application,
     paths: &yard_paths::Paths,
+    main: bool,
     overrides: WindowDefaults,
     title: Option<SharedString>,
-) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
-    let first = cx.windows().is_empty();
-    if first {
+) -> Task<Result<gpui::AnyWindowHandle, WindowOpenError>> {
+    if main {
         yard_shell::track_session(cx, paths.session_file());
     }
-    let window = open_configured_window(
+    let task = open_configured_window(
         cx,
         app,
-        first.then(|| paths.window_file()),
-        None,
-        overrides,
-        None,
-        title,
-    )?;
-    if first {
-        yard_shell::files_ready(cx);
+        WindowRequest {
+            window_file: main.then(|| paths.window_file()),
+            main,
+            overrides,
+            requested_title: title,
+            ..Default::default()
+        },
+    );
+    if !main {
+        return task;
     }
-    Ok(window)
+    let caller_span = tracing::Span::current();
+    cx.spawn(async move |cx| {
+        async move {
+            let window = task.await?;
+            cx.update(yard_shell::files_ready);
+            Ok(window)
+        }
+        .instrument(caller_span)
+        .await
+    })
 }
 
 fn last_window_closed(cx: &mut App) {
@@ -923,6 +989,10 @@ fn last_window_closed(cx: &mut App) {
             yard_shell::LastWindowPolicy::Quit => false,
             yard_shell::LastWindowPolicy::KeepAlive => true,
         };
+    if !stay_alive && yard_shell::wait_for_pending_window_open(cx, last_window_closed) {
+        tracing::debug!("quit waits for a window being opened");
+        return;
+    }
     if !yard_shell::finish_last_window_close(!stay_alive, cx, |cx| {
         tracing::debug!("quitting");
         cx.quit();
@@ -996,49 +1066,107 @@ fn app_icon(png: &[u8]) -> Option<Arc<image::RgbaImage>> {
 /// Opens the saved session or a fresh window, then enables file delivery
 /// as soon as the first window is open.
 pub fn open_initial_windows(cx: &mut App, app: Application, paths: &yard_paths::Paths) {
+    open_initial_windows_with_completion(cx, app, paths, |_| {});
+}
+
+/// Opens the initial windows and invokes `on_complete` after the restore and
+/// saved-files warning handoff have finished.
+#[doc(hidden)]
+pub fn open_initial_windows_with_completion(
+    cx: &mut App,
+    app: Application,
+    paths: &yard_paths::Paths,
+    on_complete: impl FnOnce(&mut App) + 'static,
+) {
     let app = startup_window_defaults(app);
-    let session = yard_shell::restore_session(cx, paths.session_file());
-    let mut windows = Vec::new();
-    let restoring = session.is_some();
-    if let Some(saved_windows) = session {
-        windows.reserve(saved_windows.len());
-        for saved in &saved_windows {
-            let first = windows.is_empty();
-            let window_file = first.then(|| paths.window_file());
-            if let Ok(window) = open_session_window(cx, app, saved, window_file) {
-                windows.push(window);
-                if first {
-                    yard_shell::files_ready(cx);
+    // Pair all saved states with their windows before another open can run.
+    let session = yard_shell::restore_session(cx, paths.session_file()).map(|windows| {
+        let mut states = yard_shell::take_startup_window_states(cx);
+        windows
+            .into_iter()
+            .map(|saved| (saved, states.next().unwrap_or_default()))
+            .collect::<Vec<_>>()
+    });
+    let paths = paths.clone();
+    let caller_span = tracing::Span::current();
+    yard_shell::with_main_window_reservation(cx, move |cx, main| {
+        cx.spawn(async move |cx| {
+            async move {
+                let mut windows = Vec::new();
+                let restoring = session.is_some();
+                if let Some(saved_windows) = session {
+                    windows.reserve(saved_windows.len());
+                    for (saved, state) in saved_windows {
+                        let first = windows.is_empty();
+                        let window_file = (main && first).then(|| paths.window_file());
+                        let task = cx.update(|cx| {
+                            open_session_window(cx, app, &saved, window_file, Some(state))
+                        });
+                        if let Ok(window) = task.await {
+                            windows.push(window);
+                            if first {
+                                cx.update(yard_shell::files_ready);
+                            }
+                        }
+                    }
+                    // File delivery can close a restored window while later opens run.
+                    cx.update(|cx| {
+                        let live = cx.windows();
+                        windows.retain(|window| live.contains(window));
+                    });
                 }
-            } else {
-                yard_shell::discard_next_window_state(cx);
+                if windows.is_empty() {
+                    // A fresh fallback must bypass window.json as well as session placement.
+                    let task = cx.update(|cx| {
+                        open_configured_window(
+                            cx,
+                            app,
+                            WindowRequest {
+                                window_file: (main && !restoring).then(|| paths.window_file()),
+                                main,
+                                ..Default::default()
+                            },
+                        )
+                    });
+                    let window = task.await.unwrap_or_else(|error| {
+                        panic!("{} window opens: {error}", app.product.name)
+                    });
+                    if main && restoring {
+                        let file = paths.window_file();
+                        let _ = window.update(cx, |_, window, cx| {
+                            yard_shell::track_window_bounds(window, cx, file);
+                        });
+                    }
+                    windows.push(window);
+                    cx.update(yard_shell::files_ready);
+                }
+                let data_dir = paths.data_dir().to_path_buf();
+                cx.update(|cx| {
+                    yard_shell::show_saved_files_warning(cx, &windows, data_dir);
+                    on_complete(cx);
+                });
             }
-        }
-    }
-    if windows.is_empty() {
-        // A fresh fallback must bypass window.json as well as session placement.
-        let window = open_window(cx, app, (!restoring).then(|| paths.window_file()), None);
-        if restoring {
-            let _ = window.update(cx, |_, window, cx| {
-                yard_shell::track_window_bounds(window, cx, paths.window_file());
-            });
-        }
-        windows.push(window);
-        yard_shell::files_ready(cx);
-    }
-    yard_shell::show_saved_files_warning(cx, &windows, paths.data_dir().to_path_buf());
+            .instrument(caller_span)
+            .await;
+        })
+    })
+    .detach();
 }
 
 /// Opens a window of the product at `bounds`, or else at the bounds saved in
-/// `window_file`, which it then keeps up to date.
+/// `window_file`. Only the main window keeps the file up to date.
 pub fn open_window(
     cx: &mut App,
     app: Application,
     window_file: Option<std::path::PathBuf>,
     bounds: Option<gpui::WindowBounds>,
-) -> gpui::AnyWindowHandle {
-    try_open_window(cx, app, window_file, bounds)
-        .unwrap_or_else(|error| panic!("{} window opens: {error}", app.product.name))
+) -> Task<gpui::AnyWindowHandle> {
+    let name = app.product.name;
+    let task = try_open_window(cx, app, window_file, bounds);
+    cx.spawn(async move |_| {
+        task.await
+            .unwrap_or_else(|error| panic!("{name} window opens: {error}"))
+    })
 }
 
 /// Opens a window of the product and reports invalid sizes or a platform refusal.
@@ -1047,16 +1175,25 @@ pub fn try_open_window(
     app: Application,
     window_file: Option<PathBuf>,
     bounds: Option<WindowBounds>,
-) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
-    open_configured_window(
-        cx,
-        app,
-        window_file,
-        bounds,
-        WindowDefaults::DEFAULT,
-        None,
-        None,
-    )
+) -> Task<Result<gpui::AnyWindowHandle, WindowOpenError>> {
+    let reserve = window_file.is_some();
+    let open = move |cx: &mut App, main| {
+        open_configured_window(
+            cx,
+            app,
+            WindowRequest {
+                window_file,
+                main,
+                explicit: bounds,
+                ..Default::default()
+            },
+        )
+    };
+    if reserve {
+        yard_shell::with_main_window_reservation(cx, open)
+    } else {
+        open(cx, false)
+    }
 }
 
 fn startup_window_defaults(app: Application) -> Application {
@@ -1081,36 +1218,38 @@ fn open_session_window(
     app: Application,
     saved: &yard_shell::SessionWindow,
     window_file: Option<PathBuf>,
-) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
-    match open_configured_window(
-        cx,
-        app,
-        window_file.clone(),
-        None,
-        WindowDefaults::DEFAULT,
-        Some(saved),
-        None,
-    ) {
-        Ok(window) => Ok(window),
-        Err(_) => {
-            yard_shell::session_restore_failed(cx);
-            let mut defaults = saved.clone();
-            defaults.bounds = None;
-            defaults.display = None;
-            let window = open_configured_window(
-                cx,
-                app,
-                window_file,
-                None,
-                WindowDefaults::DEFAULT,
-                Some(&defaults),
-                None,
-            )?;
+    startup_state: Option<yard_shell::SavedWindowState>,
+) -> Task<Result<gpui::AnyWindowHandle, WindowOpenError>> {
+    let caller_span = tracing::Span::current();
+    let mut request = WindowRequest {
+        main: window_file.is_some(),
+        window_file,
+        session: Some(saved.clone()),
+        startup_state,
+        ..Default::default()
+    };
+    let first = open_configured_window(cx, app, request.clone());
+    cx.spawn(async move |cx| {
+        async move {
+            if let Ok(window) = first.await {
+                return Ok(window);
+            }
+            let retry = cx.update(|cx| {
+                yard_shell::session_restore_failed(cx);
+                if let Some(saved) = &mut request.session {
+                    saved.bounds = None;
+                    saved.display = None;
+                }
+                open_configured_window(cx, app, request)
+            });
+            let window = retry.await?;
             tracing::warn!("a saved window could not be opened; opened with default bounds");
             log::warn!("a saved window could not be opened; opened with default bounds");
             Ok(window)
         }
-    }
+        .instrument(caller_span)
+        .await
+    })
 }
 
 /// Why an application window could not be opened.
@@ -1325,21 +1464,42 @@ fn resolve_window_geometry(
     }
 }
 
+#[derive(Clone, Default)]
+struct WindowRequest {
+    // An explicit open can read the saved display even for a secondary window.
+    // Only the reservation owner installs a bounds tracker.
+    window_file: Option<PathBuf>,
+    main: bool,
+    explicit: Option<WindowBounds>,
+    overrides: WindowDefaults,
+    session: Option<yard_shell::SessionWindow>,
+    startup_state: Option<yard_shell::SavedWindowState>,
+    requested_title: Option<SharedString>,
+}
+
 fn open_configured_window(
     cx: &mut App,
     app: Application,
-    window_file: Option<PathBuf>,
-    explicit: Option<WindowBounds>,
-    overrides: WindowDefaults,
-    session: Option<&yard_shell::SessionWindow>,
-    requested_title: Option<SharedString>,
-) -> Result<gpui::AnyWindowHandle, WindowOpenError> {
-    validate_window_sizes(app.window, overrides, explicit)?;
-    let _group = tracing::info_span!("window-open").entered();
+    request: WindowRequest,
+) -> Task<Result<gpui::AnyWindowHandle, WindowOpenError>> {
+    let WindowRequest {
+        window_file,
+        main,
+        explicit,
+        overrides,
+        session,
+        startup_state,
+        requested_title,
+    } = request;
+    if let Err(error) = validate_window_sizes(app.window, overrides, explicit) {
+        return Task::ready(Err(error));
+    }
+    let window_open_span = tracing::info_span!("window-open");
+    let _group = window_open_span.enter();
     let saved_file = window_file
         .as_ref()
         .and_then(|file| yard_shell::saved_window_bounds(cx, file));
-    let (saved, display) = match session {
+    let (saved, display) = match &session {
         Some(session) => (session.bounds, session.display),
         None => saved_file.map_or((None, None), |(bounds, display)| {
             (Some(bounds), Some(display))
@@ -1396,35 +1556,64 @@ fn open_configured_window(
     {
         titlebar.title = Some(title.clone());
     }
-    if let Some(hook) = cx.try_global::<WindowCreationHook>() {
-        (hook.0)(&options).map_err(|_| platform_refused())?;
+    if let Some(hook) = cx.try_global::<WindowCreationHook>()
+        && (hook.0)(&options).is_err()
+    {
+        return Task::ready(Err(platform_refused()));
     }
     // TODO(gpui-x11-a11y-window-bounds): AT-SPI screen coordinates ignore moved X11 windows
     // because GPUI never updates its native adapter bounds. Wiring window bounds updates inside
     // GPUI unblocks correct coordinates.
     // https://github.com/Riso-platform-factory/YARD/issues/30
-    let window = cx
-        .open_window(options, |window, cx| {
-            yard_ui::follow_appearance(window, cx);
-            match session {
-                Some(saved) => yard_shell::new_session_shell(window, cx, saved),
-                None => yard_shell::new_shell_with_title(window, cx, own_title),
+    let builder_span = window_open_span.clone();
+    let completion_span = window_open_span.clone();
+    let guard = yard_shell::begin_window_open(cx);
+    let pending = cx.open_window(options, move |window, cx| {
+        let _span = builder_span.enter();
+        yard_ui::follow_appearance(window, cx);
+        match (&session, startup_state) {
+            (Some(saved), Some(state)) => {
+                yard_shell::new_session_shell_with_state(window, cx, saved, state)
             }
-        })
-        .map_err(|_| platform_refused())?;
-    window
-        .update(cx, |_, window, cx| {
-            if let Some(file) = window_file {
-                yard_shell::track_window_bounds(window, cx, file);
+            (Some(saved), None) => yard_shell::new_session_shell(window, cx, saved),
+            (None, _) => yard_shell::new_shell_with_title(window, cx, own_title),
+        }
+    });
+    cx.spawn(async move |cx| {
+        async move {
+            let Ok(window) = pending.await else {
+                cx.update(|cx| guard.settle(cx));
+                return Err(platform_refused());
+            };
+            if cx.update(crate::window_creation::take_async_window_refusal) {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+                cx.update(|cx| guard.settle(cx));
+                return Err(platform_refused());
             }
-            yard_shell::activate_window(window, cx);
-            if request_fullscreen {
-                window.dispatch_action(Box::new(yard_shell::ToggleFullScreen), cx);
+            if window
+                .update(cx, |_, window, cx| {
+                    if main && let Some(file) = window_file {
+                        yard_shell::track_window_bounds(window, cx, file);
+                    }
+                    yard_shell::activate_window(window, cx);
+                    if request_fullscreen {
+                        window.dispatch_action(Box::new(yard_shell::ToggleFullScreen), cx);
+                    }
+                })
+                .is_err()
+            {
+                cx.update(|cx| guard.settle(cx));
+                return Err(platform_refused());
             }
-        })
-        .map_err(|_| platform_refused())?;
-    cx.activate(true);
-    Ok(window.into())
+            cx.update(|cx| {
+                cx.activate(true);
+                guard.settle(cx);
+            });
+            Ok(window.into())
+        }
+        .instrument(completion_span)
+        .await
+    })
 }
 
 fn platform_refused() -> WindowOpenError {

@@ -29,7 +29,7 @@ use std::{
     ops::Range,
     rc::Rc,
 };
-use ui::{FluentBuilder, ScrollableHandle, ScrollbarElement, ScrollbarRevealPolicy, WithScrollbar};
+use ui::{FluentBuilder, ScrollableHandle, ScrollbarRevealPolicy, WithScrollbar};
 
 type ItemId = dyn Fn(usize, &App) -> ElementId;
 type RenderItem = dyn Fn(usize, VirtualListItemContext, &mut Window, &mut App) -> VirtualListRow;
@@ -802,10 +802,6 @@ impl ListScroll {
 }
 
 impl ScrollableHandle for ListScroll {
-    fn into_scrollbar_element(element: ScrollbarElement<Self>) -> AnyElement {
-        element.into_any()
-    }
-
     fn max_offset(&self) -> Point<Pixels> {
         let heights = self.heights.borrow();
         point(Pixels::ZERO, pixels(self.scrollbar_max(&heights)))
@@ -926,14 +922,6 @@ struct ListRow {
     accessibility: Option<RowAccessibility>,
     frame: Rc<RefCell<FrameRows>>,
     scope: controls::Scope,
-}
-
-impl IntoElement for ListRow {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for ListRow {
@@ -1084,14 +1072,6 @@ impl RevealRow {
             item_ix: self.index,
             offset_in_item: Pixels::ZERO,
         });
-    }
-}
-
-impl IntoElement for ListViewport {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

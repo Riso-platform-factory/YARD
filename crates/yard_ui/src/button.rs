@@ -654,14 +654,6 @@ impl<E: Element> Element for ButtonAccessibility<E> {
     }
 }
 
-impl<E: Element> IntoElement for ButtonAccessibility<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 pub(crate) fn button_content(
     label: SharedString,
     color: ui::Color,

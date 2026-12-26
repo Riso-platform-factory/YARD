@@ -10,6 +10,8 @@
 //! - Focused `TextInput` and `TextArea` continue to undo and redo their own text through the
 //!   sample app's Edit menu and platform keys exactly as before.
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     Action, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle,
     Focusable, Global, InteractiveElement, IntoElement, Modifiers, OsAction, OwnedMenuItem,
@@ -257,6 +259,8 @@ impl From<OsAction> for ExpectedOsAction {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn edit_menu_entries(
     cx: &App,
 ) -> Vec<(String, &'static str, Option<ExpectedOsAction>, Vec<String>)> {
@@ -271,7 +275,7 @@ fn edit_menu_entries(
                 os_action,
                 ..
             } => Some((
-                name.clone(),
+                name.to_string(),
                 action.name(),
                 os_action.map(ExpectedOsAction::from),
                 bound_keys(cx, action.as_ref()),

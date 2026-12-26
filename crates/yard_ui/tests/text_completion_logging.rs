@@ -725,6 +725,8 @@ impl LogFixture {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 /// Builds a `Task<Vec<CompletionItem>>` whose runnable is dropped without
 /// running so `task.fallible().await` yields `None` deterministically.
 fn failing_pending_task() -> Task<Vec<CompletionItem>> {

@@ -333,10 +333,25 @@ fn settings_editor_opens_in_vietnamese_and_switches_live_to_english_without_reop
 
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "vi"));
 
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(1000.), px(800.)));
     draw_frames(window, &mut cx, 1);
 
@@ -506,10 +521,25 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
 
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "vi"));
 
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(1000.), px(900.)));
     draw_frames(window, &mut cx, 1);
 
@@ -667,10 +697,25 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
 
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "vi"));
 
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(1000.), px(900.)));
     draw_frames(window, &mut cx, 1);
 

@@ -139,10 +139,25 @@ fn setup(cx: &mut TestAppContext) -> (Extension, VisualTestContext, VisualTestCo
         ext
     });
     let open = || {
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+        let window = {
+            let __yard_open = cx
+                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         let window: gpui::WindowHandle<Shell> = window;
         cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
         let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -865,10 +880,25 @@ fn removing_source_view_while_menu_is_open_falls_back_to_live_focus_on_escape(
         );
         ext
     });
-    let window: gpui::WindowHandle<Shell> = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window: gpui::WindowHandle<Shell> = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     draw(&mut visual);
@@ -1094,10 +1124,25 @@ fn opening_and_rendering_shell_with_overlay_does_not_change_live_bindings(cx: &m
 
     let before = cx.read(live_bindings);
 
-    let window: gpui::WindowHandle<Shell> = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window: gpui::WindowHandle<Shell> = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     draw(&mut visual);
@@ -1172,10 +1217,25 @@ fn competing_empty_global_binding_does_not_break_menu_focus_restoration(cx: &mut
         );
     });
 
-    let window: gpui::WindowHandle<Shell> = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window: gpui::WindowHandle<Shell> = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     draw(&mut visual);

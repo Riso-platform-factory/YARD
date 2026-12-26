@@ -854,7 +854,7 @@ fn cached_child_view_replay_does_not_log_control_leave_gone(cx: &mut TestAppCont
         let row_renders: RenderCounter = Rc::new(Cell::new(0));
         let cached_renders: RenderCounter = Rc::new(Cell::new(0));
 
-        let (list, host_window) = cx.update(|cx| {
+        let (list, host_slot) = cx.update(|cx| {
             yard_ui::init(cx);
             let cached = cx.new(|_| CachedLogButtons {
                 renders: cached_renders.clone(),
@@ -895,29 +895,39 @@ fn cached_child_view_replay_does_not_log_control_leave_gone(cx: &mut TestAppCont
                     cx,
                 )
             });
-            let host_window = cx
-                .open_window(
-                    gpui::WindowOptions {
-                        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
-                            gpui::Point::default(),
-                            size(px(560.), px(320.)),
-                        ))),
-                        ..Default::default()
-                    },
-                    {
-                        let (host_renders, list) = (host_renders.clone(), list.clone());
-                        move |_, cx| {
-                            cx.new(|_| CachedLogHost {
-                                tick: 0,
-                                host_renders,
-                                list,
-                            })
-                        }
-                    },
-                )
-                .unwrap();
-            (list, host_window)
+            let host_task = cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                        gpui::Point::default(),
+                        size(px(560.), px(320.)),
+                    ))),
+                    ..Default::default()
+                },
+                {
+                    let (host_renders, list) = (host_renders.clone(), list.clone());
+                    move |_, cx| {
+                        cx.new(|_| CachedLogHost {
+                            tick: 0,
+                            host_renders,
+                            list,
+                        })
+                    }
+                },
+            );
+            let host_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let host_out = host_slot.clone();
+            cx.spawn(async move |_| {
+                *host_out.borrow_mut() = Some(host_task.await);
+            })
+            .detach();
+            (list, host_slot)
         });
+        cx.run_until_parked();
+        let host_window = host_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap();
 
         let host_entity = host_window.entity(cx).unwrap();
         let mut visual = VisualTestContext::from_window(host_window.into(), cx);
@@ -1027,7 +1037,7 @@ fn duplicate_control_id_beside_replayed_cached_view_logs_warn_once(cx: &mut Test
         let cached_renders: RenderCounter = Rc::new(Cell::new(0));
         let show_second: SharedFlag = Rc::new(Cell::new(false));
 
-        let host_window = cx.update(|cx| {
+        let host_slot = cx.update(|cx| {
             yard_ui::init(cx);
             let cached = cx.new(|_| CachedDupButton {
                 id: SECRET_CACHED_DUP_ID,
@@ -1092,7 +1102,7 @@ fn duplicate_control_id_beside_replayed_cached_view_logs_warn_once(cx: &mut Test
                     cx,
                 )
             });
-            cx.open_window(
+            let host_task = cx.open_window(
                 gpui::WindowOptions {
                     window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
                         gpui::Point::default(),
@@ -1110,9 +1120,21 @@ fn duplicate_control_id_beside_replayed_cached_view_logs_warn_once(cx: &mut Test
                         })
                     }
                 },
-            )
-            .unwrap()
+            );
+            let host_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let host_out = host_slot.clone();
+            cx.spawn(async move |_| {
+                *host_out.borrow_mut() = Some(host_task.await);
+            })
+            .detach();
+            host_slot
         });
+        cx.run_until_parked();
+        let host_window = host_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap();
 
         let host_entity = host_window.entity(cx).unwrap();
         let mut visual = VisualTestContext::from_window(host_window.into(), cx);

@@ -86,18 +86,19 @@ impl PlatformTextSystem for TestTextSystem {
                 .chars()
                 .all(|ch| ('\u{05d0}'..='\u{05ea}').contains(&ch))
         {
-            let indices = text.char_indices().rev().map(|(offset, _)| offset);
-            for (glyph, offset) in line
-                .runs
-                .iter_mut()
-                .flat_map(|run| &mut run.glyphs)
-                .zip(indices)
-            {
-                glyph.index = offset;
+            let mut indices = text.char_indices().rev().map(|(offset, _)| offset);
+            for run in &mut line.runs {
+                let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+                for (glyph, offset) in glyphs.iter_mut().zip(&mut indices) {
+                    glyph.index = offset;
+                }
+                run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
             }
         }
         if matches!(self, Self::BrokenRasterizer { .. }) && text == "x" {
-            line.runs[0].glyphs[0].id = BROKEN_GLYPH;
+            let mut glyphs = std::mem::take(&mut line.runs[0].glyphs).into_vec();
+            glyphs[0].id = BROKEN_GLYPH;
+            line.runs[0].glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
         }
         if (matches!(self, Self::AlternatingFallback) && text.starts_with("a界"))
             || (matches!(self, Self::SplitEmojiGlyphs) && text == "a👩‍💻b")
@@ -106,7 +107,7 @@ impl PlatformTextSystem for TestTextSystem {
             // when adjacent glyphs switch primary and fallback fonts.
             line.runs = std::mem::take(&mut line.runs)
                 .into_iter()
-                .flat_map(|run| run.glyphs)
+                .flat_map(|run| run.glyphs.into_vec())
                 .enumerate()
                 .map(|(index, glyph)| ShapedRun {
                     font_id: FontId(if matches!(self, Self::SplitEmojiGlyphs) {
@@ -114,7 +115,7 @@ impl PlatformTextSystem for TestTextSystem {
                     } else {
                         usize::from(!text.as_bytes()[glyph.index].is_ascii())
                     }),
-                    glyphs: vec![glyph],
+                    glyphs: gpui::ShapedGlyphs::from_vec(vec![glyph]),
                 })
                 .collect();
         }

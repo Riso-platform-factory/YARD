@@ -1588,13 +1588,6 @@ fn shape(
         })
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = TextStyleNow;
     type PrepaintState = Prepaint;
@@ -2122,12 +2115,6 @@ struct InputAccessibility<E> {
     status: Option<SharedString>,
     snapshot: Rc<RefCell<Option<gpui::accesskit::TreeUpdate>>>,
     node_id: gpui::accesskit::NodeId,
-}
-impl<E: Element> IntoElement for InputAccessibility<E> {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 impl<E: Element> Element for InputAccessibility<E> {
     type RequestLayoutState = E::RequestLayoutState;

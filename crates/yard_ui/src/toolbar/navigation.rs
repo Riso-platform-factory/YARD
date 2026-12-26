@@ -1,7 +1,7 @@
 use gpui::{
     App, Bounds, Div, Element, ElementId, FocusHandle, Global, GlobalElementId, InspectorElementId,
-    InteractiveElement, IntoElement, LayoutId, Pixels, Role, Stateful, WeakFocusHandle, Window,
-    WindowId, accesskit,
+    InteractiveElement, LayoutId, Pixels, Role, Stateful, WeakFocusHandle, Window, WindowId,
+    accesskit,
 };
 use std::{
     cell::RefCell,
@@ -42,13 +42,13 @@ struct ToolbarFocus {
 }
 
 impl ToolbarFocus {
-    fn live_members(&mut self, window: &Window) -> Vec<FocusHandle> {
+    fn live_members(&mut self, window: &Window, cx: &App) -> Vec<FocusHandle> {
         let mut live = Vec::new();
         self.members.retain(|member| {
             let Some(focus) = member.focus.upgrade() else {
                 return false;
             };
-            if !window.is_action_available_in(&ToolbarArrowScope, &focus) {
+            if !window.is_action_available_in(&ToolbarArrowScope, &focus, cx) {
                 return false;
             }
             if let Some(order) = member.order {
@@ -180,7 +180,7 @@ fn move_focus(group: &Group, event: &gpui::KeyDownEvent, window: &mut Window, cx
         "right" => true,
         _ => return,
     };
-    let live = group.borrow_mut().live_members(window);
+    let live = group.borrow_mut().live_members(window, cx);
     let Some(index) = live.iter().position(|focus| focus.is_focused(window)) else {
         return;
     };
@@ -193,14 +193,6 @@ fn move_focus(group: &Group, event: &gpui::KeyDownEvent, window: &mut Window, cx
     if next != index {
         live[next].focus(window, cx);
         tracing::trace!(index = next, "roving focus");
-    }
-}
-
-impl IntoElement for ToolbarElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

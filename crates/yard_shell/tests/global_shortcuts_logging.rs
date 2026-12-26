@@ -654,7 +654,24 @@ fn planted_chords_keys_extension_ids_labels_native_errors_windows_and_other_apps
 
         // Open a real Shell window carrying CANARY_WINDOW_TITLE before starting capture so window
         // boot logs do not pollute the global-shortcuts capture while the window remains active.
-        let window = cx.update(|cx| cx.open_window(WindowOptions::default(), new_shell).unwrap());
+        let window = {
+            let __yard_open = cx.update(|cx| cx.open_window(WindowOptions::default(), new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
+        };
         cx.simulate_window_resize(window.into(), size(px(640.), px(480.)));
         AnyWindowHandle::from(window)
             .update(cx, |_, window, cx| {

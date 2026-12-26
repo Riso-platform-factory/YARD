@@ -168,17 +168,6 @@ fn window_field_is(label: &str, name: &str, id: u64) -> bool {
     })
 }
 
-// Since `mark`, a span matching `inner` was created inside a `window-new`
-// group: `window-new` is an ancestor in the span's creation stack.
-fn inside_window_new(trace: &Trace, mark: usize, inner: impl Fn(&str) -> bool) -> bool {
-    trace.stacks_since(mark).iter().any(|stack| {
-        stack.last().is_some_and(|label| inner(label))
-            && stack[..stack.len() - 1]
-                .iter()
-                .any(|label| label.starts_with("window-new"))
-    })
-}
-
 // A card fills the zone its container gives it and is found as `CARD-<node>`.
 struct Card {
     node: String,
@@ -202,10 +191,25 @@ fn draw(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
 }
 
 fn open_and_draw(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
-    let window = app.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+    let window = {
+        let __yard_open =
+            app.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     app.simulate_window_resize(window.into(), gpui::size(px(900.), px(600.)));
     window.update(app, |_, window, _| window.refresh()).unwrap();
     draw(window, app);
@@ -226,10 +230,13 @@ fn dispatch_new_window(window: gpui::WindowHandle<shell::Shell>, app: &mut TestA
 }
 
 // `yard::NewWindow` opens a group `window-new`. Without an opener the action
-// is refused with one WARN inside it; with an opener the group holds the new
-// window's `window{id}` and `shell-create{root, window}`.
+// is refused with one WARN inside it; with an opener, `yard_shell` enters
+// `window-new` synchronously around the opener callback. Real async parentage
+// across `yard_app`'s opener is verified in `yard_app/tests/open_window_async.rs`.
 #[gpui::test]
-fn window_new_warns_without_an_opener_and_holds_the_new_windows_groups(cx: &mut TestAppContext) {
+fn window_new_warns_without_an_opener_and_enters_window_new_for_the_opener(
+    cx: &mut TestAppContext,
+) {
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         let mut app = cx.new_app();
@@ -267,37 +274,53 @@ fn window_new_warns_without_an_opener_and_holds_the_new_windows_groups(cx: &mut 
             "the refusal did not WARN once inside window-new: {lines:#?}"
         );
 
-        // With an opener, `window-new` holds the new window's `window{id}`
-        // and `shell-create{root, window}`.
+        // With an opener, `yard_shell` invokes the opener while `window-new`
+        // is entered on the current thread. The opener owns propagating that
+        // span into any asynchronous window creation work.
         let opened = Rc::new(RefCell::new(Vec::new()));
         let recorded = opened.clone();
+        let opener_saw_window_new = Rc::new(std::cell::Cell::new(false));
+        let saw_flag = opener_saw_window_new.clone();
+        let opener_trace = trace.clone();
         app.update(move |cx| {
             shell::set_window_opener(cx, move |cx| {
-                let window = cx
-                    .open_window(gpui::WindowOptions::default(), shell::new_shell)
-                    .unwrap();
-                recorded.borrow_mut().push(window);
+                let active_label = {
+                    let captured = opener_trace.0.lock().unwrap();
+                    captured.entered.last().map(|id| captured.spans[id].clone())
+                };
+                saw_flag.set(active_label.is_some_and(|label| label.starts_with("window-new")));
+                let recorded = recorded.clone();
+                let task = cx.open_window(gpui::WindowOptions::default(), shell::new_shell);
+                cx.spawn(async move |_| {
+                    let window = task.await.unwrap();
+                    recorded.borrow_mut().push(window);
+                })
+                .detach();
             });
         });
         let mark = trace.stack_mark();
         dispatch_new_window(first, &mut app);
+        app.run_until_parked();
+        assert!(
+            opener_saw_window_new.get(),
+            "yard_shell must invoke the window opener inside window-new"
+        );
         let second = opened.borrow().first().copied().unwrap();
         let second_id = window_id(second, &mut app);
+        let stacks = trace.stacks_since(mark);
         assert!(
-            inside_window_new(&trace, mark, |label| {
+            stacks.iter().any(|stack| stack.last().is_some_and(|label| {
                 label.starts_with("window ") && window_field_is(label, "id", second_id)
-            }),
-            "window-new does not hold the new window's window{{id}}: {:#?}",
-            trace.stacks_since(mark)
+            })),
+            "new window must emit window{{id}}: {stacks:#?}"
         );
         assert!(
-            inside_window_new(&trace, mark, |label| {
+            stacks.iter().any(|stack| stack.last().is_some_and(|label| {
                 label.starts_with("shell-create")
                     && field_is(label, "root", "root")
                     && window_field_is(label, "window", second_id)
-            }),
-            "window-new does not hold the new window's shell-create{{root, window}}: {:#?}",
-            trace.stacks_since(mark)
+            })),
+            "new window must emit shell-create{{root, window}}: {stacks:#?}"
         );
     });
     let captured = trace.0.lock().unwrap();

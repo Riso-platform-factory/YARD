@@ -128,8 +128,20 @@ fn main() -> ExitCode {
         origin: gpui::Point::default(),
         size: size(px(args.width as f32), px(args.height as f32)),
     };
-    let window =
-        cx.update(|cx| yard_app::open_window(cx, app, None, Some(WindowBounds::Windowed(bounds))));
+    let opened = std::rc::Rc::new(RefCell::new(None));
+    let slot = opened.clone();
+    cx.update(|cx| {
+        let pending = yard_app::open_window(cx, app, None, Some(WindowBounds::Windowed(bounds)));
+        cx.spawn(async move |_| {
+            *slot.borrow_mut() = Some(pending.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    let window = opened
+        .borrow_mut()
+        .take()
+        .expect("screenshot window opened");
     yard_log::startup_finished();
     match group.in_scope(|| capture(&mut cx, window, &args)) {
         Some(()) => ExitCode::SUCCESS,
@@ -192,6 +204,7 @@ fn capture(cx: &mut HeadlessAppContext, window: AnyWindowHandle, args: &Args) ->
             return None;
         }
     };
+    let image = bgra_to_rgba(image);
     tracing::debug!(width = image.width(), height = image.height(), "captured");
     if image.width() < args.width || image.height() < args.height {
         tracing::error!(
@@ -208,6 +221,17 @@ fn capture(cx: &mut HeadlessAppContext, window: AnyWindowHandle, args: &Args) ->
     }
     tracing::debug!("written");
     Some(())
+}
+
+fn bgra_to_rgba(image: gpui::BgraImage) -> image::RgbaImage {
+    let size = image.size();
+    let width = size.width.0.max(0) as u32;
+    let height = size.height.0.max(0) as u32;
+    let mut bytes = image.into_bytes();
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::RgbaImage::from_raw(width, height, bytes).expect("BgraImage matches dimensions")
 }
 
 /// Runs what is pending over a second of the test clock, a frame at a time.

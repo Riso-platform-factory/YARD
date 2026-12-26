@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, FocusHandle, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, Pixels, Role,
-    Stateful, Window, accesskit,
+    InspectorElementId, InteractiveElement, KeyDownEvent, LayoutId, Pixels, Role, Stateful, Window,
+    accesskit,
 };
 use std::{cell::RefCell, panic::Location, rc::Rc};
 
@@ -50,14 +50,6 @@ impl Drop for RestoreLayoutGroup {
 
 /// Keeps a list's descendants out of an enclosing roving group without adding an ID.
 pub(crate) struct WithoutRoving(pub(crate) AnyElement);
-
-impl IntoElement for WithoutRoving {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for WithoutRoving {
     type RequestLayoutState = ();
@@ -254,14 +246,6 @@ impl RovingGroup {
                 activate(window, cx);
             }
         }
-    }
-}
-
-impl IntoElement for RovingGroup {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

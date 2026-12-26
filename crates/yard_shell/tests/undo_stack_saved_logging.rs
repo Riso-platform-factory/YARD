@@ -157,10 +157,24 @@ fn a_token_from_before_track_logs_result_ignored(cx: &mut TestAppContext) {
         handle_quit(app);
     });
     let notes = cx.update(|app| Extension::new(app, "notes").unwrap());
-    let window = cx.update(|app| {
-        app.open_window(WindowOptions::default(), new_shell)
+    let window = {
+        let __yard_open = cx.update(|app| app.open_window(WindowOptions::default(), new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     let doc = AnyWindowHandle::from(window)
         .update(cx, |_, window, app| {
@@ -197,10 +211,24 @@ fn set_dirty_and_set_clean_after_track_log_info_refusal(cx: &mut TestAppContext)
         handle_quit(app);
     });
     let notes = cx.update(|app| Extension::new(app, "notes").unwrap());
-    let window = cx.update(|app| {
-        app.open_window(WindowOptions::default(), new_shell)
+    let window = {
+        let __yard_open = cx.update(|app| app.open_window(WindowOptions::default(), new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     let doc = AnyWindowHandle::from(window)
         .update(cx, |_, window, app| {
@@ -262,10 +290,24 @@ fn save_all_dump(succeed: bool, cx: &mut TestAppContext) -> String {
         handle_quit(app);
     });
     let notes = cx.update(|app| Extension::new(app, "notes").unwrap());
-    let window = cx.update(|app| {
-        app.open_window(WindowOptions::default(), new_shell)
+    let window = {
+        let __yard_open = cx.update(|app| app.open_window(WindowOptions::default(), new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     let (raw, _) = stack();
     let shared = Rc::new(RefCell::new(raw));

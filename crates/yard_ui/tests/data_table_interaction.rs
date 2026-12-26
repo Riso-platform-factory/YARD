@@ -1,6 +1,9 @@
 #[path = "support/data_table.rs"]
 mod support;
 
+#[path = "support/quads.rs"]
+mod quads;
+
 use gpui::{
     Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, Modifiers, MouseButton,
     ParentElement, SharedString, Styled, TestAppContext, VisualTestContext, div, px,
@@ -504,7 +507,7 @@ fn rendered_rows_and_keyboard_cursor_use_theme_tokens(cx: &mut TestAppContext) {
     let active = bounds(&mut visual, "table/cell/0/count");
     visual.update(|window, cx| {
         let scale = window.scale_factor();
-        let quads = window.painted_quads();
+        let quads = quads::reconstruct_quads(&window.painted_quads());
         let selected_color = yard_ui::color("ghost_element_selected", cx).unwrap();
         let hover_color = yard_ui::color("ghost_element_hover", cx).unwrap();
         let ring = yard_ui::palette(cx).border_focused;

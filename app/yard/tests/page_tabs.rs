@@ -301,6 +301,8 @@ fn layout_tab_keys_still_switch_the_focused_root_container(cx: &mut TestAppConte
     bounds(&mut visual, "second");
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[gpui::test]
 fn window_menu_exposes_page_actions(cx: &mut TestAppContext) {
     cx.update(yard::menus::register_catalogs);

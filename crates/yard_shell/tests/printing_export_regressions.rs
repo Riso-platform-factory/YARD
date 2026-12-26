@@ -205,7 +205,24 @@ impl PdfWriter for HookWriter {
 }
 
 fn open_window(cx: &mut TestAppContext) -> WindowHandle<Shell> {
-    let window = cx.update(|cx| cx.open_window(WindowOptions::default(), new_shell).unwrap());
+    let window = {
+        let __yard_open = cx.update(|cx| cx.open_window(WindowOptions::default(), new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     cx.simulate_window_resize(window.into(), size(px(640.), px(480.)));
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
@@ -647,30 +664,30 @@ fn window_close_vs_publish_barrier_close_first_cancels_and_leaves_no_file() {
         yard_ui::init(cx);
         set_pdf_writer(cx, writer);
         let ext = Extension::new(cx, "notes").unwrap();
-        let window = cx.open_window(WindowOptions::default(), new_shell).unwrap();
-        let any_window = AnyWindowHandle::from(window);
-
+        let open_task = cx.open_window(WindowOptions::default(), new_shell);
         let done_control = control.clone();
-        any_window
-            .update(cx, |_, window, cx| {
-                ext.export_pdf(
-                    sample_document("BARRIER-CLOSE-FIRST"),
-                    PrintOptions::default(),
-                    PdfDestination::Path(target_in_app),
-                    window,
-                    cx,
-                    move |res, _| {
-                        results_out.lock().unwrap().push(res);
-                        done_control.finish();
-                    },
-                );
-            })
-            .unwrap();
-
-        // Wait on the UI thread until the worker has finished write_temp and is
-        // parked right before claiming publication, then close the window and
-        // cross the two-thread barrier together.
         cx.spawn(async move |cx| {
+            let window = open_task.await.unwrap();
+            let any_window = AnyWindowHandle::from(window);
+            any_window
+                .update(cx, |_, window, cx| {
+                    ext.export_pdf(
+                        sample_document("BARRIER-CLOSE-FIRST"),
+                        PrintOptions::default(),
+                        PdfDestination::Path(target_in_app),
+                        window,
+                        cx,
+                        move |res, _| {
+                            results_out.lock().unwrap().push(res);
+                            done_control.finish();
+                        },
+                    );
+                })
+                .unwrap();
+
+            // Wait on the UI thread until the worker has finished write_temp and is
+            // parked right before claiming publication, then close the window and
+            // cross the two-thread barrier together.
             arrived_rx.await.expect("worker reached write_temp barrier");
             cx.update(|cx| {
                 any_window
@@ -728,29 +745,29 @@ fn window_close_vs_publish_barrier_publish_claimed_first_saves() {
         yard_ui::init(cx);
         set_pdf_writer(cx, writer);
         let ext = Extension::new(cx, "notes").unwrap();
-        let window = cx.open_window(WindowOptions::default(), new_shell).unwrap();
-        let any_window = AnyWindowHandle::from(window);
-
+        let open_task = cx.open_window(WindowOptions::default(), new_shell);
         let done_control = control.clone();
-        any_window
-            .update(cx, |_, window, cx| {
-                ext.export_pdf(
-                    doc,
-                    options,
-                    PdfDestination::Path(target_in_app),
-                    window,
-                    cx,
-                    move |res, _| {
-                        results_out.lock().unwrap().push(res);
-                        done_control.finish();
-                    },
-                );
-            })
-            .unwrap();
-
-        // Wait on the UI thread until the worker has claimed publication and
-        // entered commit_temp, then close the window and release the barrier.
         cx.spawn(async move |cx| {
+            let window = open_task.await.unwrap();
+            let any_window = AnyWindowHandle::from(window);
+            any_window
+                .update(cx, |_, window, cx| {
+                    ext.export_pdf(
+                        doc,
+                        options,
+                        PdfDestination::Path(target_in_app),
+                        window,
+                        cx,
+                        move |res, _| {
+                            results_out.lock().unwrap().push(res);
+                            done_control.finish();
+                        },
+                    );
+                })
+                .unwrap();
+
+            // Wait on the UI thread until the worker has claimed publication and
+            // entered commit_temp, then close the window and release the barrier.
             arrived_rx
                 .await
                 .expect("worker reached commit_temp barrier");
@@ -830,27 +847,29 @@ fn default_chooser_missing_portal_error_maps_to_unavailable() {
             // production default chooser (`Extension::choose_new_path_private`).
             set_pdf_writer(cx, writer);
             let ext = Extension::new(cx, "notes").unwrap();
-            let window = cx.open_window(WindowOptions::default(), new_shell).unwrap();
-            let any_window = AnyWindowHandle::from(window);
-
+            let open_task = cx.open_window(WindowOptions::default(), new_shell);
             control.push_save_dialog_result(make_result());
-
             let done_control = control.clone();
-            any_window
-                .update(cx, |_, window, cx| {
-                    ext.export_pdf(
-                        sample_document(marker),
-                        PrintOptions::default(),
-                        PdfDestination::Choose,
-                        window,
-                        cx,
-                        move |res, _| {
-                            results_out.lock().unwrap().push(res);
-                            done_control.finish();
-                        },
-                    );
-                })
-                .unwrap();
+            cx.spawn(async move |cx| {
+                let window = open_task.await.unwrap();
+                let any_window = AnyWindowHandle::from(window);
+                any_window
+                    .update(cx, |_, window, cx| {
+                        ext.export_pdf(
+                            sample_document(marker),
+                            PrintOptions::default(),
+                            PdfDestination::Choose,
+                            window,
+                            cx,
+                            move |res, _| {
+                                results_out.lock().unwrap().push(res);
+                                done_control.finish();
+                            },
+                        );
+                    })
+                    .unwrap();
+            })
+            .detach();
         });
 
         assert_eq!(

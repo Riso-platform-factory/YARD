@@ -83,16 +83,18 @@ fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capp
     });
     let trace = capture::Trace::default();
     let fallback_size = tracing::subscriber::with_default(trace.clone(), || {
-        cx.update(|cx| {
-            open_window(
-                cx,
-                app,
+        for (file, explicit) in [
+            (
                 Some(file.clone()),
                 Some(WindowBounds::Windowed(rect(40., 60., 900., 700.))),
-            );
-            open_window(cx, app, Some(file), None);
-            open_window(cx, app, None, None);
-        });
+            ),
+            (Some(file), None),
+            (None, None),
+        ] {
+            let pending = cx.update(|cx| open_window(cx, app, file, explicit));
+            cx.run_until_parked();
+            let _ = pending.now_or_never().expect("window open completed");
+        }
         for (initial_size, min_size, expected_size) in [
             (
                 dimensions(640., 480.),
@@ -123,7 +125,9 @@ fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capp
             let window = pending.now_or_never().expect("opening completed").unwrap();
             assert_eq!(bounds(&mut cx, window).size, expected_size);
         }
-        let window = baseline.update(|cx| open_window(cx, application(), None, None));
+        let pending = baseline.update(|cx| open_window(cx, application(), None, None));
+        baseline.run_until_parked();
+        let window = pending.now_or_never().expect("window open completed");
         bounds(&mut baseline, window).size
     });
 
@@ -239,10 +243,13 @@ fn invalid_configured_startup_size_warns_and_opens_with_gpui_defaults(root: &mut
         });
     });
     raw.update(yard_ui::init);
-    let default_window = raw.update(|cx| open_window(cx, application(), None, None));
+    let pending = raw.update(|cx| open_window(cx, application(), None, None));
+    raw.run_until_parked();
+    let default_window = pending.now_or_never().expect("window open completed");
     let trace = capture::Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
         cx.update(|cx| yard_app::open_initial_windows(cx, app, &fixture.paths));
+        cx.run_until_parked();
     });
     let windows = cx.windows();
     assert_eq!(windows.len(), 1);

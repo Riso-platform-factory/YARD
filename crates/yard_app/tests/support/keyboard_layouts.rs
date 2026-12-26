@@ -1,3 +1,5 @@
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{App, KeybindingKeystroke, Menu, MenuItem, OwnedMenuItem};
 use std::{
     cell::RefCell,
@@ -74,6 +76,8 @@ pub fn start(cx: &mut App, paths: &Paths, extensions: &[(&'static str, Init)]) {
     );
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 pub fn assert_menu_installed(cx: &App) {
     let menus = cx.get_menus().expect("the test platform stores its menus");
     assert_eq!(menus.len(), 1);

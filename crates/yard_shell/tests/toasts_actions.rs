@@ -7,10 +7,24 @@ use yard_ui::{Toast, ToastKind};
 fn toast_actions_can_enqueue_or_hide_without_borrowing_the_layer(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
     let ext = cx.update(|cx| shell::Extension::new(cx, "actions").unwrap());
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), shell::new_shell)
+    let window = {
+        let __yard_open = cx.update(|cx| cx.open_window(Default::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let overridden_handler = Rc::new(Cell::new(0));
     let old = overridden_handler.clone();

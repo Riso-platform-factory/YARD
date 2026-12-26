@@ -109,16 +109,32 @@ fn draw(visual: &mut VisualTestContext) {
 }
 
 fn open_shell_at(app: &mut TestAppContext, bounds: Bounds<Pixels>) -> WindowHandle<Shell> {
-    let window = app.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..WindowOptions::default()
-            },
-            new_shell,
-        )
-        .unwrap()
-    });
+    let window = {
+        let __yard_open = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..WindowOptions::default()
+                },
+                new_shell,
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     let mut visual = VisualTestContext::from_window(window.into(), app);
     visual.update(|window, _| window.activate_window());
     draw(&mut visual);
@@ -549,17 +565,34 @@ fn fullscreen_window_saves_with_last_normal_size_under_x11_bounds_and_returns_to
     app.run_until_parked();
 
     let saved_fullscreen = &restored_session[0];
-    let reopened = app.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: saved_fullscreen.bounds,
-                display_id: saved_fullscreen.display,
-                ..WindowOptions::default()
-            },
-            |window, cx| new_session_shell(window, cx, saved_fullscreen),
-        )
-        .unwrap()
-    });
+    let reopened = {
+        let __yard_open = app.update(|cx| {
+            let saved_fullscreen = saved_fullscreen.clone();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: saved_fullscreen.bounds,
+                    display_id: saved_fullscreen.display,
+                    ..WindowOptions::default()
+                },
+                move |window, cx| new_session_shell(window, cx, &saved_fullscreen),
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     reopened
         .update(&mut app, |_, window, cx| {
             window.activate_window();
@@ -578,17 +611,34 @@ fn fullscreen_window_saves_with_last_normal_size_under_x11_bounds_and_returns_to
         .expect("last closed fullscreen window kept");
     assert_eq!(kept.bounds, Some(WindowBounds::Fullscreen(expected_normal)));
 
-    let reopened_again = app.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: kept.bounds,
-                display_id: kept.display,
-                ..WindowOptions::default()
-            },
-            |window, cx| new_session_shell(window, cx, &kept),
-        )
-        .unwrap()
-    });
+    let reopened_again = {
+        let __yard_open = app.update(|cx| {
+            let kept = kept.clone();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: kept.bounds,
+                    display_id: kept.display,
+                    ..WindowOptions::default()
+                },
+                move |window, cx| new_session_shell(window, cx, &kept),
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     reopened_again
         .update(&mut app, |_, window, cx| {
             window.activate_window();

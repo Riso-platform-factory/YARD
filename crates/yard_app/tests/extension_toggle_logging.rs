@@ -399,7 +399,7 @@ fn write_settings(paths: &Paths, value: &Value) {
 fn start_run(app: &mut TestAppContext, paths: &Paths) -> gpui::WindowHandle<Shell> {
     let product_app = test_app();
     let open_urls = RefCell::new(OpenUrls::default());
-    let window = app.update(|cx| {
+    let task = app.update(|cx| {
         yard_app::init_with_backends(
             cx,
             product_app,
@@ -417,22 +417,33 @@ fn start_run(app: &mut TestAppContext, paths: &Paths) -> gpui::WindowHandle<Shel
         yard_shell::track_session(cx, paths.session_file());
         match session {
             Some(windows) => {
-                let saved = &windows[0];
-                cx.open_window(
-                    gpui::WindowOptions {
-                        window_bounds: saved.bounds,
-                        display_id: saved.display,
-                        ..Default::default()
-                    },
-                    |window, cx| yard_shell::new_session_shell(window, cx, saved),
-                )
-                .unwrap()
+                let saved = windows[0].clone();
+                let options = gpui::WindowOptions {
+                    window_bounds: saved.bounds,
+                    display_id: saved.display,
+                    ..Default::default()
+                };
+                cx.open_window(options, move |window, cx| {
+                    yard_shell::new_session_shell(window, cx, &saved)
+                })
             }
-            None => cx
-                .open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
-                .unwrap(),
+            None => cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell),
         }
     });
+    let slot = std::rc::Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    app.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    app.run_until_parked();
+    let window = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
     window
         .update(app, |_, window, _| window.activate_window())
         .unwrap();

@@ -111,25 +111,28 @@ fn starting_folder_for_choose_is_resolved_off_the_ui_thread() {
         set_pdf_start_directory_resolver(cx, resolver);
         set_pdf_chooser(cx, Box::new(chooser));
         let ext = Extension::new(cx, "notes").unwrap();
-        let window = cx.open_window(WindowOptions::default(), new_shell).unwrap();
-        let any_window = AnyWindowHandle::from(window);
-
+        let open_task = cx.open_window(WindowOptions::default(), new_shell);
         let done_control = control.clone();
-        any_window
-            .update(cx, |_, window, cx| {
-                ext.export_pdf(
-                    sample_document("START-DIR-OFF-UI-THREAD"),
-                    PrintOptions::default(),
-                    PdfDestination::Choose,
-                    window,
-                    cx,
-                    move |res, _| {
-                        results_out.lock().unwrap().push(res);
-                        done_control.finish();
-                    },
-                );
-            })
-            .unwrap();
+        cx.spawn(async move |cx| {
+            let window = open_task.await.unwrap();
+            let any_window = AnyWindowHandle::from(window);
+            any_window
+                .update(cx, |_, window, cx| {
+                    ext.export_pdf(
+                        sample_document("START-DIR-OFF-UI-THREAD"),
+                        PrintOptions::default(),
+                        PdfDestination::Choose,
+                        window,
+                        cx,
+                        move |res, _| {
+                            results_out.lock().unwrap().push(res);
+                            done_control.finish();
+                        },
+                    );
+                })
+                .unwrap();
+        })
+        .detach();
     });
 
     let ui_thread = ui_thread_slot.lock().unwrap().expect("recorded UI thread");
@@ -172,25 +175,28 @@ fn given_path_does_not_resolve_starting_folder() {
         yard_ui::init(cx);
         set_pdf_start_directory_resolver(cx, resolver);
         let ext = Extension::new(cx, "notes").unwrap();
-        let window = cx.open_window(WindowOptions::default(), new_shell).unwrap();
-        let any_window = AnyWindowHandle::from(window);
-
+        let open_task = cx.open_window(WindowOptions::default(), new_shell);
         let done_control = control.clone();
-        any_window
-            .update(cx, |_, window, cx| {
-                ext.export_pdf(
-                    doc,
-                    options,
-                    PdfDestination::Path(target_in_app),
-                    window,
-                    cx,
-                    move |res, _| {
-                        results_out.lock().unwrap().push(res);
-                        done_control.finish();
-                    },
-                );
-            })
-            .unwrap();
+        cx.spawn(async move |cx| {
+            let window = open_task.await.unwrap();
+            let any_window = AnyWindowHandle::from(window);
+            any_window
+                .update(cx, |_, window, cx| {
+                    ext.export_pdf(
+                        doc,
+                        options,
+                        PdfDestination::Path(target_in_app),
+                        window,
+                        cx,
+                        move |res, _| {
+                            results_out.lock().unwrap().push(res);
+                            done_control.finish();
+                        },
+                    );
+                })
+                .unwrap();
+        })
+        .detach();
     });
 
     assert!(

@@ -539,8 +539,9 @@ impl StubPlatformWindow {
         recorded_prompts: Arc<Mutex<Vec<RecordedPrompt>>>,
         should_close: ShouldCloseCallbacks,
     ) -> Self {
-        let bounds = if params.bounds.size.width > px(0.) && params.bounds.size.height > px(0.) {
-            params.bounds
+        let bounds = params.window_bounds.get_bounds();
+        let bounds = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            bounds
         } else {
             Bounds::new(Point::default(), size(px(800.), px(600.)))
         };
@@ -1003,6 +1004,8 @@ impl Drop for WorkerGuard {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 /// Runs a headless GPUI `Application` backed by real worker threads, a prompt
 /// recording seam, `on_should_close` simulation, and GPUI's `on_quit` shutdown
 /// hook.
@@ -1101,8 +1104,9 @@ fn last_window_closed(cx: &mut App) {
     }
 }
 
-pub fn open_shell_window(cx: &mut App) -> WindowHandle<Shell> {
-    cx.open_window(WindowOptions::default(), new_shell).unwrap()
+pub fn open_shell_window(cx: &mut App) -> gpui::Task<WindowHandle<Shell>> {
+    let task = cx.open_window(WindowOptions::default(), new_shell);
+    cx.spawn(async move |_| task.await.unwrap())
 }
 
 /// Yields to the foreground executor so every already-ready foreground task

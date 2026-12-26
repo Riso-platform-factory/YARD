@@ -251,6 +251,8 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[cfg(any(debug_assertions, feature = "test-support"))]
 impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     fn built_a11y_indices(&self) -> std::ops::Range<usize> {
@@ -260,6 +262,8 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
 
     #[doc(hidden)]
     pub fn debug_a11y_snapshot(&self, _: &Window, cx: &App) -> gpui::accesskit::TreeUpdate {
+        // TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+        #[allow(deprecated)]
         use gpui::accesskit::{NodeId, Tree, TreeId, TreeUpdate};
 
         let root_id = NodeId(0);

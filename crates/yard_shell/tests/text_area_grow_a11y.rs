@@ -135,8 +135,9 @@ struct A11yStubWindow {
 
 impl A11yStubWindow {
     fn new(params: WindowParams, a11y_callbacks: SharedCallbacks, latest_tree: SharedTree) -> Self {
-        let bounds = if params.bounds.size.width > px(0.) && params.bounds.size.height > px(0.) {
-            params.bounds
+        let bounds = params.window_bounds.get_bounds();
+        let bounds = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            bounds
         } else {
             Bounds::new(Point::default(), size(px(480.), px(900.)))
         };
@@ -601,6 +602,8 @@ async fn yield_turns(cx: &mut gpui::AsyncApp, turns: usize) {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[test]
 fn accesskit_set_value_resizes_auto_height_text_area_in_the_same_draw() {
     let dispatcher = TestA11yDispatcher::new();
@@ -632,66 +635,66 @@ fn accesskit_set_value_resizes_auto_height_text_area_in_the_same_draw() {
         bind_text_area_keys(cx);
         let editable_for_view = editable_log.clone();
         let read_only_for_view = read_only_log.clone();
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        Point::default(),
-                        size(px(480.), px(900.)),
-                    ))),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let ref_1 = cx.new(|cx| TextArea::new(window, cx).label("Ref 1").rows(1));
-                    let ref_4 = cx.new(|cx| TextArea::new(window, cx).label("Ref 4").rows(4));
-                    let ref_5 = cx.new(|cx| TextArea::new(window, cx).label("Ref 5").rows(5));
-                    let editable = cx.new(|cx| {
-                        let area: TextArea = TextArea::new(window, cx)
-                            .label("Auto Message")
-                            .auto_height(1, Some(5));
-                        area
-                    });
-                    let read_only = cx.new(|cx| {
-                        let area: TextArea = TextArea::new(window, cx)
-                            .label("Read-only Auto")
-                            .auto_height(1, Some(5))
-                            .read_only(true);
-                        area
-                    });
-                    cx.new(|_| GrowA11yView {
-                        ref_1,
-                        ref_4,
-                        ref_5,
-                        editable,
-                        read_only,
-                        editable_heights: editable_for_view,
-                        read_only_heights: read_only_for_view,
-                    })
-                },
-            )
-            .expect("open test a11y window");
-
-        {
-            let guard = callbacks_for_app.lock().unwrap_or_else(|e| e.into_inner());
-            let callbacks = guard
-                .as_ref()
-                .expect("a11y_init called when opening window");
-            let _ = (callbacks.activation)();
-        }
-
-        let handle = AnyWindowHandle::from(window);
-        let (editable_entity, read_only_entity) = window
-            .read_with(cx, |view, _| {
-                (view.editable.clone(), view.read_only.clone())
-            })
-            .expect("read GrowA11yView entities");
-
-        let _ = handle.update(cx, |_, window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
+        let open_task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Point::default(),
+                    size(px(480.), px(900.)),
+                ))),
+                ..Default::default()
+            },
+            |window, cx| {
+                let ref_1 = cx.new(|cx| TextArea::new(window, cx).label("Ref 1").rows(1));
+                let ref_4 = cx.new(|cx| TextArea::new(window, cx).label("Ref 4").rows(4));
+                let ref_5 = cx.new(|cx| TextArea::new(window, cx).label("Ref 5").rows(5));
+                let editable = cx.new(|cx| {
+                    let area: TextArea = TextArea::new(window, cx)
+                        .label("Auto Message")
+                        .auto_height(1, Some(5));
+                    area
+                });
+                let read_only = cx.new(|cx| {
+                    let area: TextArea = TextArea::new(window, cx)
+                        .label("Read-only Auto")
+                        .auto_height(1, Some(5))
+                        .read_only(true);
+                    area
+                });
+                cx.new(|_| GrowA11yView {
+                    ref_1,
+                    ref_4,
+                    ref_5,
+                    editable,
+                    read_only,
+                    editable_heights: editable_for_view,
+                    read_only_heights: read_only_for_view,
+                })
+            },
+        );
 
         cx.spawn(async move |cx| {
+            let window = open_task.await.expect("open test a11y window");
+
+            {
+                let guard = callbacks_for_app.lock().unwrap_or_else(|e| e.into_inner());
+                let callbacks = guard
+                    .as_ref()
+                    .expect("a11y_init called when opening window");
+                let _ = (callbacks.activation)();
+            }
+
+            let handle = AnyWindowHandle::from(window);
+            let (editable_entity, read_only_entity) = window
+                .read_with(cx, |view, _| {
+                    (view.editable.clone(), view.read_only.clone())
+                })
+                .expect("read GrowA11yView entities");
+
+            let _ = handle.update(cx, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+
             let run = async {
                 let initial_tree = tree_for_app
                     .lock()

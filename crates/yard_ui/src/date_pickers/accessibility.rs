@@ -5,6 +5,8 @@ use gpui::{
     App, Div, FocusHandle, Stateful, StatefulInteractiveElement, Window,
     accesskit::{Action, ActionData, Node, NodeId},
 };
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[cfg(any(test, feature = "test-support"))]
 use gpui::{
     Context, ElementId, Entity, Global, ParentElement, Styled, Subscription, WeakEntity, WindowId,
@@ -207,6 +209,8 @@ impl DatePicker {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[cfg(any(test, feature = "test-support"))]
 impl Rendered {
     pub(super) fn snapshot(&self, window: &Window) -> TreeUpdate {

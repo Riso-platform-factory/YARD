@@ -172,15 +172,9 @@ fn find_watch_group_id(records: &[Value], extension: &str) -> u64 {
         .unwrap_or_else(|| panic!("missing file-watch group for extension {extension:?}"))
 }
 
-#[gpui::test]
-async fn file_watch_warnings_and_registration_failures_through_production_logger(
-    cx: &mut TestAppContext,
-) {
-    cx.executor().allow_parking();
-    let home = TempDir::new();
-    let logs = home.path().join("logs");
-
-    // SAFETY: sole test in this binary, invoked before any background worker starts.
+#[ctor::ctor(unsafe)]
+fn init_production_logger() {
+    // SAFETY: runs before main and before any test or background worker starts.
     unsafe {
         std::env::set_var("SAMPLE_LIFECYCLE", "trace");
         std::env::set_var("SAMPLE_LOG", "trace");
@@ -190,6 +184,16 @@ async fn file_watch_warnings_and_registration_failures_through_production_logger
         version: "9.9.9",
         identifier: "com.example.sample",
     });
+}
+
+#[gpui::test]
+async fn file_watch_warnings_and_registration_failures_through_production_logger(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let home = TempDir::new();
+    let logs = home.path().join("logs");
+
     yard_log::open_files(&logs);
     yard_log::startup_finished();
 

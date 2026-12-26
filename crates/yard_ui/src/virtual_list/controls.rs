@@ -372,7 +372,7 @@ impl VirtualList {
                 }
                 members.retain(|member| {
                     member.focus.upgrade().is_some_and(|focus| {
-                        window.is_action_available_in(&RowControlScope, &focus)
+                        window.is_action_available_in(&RowControlScope, &focus, cx)
                     })
                 });
                 // Build reading lines first, then order controls along each line.

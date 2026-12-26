@@ -1,8 +1,8 @@
 //! Delayed saves for one file. Capture on the main thread, write in the
 //! background, and keep the result until the next change or flush.
 
-use futures::{FutureExt as _, future::Shared};
-use gpui::{App, Task};
+use futures::{FutureExt as _, channel::oneshot, future::Shared};
+use gpui::{App, AsyncApp, Global, Task};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -188,6 +188,77 @@ impl SaveQueue {
     }
 }
 
+struct WriteGate {
+    release: RefCell<Option<oneshot::Sender<()>>>,
+    wait: Shared<oneshot::Receiver<()>>,
+}
+
+struct WriteGateGlobal(Rc<WriteGate>);
+
+impl Global for WriteGateGlobal {}
+
+/// Handle that holds background save writes before they touch disk until
+/// released or dropped.
+pub struct SaveWriteGate {
+    gate: Rc<WriteGate>,
+    app: AsyncApp,
+}
+
+impl SaveWriteGate {
+    /// Releases every held background save write and removes the gate.
+    pub fn release(self, cx: &mut App) {
+        if let Some(sender) = self.gate.release.borrow_mut().take() {
+            let _ = sender.send(());
+        }
+        if cx
+            .try_global::<WriteGateGlobal>()
+            .is_some_and(|global| Rc::ptr_eq(&global.0, &self.gate))
+        {
+            cx.remove_global::<WriteGateGlobal>();
+        }
+    }
+}
+
+impl Drop for SaveWriteGate {
+    fn drop(&mut self) {
+        if let Some(sender) = self.gate.release.borrow_mut().take() {
+            let _ = sender.send(());
+            let gate = self.gate.clone();
+            self.app
+                .spawn(async move |cx| {
+                    cx.update(|cx| {
+                        if cx
+                            .try_global::<WriteGateGlobal>()
+                            .is_some_and(|global| Rc::ptr_eq(&global.0, &gate))
+                        {
+                            cx.remove_global::<WriteGateGlobal>();
+                        }
+                    });
+                })
+                .detach();
+        }
+    }
+}
+
+/// Holds background save writes before writing until the returned handle is
+/// released or dropped. Returns `None` outside tests.
+#[doc(hidden)]
+pub fn hold_save_writes(cx: &mut App) -> Option<SaveWriteGate> {
+    if !cx.is_test() {
+        return None;
+    }
+    let (sender, receiver) = oneshot::channel();
+    let gate = Rc::new(WriteGate {
+        release: RefCell::new(Some(sender)),
+        wait: receiver.shared(),
+    });
+    cx.set_global(WriteGateGlobal(gate.clone()));
+    Some(SaveWriteGate {
+        gate,
+        app: cx.to_async(),
+    })
+}
+
 impl Queue {
     fn start_write(&self, cx: &mut App, reason: SaveReason, required: bool) {
         let previous = self.last_write.take();
@@ -204,6 +275,9 @@ impl Queue {
             self.last_write.replace(Some(Task::ready(true).shared()));
             return;
         }
+        let gate = cx
+            .try_global::<WriteGateGlobal>()
+            .map(|global| global.0.wait.clone());
         let saved = cx
             .background_executor()
             .spawn(async move {
@@ -212,6 +286,9 @@ impl Queue {
                     if saved && !required {
                         return true;
                     }
+                }
+                if let Some(gate) = gate {
+                    let _ = gate.await;
                 }
                 write.is_none_or(|write| write())
             })

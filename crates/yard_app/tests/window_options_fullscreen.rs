@@ -57,13 +57,14 @@ fn session_and_window_files_restore_fullscreen_with_last_normal_size_and_exit_re
         min_size: None,
     });
 
-    let (extension, first_window, saved_display_uuid) = first_run.update(|cx| {
+    let (extension, saved_display_uuid) = first_run.update(|cx| {
         let extension = fixture.init(cx, app);
         let display_uuid = cx.primary_display().unwrap().uuid().unwrap().to_string();
         yard_app::open_initial_windows(cx, app, &fixture.paths);
-        (extension, cx.windows()[0], display_uuid)
+        (extension, display_uuid)
     });
     first_run.run_until_parked();
+    let first_window = first_run.windows()[0];
 
     // Resize the main window while windowed to 860 x 630, and open a second window at 720 x 510
     // with a private title.
@@ -265,13 +266,13 @@ fn closing_last_fullscreen_window_under_keep_alive_reopens_fullscreen_with_norma
         min_size: None,
     });
 
-    let window = cx.update(|cx| {
+    cx.update(|cx| {
         fixture.init(cx, app);
         yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
-        cx.windows()[0]
     });
     cx.run_until_parked();
+    let window = cx.windows()[0];
 
     window
         .update(&mut cx, |_, window, cx| {

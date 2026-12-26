@@ -205,10 +205,25 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
             (host, guest)
         });
         assert_zoomed(&app, Some("a"));
-        let window = app.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+        let window = {
+            let __yard_open = app
+                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         app.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(600.)));
         window
             .update(&mut app, |_, window, _| window.refresh())
@@ -389,10 +404,22 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
                 host
             });
             assert_zoomed(&app, Some(node));
+            let task = app
+                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
             app.update(|cx| {
-                cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
-                    .unwrap();
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
+                })
+                .detach();
             });
+            app.run_until_parked();
+            let _ = slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap();
             assert_zoomed(&app, None);
             app.update(|cx| host.set_zoomed(cx, node));
             assert_zoomed(&app, None);

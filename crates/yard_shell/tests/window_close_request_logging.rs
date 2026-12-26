@@ -87,10 +87,25 @@ impl tracing::Subscriber for Trace {
 #[gpui::test]
 fn close_requests_remove_the_window_once_in_their_groups(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     let id = gpui::AnyWindowHandle::from(window).window_id().as_u64();
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     let trace = Trace::default();

@@ -224,10 +224,25 @@ fn settings_editor_edits_validates_resets_and_follows_settings_file(cx: &mut Tes
         sample.place_root(cx, "root", "sample.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
 
@@ -426,10 +441,25 @@ fn refused_write_from_switch_and_dropdown_shows_message_and_keeps_saved_value(
         sample.place_root(cx, "root", "sample.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
 
@@ -525,10 +555,25 @@ fn clearing_nullable_text_field_resets_it(cx: &mut TestAppContext) {
         sample.place_root(cx, "root", "nullable_sample.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
 
@@ -599,10 +644,25 @@ fn nested_object_edits_in_app_without_creating_a_file_until_a_change(cx: &mut Te
         sample.place_root(cx, "root", "sample.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
 
@@ -660,10 +720,25 @@ fn describing_wrong_type_for_same_key_does_not_panic_editor(cx: &mut TestAppCont
         editor.place_root(cx, "root", "settings_editor.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
 
@@ -722,10 +797,25 @@ fn escape_closes_open_dropdown_menu_and_keeps_settings_modal_open(cx: &mut TestA
         sample.place_root(cx, "root", "sample.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
 
@@ -785,10 +875,25 @@ fn up_down_and_enter_choose_dropdown_option_in_settings_editor(cx: &mut TestAppC
         sample.place_root(cx, "root", "choice_sample.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
 
@@ -871,10 +976,25 @@ fn submitting_empty_nullable_text_field_clears_empty_string_override(cx: &mut Te
         sample.place_root(cx, "root", "nullable_sample.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
 
@@ -974,10 +1094,25 @@ fn nullable_choice_with_use_default_variant_names_reset_option_use_default_setti
         sample.place_root(cx, "root", "colliding_nullable_choice.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
 
@@ -1104,10 +1239,25 @@ fn theme_color_customizations_suggests_color_keys_and_edits_a_key_value_list(
         settings_editor::init(cx, &editor);
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -1198,10 +1348,25 @@ fn theme_dropdowns_keep_missing_selection_and_follow_catalog_updates(cx: &mut Te
         let editor = Extension::new(cx, "settings_editor").unwrap();
         settings_editor::init(cx, &editor);
     });
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     draw_frames(window, cx, 1);
     let mut visual = VisualTestContext::from_window(window.into(), cx);

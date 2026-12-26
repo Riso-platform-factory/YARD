@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[path = "../../../../crates/yard_ui/tests/support/quads.rs"]
+pub(super) mod quads;
+
 #[path = "../window_bars_support/mod.rs"]
 pub mod window_bars_support;
 
@@ -764,8 +767,7 @@ pub fn one_px_border_quads_in(
     visual.update(|window, _| {
         let scale = window.scale_factor();
         let to_px = |value: gpui::ScaledPixels| px(value.as_f32() / scale);
-        window
-            .painted_quads()
+        quads::reconstruct_quads(&window.painted_quads())
             .into_iter()
             .filter_map(|quad| {
                 if quad.border_color != expected_color {
@@ -799,8 +801,7 @@ pub fn verify_no_card_fill(
     let card_fills: Vec<(Bounds<Pixels>, Background)> = visual.update(|window, _| {
         let scale = window.scale_factor();
         let to_px = |value: gpui::ScaledPixels| px(value.as_f32() / scale);
-        window
-            .painted_quads()
+        quads::reconstruct_quads(&window.painted_quads())
             .into_iter()
             .filter_map(|quad| {
                 let has_fill = quad.background.as_solid().is_none_or(|color| color.a > 0.);
@@ -1256,7 +1257,7 @@ pub fn focused_border_quads_in(
     visual.update(|window, cx| {
         let scale = window.scale_factor();
         let to_px = |value: gpui::ScaledPixels| px(value.as_f32() / scale);
-        let quads = window.painted_quads();
+        let quads = quads::reconstruct_quads(&window.painted_quads());
 
         if yard_ui::forced_colors_active(cx) {
             // Under forced colors, border/border_focused/text all resolve to WindowText, so

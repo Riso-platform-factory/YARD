@@ -166,64 +166,70 @@ fn running_export_shows_as_export_pdf_job_with_indeterminate_progress() {
         let ext = init_production_shell(cx);
         set_pdf_writer(cx, writer);
         set_pdf_chooser(cx, Box::new(chooser));
-        let window = open_shell_window(cx);
-
-        control.register_gate(given_gate.clone());
-        control.register_gate(chosen_gate.clone());
-        writer_state.lock().unwrap().write_gate_after = Some(given_gate);
-
-        let (given_res, given_done) = start_export(
-            &ext,
-            window,
-            cx,
-            given_doc,
-            options,
-            PdfDestination::Path(g_target),
-        );
-
+        let __open_1 = open_shell_window(cx);
         cx.spawn(async move |cx| {
-            given_arrived.await.expect("given export reached writer");
-            *s_dg.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
-            given_release.release();
+            let window = __open_1.await;
 
-            let res = given_done.await.expect("given export delivered result");
-            r_g.lock().unwrap().push(res);
-            yield_foreground(cx, 3).await;
-            *s_ag.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
-            assert_eq!(*given_res.lock().unwrap(), vec![res]);
+            control.register_gate(given_gate.clone());
+            control.register_gate(chosen_gate.clone());
+            writer_state.lock().unwrap().write_gate_after = Some(given_gate);
 
-            // Now verify Choose: dialog phase is NOT a job; write phase IS a job.
-            writer_state.lock().unwrap().write_gate_after = Some(chosen_gate);
-            let (_chosen_res, chosen_done) = cx.update(|cx| {
+            let (given_res, given_done) = cx.update(|cx| {
                 start_export(
                     &ext,
                     window,
                     cx,
-                    chosen_doc,
+                    given_doc,
                     options,
-                    PdfDestination::Choose,
+                    PdfDestination::Path(g_target),
                 )
             });
 
-            let dialog_tx = chooser_rx
-                .next()
-                .await
-                .expect("save dialog opened for Choose");
-            yield_foreground(cx, 2).await;
-            *s_dd.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+            cx.spawn(async move |cx| {
+                given_arrived.await.expect("given export reached writer");
+                *s_dg.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                given_release.release();
 
-            dialog_tx
-                .send(PdfChooserOutcome::Chosen(c_target))
-                .expect("chooser waiting");
-            chosen_arrived.await.expect("chosen export reached writer");
-            *s_dc.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
-            chosen_release.release();
+                let res = given_done.await.expect("given export delivered result");
+                r_g.lock().unwrap().push(res);
+                yield_foreground(cx, 3).await;
+                *s_ag.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                assert_eq!(*given_res.lock().unwrap(), vec![res]);
 
-            let res = chosen_done.await.expect("chosen export delivered result");
-            r_c.lock().unwrap().push(res);
-            yield_foreground(cx, 3).await;
-            *s_ac.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
-            control.finish();
+                // Now verify Choose: dialog phase is NOT a job; write phase IS a job.
+                writer_state.lock().unwrap().write_gate_after = Some(chosen_gate);
+                let (_chosen_res, chosen_done) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        chosen_doc,
+                        options,
+                        PdfDestination::Choose,
+                    )
+                });
+
+                let dialog_tx = chooser_rx
+                    .next()
+                    .await
+                    .expect("save dialog opened for Choose");
+                yield_foreground(cx, 2).await;
+                *s_dd.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+
+                dialog_tx
+                    .send(PdfChooserOutcome::Chosen(c_target))
+                    .expect("chooser waiting");
+                chosen_arrived.await.expect("chosen export reached writer");
+                *s_dc.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                chosen_release.release();
+
+                let res = chosen_done.await.expect("chosen export delivered result");
+                r_c.lock().unwrap().push(res);
+                yield_foreground(cx, 3).await;
+                *s_ac.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                control.finish();
+            })
+            .detach();
         })
         .detach();
     });
@@ -316,25 +322,31 @@ fn save_dialog_phase_is_not_a_job_does_not_block_quit_and_closes_as_today() {
         let control = run_app(move |cx, control| {
             let ext = init_production_shell(cx);
             set_pdf_chooser(cx, Box::new(chooser));
-            let window = open_shell_window(cx);
-
-            let _ = start_export(
-                &ext,
-                window,
-                cx,
-                sample_document("DIALOG-QUIT"),
-                PrintOptions::default(),
-                PdfDestination::Choose,
-            );
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                let _dialog_tx = chooser_rx.next().await.expect("save dialog opened");
-                yield_foreground(cx, 2).await;
-                *s_dd.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
-                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-                // Wait briefly in case a broken implementation shows a prompt instead of quitting.
-                yield_foreground(cx, 6).await;
-                control.finish();
+                let window = __open_1.await;
+
+                let _ = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        sample_document("DIALOG-QUIT"),
+                        PrintOptions::default(),
+                        PdfDestination::Choose,
+                    )
+                });
+
+                cx.spawn(async move |cx| {
+                    let _dialog_tx = chooser_rx.next().await.expect("save dialog opened");
+                    yield_foreground(cx, 2).await;
+                    *s_dd.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                    cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                    // Wait briefly in case a broken implementation shows a prompt instead of quitting.
+                    yield_foreground(cx, 6).await;
+                    control.finish();
+                })
+                .detach();
             })
             .detach();
         });
@@ -369,29 +381,35 @@ fn save_dialog_phase_is_not_a_job_does_not_block_quit_and_closes_as_today() {
             let ext = init_production_shell(cx);
             set_last_window_policy(cx, LastWindowPolicy::Quit);
             set_pdf_chooser(cx, Box::new(chooser));
-            let window = open_shell_window(cx);
-
-            let (results, done_rx) = start_export(
-                &ext,
-                window,
-                cx,
-                sample_document("DIALOG-CLOSE"),
-                PrintOptions::default(),
-                PdfDestination::Choose,
-            );
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                let dialog_tx = chooser_rx.next().await.expect("save dialog opened");
-                assert!(
-                    !control.simulate_close(window.into()),
-                    "YARD owns the window close"
-                );
-                let result = done_rx.await.expect("closing window cancels dialog export");
-                r_out.lock().unwrap().push(result);
-                let _ = dialog_tx.send(PdfChooserOutcome::Chosen(target_in_app));
-                yield_foreground(cx, 6).await;
-                *r_out.lock().unwrap() = results.lock().unwrap().clone();
-                control.finish();
+                let window = __open_1.await;
+
+                let (results, done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        sample_document("DIALOG-CLOSE"),
+                        PrintOptions::default(),
+                        PdfDestination::Choose,
+                    )
+                });
+
+                cx.spawn(async move |cx| {
+                    let dialog_tx = chooser_rx.next().await.expect("save dialog opened");
+                    assert!(
+                        !control.simulate_close(window.into()),
+                        "YARD owns the window close"
+                    );
+                    let result = done_rx.await.expect("closing window cancels dialog export");
+                    r_out.lock().unwrap().push(result);
+                    let _ = dialog_tx.send(PdfChooserOutcome::Chosen(target_in_app));
+                    yield_foreground(cx, 6).await;
+                    *r_out.lock().unwrap() = results.lock().unwrap().clone();
+                    control.finish();
+                })
+                .detach();
             })
             .detach();
         });
@@ -437,52 +455,59 @@ fn quit_with_running_export_asks_jobs_prompt_and_keep_open_keeps_everything() {
     let control = run_app(move |cx, control| {
         let ext = init_production_shell(cx);
         set_pdf_writer(cx, writer);
-        let window = open_shell_window(cx);
-        let mut prompts = control.take_prompt_receiver();
-
-        control.register_gate(gate.clone());
-        writer_state.lock().unwrap().write_gate_after = Some(gate);
-
-        let (results, done_rx) = start_export(
-            &ext,
-            window,
-            cx,
-            doc,
-            options,
-            PdfDestination::Path(target_in_app),
-        );
-
+        let __open_1 = open_shell_window(cx);
         cx.spawn(async move |cx| {
-            arrived.await.expect("export reached write_temp gate");
-            cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+            let window = __open_1.await;
 
-            let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                .await
-                .expect("quitting with a running export must ask the jobs prompt");
-            assert_jobs_prompt(&prompt, 1);
-            assert_eq!(control.quit_calls(), 0);
+            let mut prompts = control.take_prompt_receiver();
 
-            prompt.answer_label(KEEP_OPEN);
-            yield_foreground(cx, 5).await;
+            control.register_gate(gate.clone());
+            writer_state.lock().unwrap().write_gate_after = Some(gate);
 
-            assert_eq!(control.quit_calls(), 0, "Keep Open must not quit");
-            assert!(
-                results.lock().unwrap().is_empty(),
-                "export is still paused at the writer gate"
-            );
-            *window_flag.lock().unwrap() =
-                cx.update(|cx| cx.windows() == vec![AnyWindowHandle::from(window)]);
-            let snap = cx.update(|cx| background_jobs_snapshot(cx));
-            *running_flag.lock().unwrap() = active_jobs(&snap).iter().any(|job| {
-                job.title.as_ref() == EXPORT_JOB_TITLE && job.state == JobState::Running
+            let (results, done_rx) = cx.update(|cx| {
+                start_export(
+                    &ext,
+                    window,
+                    cx,
+                    doc,
+                    options,
+                    PdfDestination::Path(target_in_app),
+                )
             });
 
-            release.release();
-            let result = done_rx.await.expect("export finishes after Keep Open");
-            r_out.lock().unwrap().push(result);
-            yield_foreground(cx, 4).await;
-            *f_jobs.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
-            control.finish();
+            cx.spawn(async move |cx| {
+                arrived.await.expect("export reached write_temp gate");
+                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+
+                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                    .await
+                    .expect("quitting with a running export must ask the jobs prompt");
+                assert_jobs_prompt(&prompt, 1);
+                assert_eq!(control.quit_calls(), 0);
+
+                prompt.answer_label(KEEP_OPEN);
+                yield_foreground(cx, 5).await;
+
+                assert_eq!(control.quit_calls(), 0, "Keep Open must not quit");
+                assert!(
+                    results.lock().unwrap().is_empty(),
+                    "export is still paused at the writer gate"
+                );
+                *window_flag.lock().unwrap() =
+                    cx.update(|cx| cx.windows() == vec![AnyWindowHandle::from(window)]);
+                let snap = cx.update(|cx| background_jobs_snapshot(cx));
+                *running_flag.lock().unwrap() = active_jobs(&snap).iter().any(|job| {
+                    job.title.as_ref() == EXPORT_JOB_TITLE && job.state == JobState::Running
+                });
+
+                release.release();
+                let result = done_rx.await.expect("export finishes after Keep Open");
+                r_out.lock().unwrap().push(result);
+                yield_foreground(cx, 4).await;
+                *f_jobs.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                control.finish();
+            })
+            .detach();
         })
         .detach();
     });
@@ -537,53 +562,62 @@ fn quit_cancel_before_publication_ends_cancelled_with_no_file_or_staging() {
     let control = run_app(move |cx, control| {
         let ext = init_production_shell(cx);
         set_pdf_writer(cx, writer);
-        let window = open_shell_window(cx);
-        let mut prompts = control.take_prompt_receiver();
-
-        control.register_gate(gate);
-
-        let (results, _done_rx) = start_export(
-            &ext,
-            window,
-            cx,
-            sample_document("CANCEL-BEFORE-PUBLISH"),
-            PrintOptions::default(),
-            PdfDestination::Path(target_in_app),
-        );
-
-        let results_for_quit_hook = results.clone();
-        control.on_platform_quit(move || {
-            *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
-        });
-        cx.on_app_quit(move |cx| {
-            *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
-            std::future::ready(())
-        })
-        .detach();
-
+        let __open_1 = open_shell_window(cx);
         cx.spawn(async move |cx| {
-            arrived.await.expect("export reached write_temp gate");
-            *s_existed.lock().unwrap() = has_staging_dir(&dir_path);
+            let window = __open_1.await;
 
-            cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-            let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                .await
-                .expect("quitting with a running export must ask the jobs prompt");
-            assert_jobs_prompt(&prompt, 1);
+            let mut prompts = control.take_prompt_receiver();
 
-            prompt.answer_label(CANCEL_AND_QUIT);
-            yield_foreground(cx, 4).await;
-            assert_eq!(
-                control.quit_calls(),
-                0,
-                "Cancel Jobs and Quit must wait until the export stops and cleans up"
-            );
-            let snap = cx.update(|cx| background_jobs_snapshot(cx));
-            *c_before.lock().unwrap() = active_jobs(&snap).iter().any(|job| {
-                job.title.as_ref() == EXPORT_JOB_TITLE && job.state == JobState::Cancelling
+            control.register_gate(gate);
+
+            let (results, _done_rx) = cx.update(|cx| {
+                start_export(
+                    &ext,
+                    window,
+                    cx,
+                    sample_document("CANCEL-BEFORE-PUBLISH"),
+                    PrintOptions::default(),
+                    PdfDestination::Path(target_in_app),
+                )
             });
 
-            release.release();
+            let results_for_quit_hook = results.clone();
+            control.on_platform_quit(move || {
+                *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
+            });
+            cx.update(|cx| {
+                cx.on_app_quit(move |cx| {
+                    *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
+                    std::future::ready(())
+                })
+                .detach();
+            });
+
+            cx.spawn(async move |cx| {
+                arrived.await.expect("export reached write_temp gate");
+                *s_existed.lock().unwrap() = has_staging_dir(&dir_path);
+
+                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                    .await
+                    .expect("quitting with a running export must ask the jobs prompt");
+                assert_jobs_prompt(&prompt, 1);
+
+                prompt.answer_label(CANCEL_AND_QUIT);
+                yield_foreground(cx, 4).await;
+                assert_eq!(
+                    control.quit_calls(),
+                    0,
+                    "Cancel Jobs and Quit must wait until the export stops and cleans up"
+                );
+                let snap = cx.update(|cx| background_jobs_snapshot(cx));
+                *c_before.lock().unwrap() = active_jobs(&snap).iter().any(|job| {
+                    job.title.as_ref() == EXPORT_JOB_TITLE && job.state == JobState::Cancelling
+                });
+
+                release.release();
+            })
+            .detach();
         })
         .detach();
     });
@@ -653,51 +687,60 @@ fn quit_cancel_after_publication_waits_and_delivers_saved_then_quits() {
     let control = run_app(move |cx, control| {
         let ext = init_production_shell(cx);
         set_pdf_writer(cx, writer);
-        let window = open_shell_window(cx);
-        let mut prompts = control.take_prompt_receiver();
-
-        control.register_gate(gate);
-
-        let (results, _done_rx) = start_export(
-            &ext,
-            window,
-            cx,
-            doc,
-            options,
-            PdfDestination::Path(target_in_app),
-        );
-
-        let results_for_quit_hook = results.clone();
-        control.on_platform_quit(move || {
-            *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
-        });
-        cx.on_app_quit(move |cx| {
-            *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
-            std::future::ready(())
-        })
-        .detach();
-
+        let __open_1 = open_shell_window(cx);
         cx.spawn(async move |cx| {
-            arrived
-                .await
-                .expect("export claimed publication and reached commit_temp");
+            let window = __open_1.await;
 
-            cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-            let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                .await
-                .expect("quitting during publication must ask the jobs prompt");
-            assert_jobs_prompt(&prompt, 1);
+            let mut prompts = control.take_prompt_receiver();
 
-            prompt.answer_label(CANCEL_AND_QUIT);
-            yield_foreground(cx, 4).await;
-            assert_eq!(
-                control.quit_calls(),
-                0,
-                "Cancel Jobs and Quit must wait for an in-progress publication"
-            );
-            assert!(results.lock().unwrap().is_empty());
+            control.register_gate(gate);
 
-            release.release();
+            let (results, _done_rx) = cx.update(|cx| {
+                start_export(
+                    &ext,
+                    window,
+                    cx,
+                    doc,
+                    options,
+                    PdfDestination::Path(target_in_app),
+                )
+            });
+
+            let results_for_quit_hook = results.clone();
+            control.on_platform_quit(move || {
+                *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
+            });
+            cx.update(|cx| {
+                cx.on_app_quit(move |cx| {
+                    *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
+                    std::future::ready(())
+                })
+                .detach();
+            });
+
+            cx.spawn(async move |cx| {
+                arrived
+                    .await
+                    .expect("export claimed publication and reached commit_temp");
+
+                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                    .await
+                    .expect("quitting during publication must ask the jobs prompt");
+                assert_jobs_prompt(&prompt, 1);
+
+                prompt.answer_label(CANCEL_AND_QUIT);
+                yield_foreground(cx, 4).await;
+                assert_eq!(
+                    control.quit_calls(),
+                    0,
+                    "Cancel Jobs and Quit must wait for an in-progress publication"
+                );
+                assert!(results.lock().unwrap().is_empty());
+
+                release.release();
+            })
+            .detach();
         })
         .detach();
     });
@@ -756,52 +799,61 @@ fn quit_cancel_after_publication_waits_and_delivers_failed_then_quits() {
     let control = run_app(move |cx, control| {
         let ext = init_production_shell(cx);
         set_pdf_writer(cx, writer);
-        let window = open_shell_window(cx);
-        let mut prompts = control.take_prompt_receiver();
-
-        control.register_gate(gate.clone());
-        {
-            let mut state = writer_state.lock().unwrap();
-            state.commit_gate_before = Some(gate);
-            state.fail_commit = Some(PdfWriteError::Failed(PdfExportFailure::Move));
-        }
-
-        let (results, _done_rx) = start_export(
-            &ext,
-            window,
-            cx,
-            sample_document("CANCEL-AFTER-PUBLISH-FAILED"),
-            PrintOptions::default(),
-            PdfDestination::Path(target_in_app),
-        );
-
-        let results_for_quit_hook = results.clone();
-        control.on_platform_quit(move || {
-            *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
-        });
-        cx.on_app_quit(move |cx| {
-            *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
-            std::future::ready(())
-        })
-        .detach();
-
+        let __open_1 = open_shell_window(cx);
         cx.spawn(async move |cx| {
-            arrived
-                .await
-                .expect("export claimed publication and reached commit_temp");
+            let window = __open_1.await;
 
-            cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-            let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                .await
-                .expect("quitting during publication must ask the jobs prompt");
-            assert_jobs_prompt(&prompt, 1);
+            let mut prompts = control.take_prompt_receiver();
 
-            prompt.answer_label(CANCEL_AND_QUIT);
-            yield_foreground(cx, 4).await;
-            assert_eq!(control.quit_calls(), 0);
-            assert!(results.lock().unwrap().is_empty());
+            control.register_gate(gate.clone());
+            {
+                let mut state = writer_state.lock().unwrap();
+                state.commit_gate_before = Some(gate);
+                state.fail_commit = Some(PdfWriteError::Failed(PdfExportFailure::Move));
+            }
 
-            release.release();
+            let (results, _done_rx) = cx.update(|cx| {
+                start_export(
+                    &ext,
+                    window,
+                    cx,
+                    sample_document("CANCEL-AFTER-PUBLISH-FAILED"),
+                    PrintOptions::default(),
+                    PdfDestination::Path(target_in_app),
+                )
+            });
+
+            let results_for_quit_hook = results.clone();
+            control.on_platform_quit(move || {
+                *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
+            });
+            cx.update(|cx| {
+                cx.on_app_quit(move |cx| {
+                    *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
+                    std::future::ready(())
+                })
+                .detach();
+            });
+
+            cx.spawn(async move |cx| {
+                arrived
+                    .await
+                    .expect("export claimed publication and reached commit_temp");
+
+                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                    .await
+                    .expect("quitting during publication must ask the jobs prompt");
+                assert_jobs_prompt(&prompt, 1);
+
+                prompt.answer_label(CANCEL_AND_QUIT);
+                yield_foreground(cx, 4).await;
+                assert_eq!(control.quit_calls(), 0);
+                assert!(results.lock().unwrap().is_empty());
+
+                release.release();
+            })
+            .detach();
         })
         .detach();
     });
@@ -849,57 +901,66 @@ fn quit_wait_and_quit_waits_for_saved_then_quits() {
     let control = run_app(move |cx, control| {
         let ext = init_production_shell(cx);
         set_pdf_writer(cx, writer);
-        let window = open_shell_window(cx);
-        let mut prompts = control.take_prompt_receiver();
-
-        control.register_gate(gate.clone());
-        writer_state.lock().unwrap().write_gate_after = Some(gate);
-
-        let (results, _done_rx) = start_export(
-            &ext,
-            window,
-            cx,
-            doc,
-            options,
-            PdfDestination::Path(target_in_app),
-        );
-
-        let results_for_quit_hook = results.clone();
-        control.on_platform_quit(move || {
-            *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
-        });
-        cx.on_app_quit(move |cx| {
-            *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
-            std::future::ready(())
-        })
-        .detach();
-
+        let __open_1 = open_shell_window(cx);
         cx.spawn(async move |cx| {
-            arrived.await.expect("export reached write_temp gate");
+            let window = __open_1.await;
 
-            cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-            let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                .await
-                .expect("quitting with a running export must ask the jobs prompt");
-            assert_jobs_prompt(&prompt, 1);
+            let mut prompts = control.take_prompt_receiver();
 
-            prompt.answer_label(WAIT_AND_QUIT);
-            yield_foreground(cx, 4).await;
-            assert_eq!(
-                control.quit_calls(),
-                0,
-                "Wait and Quit must wait until the export completes"
-            );
-            let snap = cx.update(|cx| background_jobs_snapshot(cx));
-            assert!(
-                active_jobs(&snap)
-                    .iter()
-                    .any(|job| job.title.as_ref() == EXPORT_JOB_TITLE
-                        && job.state == JobState::Running),
-                "Wait and Quit must leave the export running"
-            );
+            control.register_gate(gate.clone());
+            writer_state.lock().unwrap().write_gate_after = Some(gate);
 
-            release.release();
+            let (results, _done_rx) = cx.update(|cx| {
+                start_export(
+                    &ext,
+                    window,
+                    cx,
+                    doc,
+                    options,
+                    PdfDestination::Path(target_in_app),
+                )
+            });
+
+            let results_for_quit_hook = results.clone();
+            control.on_platform_quit(move || {
+                *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
+            });
+            cx.update(|cx| {
+                cx.on_app_quit(move |cx| {
+                    *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
+                    std::future::ready(())
+                })
+                .detach();
+            });
+
+            cx.spawn(async move |cx| {
+                arrived.await.expect("export reached write_temp gate");
+
+                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                    .await
+                    .expect("quitting with a running export must ask the jobs prompt");
+                assert_jobs_prompt(&prompt, 1);
+
+                prompt.answer_label(WAIT_AND_QUIT);
+                yield_foreground(cx, 4).await;
+                assert_eq!(
+                    control.quit_calls(),
+                    0,
+                    "Wait and Quit must wait until the export completes"
+                );
+                let snap = cx.update(|cx| background_jobs_snapshot(cx));
+                assert!(
+                    active_jobs(&snap)
+                        .iter()
+                        .any(|job| job.title.as_ref() == EXPORT_JOB_TITLE
+                            && job.state == JobState::Running),
+                    "Wait and Quit must leave the export running"
+                );
+
+                release.release();
+            })
+            .detach();
         })
         .detach();
     });
@@ -962,80 +1023,87 @@ fn new_export_refused_as_unavailable_while_export_quit_asks_and_allowed_after_ke
         let ext = init_production_shell(cx);
         set_pdf_writer(cx, writer);
         set_pdf_chooser(cx, Box::new(chooser));
-        let window = open_shell_window(cx);
-        let mut prompts = control.take_prompt_receiver();
-
-        control.register_gate(gate.clone());
-        writer_state.lock().unwrap().write_gate_after = Some(gate);
-
-        let (_first_results, first_done) = start_export(
-            &ext,
-            window,
-            cx,
-            first_doc,
-            options,
-            PdfDestination::Path(f_target),
-        );
-
+        let __open_1 = open_shell_window(cx);
         cx.spawn(async move |cx| {
-            arrived.await.expect("first export reached write_temp gate");
-            cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+            let window = __open_1.await;
 
-            let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                .await
-                .expect("quitting with a running export must ask the jobs prompt");
-            assert_jobs_prompt(&prompt, 1);
+            let mut prompts = control.take_prompt_receiver();
 
-            // While quit asks about jobs, new exports must be refused as Unavailable.
-            let (_, rx_path) = cx.update(|cx| {
+            control.register_gate(gate.clone());
+            writer_state.lock().unwrap().write_gate_after = Some(gate);
+
+            let (_first_results, first_done) = cx.update(|cx| {
                 start_export(
                     &ext,
                     window,
                     cx,
-                    sample_document("REFUSED-PATH"),
+                    first_doc,
                     options,
-                    PdfDestination::Path(rp_target),
+                    PdfDestination::Path(f_target),
                 )
             });
-            let res = rx_path.await.expect("refused path export delivered result");
-            rp.lock().unwrap().push(res);
 
-            let (_, rx_choose) = cx.update(|cx| {
-                start_export(
-                    &ext,
-                    window,
-                    cx,
-                    sample_document("REFUSED-CHOOSE"),
-                    options,
-                    PdfDestination::Choose,
-                )
-            });
-            let res = rx_choose
-                .await
-                .expect("refused choose export delivered result");
-            rc.lock().unwrap().push(res);
+            cx.spawn(async move |cx| {
+                arrived.await.expect("first export reached write_temp gate");
+                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
 
-            // Answer Keep Open -> exports are allowed again.
-            prompt.answer_label(KEEP_OPEN);
-            yield_foreground(cx, 4).await;
-            release.release();
+                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                    .await
+                    .expect("quitting with a running export must ask the jobs prompt");
+                assert_jobs_prompt(&prompt, 1);
 
-            let res = first_done.await.expect("first export finished");
-            rf.lock().unwrap().push(res);
+                // While quit asks about jobs, new exports must be refused as Unavailable.
+                let (_, rx_path) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        sample_document("REFUSED-PATH"),
+                        options,
+                        PdfDestination::Path(rp_target),
+                    )
+                });
+                let res = rx_path.await.expect("refused path export delivered result");
+                rp.lock().unwrap().push(res);
 
-            let (_, rx_allowed) = cx.update(|cx| {
-                start_export(
-                    &ext,
-                    window,
-                    cx,
-                    allowed_doc,
-                    options,
-                    PdfDestination::Path(a_target),
-                )
-            });
-            let res = rx_allowed.await.expect("allowed export finished");
-            ra.lock().unwrap().push(res);
-            control.finish();
+                let (_, rx_choose) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        sample_document("REFUSED-CHOOSE"),
+                        options,
+                        PdfDestination::Choose,
+                    )
+                });
+                let res = rx_choose
+                    .await
+                    .expect("refused choose export delivered result");
+                rc.lock().unwrap().push(res);
+
+                // Answer Keep Open -> exports are allowed again.
+                prompt.answer_label(KEEP_OPEN);
+                yield_foreground(cx, 4).await;
+                release.release();
+
+                let res = first_done.await.expect("first export finished");
+                rf.lock().unwrap().push(res);
+
+                let (_, rx_allowed) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        allowed_doc,
+                        options,
+                        PdfDestination::Path(a_target),
+                    )
+                });
+                let res = rx_allowed.await.expect("allowed export finished");
+                ra.lock().unwrap().push(res);
+                control.finish();
+            })
+            .detach();
         })
         .detach();
     });
@@ -1085,10 +1153,25 @@ fn new_export_refused_while_other_job_quit_prompt_is_open_and_allowed_after_keep
         install_background_jobs_status(app);
         Extension::new(app, "notes").unwrap()
     });
-    let window: WindowHandle<Shell> = cx.update(|app| {
-        app.open_window(Default::default(), yard_shell::new_shell)
+    let window: WindowHandle<Shell> = {
+        let __yard_open =
+            cx.update(|app| app.open_window(Default::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     AnyWindowHandle::from(window)
         .update(cx, |_, window, app| {
             window.activate_window();
@@ -1198,38 +1281,45 @@ fn last_window_close_with_export_matches_quit_when_it_would_end_app() {
             let ext = init_production_shell(cx);
             set_last_window_policy(cx, LastWindowPolicy::Quit);
             set_pdf_writer(cx, writer);
-            let window = open_shell_window(cx);
-            let mut prompts = control.take_prompt_receiver();
-
-            control.register_gate(gate.clone());
-            writer_state.lock().unwrap().write_gate_after = Some(gate);
-            let (_res, done_rx) = start_export(
-                &ext,
-                window,
-                cx,
-                doc,
-                options,
-                PdfDestination::Path(target_in_app),
-            );
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                arrived.await.expect("export reached write gate");
-                assert!(!control.simulate_close(window.into()));
+                let window = __open_1.await;
 
-                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                    .await
-                    .expect("closing last window with Quit policy must ask the jobs prompt");
-                assert_jobs_prompt(&prompt, 1);
-                prompt.answer_label(KEEP_OPEN);
-                yield_foreground(cx, 5).await;
+                let mut prompts = control.take_prompt_receiver();
 
-                *w_open.lock().unwrap() =
-                    cx.update(|cx| cx.windows() == vec![AnyWindowHandle::from(window)]);
-                release.release();
-                let res = done_rx.await.expect("export finished");
-                r_out.lock().unwrap().push(res);
-                yield_foreground(cx, 3).await;
-                control.finish();
+                control.register_gate(gate.clone());
+                writer_state.lock().unwrap().write_gate_after = Some(gate);
+                let (_res, done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        doc,
+                        options,
+                        PdfDestination::Path(target_in_app),
+                    )
+                });
+
+                cx.spawn(async move |cx| {
+                    arrived.await.expect("export reached write gate");
+                    assert!(!control.simulate_close(window.into()));
+
+                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                        .await
+                        .expect("closing last window with Quit policy must ask the jobs prompt");
+                    assert_jobs_prompt(&prompt, 1);
+                    prompt.answer_label(KEEP_OPEN);
+                    yield_foreground(cx, 5).await;
+
+                    *w_open.lock().unwrap() =
+                        cx.update(|cx| cx.windows() == vec![AnyWindowHandle::from(window)]);
+                    release.release();
+                    let res = done_rx.await.expect("export finished");
+                    r_out.lock().unwrap().push(res);
+                    yield_foreground(cx, 3).await;
+                    control.finish();
+                })
+                .detach();
             })
             .detach();
         });
@@ -1264,36 +1354,43 @@ fn last_window_close_with_export_matches_quit_when_it_would_end_app() {
             let ext = init_production_shell(cx);
             set_last_window_policy(cx, LastWindowPolicy::Quit);
             set_pdf_writer(cx, writer);
-            let window = open_shell_window(cx);
-            let mut prompts = control.take_prompt_receiver();
-
-            control.register_gate(gate.clone());
-            writer_state.lock().unwrap().write_gate_after = Some(gate);
-            let (results, _done_rx) = start_export(
-                &ext,
-                window,
-                cx,
-                sample_document("LAST-WINDOW-CANCEL-BEFORE"),
-                options,
-                PdfDestination::Path(target_in_app),
-            );
-            let results_for_hook = results.clone();
-            control.on_platform_quit(move || {
-                *r_quit.lock().unwrap() = results_for_hook.lock().unwrap().clone();
-            });
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                arrived.await.expect("export reached write gate");
-                assert!(!control.simulate_close(window.into()));
+                let window = __open_1.await;
 
-                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                    .await
-                    .expect("closing last window with Quit policy must ask the jobs prompt");
-                assert_jobs_prompt(&prompt, 1);
-                prompt.answer_label(CANCEL_AND_QUIT);
-                yield_foreground(cx, 4).await;
-                assert_eq!(control.quit_calls(), 0);
-                release.release();
+                let mut prompts = control.take_prompt_receiver();
+
+                control.register_gate(gate.clone());
+                writer_state.lock().unwrap().write_gate_after = Some(gate);
+                let (results, _done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        sample_document("LAST-WINDOW-CANCEL-BEFORE"),
+                        options,
+                        PdfDestination::Path(target_in_app),
+                    )
+                });
+                let results_for_hook = results.clone();
+                control.on_platform_quit(move || {
+                    *r_quit.lock().unwrap() = results_for_hook.lock().unwrap().clone();
+                });
+
+                cx.spawn(async move |cx| {
+                    arrived.await.expect("export reached write gate");
+                    assert!(!control.simulate_close(window.into()));
+
+                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                        .await
+                        .expect("closing last window with Quit policy must ask the jobs prompt");
+                    assert_jobs_prompt(&prompt, 1);
+                    prompt.answer_label(CANCEL_AND_QUIT);
+                    yield_foreground(cx, 4).await;
+                    assert_eq!(control.quit_calls(), 0);
+                    release.release();
+                })
+                .detach();
             })
             .detach();
         });
@@ -1328,36 +1425,43 @@ fn last_window_close_with_export_matches_quit_when_it_would_end_app() {
             let ext = init_production_shell(cx);
             set_last_window_policy(cx, LastWindowPolicy::Quit);
             set_pdf_writer(cx, writer);
-            let window = open_shell_window(cx);
-            let mut prompts = control.take_prompt_receiver();
-
-            control.register_gate(gate.clone());
-            writer_state.lock().unwrap().commit_gate_before = Some(gate);
-            let (results, _done_rx) = start_export(
-                &ext,
-                window,
-                cx,
-                doc,
-                options,
-                PdfDestination::Path(target_in_app),
-            );
-            let results_for_hook = results.clone();
-            control.on_platform_quit(move || {
-                *r_quit.lock().unwrap() = results_for_hook.lock().unwrap().clone();
-            });
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                arrived.await.expect("export reached commit gate");
-                assert!(!control.simulate_close(window.into()));
+                let window = __open_1.await;
 
-                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                    .await
-                    .expect("closing last window during publish must ask the jobs prompt");
-                assert_jobs_prompt(&prompt, 1);
-                prompt.answer_label(CANCEL_AND_QUIT);
-                yield_foreground(cx, 4).await;
-                assert_eq!(control.quit_calls(), 0);
-                release.release();
+                let mut prompts = control.take_prompt_receiver();
+
+                control.register_gate(gate.clone());
+                writer_state.lock().unwrap().commit_gate_before = Some(gate);
+                let (results, _done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        doc,
+                        options,
+                        PdfDestination::Path(target_in_app),
+                    )
+                });
+                let results_for_hook = results.clone();
+                control.on_platform_quit(move || {
+                    *r_quit.lock().unwrap() = results_for_hook.lock().unwrap().clone();
+                });
+
+                cx.spawn(async move |cx| {
+                    arrived.await.expect("export reached commit gate");
+                    assert!(!control.simulate_close(window.into()));
+
+                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                        .await
+                        .expect("closing last window during publish must ask the jobs prompt");
+                    assert_jobs_prompt(&prompt, 1);
+                    prompt.answer_label(CANCEL_AND_QUIT);
+                    yield_foreground(cx, 4).await;
+                    assert_eq!(control.quit_calls(), 0);
+                    release.release();
+                })
+                .detach();
             })
             .detach();
         });
@@ -1396,38 +1500,45 @@ fn last_window_close_with_export_matches_quit_when_it_would_end_app() {
             let ext = init_production_shell(cx);
             set_last_window_policy(cx, LastWindowPolicy::Quit);
             set_pdf_writer(cx, writer);
-            let window = open_shell_window(cx);
-            let mut prompts = control.take_prompt_receiver();
-
-            control.register_gate(gate.clone());
-            writer_state.lock().unwrap().write_gate_after = Some(gate);
-            let (results, _done_rx) = start_export(
-                &ext,
-                window,
-                cx,
-                doc,
-                options,
-                PdfDestination::Path(target_in_app),
-            );
-            let results_for_hook = results.clone();
-            control.on_platform_quit(move || {
-                *r_quit.lock().unwrap() = results_for_hook.lock().unwrap().clone();
-            });
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                arrived.await.expect("export reached write gate");
-                assert!(!control.simulate_close(window.into()));
+                let window = __open_1.await;
 
-                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                    .await
-                    .expect("closing last window with Quit policy must ask the jobs prompt");
-                assert_jobs_prompt(&prompt, 1);
-                prompt.answer_label(WAIT_AND_QUIT);
-                yield_foreground(cx, 4).await;
-                assert_eq!(control.quit_calls(), 0);
-                *w_open.lock().unwrap() =
-                    cx.update(|cx| cx.windows() == vec![AnyWindowHandle::from(window)]);
-                release.release();
+                let mut prompts = control.take_prompt_receiver();
+
+                control.register_gate(gate.clone());
+                writer_state.lock().unwrap().write_gate_after = Some(gate);
+                let (results, _done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        doc,
+                        options,
+                        PdfDestination::Path(target_in_app),
+                    )
+                });
+                let results_for_hook = results.clone();
+                control.on_platform_quit(move || {
+                    *r_quit.lock().unwrap() = results_for_hook.lock().unwrap().clone();
+                });
+
+                cx.spawn(async move |cx| {
+                    arrived.await.expect("export reached write gate");
+                    assert!(!control.simulate_close(window.into()));
+
+                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                        .await
+                        .expect("closing last window with Quit policy must ask the jobs prompt");
+                    assert_jobs_prompt(&prompt, 1);
+                    prompt.answer_label(WAIT_AND_QUIT);
+                    yield_foreground(cx, 4).await;
+                    assert_eq!(control.quit_calls(), 0);
+                    *w_open.lock().unwrap() =
+                        cx.update(|cx| cx.windows() == vec![AnyWindowHandle::from(window)]);
+                    release.release();
+                })
+                .detach();
             })
             .detach();
         });
@@ -1467,28 +1578,34 @@ fn last_window_close_with_export_matches_quit_when_it_would_end_app() {
             set_last_window_policy(cx, policy);
             ext.set_keep_alive(keep_alive, cx);
             set_pdf_writer(cx, writer);
-            let window = open_shell_window(cx);
-
-            control.register_gate(gate.clone());
-            writer_state.lock().unwrap().write_gate_after = Some(gate);
-            let (_res, done_rx) = start_export(
-                &ext,
-                window,
-                cx,
-                sample_document("STAY-ALIVE"),
-                options,
-                PdfDestination::Path(target),
-            );
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                arrived.await.expect("export reached write gate");
-                assert!(!control.simulate_close(window.into()));
-                yield_foreground(cx, 5).await;
-                *w_after.lock().unwrap() = cx.update(|cx| cx.windows().len());
-                release.release();
-                let _ = done_rx.await;
-                yield_foreground(cx, 3).await;
-                control.finish();
+                let window = __open_1.await;
+
+                control.register_gate(gate.clone());
+                writer_state.lock().unwrap().write_gate_after = Some(gate);
+                let (_res, done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        sample_document("STAY-ALIVE"),
+                        options,
+                        PdfDestination::Path(target),
+                    )
+                });
+
+                cx.spawn(async move |cx| {
+                    arrived.await.expect("export reached write gate");
+                    assert!(!control.simulate_close(window.into()));
+                    yield_foreground(cx, 5).await;
+                    *w_after.lock().unwrap() = cx.update(|cx| cx.windows().len());
+                    release.release();
+                    let _ = done_rx.await;
+                    yield_foreground(cx, 3).await;
+                    control.finish();
+                })
+                .detach();
             })
             .detach();
         });
@@ -1517,33 +1634,40 @@ fn last_window_close_with_export_matches_quit_when_it_would_end_app() {
             let ext = init_production_shell(cx);
             set_last_window_policy(cx, LastWindowPolicy::Quit);
             set_pdf_writer(cx, writer);
-            let exporting = open_shell_window(cx);
-            let other = open_shell_window(cx);
-
-            control.register_gate(gate.clone());
-            writer_state.lock().unwrap().write_gate_after = Some(gate);
-            let (_res, done_rx) = start_export(
-                &ext,
-                exporting,
-                cx,
-                doc,
-                options,
-                PdfDestination::Path(target_in_app),
-            );
-
+            let __open_1 = open_shell_window(cx);
+            let __open_2 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                arrived.await.expect("export reached write gate");
-                assert!(!control.simulate_close(other.into()));
-                yield_foreground(cx, 5).await;
-                assert_eq!(
-                    cx.update(|cx| cx.windows()),
-                    vec![AnyWindowHandle::from(exporting)]
-                );
-                release.release();
-                let res = done_rx.await.expect("export finished");
-                r_out.lock().unwrap().push(res);
-                yield_foreground(cx, 3).await;
-                control.finish();
+                let exporting = __open_1.await;
+                let other = __open_2.await;
+
+                control.register_gate(gate.clone());
+                writer_state.lock().unwrap().write_gate_after = Some(gate);
+                let (_res, done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        exporting,
+                        cx,
+                        doc,
+                        options,
+                        PdfDestination::Path(target_in_app),
+                    )
+                });
+
+                cx.spawn(async move |cx| {
+                    arrived.await.expect("export reached write gate");
+                    assert!(!control.simulate_close(other.into()));
+                    yield_foreground(cx, 5).await;
+                    assert_eq!(
+                        cx.update(|cx| cx.windows()),
+                        vec![AnyWindowHandle::from(exporting)]
+                    );
+                    release.release();
+                    let res = done_rx.await.expect("export finished");
+                    r_out.lock().unwrap().push(res);
+                    yield_foreground(cx, 3).await;
+                    control.finish();
+                })
+                .detach();
             })
             .detach();
         });
@@ -1574,30 +1698,34 @@ fn print_is_unchanged_and_settles_cancelled_at_quit() {
         let ext = init_production_shell(cx);
         set_print_system(cx, PrintSystem::MacOs);
         set_print_seam(cx, PrintBackend::PdfKit, seam_in_app.clone());
-        let window = open_shell_window(cx);
-
-        let sink = p_res.clone();
-        AnyWindowHandle::from(window)
-            .update(cx, |_, window, cx| {
-                ext.print(
-                    sample_document("PRINT-AT-QUIT"),
-                    PrintOptions::default(),
-                    window,
-                    cx,
-                    move |res, _| {
-                        sink.lock().unwrap().push(res);
-                    },
-                );
-            })
-            .unwrap();
-
+        let __open_1 = open_shell_window(cx);
         cx.spawn(async move |cx| {
-            print_started.await.expect("print reached manual seam");
-            yield_foreground(cx, 2).await;
-            *j_during.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
-            cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-            yield_foreground(cx, 6).await;
-            control.finish();
+            let window = __open_1.await;
+
+            let sink = p_res.clone();
+            AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| {
+                    ext.print(
+                        sample_document("PRINT-AT-QUIT"),
+                        PrintOptions::default(),
+                        window,
+                        cx,
+                        move |res, _| {
+                            sink.lock().unwrap().push(res);
+                        },
+                    );
+                })
+                .unwrap();
+
+            cx.spawn(async move |cx| {
+                print_started.await.expect("print reached manual seam");
+                yield_foreground(cx, 2).await;
+                *j_during.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                yield_foreground(cx, 6).await;
+                control.finish();
+            })
+            .detach();
         })
         .detach();
     });

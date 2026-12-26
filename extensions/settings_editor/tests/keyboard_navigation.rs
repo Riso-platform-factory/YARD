@@ -241,10 +241,25 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
         sample.place_root(cx, "root", "sample.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(1000.), px(800.)));
     draw_frames(window, cx, 1);
 
@@ -423,10 +438,25 @@ fn section_list_arrows_move_and_change_shown_section(cx: &mut TestAppContext) {
         sample.place_root(cx, "root", "sample.card");
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(1000.), px(800.)));
     draw_frames(window, cx, 1);
 
@@ -594,10 +624,25 @@ fn tabbing_to_an_offscreen_field_scrolls_it_into_view(cx: &mut TestAppContext) {
     });
 
     let window_height = px(360.);
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), window_height));
     draw_frames(window, cx, 1);
 

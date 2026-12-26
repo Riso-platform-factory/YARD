@@ -239,4 +239,5 @@ fn the_first_window_of_a_start_still_panics(root: &mut TestAppContext) {
         yard_app::refuse_window_creation(cx);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
     });
+    cx.run_until_parked();
 }

@@ -8,6 +8,8 @@ mod support;
 #[path = "support/keyboard_layout_trace.rs"]
 mod trace;
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{KeyBinding, Menu, MenuItem, OwnedMenuItem, TestAppContext};
 use std::cell::RefCell;
 use support::{Late, TestPaths, bindings};
@@ -17,6 +19,8 @@ use yard_keymap::rebuild_bindings;
 use yard_product::Product;
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[gpui::test]
 fn rebuild_refreshes_menus_for_a_direct_binding_added_since_the_last_install(
     cx: &mut TestAppContext,

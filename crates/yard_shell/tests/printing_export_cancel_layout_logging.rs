@@ -383,34 +383,41 @@ fn cancelled_export_during_layout_logs_export_finished_once_without_errors_or_pa
         run_app(move |cx, control| {
             let ext = init_production_shell(cx);
             set_pdf_writer(cx, writer);
-            let window = open_shell_window(cx);
-            let mut prompts = control.take_prompt_receiver();
-
-            control.register_gate(gate_for_app);
-            let (results, _done_rx) = start_export(
-                &ext,
-                window,
-                cx,
-                long_document(CANARY_BODY, LONG_PARAGRAPHS),
-                PrintOptions::default(),
-                PdfDestination::Path(target_in_app),
-            );
-            let results_for_quit = results.clone();
-            control.on_platform_quit(move || {
-                *r_quit.lock().unwrap() = results_for_quit.lock().unwrap().clone();
-            });
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
-                    .await
-                    .expect("export entered print-layout on background worker");
-                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                    .await
-                    .expect("quit prompt for Cancel during layout");
-                prompt.answer_label(CANCEL_AND_QUIT);
-                yield_foreground(cx, 4).await;
-                release.release();
+                let window = __open_1.await;
+
+                let mut prompts = control.take_prompt_receiver();
+
+                control.register_gate(gate_for_app);
+                let (results, _done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        long_document(CANARY_BODY, LONG_PARAGRAPHS),
+                        PrintOptions::default(),
+                        PdfDestination::Path(target_in_app),
+                    )
+                });
+                let results_for_quit = results.clone();
+                control.on_platform_quit(move || {
+                    *r_quit.lock().unwrap() = results_for_quit.lock().unwrap().clone();
+                });
+
+                cx.spawn(async move |cx| {
+                    wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
+                        .await
+                        .expect("export entered print-layout on background worker");
+                    cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                        .await
+                        .expect("quit prompt for Cancel during layout");
+                    prompt.answer_label(CANCEL_AND_QUIT);
+                    yield_foreground(cx, 4).await;
+                    release.release();
+                })
+                .detach();
             })
             .detach();
         })
@@ -586,33 +593,40 @@ fn choose_owner_close_before_dialog_logs_cancelled_without_jobs_errors_or_canari
             let ext = init_production_shell(cx);
             set_pdf_chooser(cx, Box::new(chooser_in_app));
             set_pdf_writer(cx, writer);
-            let owner = open_shell_window(cx);
-            let _keeper = open_shell_window(cx);
-
-            control.register_gate(gate_for_app);
-            let (results, done_rx) = start_export(
-                &ext,
-                owner,
-                cx,
-                long_document(CANARY_BODY, LONG_PARAGRAPHS),
-                PrintOptions::default(),
-                PdfDestination::Choose,
-            );
-
+            let __open_1 = open_shell_window(cx);
+            let __open_2 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
-                    .await
-                    .expect("Choose preflight entered print-layout");
-                assert!(!control.simulate_close(owner.into()));
-                yield_foreground(cx, 6).await;
-                release.release();
-                let delivered = wait_with_timeout(done_rx, cx, LAYOUT_ENTER_TIMEOUT)
-                    .await
-                    .expect("Choose export cancelled on owner window close");
-                assert_eq!(delivered, PdfExportResult::Cancelled);
-                yield_foreground(cx, 4).await;
-                *r_out.lock().unwrap() = results.lock().unwrap().clone();
-                control.finish();
+                let owner = __open_1.await;
+                let _keeper = __open_2.await;
+
+                control.register_gate(gate_for_app);
+                let (results, done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        owner,
+                        cx,
+                        long_document(CANARY_BODY, LONG_PARAGRAPHS),
+                        PrintOptions::default(),
+                        PdfDestination::Choose,
+                    )
+                });
+
+                cx.spawn(async move |cx| {
+                    wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
+                        .await
+                        .expect("Choose preflight entered print-layout");
+                    assert!(!control.simulate_close(owner.into()));
+                    yield_foreground(cx, 6).await;
+                    release.release();
+                    let delivered = wait_with_timeout(done_rx, cx, LAYOUT_ENTER_TIMEOUT)
+                        .await
+                        .expect("Choose export cancelled on owner window close");
+                    assert_eq!(delivered, PdfExportResult::Cancelled);
+                    yield_foreground(cx, 4).await;
+                    *r_out.lock().unwrap() = results.lock().unwrap().clone();
+                    control.finish();
+                })
+                .detach();
             })
             .detach();
         })

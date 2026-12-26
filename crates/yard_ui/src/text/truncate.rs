@@ -90,7 +90,8 @@ impl Line {
                 // Keep GPUI's usual end cut, backing up to a whole grapheme.
                 let mut wrapper = cx.text_system().line_wrapper(style.font(), full.font_size);
                 let end = wrapper
-                    .should_truncate_line(&self.text, width, ELLIPSIS, self.mode)
+                    .truncation_range(&self.text, width, ELLIPSIS, self.mode)
+                    .map(|range| range.start)
                     .unwrap_or_else(|| full.index_for_x(budget).unwrap_or(0));
                 (boundaries.partition_point(|&i| i <= end) - 1, count)
             }

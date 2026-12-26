@@ -497,7 +497,7 @@ impl Menu {
                     }
                     let available_here = item.shortcut_focus.as_ref().map_or_else(
                         || window.is_action_available(action.as_ref(), cx),
-                        |focus| window.is_action_available_in(action.as_ref(), focus),
+                        |focus| window.is_action_available_in(action.as_ref(), focus, cx),
                     );
                     item.disabled |=
                         !available_here && !has_global_action(action.as_ref(), window, cx);
@@ -660,7 +660,7 @@ impl Menu {
                     {
                         state.borrow_mut().pending_focus = false;
                         if trigger.is_focused(window)
-                            && window.is_action_available_in(&MenuRun, &focus)
+                            && window.is_action_available_in(&MenuRun, &focus, cx)
                         {
                             focus.focus(window, cx);
                         } else {
@@ -1146,16 +1146,6 @@ impl<F: Fn(Size<Pixels>, Size<Pixels>) -> Point<Pixels>> WindowPlacement<F> {
             child: child.into_any_element(),
             origin,
         }
-    }
-}
-
-impl<F: Fn(Size<Pixels>, Size<Pixels>) -> Point<Pixels> + 'static> IntoElement
-    for WindowPlacement<F>
-{
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

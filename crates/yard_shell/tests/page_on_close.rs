@@ -105,17 +105,29 @@ fn every_quit_path_closes_each_open_tab_once(cx: &mut TestAppContext) {
             let window = if let Some(app) = &app {
                 app.window().into()
             } else {
-                run.update(|cx| {
+                let task = run.update(|cx| {
                     yard_ui::init(cx);
                     yard_shell::bind_default_keys(cx);
                     yard_shell::handle_quit(cx);
                     let ext = Extension::new(cx, "pages").unwrap();
                     pages(cx, &ext);
-                    gpui::AnyWindowHandle::from(
-                        cx.open_window(Default::default(), yard_shell::new_shell)
-                            .unwrap(),
-                    )
-                })
+                    cx.open_window(Default::default(), yard_shell::new_shell)
+                });
+                let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let out = slot.clone();
+                run.update(|cx| {
+                    cx.spawn(async move |_| {
+                        *out.borrow_mut() = Some(task.await);
+                    })
+                    .detach();
+                });
+                run.run_until_parked();
+                gpui::AnyWindowHandle::from(
+                    slot.borrow_mut()
+                        .take()
+                        .expect("window open task completed")
+                        .unwrap(),
+                )
             };
             let mut visual = gpui::VisualTestContext::from_window(window, &run);
             visual.update(|window, cx| {
@@ -129,11 +141,21 @@ fn every_quit_path_closes_each_open_tab_once(cx: &mut TestAppContext) {
                 window.refresh();
                 let _ = window.draw(cx);
             });
-            let other: gpui::AnyWindowHandle = run
-                .update(|cx| {
-                    cx.open_window(Default::default(), yard_shell::new_shell)
-                        .unwrap()
+            let task = run.update(|cx| cx.open_window(Default::default(), yard_shell::new_shell));
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            run.update(|cx| {
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
                 })
+                .detach();
+            });
+            run.run_until_parked();
+            let other: gpui::AnyWindowHandle = slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
                 .into();
             other
                 .update(&mut run, |_, window, cx| {

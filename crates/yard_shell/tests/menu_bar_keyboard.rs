@@ -147,10 +147,25 @@ fn setup_with(
         configure(cx, &ext);
         ext
     });
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), viewport);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.update(|window, _| window.activate_window());
@@ -1361,6 +1376,8 @@ fn access_keys_automatic_letters_case_insensitive_typed_char_and_other_layout(
     );
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn macos_set_menus_strips_access_key_marks_before_gpui(cx: &mut TestAppContext) {

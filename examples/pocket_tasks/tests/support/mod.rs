@@ -242,7 +242,9 @@ impl RunningApp {
 
         let application = pocket_tasks::startup::application();
         let tray_backend = TrayBackend::memory();
-        let window = cx.update(|cx| {
+        let opened = std::rc::Rc::new(RefCell::new(None));
+        let slot = opened.clone();
+        cx.update(|cx| {
             let product = application.product;
             cx.set_app_identity(product.identifier, product.name);
             yard_app::init_with_backends(
@@ -258,12 +260,20 @@ impl RunningApp {
                     autostart_backend: Some(AutostartBackend::memory()),
                 },
             );
-            let window = yard_app::open_window(cx, application, None, None)
-                .downcast::<Shell>()
-                .expect("application opened a Shell window");
-            files_ready(cx);
-            window
+            let pending = yard_app::open_window(cx, application, None, None);
+            cx.spawn(async move |_| {
+                *slot.borrow_mut() = Some(pending.await);
+            })
+            .detach();
         });
+        cx.run_until_parked();
+        let window = opened
+            .borrow_mut()
+            .take()
+            .expect("application opened a window")
+            .downcast::<Shell>()
+            .expect("application opened a Shell window");
+        cx.update(files_ready);
 
         cx.simulate_window_resize(window.into(), size(px(VIEWPORT_WIDTH), px(VIEWPORT_HEIGHT)));
         let mut running = Self {

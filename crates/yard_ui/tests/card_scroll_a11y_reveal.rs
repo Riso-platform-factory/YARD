@@ -86,14 +86,6 @@ impl PrepaintProbe {
     }
 }
 
-impl IntoElement for PrepaintProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for PrepaintProbe {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -842,14 +834,6 @@ impl PanicOnLayout {
     }
 }
 
-impl IntoElement for PanicOnLayout {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for PanicOnLayout {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -912,14 +896,6 @@ impl AutoscrollProbe {
             child: child.into_any_element(),
             captured,
         }
-    }
-}
-
-impl IntoElement for AutoscrollProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

@@ -1,10 +1,11 @@
 use super::ImageSource;
 use super::test_support::{DecodeRefusal, ImageProbe};
 use gpui::{
-    AssetSource, BackgroundExecutor, DevicePixels, RenderImage, SvgRenderer, SvgSize, size,
+    AssetSource, BackgroundExecutor, DevicePixels, ImageFrame, RenderImage, SvgRenderer, SvgSize,
+    size,
 };
 use image::{
-    DynamicImage, Frame, ImageDecoder, ImageFormat, Limits, Rgba,
+    DynamicImage, ImageDecoder, ImageFormat, Limits, Rgba,
     codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
 };
 use std::{
@@ -13,6 +14,7 @@ use std::{
     io::{Cursor, Read},
     path::Path,
     sync::Arc,
+    time::Duration,
 };
 use tracing::Span;
 
@@ -161,7 +163,10 @@ impl Job {
         for pixel in pixels.pixels_mut() {
             pixel.0.swap(0, 2);
         }
-        Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+        let (width, height) = pixels.dimensions();
+        let frame = ImageFrame::from_bgra(width, height, pixels.into_raw(), Duration::ZERO)
+            .map_err(|_| Failure::Refused(DecodeRefusal::Dimensions))?;
+        Ok(Arc::new(RenderImage::from_frames([frame])))
     }
 
     async fn before_decode(&self) {

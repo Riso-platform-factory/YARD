@@ -134,8 +134,9 @@ struct A11yStubWindow {
 
 impl A11yStubWindow {
     fn new(params: WindowParams, a11y_callbacks: SharedCallbacks, latest_tree: SharedTree) -> Self {
-        let bounds = if params.bounds.size.width > px(0.) && params.bounds.size.height > px(0.) {
-            params.bounds
+        let bounds = params.window_bounds.get_bounds();
+        let bounds = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            bounds
         } else {
             Bounds::new(Point::default(), size(px(360.), px(VIEWPORT_HEIGHT)))
         };
@@ -654,6 +655,8 @@ fn find_node(tree: &TreeUpdate, role: Role, label: &str) -> (NodeId, Node) {
         })
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[test]
 fn accesskit_click_activates_offscreen_buttons_and_ignores_disabled_buttons() {
     let dispatcher = TestA11yDispatcher::new();
@@ -682,139 +685,143 @@ fn accesskit_click_activates_offscreen_buttons_and_ignores_disabled_buttons() {
 
     Application::with_platform(platform).run(move |cx| {
         yard_ui::init(cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        Point::default(),
-                        size(px(360.), px(VIEWPORT_HEIGHT)),
-                    ))),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    cx.new(|_| ScrollButtonsView {
-                        counts: counts_for_app,
-                    })
-                },
-            )
-            .expect("open test a11y window");
-
-        // Activate accessibility so GPUI builds the AccessKit tree and registers
-        // per-node action listeners during paint.
-        {
-            let guard = callbacks_for_app.lock().unwrap_or_else(|e| e.into_inner());
-            let callbacks = guard
-                .as_ref()
-                .expect("a11y_init called when opening window");
-            let _ = (callbacks.activation)();
-        }
-
-        let _ = AnyWindowHandle::from(window).update(cx, |_, window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-            assert!(
-                window.is_a11y_active(),
-                "accessibility must be active after activation callback and draw"
-            );
-        });
-
-        let tree = tree_for_app
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .expect("drawing with a11y active publishes an AccessKit TreeUpdate");
-
-        let targets = [
-            ("visible_button", Role::Button, "Visible button"),
-            (
-                "visible_disabled_button_before",
-                Role::Button,
-                "Visible disabled button before",
-            ),
-            (
-                "visible_disabled_button_after",
-                Role::Button,
-                "Visible disabled button after",
-            ),
-            ("visible_icon", Role::Button, "Visible icon"),
-            (
-                "visible_disabled_icon_before",
-                Role::Button,
-                "Visible disabled icon before",
-            ),
-            (
-                "visible_disabled_icon_after",
-                Role::Button,
-                "Visible disabled icon after",
-            ),
-            ("offscreen_switch", Role::Switch, "Offscreen switch"),
-            ("offscreen_button", Role::Button, "Offscreen button"),
-            (
-                "offscreen_disabled_button_before",
-                Role::Button,
-                "Offscreen disabled button before",
-            ),
-            (
-                "offscreen_disabled_button_after",
-                Role::Button,
-                "Offscreen disabled button after",
-            ),
-            ("offscreen_icon", Role::Button, "Offscreen icon"),
-            (
-                "offscreen_disabled_icon_before",
-                Role::Button,
-                "Offscreen disabled icon before",
-            ),
-            (
-                "offscreen_disabled_icon_after",
-                Role::Button,
-                "Offscreen disabled icon after",
-            ),
-        ];
-
-        let mut node_ids = Vec::with_capacity(targets.len());
-        {
-            let mut bounds_map = bounds_for_app.lock().unwrap_or_else(|e| e.into_inner());
-            for (key, role, label) in targets {
-                let (node_id, node) = find_node(&tree, role, label);
-                let rect = node
-                    .bounds()
-                    .unwrap_or_else(|| panic!("node {label:?} has bounds"));
-                bounds_map.insert(key, (rect.y0, rect.y1));
-                node_ids.push(node_id);
-            }
-        }
-
-        // Dispatch AccessKit Action::Click to every target node through GPUI's
-        // real a11y action channel.
-        {
-            let guard = callbacks_for_app.lock().unwrap_or_else(|e| e.into_inner());
-            let callbacks = guard.as_ref().expect("a11y callbacks present");
-            for target_node in node_ids {
-                (callbacks.action)(ActionRequest {
-                    action: A11yAction::Click,
-                    target_tree: TreeId::ROOT,
-                    target_node,
-                    data: None,
-                });
-            }
-        }
-
-        // Yield across foreground turns so Window's action_receiver task handles
-        // every queued ActionRequest before quitting the loop.
+        let open_task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Point::default(),
+                    size(px(360.), px(VIEWPORT_HEIGHT)),
+                ))),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|_| ScrollButtonsView {
+                    counts: counts_for_app,
+                })
+            },
+        );
         cx.spawn(async move |cx| {
-            for _ in 0..32 {
-                let (tx, rx) = oneshot::channel::<()>();
-                cx.update(|cx| {
-                    cx.foreground_executor()
-                        .spawn(async move {
-                            let _ = tx.send(());
-                        })
-                        .detach();
-                });
-                let _ = rx.await;
+            let window = open_task.await.expect("open test a11y window");
+
+            // Activate accessibility so GPUI builds the AccessKit tree and registers
+            // per-node action listeners during paint.
+            {
+                let guard = callbacks_for_app.lock().unwrap_or_else(|e| e.into_inner());
+                let callbacks = guard
+                    .as_ref()
+                    .expect("a11y_init called when opening window");
+                let _ = (callbacks.activation)();
             }
-            cx.update(|cx| cx.quit());
+
+            let _ = AnyWindowHandle::from(window).update(cx, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert!(
+                    window.is_a11y_active(),
+                    "accessibility must be active after activation callback and draw"
+                );
+            });
+
+            let tree = tree_for_app
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .expect("drawing with a11y active publishes an AccessKit TreeUpdate");
+
+            let targets = [
+                ("visible_button", Role::Button, "Visible button"),
+                (
+                    "visible_disabled_button_before",
+                    Role::Button,
+                    "Visible disabled button before",
+                ),
+                (
+                    "visible_disabled_button_after",
+                    Role::Button,
+                    "Visible disabled button after",
+                ),
+                ("visible_icon", Role::Button, "Visible icon"),
+                (
+                    "visible_disabled_icon_before",
+                    Role::Button,
+                    "Visible disabled icon before",
+                ),
+                (
+                    "visible_disabled_icon_after",
+                    Role::Button,
+                    "Visible disabled icon after",
+                ),
+                ("offscreen_switch", Role::Switch, "Offscreen switch"),
+                ("offscreen_button", Role::Button, "Offscreen button"),
+                (
+                    "offscreen_disabled_button_before",
+                    Role::Button,
+                    "Offscreen disabled button before",
+                ),
+                (
+                    "offscreen_disabled_button_after",
+                    Role::Button,
+                    "Offscreen disabled button after",
+                ),
+                ("offscreen_icon", Role::Button, "Offscreen icon"),
+                (
+                    "offscreen_disabled_icon_before",
+                    Role::Button,
+                    "Offscreen disabled icon before",
+                ),
+                (
+                    "offscreen_disabled_icon_after",
+                    Role::Button,
+                    "Offscreen disabled icon after",
+                ),
+            ];
+
+            let mut node_ids = Vec::with_capacity(targets.len());
+            {
+                let mut bounds_map = bounds_for_app.lock().unwrap_or_else(|e| e.into_inner());
+                for (key, role, label) in targets {
+                    let (node_id, node) = find_node(&tree, role, label);
+                    let rect = node
+                        .bounds()
+                        .unwrap_or_else(|| panic!("node {label:?} has bounds"));
+                    bounds_map.insert(key, (rect.y0, rect.y1));
+                    node_ids.push(node_id);
+                }
+            }
+
+            // Dispatch AccessKit Action::Click to every target node through GPUI's
+            // real a11y action channel.
+            {
+                let guard = callbacks_for_app.lock().unwrap_or_else(|e| e.into_inner());
+                let callbacks = guard.as_ref().expect("a11y callbacks present");
+                for target_node in node_ids {
+                    (callbacks.action)(ActionRequest {
+                        action: A11yAction::Click,
+                        target_tree: TreeId::ROOT,
+                        target_node,
+                        data: None,
+                    });
+                }
+            }
+
+            // Yield across foreground turns so Window's action_receiver task handles
+            // every queued ActionRequest before quitting the loop.
+            cx.update(|cx| {
+                cx.spawn(async move |cx| {
+                    for _ in 0..32 {
+                        let (tx, rx) = oneshot::channel::<()>();
+                        cx.update(|cx| {
+                            cx.foreground_executor()
+                                .spawn(async move {
+                                    let _ = tx.send(());
+                                })
+                                .detach();
+                        });
+                        let _ = rx.await;
+                    }
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
         })
         .detach();
     });

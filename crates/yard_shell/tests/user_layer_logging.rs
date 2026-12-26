@@ -198,10 +198,25 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
             assert_eq!(shell::user_layer_len(cx), 1);
             (host, guest)
         });
-        let window = app.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+        let window = {
+            let __yard_open =
+                app.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         let any_window = gpui::AnyWindowHandle::from(window);
         app.simulate_window_resize(window.into(), gpui::size(px(900.), px(600.)));
         window
@@ -551,10 +566,25 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         // Opening another shell must preserve the first startup default and layer.
         app.update(|cx| guest.set_hidden(cx, "b", true));
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-        let second = app.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+        let second = {
+            let __yard_open =
+                app.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
         second
             .update(&mut app, |_, window, cx| guest.reset_layout(window, cx))

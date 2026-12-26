@@ -395,6 +395,7 @@ struct Harness {
     alpha: Option<Extension>,
     beta: Option<Extension>,
     cards: BTreeMap<String, gpui::WeakEntity<StatefulCard>>,
+    close_after_file: bool,
     opened_urls: Vec<String>,
     opened_files: Vec<Vec<PathBuf>>,
     url_observations: Vec<(usize, bool, String)>,
@@ -442,6 +443,13 @@ fn tour_extension(cx: &mut App, ext: &Extension) {
         harness
             .file_observations
             .push((windows, active, paths.to_vec()));
+        if harness.close_after_file {
+            let host = cx.windows()[0];
+            cx.defer(move |cx| {
+                host.update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+            });
+        }
     });
     cx.default_global::<Harness>().tour = Some(ext.clone());
 }
@@ -663,7 +671,9 @@ fn platform_default_policy_is_initial_and_decides_by_system(cx: &mut TestAppCont
         );
 
         // Open a second window; closing the first must not trigger last-window-closed.
-        let second = app.update(|cx| yard_app::open_window(cx, test_app(), None, None));
+        let pending = app.update(|cx| yard_app::open_window(cx, test_app(), None, None));
+        app.run_until_parked();
+        let second = futures::FutureExt::now_or_never(pending).expect("window open completed");
         draw(second, &mut app);
         assert_eq!(app.read(|cx| cx.windows().len()), 2);
 
@@ -1129,8 +1139,10 @@ fn reopen_restores_closed_window_bounds(cx: &mut TestAppContext) {
             point(px(120.), px(80.)),
             size(px(912.), px(640.)),
         ));
-        let custom =
+        let pending =
             app.update(|cx| yard_app::open_window(cx, test_app(), None, Some(custom_bounds)));
+        app.run_until_parked();
+        let custom = futures::FutureExt::now_or_never(pending).expect("window open completed");
         draw(custom, &mut app);
         request_close(initial, &app);
         assert_eq!(app.read(|cx| cx.windows()), vec![custom]);
@@ -1936,4 +1948,329 @@ fn single_instance_request_with_window_open_delivers_before_activating(cx: &mut 
             "with a window open, delivery must happen before activation: {timeline:#?}",
         );
     });
+}
+
+#[gpui::test]
+fn single_instance_relaunch_with_one_refusal_waits_for_retry_and_preserves_order(
+    cx: &mut TestAppContext,
+) {
+    captured(cx, |cx, trace| {
+        let temp = TempDir::new();
+        let paths = Paths::under(temp.path());
+        let mut app = cx.new_app();
+        let window = boot(&mut app, &paths);
+
+        let (requests, received) = futures::channel::mpsc::unbounded();
+        app.update(|cx| {
+            yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive);
+            yard_shell::handle_instance_requests(cx, received, "northstar");
+        });
+
+        request_close(window, &app);
+        assert!(app.read(|cx| cx.windows().is_empty()));
+
+        let (first_file_arg, first_path) = test_file_arg_and_path("first.labnote");
+        let (second_file_arg, second_path) = test_file_arg_and_path("second.labnote");
+        let first_url = "northstar://tour/first".to_owned();
+        let second_url = "northstar://tour/second".to_owned();
+        let (span_mark, event_mark) = trace.mark();
+
+        app.update(yard_app::refuse_window_creation);
+        requests
+            .unbounded_send(
+                yard_shell::encode_request(&[first_file_arg, first_url.clone()]).unwrap(),
+            )
+            .unwrap();
+        requests
+            .unbounded_send(
+                yard_shell::encode_request(&[second_file_arg, second_url.clone()]).unwrap(),
+            )
+            .unwrap();
+        app.run_until_parked();
+
+        assert_eq!(
+            app.read(|cx| cx.windows().len()),
+            1,
+            "relaunch with one refusal must fall back to opening one window",
+        );
+
+        let (opened_files, opened_urls, file_obs, url_obs) = app.read(|cx| {
+            let h = cx.global::<Harness>();
+            (
+                h.opened_files.clone(),
+                h.opened_urls.clone(),
+                h.file_observations.clone(),
+                h.url_observations.clone(),
+            )
+        });
+        assert_eq!(
+            opened_files,
+            vec![vec![first_path], vec![second_path]],
+            "queued relaunch file requests must deliver in FIFO order after retry succeeds",
+        );
+        assert_eq!(
+            opened_urls,
+            vec![first_url, second_url],
+            "queued relaunch URL requests must deliver in FIFO order after retry succeeds",
+        );
+        assert!(
+            file_obs.iter().all(|(count, _, _)| *count == 1)
+                && url_obs.iter().all(|(count, _, _)| *count == 1),
+            "every relaunch delivery must see an open window: files={file_obs:?} urls={url_obs:?}",
+        );
+
+        assert_eq!(
+            trace.span_count_since(span_mark, "instance-request"),
+            2,
+            "each request gets its own instance-request span",
+        );
+        let captured = trace.0.lock().unwrap();
+        let instance_events: Vec<_> = captured.events[event_mark..]
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::WARN
+                    && event.message == "could not reopen a window for the instance request"
+            })
+            .collect();
+        assert!(
+            instance_events.is_empty(),
+            "one refusal followed by retry success must not warn as failed: {instance_events:#?}",
+        );
+        let delivery_spans: Vec<_> = captured.spans.range((span_mark + 1)..).collect();
+        assert!(
+            delivery_spans
+                .iter()
+                .filter(|(_, span)| span.name == "files-open")
+                .count()
+                == 2,
+            "both file requests must enter files-open spans",
+        );
+    });
+}
+
+#[gpui::test]
+fn queued_launches_reopen_after_deferred_host_close(cx: &mut TestAppContext) {
+    captured(cx, |cx, trace| {
+        for count in [2, 3] {
+            let temp = TempDir::new();
+            let mut app = cx.new_app();
+            let window = boot(&mut app, &Paths::under(temp.path()));
+            let (requests, received) = futures::channel::mpsc::unbounded();
+            app.update(|cx| {
+                yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive);
+                cx.global_mut::<Harness>().close_after_file = true;
+                yard_shell::handle_instance_requests(cx, received, "northstar");
+            });
+            request_close(window, &app);
+            let (mark, _) = trace.mark();
+            let mut expected = Vec::new();
+            for i in 0..count {
+                let (arg, path) = test_file_arg_and_path(&format!("launch-{i}.labnote"));
+                expected.push(vec![path]);
+                requests
+                    .unbounded_send(yard_shell::encode_request(&[arg]).unwrap())
+                    .unwrap();
+            }
+            app.run_until_parked();
+            app.read(|cx| {
+                let harness = cx.global::<Harness>();
+                assert_eq!(harness.opened_files, expected);
+                assert!(harness.file_observations.iter().all(|(n, _, _)| *n == 1));
+                assert!(cx.windows().is_empty());
+            });
+            assert_eq!(trace.span_count_since(mark, "window-open"), count);
+        }
+    });
+}
+
+#[gpui::test]
+fn queued_launches_reopen_after_unrelated_extension_refusal(cx: &mut TestAppContext) {
+    captured(cx, |cx, trace| {
+        let temp = TempDir::new();
+        let mut app = cx.new_app();
+        let window = boot(&mut app, &Paths::under(temp.path()));
+        let (requests, received) = futures::channel::mpsc::unbounded();
+        app.update(|cx| {
+            yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive);
+            yard_shell::handle_instance_requests(cx, received, "northstar");
+        });
+        request_close(window, &app);
+        let (mark, _) = trace.mark();
+        let ext = tour(&app);
+        let mut expected = Vec::new();
+        let pending = app.update(|cx| {
+            yard_app::refuse_window_creation(cx);
+            let task = ext.open_window(cx, Default::default()).unwrap();
+            for name in ["first.labnote", "second.labnote"] {
+                let (arg, path) = test_file_arg_and_path(name);
+                expected.push(vec![path]);
+                requests
+                    .unbounded_send(yard_shell::encode_request(&[arg]).unwrap())
+                    .unwrap();
+            }
+            task
+        });
+        app.run_until_parked();
+        assert!(matches!(
+            futures::FutureExt::now_or_never(pending),
+            Some(Err(yard_shell::WindowOpenError::Platform))
+        ));
+        app.read(|cx| {
+            assert_eq!(cx.global::<Harness>().opened_files, expected);
+            assert_eq!(cx.windows().len(), 1);
+        });
+        assert_eq!(trace.span_count_since(mark, "window-open"), 2);
+    });
+}
+
+#[gpui::test]
+fn empty_launch_activates_the_host_after_a_pending_open(cx: &mut TestAppContext) {
+    check_pending_activation(cx, false);
+}
+
+#[gpui::test]
+fn empty_launch_queued_behind_reopen_activates_live_window(cx: &mut TestAppContext) {
+    check_pending_activation(cx, true);
+}
+
+fn check_pending_activation(cx: &mut TestAppContext, file_first: bool) {
+    captured(cx, |cx, _| {
+        let temp = TempDir::new();
+        let mut app = cx.new_app();
+        let window = boot(&mut app, &Paths::under(temp.path()));
+        let (requests, received) = futures::channel::mpsc::unbounded();
+        app.update(|cx| {
+            yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive);
+            yard_shell::handle_instance_requests(cx, received, "northstar");
+        });
+        request_close(window, &app);
+        let held = app.update(yard_shell::begin_window_open);
+        let (arg, path) = test_file_arg_and_path("activation.labnote");
+        let args = if file_first { vec![arg] } else { Vec::new() };
+        requests
+            .unbounded_send(yard_shell::encode_request(&args).unwrap())
+            .unwrap();
+        app.run_until_parked();
+        let task = app.update(|cx| yard_app::open_window(cx, test_app(), None, None));
+        app.run_until_parked();
+        let host = futures::FutureExt::now_or_never(task).unwrap();
+        VisualTestContext::from_window(host, &app).deactivate_window();
+        if file_first {
+            requests
+                .unbounded_send(yard_shell::encode_request(&[]).unwrap())
+                .unwrap();
+        }
+        app.run_until_parked();
+        assert!(!app.read(live_active_window));
+        app.update(|cx| held.settle(cx));
+        app.run_until_parked();
+        app.read(|cx| {
+            let harness = cx.global::<Harness>();
+            if file_first {
+                assert_eq!(harness.opened_files, [vec![path]]);
+                assert!(!harness.file_observations[0].1);
+            } else {
+                assert!(harness.opened_files.is_empty());
+            }
+            assert!(live_active_window(cx));
+        });
+    });
+}
+
+#[gpui::test]
+fn single_instance_relaunch_with_total_refusal_warns_inside_instance_request(
+    cx: &mut TestAppContext,
+) {
+    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    DIAGNOSTIC_ERRORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    let trace = Trace::default();
+    tracing::subscriber::with_default(trace.clone(), || {
+        let temp = TempDir::new();
+        let paths = Paths::under(temp.path());
+        let mut app = cx.new_app();
+        let window = boot(&mut app, &paths);
+
+        let (requests, received) = futures::channel::mpsc::unbounded();
+        app.update(|cx| {
+            yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive);
+            yard_shell::handle_instance_requests(cx, received, "northstar");
+        });
+
+        request_close(window, &app);
+        assert!(app.read(|cx| cx.windows().is_empty()));
+
+        let (file_arg, _) = test_file_arg_and_path("refused.labnote");
+        let (_, event_mark) = trace.mark();
+
+        // Kept-session reopen attempts saved placement, unplaced session restore,
+        // and then the fresh-window fallback; refuse all three.
+        app.update(|cx| yard_app::refuse_window_creations(cx, 3));
+        let request = yard_shell::encode_request(&[file_arg]).unwrap();
+        for _ in 0..3 {
+            requests.unbounded_send(request.clone()).unwrap();
+        }
+        app.run_until_parked();
+
+        assert!(
+            app.read(|cx| cx.windows().is_empty()),
+            "total refusal must leave no window open",
+        );
+        assert!(
+            app.read(|cx| cx.global::<Harness>().opened_files.is_empty()),
+            "total refusal must not deliver files without a window",
+        );
+
+        let captured = trace.0.lock().unwrap();
+        let warnings: Vec<_> = captured.events[event_mark..]
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::WARN
+                    && event.message == "could not reopen a window for the instance request"
+                    && event.span_stack.iter().any(|id| {
+                        captured
+                            .spans
+                            .get(id)
+                            .is_some_and(|span| span.name == "instance-request")
+                    })
+            })
+            .collect();
+        assert_eq!(
+            warnings.len(),
+            3,
+            "total refusal must warn inside instance-request: {:#?}",
+            &captured.events[event_mark..]
+        );
+        let groups: std::collections::BTreeSet<_> = warnings
+            .iter()
+            .map(|event| event.span_stack.last().unwrap())
+            .collect();
+        assert_eq!(
+            groups.len(),
+            3,
+            "each dropped request must warn in its own span"
+        );
+    });
+    assert!(
+        trace
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entered
+            .is_empty(),
+        "every entered tracing span must be exited"
+    );
+    assert!(
+        trace.tracing_errors().is_empty(),
+        "unexpected tracing ERRORs: {:#?}",
+        trace.tracing_errors()
+    );
+    assert_eq!(
+        diagnostic_errors(),
+        vec!["[yard_app::startup] a new window could not be opened (platform)"],
+        "expected exactly the single platform-refusal diagnostic ERROR"
+    );
 }

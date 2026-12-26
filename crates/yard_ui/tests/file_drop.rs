@@ -1,6 +1,9 @@
 #[path = "support/file_drop.rs"]
 mod support;
 
+#[path = "support/quads.rs"]
+mod quads;
+
 use gpui::{
     FileDropEvent, TestAppContext, VisualTestContext,
     accesskit::{Live, Node, Role},
@@ -289,7 +292,7 @@ fn only_inner_target_shows_hover_when_nested_policies_conflict(cx: &mut TestAppC
     visual.update(|window, cx| {
         let background = yard_ui::color("drop_target_background", cx).unwrap();
         let border = yard_ui::color("drop_target_border", cx).unwrap();
-        let quads = window.painted_quads();
+        let quads = quads::reconstruct_quads(&window.painted_quads());
         let backgrounds: Vec<_> = quads
             .iter()
             .filter(|quad| quad.background == background.into())

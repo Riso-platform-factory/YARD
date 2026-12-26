@@ -77,6 +77,8 @@ fn clipboard_round_trips_and_returns_none_for_a_missing_kind(cx: &mut TestAppCon
     });
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[gpui::test]
 fn clipboard_refuses_inputs_over_each_limit_on_read_and_write(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -153,6 +155,8 @@ fn clipboard_refuses_inputs_over_each_limit_on_read_and_write(cx: &mut TestAppCo
     });
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[gpui::test]
 fn clipboard_checks_png_headers_without_decoding_pixels(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -171,6 +175,8 @@ fn clipboard_checks_png_headers_without_decoding_pixels(cx: &mut TestAppContext)
     });
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[gpui::test]
 fn clipboard_refuses_other_image_formats_without_decoding(cx: &mut TestAppContext) {
     cx.update(|cx| {

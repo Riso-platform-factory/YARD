@@ -6,6 +6,8 @@
 //!   seam reports unavailable (as on Wayland), and translates both the label and unavailable
 //!   announcement in `vi`.
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     AnyWindowHandle, App, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext, Window,
     WindowId, WindowOptions,
@@ -168,6 +170,8 @@ fn menu_row_selector(index: usize) -> &'static str {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[gpui::test]
 fn sample_app_window_menu_tracks_always_on_top_across_windows_unavailability_and_locale(
     cx: &mut TestAppContext,
@@ -329,6 +333,8 @@ fn sample_app_window_menu_tracks_always_on_top_across_windows_unavailability_and
     });
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn topmost_menu_state(cx: &App) -> Option<(bool, bool)> {
     fn find_item(items: &[OwnedMenuItem]) -> Option<(bool, bool)> {
         items.iter().find_map(|item| match item {
@@ -353,11 +359,24 @@ fn topmost_menu_state(cx: &App) -> Option<(bool, bool)> {
 fn gpui_menus_track_active_window_always_on_top_state(cx: &mut TestAppContext) {
     let backend = FakeAlwaysOnTopBackend::new();
     let app = boot_sample_app(cx, json!({}));
-    let second = cx.update(|cx| {
+    let task = cx.update(|cx| {
         set_always_on_top_backend(cx, Box::new(backend.clone()));
         cx.open_window(WindowOptions::default(), yard_shell::new_shell)
-            .unwrap()
     });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    let second = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
     let mut first = app.visual(cx);
     let mut second = VisualTestContext::from_window(second.into(), cx);
 
@@ -381,7 +400,7 @@ fn gpui_menus_track_active_window_always_on_top_state(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn always_on_top_menu_and_command_require_the_part(cx: &mut TestAppContext) {
-    let window = cx.update(|cx| {
+    let task = cx.update(|cx| {
         yard_ui::init(cx);
         yard_shell::init(cx);
         yard_shell::bind_default_keys(cx);
@@ -394,8 +413,21 @@ fn always_on_top_menu_and_command_require_the_part(cx: &mut TestAppContext) {
             yard::menus::menus(&yard::startup::application().product, cx),
         );
         cx.open_window(WindowOptions::default(), yard_shell::new_shell)
-            .unwrap()
     });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    let window = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
     let menu_before = cx.read(topmost_menu_state);
     cx.simulate_window_resize(window.into(), size(px(1000.), px(640.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);

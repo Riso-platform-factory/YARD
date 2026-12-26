@@ -205,12 +205,6 @@ impl<E> Produced<E> {
         self
     }
 }
-impl<E: Element> IntoElement for Produced<E> {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl<E: Element> Element for Produced<E> {
     type RequestLayoutState = E::RequestLayoutState;
     type PrepaintState = E::PrepaintState;

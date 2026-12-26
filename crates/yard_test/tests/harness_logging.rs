@@ -146,3 +146,63 @@ fn harness_logs_boot_and_settings_write_groups(cx: &mut TestAppContext) {
         trace.assert_no_errors();
     });
 }
+
+#[gpui::test]
+fn extension_window_tasks_keep_the_callers_span(cx: &mut TestAppContext) {
+    let app = TestApp::builder().boot(cx);
+    let ext = cx.update(|cx| {
+        yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::KeepAlive);
+        Extension::new(cx, "opener").unwrap()
+    });
+    assert!(!app.visual(cx).simulate_close());
+    cx.run_until_parked();
+
+    for window_count in 0..=1 {
+        for refuse in [true, false] {
+            assert_eq!(cx.windows().len(), window_count);
+            capture_trace(|trace| {
+                let task = tracing::info_span!("extension-request").in_scope(|| {
+                    cx.update(|cx| {
+                        if refuse {
+                            yard_app::refuse_window_creation(cx);
+                        }
+                        ext.open_window(
+                            cx,
+                            yard_shell::WindowOptions {
+                                always_on_top: Some(true),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap()
+                    })
+                });
+                cx.run_until_parked();
+                drop(task);
+                let caller = trace.group("extension-request").unwrap();
+                let groups = trace.groups();
+                let under_caller = |id| is_in_subtree(&groups, id, caller.id);
+                assert!(
+                    under_caller(Some(trace.group("window-open").unwrap().id)),
+                    "{groups:#?}"
+                );
+                if !refuse {
+                    for name in ["shell-create", "window-always-on-top"] {
+                        assert!(under_caller(Some(trace.group(name).unwrap().id)), "{name}");
+                    }
+                }
+                let message = if refuse {
+                    "could not open the requested window"
+                } else {
+                    "always-on-top request finished"
+                };
+                let lines = trace.lines();
+                for expected in [message, "window open settled"] {
+                    assert!(lines.iter().any(|line| line.message == expected));
+                    for line in lines.iter().filter(|line| line.message == expected) {
+                        assert!(under_caller(line.group), "{line:#?}");
+                    }
+                }
+            });
+        }
+    }
+}

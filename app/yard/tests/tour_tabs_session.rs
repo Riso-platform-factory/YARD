@@ -96,8 +96,10 @@ fn any_tour_variable_suppresses_remembered_tour_tabs(cx: &mut TestAppContext) {
         let home_window = cx.windows()[0];
         driver::open_page(home_window, cx, "cache_tour");
         window_bars_support::draw(home_window, cx);
-        let other =
+        let pending =
             cx.update(|cx| yard_app::open_window(cx, yard::startup::application(), None, None));
+        cx.run_until_parked();
+        let other = futures::FutureExt::now_or_never(pending).expect("window open completed");
         driver::open_page(other, cx, "a11y_tour");
         window_bars_support::draw(other, cx);
         save(cx);
@@ -176,8 +178,10 @@ fn restore_spans_wrap_each_tab_in_its_own_window_selection(cx: &mut TestAppConte
         let first = tracked.windows()[0];
         driver::open_page(first, &mut tracked, "cache_tour");
         window_bars_support::draw(first, &mut tracked);
-        let second = tracked
+        let pending = tracked
             .update(|cx| yard_app::open_window(cx, yard::startup::application(), None, None));
+        tracked.run_until_parked();
+        let second = futures::FutureExt::now_or_never(pending).expect("window open completed");
         driver::open_page(second, &mut tracked, "a11y_prefs_tour");
         window_bars_support::draw(second, &mut tracked);
         save(&mut tracked);

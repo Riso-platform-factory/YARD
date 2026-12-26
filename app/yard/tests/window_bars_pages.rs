@@ -614,7 +614,7 @@ fn opening_a_focusable_page_from_nowhere_focuses_its_first_control(cx: &mut Test
     let (_app, _) = app(cx, pages);
     // Open before the new window's first paint, so no prior rendered focus
     // path can generate a focus-loss event and drive the transition.
-    let window: AnyWindowHandle = cx.update(|cx| {
+    let task = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |window, cx| {
             let shell = yard_shell::new_shell(window, cx);
             window.blur(cx);
@@ -622,9 +622,22 @@ fn opening_a_focusable_page_from_nowhere_focuses_its_first_control(cx: &mut Test
             ext(cx).open_page(window, cx, "one");
             shell
         })
-        .unwrap()
-        .into()
     });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    let window: AnyWindowHandle = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap()
+        .into();
     resize(window, cx, 1200., 900.);
     let mut visual = VisualTestContext::from_window(window, cx);
     assert_eq!(shown(&mut visual), Some("one"));

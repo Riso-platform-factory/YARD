@@ -295,39 +295,87 @@ fn open_at(
     app: &mut TestAppContext,
     bounds: gpui::Bounds<gpui::Pixels>,
 ) -> gpui::WindowHandle<shell::Shell> {
-    app.update(|cx| {
-        cx.open_window(
-            gpui::WindowOptions {
-                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            shell::new_shell,
-        )
-        .unwrap()
-    })
+    {
+        let __yard_open = app.update(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                shell::new_shell,
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    }
 }
 
 fn open(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
-    app.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+    {
+        let __yard_open =
+            app.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    })
+    }
 }
 
 // The window the startup opens for `saved`: a root built by
 // `new_session_shell` on a window with the saved bounds and display.
 fn reopen(app: &mut TestAppContext, saved: &SessionWindow) -> gpui::WindowHandle<shell::Shell> {
-    app.update(|cx| {
-        cx.open_window(
-            gpui::WindowOptions {
-                window_bounds: saved.bounds,
-                display_id: saved.display,
-                ..Default::default()
-            },
-            |window, cx| new_session_shell(window, cx, saved),
-        )
-        .unwrap()
-    })
+    {
+        let __yard_open = app.update(|cx| {
+            let saved = saved.clone();
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: saved.bounds,
+                    display_id: saved.display,
+                    ..Default::default()
+                },
+                move |window, cx| new_session_shell(window, cx, &saved),
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    }
 }
 
 // The window with the keyboard focus is the one calls act on.
@@ -540,10 +588,20 @@ fn windows_with_bounds_display_layouts_and_layers_are_written_and_read_back_the_
 
         // On screens that do not have the saved screen's UUID, feature 7's
         // rule gives no placement: every window still reads back, to open
-        // at the default place.
+        // at the default place. GPUI 0.3 derives TestDisplay's UUID from
+        // DisplayId(1) deterministically across test apps, so rewrite the
+        // saved UUID in a copy to simulate a different screen.
+        let other_file = temp.path().join("other_screen.json");
+        fs::write(
+            &other_file,
+            fs::read_to_string(&file)
+                .unwrap()
+                .replace(&display_uuid, "00000000-0000-0000-0000-000000000000"),
+        )
+        .unwrap();
         let mut restart = cx.new_app();
         let saved = restart
-            .update(|cx| saved_session(cx, &file))
+            .update(|cx| saved_session(cx, &other_file))
             .expect("a saved session");
         assert_eq!(saved.len(), 2);
         for window in &saved {
@@ -1029,17 +1087,33 @@ fn a_window_that_was_never_active_has_its_opening_size_saved(cx: &mut TestAppCon
         app.update(|cx| track_session(cx, file.clone()));
         let first = open_at(&mut app, window_rect(40., 40.));
         activate(first, &mut app);
-        let second = app.update(|cx| {
-            cx.open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(window_rect(80., 80.))),
-                    focus: false,
-                    ..Default::default()
-                },
-                shell::new_shell,
-            )
-            .unwrap()
-        });
+        let second = {
+            let __yard_open = app.update(|cx| {
+                cx.open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(gpui::WindowBounds::Windowed(window_rect(80., 80.))),
+                        focus: false,
+                        ..Default::default()
+                    },
+                    shell::new_shell,
+                )
+            });
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
+        };
         settle(&mut app);
 
         assert!(!is_active(second, &mut app));

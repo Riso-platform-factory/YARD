@@ -167,7 +167,7 @@ fn removing_a_focused_button_keeps_the_focus_in_its_node(cx: &mut TestAppContext
     let window = {
         let pings = pings.clone();
         let card_entity = card_entity.clone();
-        cx.update(|cx| {
+        let slot = cx.update(|cx| {
             yard_ui::init(cx);
             let host = Extension::new(cx, "tour").unwrap();
             host.bind_keys(cx, &[("f9", Box::new(ListPing), "TestList")]);
@@ -182,9 +182,20 @@ fn removing_a_focused_button_keeps_the_focus_in_its_node(cx: &mut TestAppContext
             });
             host.place_root(cx, "root", "yard.row");
             host.place(cx, "a", "tour.list", "root", "children");
-            cx.open_window(WindowOptions::default(), yard_shell::new_shell)
-                .unwrap()
-        })
+            let task = cx.open_window(WindowOptions::default(), yard_shell::new_shell);
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+            slot
+        });
+        cx.run_until_parked();
+        slot.borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
     };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     draw(window, cx);
@@ -258,10 +269,25 @@ fn open_plain_layout(
         place(cx, &host);
         host
     });
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     draw(window, cx);
     let visual = VisualTestContext::from_window(window.into(), cx);
@@ -489,7 +515,7 @@ fn closing_a_focused_side_bar_returns_focus_to_the_body_control(cx: &mut TestApp
         let pings = pings.clone();
         let card_entity = card_entity.clone();
         let side_focus = side_focus.clone();
-        cx.update(|cx| {
+        let slot = cx.update(|cx| {
             yard_ui::init(cx);
             configure_bars(cx, Bars::default().open_at_first(SideBar::Left));
             let host = Extension::new(cx, "tour").unwrap();
@@ -513,9 +539,20 @@ fn closing_a_focused_side_bar_returns_focus_to_the_body_control(cx: &mut TestApp
             );
             host.place_root(cx, "root", "yard.row");
             host.place(cx, "a", "tour.list", "root", "children");
-            cx.open_window(WindowOptions::default(), yard_shell::new_shell)
-                .unwrap()
-        })
+            let task = cx.open_window(WindowOptions::default(), yard_shell::new_shell);
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+            slot
+        });
+        cx.run_until_parked();
+        slot.borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
     };
     cx.simulate_window_resize(window.into(), size(px(900.), px(600.)));
     draw(window, cx);
@@ -588,10 +625,25 @@ fn a_removed_control_in_a_modal_stays_in_the_modal(cx: &mut TestAppContext) {
         host.place(cx, "a", "tour.plain", "root", "children");
         host
     });
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     draw(window, cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);

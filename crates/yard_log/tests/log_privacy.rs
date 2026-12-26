@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::{path::Path, sync::OnceLock, time::Duration};
 
 const DROP_MESSAGE: &str = "Failed turn Url { scheme: \"https\", host: Some(Domain(\"private.example\")), path: \"/jane\" } into a file path";
+const OLD_CRATE_DROP_MESSAGE: &str = "Failed turn Url { scheme: \"https\", host: Some(Domain(\"legacy-crate.example\")), path: \"/old\" } into a file path";
 const CLIPBOARD_MESSAGE: &str =
     "Try to paste with unsupported clipboard format: 49161, Jane Doe Private Format.";
 const DROP_WITHHELD: &str = "a dropped item was not a file (message withheld)";
@@ -47,8 +48,8 @@ fn logs() -> &'static Logs {
 
         // Deduplication is per shape, including across X11 and Wayland targets.
         for target in [
-            "gpui_linux::linux::x11::client",
-            "gpui_linux::linux::wayland::client",
+            "gpui_platform_linux::linux::x11::client",
+            "gpui_platform_linux::linux::wayland::client",
         ] {
             for _ in 0..2 {
                 log::error!(target: target, "{DROP_MESSAGE}");
@@ -56,8 +57,10 @@ fn logs() -> &'static Logs {
             log::error!(target: target, "Failed to open display");
         }
         for _ in 0..3 {
-            log::warn!(target: "gpui_windows::clipboard", "{CLIPBOARD_MESSAGE}");
+            log::warn!(target: "gpui_platform_windows::clipboard", "{CLIPBOARD_MESSAGE}");
         }
+        // The old crate name is no longer matched after the GPUI pin move.
+        log::error!(target: "gpui_linux::linux::x11::client", "{OLD_CRATE_DROP_MESSAGE}");
         log::info!("log-privacy-records-finished");
         Logs {
             diagnostic: wait_for(
@@ -120,8 +123,8 @@ fn unrelated_gpui_errors_are_written_unchanged() {
         logs.diagnostic
     );
     for target in [
-        "gpui_linux::linux::x11::client",
-        "gpui_linux::linux::wayland::client",
+        "gpui_platform_linux::linux::x11::client",
+        "gpui_platform_linux::linux::wayland::client",
     ] {
         assert!(
             logs.lifecycle.lines().any(|line| {
@@ -164,4 +167,25 @@ fn lifecycle_withholds_private_drop_and_clipboard_records() {
             "withheld message must be a YARD warning: {content}"
         );
     }
+}
+
+#[test]
+fn old_gpui_linux_crate_name_passes_through_unchanged() {
+    let logs = logs();
+    assert!(
+        logs.diagnostic.contains(OLD_CRATE_DROP_MESSAGE),
+        "legacy crate target should no longer be withheld in diagnostic log: {}",
+        logs.diagnostic
+    );
+    assert!(
+        logs.lifecycle.lines().any(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            record["kind"] == "line"
+                && record["level"] == "ERROR"
+                && record["target"] == "gpui_linux::linux::x11::client"
+                && record["message"] == OLD_CRATE_DROP_MESSAGE
+        }),
+        "legacy crate target should no longer be withheld in lifecycle log: {}",
+        logs.lifecycle
+    );
 }

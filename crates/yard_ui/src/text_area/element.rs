@@ -9,8 +9,8 @@ use super::{
 use crate::Space;
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseMoveEvent, PaintQuad, Pixels, Point, Size, Style, TextAlign, Window, point, relative,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseMoveEvent,
+    PaintQuad, Pixels, Point, Size, Style, TextAlign, Window, point, relative,
 };
 use std::{ops::Range, rc::Rc};
 use theme::ActiveTheme;
@@ -33,13 +33,6 @@ pub(super) struct Frame {
     pub(super) caret: Option<PaintQuad>,
     /// Where the pointer shows the text cursor.
     pub(super) hitbox: Option<Hitbox>,
-}
-
-impl IntoElement for TextAreaElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for TextAreaElement {

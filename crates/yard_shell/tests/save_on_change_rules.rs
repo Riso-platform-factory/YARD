@@ -50,7 +50,24 @@ fn open_with_options(
     cx: &mut TestAppContext,
     options: WindowOptions,
 ) -> WindowHandle<shell::Shell> {
-    let window = cx.update(|cx| cx.open_window(options, shell::new_shell).unwrap());
+    let window = {
+        let __yard_open = cx.update(|cx| cx.open_window(options, shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     gpui::AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
             window.refresh();
@@ -289,6 +306,9 @@ fn quitting_with_a_change_write_in_flight_saves_the_quit_snapshot(cx: &mut TestA
     let captures = register(cx);
     cx.update(|cx| shell::set_state_file(cx, file.clone()));
     let first = open(cx);
+    let gate = cx
+        .update(shell::hold_save_writes)
+        .expect("save write gate in test");
     cx.update(shell::state_changed);
     cx.run_until_parked();
     assert!(
@@ -305,6 +325,18 @@ fn quitting_with_a_change_write_in_flight_saves_the_quit_snapshot(cx: &mut TestA
 
     let second = open(cx);
     assert!(!file.exists(), "the change write finished before quit");
+    // Release the held change write after SaveQueue's on_app_quit handler has
+    // captured the quit snapshot so app_will_quit waits cleanly without timing out.
+    let mut gate = Some(gate);
+    cx.update(|cx| {
+        cx.on_app_quit(move |cx| {
+            if let Some(gate) = gate.take() {
+                gate.release(cx);
+            }
+            async {}
+        })
+        .detach();
+    });
     cx.quit();
     cx.run_until_parked();
 
@@ -313,4 +345,37 @@ fn quitting_with_a_change_write_in_flight_saves_the_quit_snapshot(cx: &mut TestA
     for (saved, window) in windows.iter().zip([first, second]) {
         assert_eq!(saved["card"]["state"], window_id(window));
     }
+}
+
+#[gpui::test]
+fn releasing_or_dropping_a_save_write_gate_lets_held_writes_finish(cx: &mut TestAppContext) {
+    // 1. Explicit release lets the held write finish.
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("state.json");
+    let captures = register(cx);
+    cx.update(|cx| shell::set_state_file(cx, file.clone()));
+    let first = open(cx);
+    let gate = cx
+        .update(shell::hold_save_writes)
+        .expect("save write gate in test");
+    cx.update(shell::state_changed);
+    settle(cx);
+    assert_eq!(captures.get(), 1);
+    assert!(!file.exists(), "held write must wait for gate release");
+    cx.update(|cx| gate.release(cx));
+    cx.run_until_parked();
+    assert_eq!(saved_windows(&file)[0]["card"]["state"], window_id(first));
+
+    // 2. Dropping the handle also releases the held write.
+    fs::remove_file(&file).unwrap();
+    let gate = cx
+        .update(shell::hold_save_writes)
+        .expect("save write gate in test");
+    cx.update(shell::state_changed);
+    settle(cx);
+    assert_eq!(captures.get(), 2);
+    assert!(!file.exists(), "held write must wait until gate drops");
+    drop(gate);
+    cx.run_until_parked();
+    assert_eq!(saved_windows(&file)[0]["card"]["state"], window_id(first));
 }

@@ -59,14 +59,6 @@ impl PrepaintProbe {
     }
 }
 
-impl IntoElement for PrepaintProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for PrepaintProbe {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -1266,14 +1258,6 @@ impl AutoscrollEmitter {
     }
 }
 
-impl IntoElement for AutoscrollEmitter {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for AutoscrollEmitter {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -1336,14 +1320,6 @@ impl AutoscrollObserver {
             child: child.into_any_element(),
             captured,
         }
-    }
-}
-
-impl IntoElement for AutoscrollObserver {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

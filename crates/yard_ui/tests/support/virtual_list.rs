@@ -216,14 +216,6 @@ impl IdProbe {
     }
 }
 
-impl IntoElement for IdProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for IdProbe {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -300,14 +292,6 @@ impl StateProbe {
             index,
             child: child.into_any_element(),
         }
-    }
-}
-
-impl IntoElement for StateProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -396,14 +380,6 @@ impl BoundsProbe {
             recorded,
             child: child.into_any_element(),
         }
-    }
-}
-
-impl IntoElement for BoundsProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

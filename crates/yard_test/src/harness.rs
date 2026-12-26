@@ -91,7 +91,13 @@ impl TestAppBuilder {
         let assets = self.assets.take().unwrap_or_default();
         let mut cx =
             HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(assets));
-        let app = cx.update(|cx| self.initialize(cx));
+        let (pending, opened) = cx.update(|cx| self.initialize(cx));
+        cx.run_until_parked();
+        let window = opened
+            .borrow_mut()
+            .take()
+            .expect("application opened a window");
+        let app = cx.update(|cx| pending.finish(window, cx));
         cx.update_window(app.window.into(), |_, window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -109,13 +115,19 @@ impl TestAppBuilder {
         );
         let _group =
             tracing::info_span!("test-app-boot", extensions = self.extensions.len()).entered();
-        let app = cx.update(|cx| self.initialize(cx));
+        let (pending, opened) = cx.update(|cx| self.initialize(cx));
+        cx.run_until_parked();
+        let window = opened
+            .borrow_mut()
+            .take()
+            .expect("application opened a window");
+        let app = cx.update(|cx| pending.finish(window, cx));
         app.draw(cx);
         tracing::debug!("window drawn");
         app
     }
 
-    fn initialize(self, cx: &mut App) -> TestApp {
+    fn initialize(self, cx: &mut App) -> (PendingTestApp, Rc<RefCell<Option<AnyWindowHandle>>>) {
         assert!(
             !cx.has_global::<BootStarted>(),
             "TestApp::boot requires a fresh TestAppContext"
@@ -139,46 +151,77 @@ impl TestAppBuilder {
         let system_events_backend = install_test_system_events(cx);
         let global_shortcuts_backend = install_test_global_shortcuts(cx);
         let spellcheck_backend = install_test_spellcheck(cx);
-        let window = {
-            yard_app::init_with_backends(
-                cx,
-                self.application,
-                &paths,
-                &self.extensions,
-                self.menus,
-                &RefCell::new(OpenUrls::default()),
-                Backends {
-                    secret_store: Some(SecretStore::memory()),
-                    tray_backend: Some(tray_backend.clone()),
-                    autostart_backend: Some(AutostartBackend::memory()),
-                },
-            );
-            let window = yard_app::open_window(cx, self.application, None, None)
-                .downcast::<Shell>()
-                .expect("application opened a Shell window");
-            yard_shell::files_ready(cx);
-            cx.set_global(HomeRoot {
-                _dir: home.0.clone(),
-            });
-            cx.on_app_quit(move |_| {
-                let home_path = home_path.clone();
-                async move {
-                    let _ = fs::remove_dir_all(home_path);
-                }
-            })
-            .detach();
-            window
-        };
+        let opened = Rc::new(RefCell::new(None));
+        let slot = opened.clone();
+        yard_app::init_with_backends(
+            cx,
+            self.application,
+            &paths,
+            &self.extensions,
+            self.menus,
+            &RefCell::new(OpenUrls::default()),
+            Backends {
+                secret_store: Some(SecretStore::memory()),
+                tray_backend: Some(tray_backend.clone()),
+                autostart_backend: Some(AutostartBackend::memory()),
+            },
+        );
+        let pending = yard_app::open_window(cx, self.application, None, None);
+        cx.spawn(async move |_| {
+            *slot.borrow_mut() = Some(pending.await);
+        })
+        .detach();
+        cx.set_global(HomeRoot {
+            _dir: home.0.clone(),
+        });
+        cx.on_app_quit(move |_| {
+            let home_path = home_path.clone();
+            async move {
+                let _ = fs::remove_dir_all(home_path);
+            }
+        })
+        .detach();
 
+        (
+            PendingTestApp {
+                dock_taskbar_backend,
+                paths,
+                tray_backend,
+                system_events_backend,
+                global_shortcuts_backend,
+                spellcheck_backend,
+                home,
+            },
+            opened,
+        )
+    }
+}
+
+struct PendingTestApp {
+    dock_taskbar_backend: DockTaskbarFixture,
+    paths: Paths,
+    tray_backend: TrayBackend,
+    system_events_backend: SystemEventsFixture,
+    global_shortcuts_backend: GlobalShortcutsFixture,
+    spellcheck_backend: SpellcheckFixture,
+    home: TestHome,
+}
+
+impl PendingTestApp {
+    fn finish(self, window: AnyWindowHandle, cx: &mut App) -> TestApp {
+        let window = window
+            .downcast::<Shell>()
+            .expect("application opened a Shell window");
+        yard_shell::files_ready(cx);
         TestApp {
-            _dock_taskbar_backend: dock_taskbar_backend,
-            paths,
+            _dock_taskbar_backend: self.dock_taskbar_backend,
+            paths: self.paths,
             window,
-            tray_backend,
-            _system_events_backend: system_events_backend,
-            _global_shortcuts_backend: global_shortcuts_backend,
-            _spellcheck_backend: spellcheck_backend,
-            _home: home,
+            tray_backend: self.tray_backend,
+            _system_events_backend: self.system_events_backend,
+            _global_shortcuts_backend: self.global_shortcuts_backend,
+            _spellcheck_backend: self.spellcheck_backend,
+            _home: self.home,
         }
     }
 }

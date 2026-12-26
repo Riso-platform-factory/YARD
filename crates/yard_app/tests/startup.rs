@@ -1,6 +1,8 @@
 //! Acceptance tests for `yard_app`'s `window_options` and `init` with a
 //! non-sample `Application` (North Star).
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{App, Global, Menu, MenuItem, OwnedMenuItem, TestAppContext};
 use std::{
     cell::RefCell,
@@ -98,6 +100,8 @@ fn test_menus(product: &Product, _: &gpui::App) -> Vec<Menu> {
     ]
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn describe_item(item: &OwnedMenuItem) -> (&'static str, &str, &'static str) {
     match item {
         OwnedMenuItem::Separator => ("separator", "", ""),
@@ -335,10 +339,10 @@ fn platform_batches_split_files_from_urls_at_cold_and_warm_start(cx: &mut TestAp
             assert_eq!(cx.global::<Probe>().urls, ["northstar://probe/cold?x=1"]);
             assert!(cx.try_global::<Files>().is_none());
         });
-        cx.update(|cx| {
-            yard_app::open_window(cx, app, None, None);
-            yard_shell::files_ready(cx);
-        });
+        let window_task = cx.update(|cx| yard_app::open_window(cx, app, None, None));
+        cx.run_until_parked();
+        let _window = futures::FutureExt::now_or_never(window_task).expect("window open completed");
+        cx.update(yard_shell::files_ready);
         cx.run_until_parked();
         yard_app::deliver_urls(
             &pending,

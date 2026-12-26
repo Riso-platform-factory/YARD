@@ -496,10 +496,25 @@ fn export_job_logging_for_saved_refused_and_save_dialog_without_paths(cx: &mut T
         install_background_jobs_status(app);
         Extension::new(app, "notes").unwrap()
     });
-    let window: WindowHandle<Shell> = cx.update(|app| {
-        app.open_window(Default::default(), yard_shell::new_shell)
+    let window: WindowHandle<Shell> = {
+        let __yard_open =
+            cx.update(|app| app.open_window(Default::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     AnyWindowHandle::from(window)
         .update(cx, |_, window, app| {
             window.activate_window();
@@ -628,10 +643,25 @@ fn export_job_logging_for_saved_refused_and_save_dialog_without_paths(cx: &mut T
     refused_capture.assert_privacy(&extra_canaries);
 
     // 3. Save dialog cancelled by window close logs NO job-submit and NO job-run.
-    let closing_window: WindowHandle<Shell> = cx.update(|app| {
-        app.open_window(Default::default(), yard_shell::new_shell)
+    let closing_window: WindowHandle<Shell> = {
+        let __yard_open =
+            cx.update(|app| app.open_window(Default::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     let chooser = ManualChooser::new(true);
     let mut chooser_rx = chooser.take_receiver();
     cx.update(|app| set_pdf_chooser(app, Box::new(chooser)));
@@ -698,36 +728,43 @@ fn export_quit_logging_for_keep_open_wait_and_cancel_without_paths() {
             run_app(move |cx, control| {
                 let ext = init_production_shell(cx);
                 set_pdf_writer(cx, writer);
-                let window = open_shell_window(cx);
-                let mut prompts = control.take_prompt_receiver();
-
-                control.register_gate(gate.clone());
-                writer_state.lock().unwrap().write_gate_after = Some(gate);
-                let _ = start_export(
-                    &ext,
-                    window,
-                    cx,
-                    canary_document("wait"),
-                    options,
-                    PdfDestination::Path(path_in_app),
-                );
-
+                let __open_1 = open_shell_window(cx);
                 cx.spawn(async move |cx| {
-                    arrived.await.expect("export reached write gate");
-                    cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                        .await
-                        .expect("quit prompt for Keep Open");
-                    prompt.answer_label(KEEP_OPEN);
-                    yield_foreground(cx, 5).await;
+                    let window = __open_1.await;
 
-                    cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                        .await
-                        .expect("quit prompt for Wait and Quit");
-                    prompt.answer_label(WAIT_AND_QUIT);
-                    yield_foreground(cx, 4).await;
-                    release.release();
+                    let mut prompts = control.take_prompt_receiver();
+
+                    control.register_gate(gate.clone());
+                    writer_state.lock().unwrap().write_gate_after = Some(gate);
+                    let _ = cx.update(|cx| {
+                        start_export(
+                            &ext,
+                            window,
+                            cx,
+                            canary_document("wait"),
+                            options,
+                            PdfDestination::Path(path_in_app),
+                        )
+                    });
+
+                    cx.spawn(async move |cx| {
+                        arrived.await.expect("export reached write gate");
+                        cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                        let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                            .await
+                            .expect("quit prompt for Keep Open");
+                        prompt.answer_label(KEEP_OPEN);
+                        yield_foreground(cx, 5).await;
+
+                        cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                        let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                            .await
+                            .expect("quit prompt for Wait and Quit");
+                        prompt.answer_label(WAIT_AND_QUIT);
+                        yield_foreground(cx, 4).await;
+                        release.release();
+                    })
+                    .detach();
                 })
                 .detach();
             })
@@ -758,29 +795,36 @@ fn export_quit_logging_for_keep_open_wait_and_cancel_without_paths() {
             run_app(move |cx, control| {
                 let ext = init_production_shell(cx);
                 set_pdf_writer(cx, writer);
-                let window = open_shell_window(cx);
-                let mut prompts = control.take_prompt_receiver();
-
-                control.register_gate(gate.clone());
-                writer_state.lock().unwrap().write_gate_after = Some(gate);
-                let _ = start_export(
-                    &ext,
-                    window,
-                    cx,
-                    canary_document("cancel-before"),
-                    options,
-                    PdfDestination::Path(path_in_app),
-                );
-
+                let __open_1 = open_shell_window(cx);
                 cx.spawn(async move |cx| {
-                    arrived.await.expect("export reached write gate");
-                    cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                        .await
-                        .expect("quit prompt for Cancel before publish");
-                    prompt.answer_label(CANCEL_AND_QUIT);
-                    yield_foreground(cx, 4).await;
-                    release.release();
+                    let window = __open_1.await;
+
+                    let mut prompts = control.take_prompt_receiver();
+
+                    control.register_gate(gate.clone());
+                    writer_state.lock().unwrap().write_gate_after = Some(gate);
+                    let _ = cx.update(|cx| {
+                        start_export(
+                            &ext,
+                            window,
+                            cx,
+                            canary_document("cancel-before"),
+                            options,
+                            PdfDestination::Path(path_in_app),
+                        )
+                    });
+
+                    cx.spawn(async move |cx| {
+                        arrived.await.expect("export reached write gate");
+                        cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                        let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                            .await
+                            .expect("quit prompt for Cancel before publish");
+                        prompt.answer_label(CANCEL_AND_QUIT);
+                        yield_foreground(cx, 4).await;
+                        release.release();
+                    })
+                    .detach();
                 })
                 .detach();
             })
@@ -819,29 +863,36 @@ fn export_quit_logging_for_keep_open_wait_and_cancel_without_paths() {
             run_app(move |cx, control| {
                 let ext = init_production_shell(cx);
                 set_pdf_writer(cx, writer);
-                let window = open_shell_window(cx);
-                let mut prompts = control.take_prompt_receiver();
-
-                control.register_gate(gate.clone());
-                writer_state.lock().unwrap().commit_gate_before = Some(gate);
-                let _ = start_export(
-                    &ext,
-                    window,
-                    cx,
-                    canary_document("cancel-after"),
-                    options,
-                    PdfDestination::Path(path_in_app),
-                );
-
+                let __open_1 = open_shell_window(cx);
                 cx.spawn(async move |cx| {
-                    arrived.await.expect("export reached commit gate");
-                    cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                        .await
-                        .expect("quit prompt for Cancel after publish");
-                    prompt.answer_label(CANCEL_AND_QUIT);
-                    yield_foreground(cx, 4).await;
-                    release.release();
+                    let window = __open_1.await;
+
+                    let mut prompts = control.take_prompt_receiver();
+
+                    control.register_gate(gate.clone());
+                    writer_state.lock().unwrap().commit_gate_before = Some(gate);
+                    let _ = cx.update(|cx| {
+                        start_export(
+                            &ext,
+                            window,
+                            cx,
+                            canary_document("cancel-after"),
+                            options,
+                            PdfDestination::Path(path_in_app),
+                        )
+                    });
+
+                    cx.spawn(async move |cx| {
+                        arrived.await.expect("export reached commit gate");
+                        cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                        let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                            .await
+                            .expect("quit prompt for Cancel after publish");
+                        prompt.answer_label(CANCEL_AND_QUIT);
+                        yield_foreground(cx, 4).await;
+                        release.release();
+                    })
+                    .detach();
                 })
                 .detach();
             })

@@ -182,11 +182,22 @@ fn open_shell(
         setup(cx, &ext);
         ext
     });
-    let window: AnyWindowHandle = cx
-        .update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
-                .unwrap()
+    let task =
+        cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
         })
+        .detach();
+    });
+    cx.run_until_parked();
+    let window: AnyWindowHandle = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap()
         .into();
     cx.simulate_window_resize(window, size(px(width), px(height)));
     draw(window, cx);
@@ -735,11 +746,22 @@ fn same_tabs_node_id_in_two_windows_shows_item_in_each(cx: &mut TestAppContext) 
             popup_item("shared", Bar::tabs("tabs"), 160., 100.).text("Short"),
         );
     });
-    let second: AnyWindowHandle = cx
-        .update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
-                .unwrap()
+    let task =
+        cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
         })
+        .detach();
+    });
+    cx.run_until_parked();
+    let second: AnyWindowHandle = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap()
         .into();
     cx.simulate_window_resize(second, size(px(900.), px(600.)));
     draw(second, cx);

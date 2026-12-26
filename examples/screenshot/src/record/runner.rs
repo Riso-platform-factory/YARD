@@ -332,27 +332,43 @@ fn record(path: &Path, name: &str, out: Result<&Path, &str>) -> Result<EncodedGi
                 origin: Default::default(),
                 size: size(px(WIDTH as f32), px(HEIGHT as f32)),
             };
-            let window = if name == "migrate_tour" {
+            let opened = std::rc::Rc::new(RefCell::new(None));
+            let slot = opened.clone();
+            if name == "migrate_tour" {
+                let data_dir = paths.data_dir().to_path_buf();
                 cx.update(|cx| {
-                    let window = yard_app::open_window(
+                    let pending = yard_app::open_window(
                         cx,
                         app,
                         Some(paths.window_file()),
                         Some(gpui::WindowBounds::Windowed(bounds)),
                     );
-                    yard_shell::files_ready(cx);
-                    yard_shell::show_saved_files_warning(
-                        cx,
-                        &[window],
-                        paths.data_dir().to_path_buf(),
-                    );
-                    window
-                })
+                    cx.spawn(async move |cx| {
+                        let window = pending.await;
+                        cx.update(|cx| {
+                            yard_shell::files_ready(cx);
+                            yard_shell::show_saved_files_warning(cx, &[window], data_dir);
+                        });
+                        *slot.borrow_mut() = Some(window);
+                    })
+                    .detach();
+                });
             } else {
                 cx.update(|cx| {
-                    yard_app::open_window(cx, app, None, Some(gpui::WindowBounds::Windowed(bounds)))
-                })
-            };
+                    let pending = yard_app::open_window(
+                        cx,
+                        app,
+                        None,
+                        Some(gpui::WindowBounds::Windowed(bounds)),
+                    );
+                    cx.spawn(async move |_| {
+                        *slot.borrow_mut() = Some(pending.await);
+                    })
+                    .detach();
+                });
+            }
+            cx.run_until_parked();
+            let window = opened.borrow_mut().take().expect("recording window opened");
             if name == "file_open_tour" {
                 // Initial OS file delivery is a startup fixture, as a path on
                 // the native command line would be; steps still use real input.
@@ -571,6 +587,7 @@ fn record(path: &Path, name: &str, out: Result<&Path, &str>) -> Result<EncodedGi
                         let image = cx
                             .capture_screenshot(window)
                             .map_err(|e| format!("step={index}: {e}"))?;
+                        let image = bgra_to_rgba(image);
                         if image.width() < WIDTH || image.height() < HEIGHT {
                             return Err("capture smaller than canvas".into());
                         }
@@ -637,12 +654,24 @@ fn press(
     }
 }
 
+fn bgra_to_rgba(image: gpui::BgraImage) -> image::RgbaImage {
+    let size = image.size();
+    let width = size.width.0.max(0) as u32;
+    let height = size.height.0.max(0) as u32;
+    let mut bytes = image.into_bytes();
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::RgbaImage::from_raw(width, height, bytes).expect("BgraImage matches dimensions")
+}
+
 fn target_pixels(
     cx: &mut HeadlessAppContext,
     window: gpui::AnyWindowHandle,
     bounds: gpui::Bounds<gpui::Pixels>,
 ) -> Result<image::RgbaImage, String> {
     let image = cx.capture_screenshot(window).map_err(|e| e.to_string())?;
+    let image = bgra_to_rgba(image);
     let x = f32::from(bounds.origin.x).max(0.) as u32;
     let y = f32::from(bounds.origin.y).max(0.) as u32;
     let right = f32::from(bounds.right()).ceil().min(WIDTH as f32) as u32;

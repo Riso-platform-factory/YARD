@@ -9,8 +9,8 @@
 
 use gpui::{
     Along, AnyElement, App, Axis as Direction, Bounds, CursorStyle, Element, ElementId,
-    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, px, relative, size,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, px, relative, size,
 };
 use std::{
     cell::RefCell,
@@ -118,13 +118,6 @@ pub struct AxisLayout {
     drag_start: Rc<RefCell<Vec<AxisChild>>>,
     drag_open: Rc<RefCell<Option<(usize, bool)>>>,
     refused: Rc<RefCell<Vec<usize>>>,
-}
-
-impl IntoElement for Axis {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for Axis {

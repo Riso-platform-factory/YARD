@@ -93,10 +93,25 @@ fn setup(cx: &mut TestAppContext, file: &Path) -> (shell::Extension, Cards) {
 }
 
 fn open(cx: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
-    cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+    {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    })
+    }
 }
 
 fn read(file: &Path) -> Value {
@@ -144,13 +159,27 @@ fn extra_state_windows_are_ignored(cx: &mut TestAppContext) {
         }),
     );
     setup(cx, &temp);
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         let session = shell::saved_session(cx, &session_file).unwrap();
-        cx.open_window(gpui::WindowOptions::default(), |window, cx| {
-            shell::new_session_shell(window, cx, &session[0])
+        let saved = session[0].clone();
+        cx.open_window(gpui::WindowOptions::default(), move |window, cx| {
+            shell::new_session_shell(window, cx, &saved)
         })
-        .unwrap();
     });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    let _ = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
     open(cx);
     cx.quit();
     let saved = read(&temp);
@@ -265,17 +294,33 @@ fn omitting_the_middle_window_keeps_session_and_state_aligned(
     let middle_shell = Rc::new(RefCell::new(None));
     for (index, name) in names.into_iter().enumerate() {
         let keep = middle_shell.clone();
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), move |window, cx| {
-                let shell = shell::new_shell(window, cx);
-                if retain_middle_shell && index == 1 {
-                    // Keep the shell's release callback from removing this window from the save lists.
-                    *keep.borrow_mut() = Some(shell.clone());
-                }
-                shell
-            })
-            .unwrap()
-        });
+        let window = {
+            let __yard_open = cx.update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), move |window, cx| {
+                    let shell = shell::new_shell(window, cx);
+                    if retain_middle_shell && index == 1 {
+                        // Keep the shell's release callback from removing this window from the save lists.
+                        *keep.borrow_mut() = Some(shell.clone());
+                    }
+                    shell
+                })
+            });
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
+        };
         let card = cards.borrow()["card"].upgrade().unwrap();
         window
             .update(cx, |_, window, cx| {

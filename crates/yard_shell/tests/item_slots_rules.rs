@@ -211,10 +211,25 @@ fn setup(app: &mut TestAppContext, tabs: bool, hidden: bool, two: bool) -> Fixtu
         }
         (host, model)
     });
-    let window = app.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+    let window = {
+        let __yard_open =
+            app.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     app.simulate_window_resize(window.into(), gpui::size(px(1000.), px(600.)));
     draw(window, app);
     Fixture {
@@ -414,10 +429,25 @@ fn owner_model_takes_precedence_over_window_model(cx: &mut TestAppContext) {
             host.item_slot::<Names>(cx, "root", "children");
             host.place(cx, "name", "tour.card", "root", "children");
         });
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+        let window = {
+            let __yard_open =
+                cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         draw(window, cx);
         assert_eq!(
             cx.update(|cx| shell::item(cx, "name@owner")),
@@ -834,10 +864,25 @@ fn restore_has_copies_and_item_keys_before_the_first_draw(cx: &mut TestAppContex
             host.item_slot::<Names>(cx, "left", "children");
             host.place(cx, "name", "tour.card", "left", "children");
         });
-        let _window = fresh.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+        let _window = {
+            let __yard_open =
+                fresh.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            fresh.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            fresh.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         assert_eq!(fresh.update(|cx| shell::user_layer_len(cx)), 2);
         assert_eq!(
             fresh.update(|cx| shell::item(cx, "name@ada")),
@@ -862,10 +907,25 @@ fn failed_view_creation_logs_once_across_frames_and_notifications(cx: &mut TestA
             host.place(cx, "broken", "tour.unregistered", "root", "children");
             (host, model)
         });
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+        let window = {
+            let __yard_open =
+                cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         let errors = || {
             LOGS.lock()
                 .unwrap()
@@ -924,10 +984,25 @@ fn moving_a_container_retries_failed_descendant_views(cx: &mut TestAppContext) {
             host.item_slot::<Names>(cx, "items", "children");
             host
         });
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+        let window = {
+            let __yard_open =
+                cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         let errors = || {
             LOGS.lock()
                 .unwrap()
@@ -1004,14 +1079,44 @@ fn observers_belong_to_each_window_and_drop_with_the_window_or_slot(cx: &mut Tes
                 host.item_slot::<CountedNames>(cx, "row", "children");
                 (host, model)
             });
-            let first = app.update(|cx| {
-                cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+            let first = {
+                let __yard_open = app
+                    .update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+                let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let __yard_out = __yard_slot.clone();
+                app.update(|__yard_cx| {
+                    __yard_cx
+                        .spawn(async move |_| {
+                            *__yard_out.borrow_mut() = Some(__yard_open.await);
+                        })
+                        .detach();
+                });
+                app.run_until_parked();
+                __yard_slot
+                    .borrow_mut()
+                    .take()
+                    .expect("window open task completed")
                     .unwrap()
-            });
-            let second = app.update(|cx| {
-                cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+            };
+            let second = {
+                let __yard_open = app
+                    .update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+                let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let __yard_out = __yard_slot.clone();
+                app.update(|__yard_cx| {
+                    __yard_cx
+                        .spawn(async move |_| {
+                            *__yard_out.borrow_mut() = Some(__yard_open.await);
+                        })
+                        .detach();
+                });
+                app.run_until_parked();
+                __yard_slot
+                    .borrow_mut()
+                    .take()
+                    .expect("window open task completed")
                     .unwrap()
-            });
+            };
             reads.set(0);
             app.update(|cx| model.update(cx, |_, cx| cx.notify()));
             assert_eq!(reads.get(), 2, "both windows own an observer");
@@ -1081,10 +1186,25 @@ fn drawn_walk_uses_tree_slot_order_instead_of_sorting_slot_names(cx: &mut TestAp
             host.place(cx, "first", "tour.card", "root", "z");
             host.place(cx, "second", "tour.card", "root", "a");
         });
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+        let window = {
+            let __yard_open =
+                cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         cx.simulate_window_resize(window.into(), gpui::size(px(900.), px(600.)));
         draw(window, cx);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -1130,10 +1250,25 @@ fn late_owner_registration_resolves_its_newly_created_model_without_a_draw(
             host.place(cx, "name", "tour.card", "root", "children");
             host
         });
-        let _window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+        let _window = {
+            let __yard_open =
+                cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         assert!(cx.update(|cx| shell::item(cx, "name@own")).is_none());
         cx.update(|cx| {
             host.register(cx, "tour.late", &["children"], |_, slots, _, cx| {

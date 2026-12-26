@@ -81,14 +81,16 @@ impl PlatformTextSystem for BidiTextSystem {
                 {
                     i += 1;
                 }
-                let indices: Vec<usize> = run.glyphs[start..i]
+                let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+                let indices: Vec<usize> = glyphs[start..i]
                     .iter()
                     .rev()
                     .map(|glyph| glyph.index)
                     .collect();
-                for (glyph, index) in run.glyphs[start..i].iter_mut().zip(indices) {
+                for (glyph, index) in glyphs[start..i].iter_mut().zip(indices) {
                     glyph.index = index;
                 }
+                run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
             }
         }
         line

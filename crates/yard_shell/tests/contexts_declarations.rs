@@ -27,7 +27,7 @@ struct Model(u32);
 // Alone in this binary because it installs the process-wide diagnostic logger.
 #[gpui::test]
 fn declarations_refuse_bugs_and_keep_first_models_with_window_fallback(cx: &mut TestAppContext) {
-    cx.update(|cx| {
+    let (ext, slot) = cx.update(|cx| {
         yard_ui::init(cx);
         let ext = shell::Extension::new(cx, "edge").unwrap();
         // Declarations may precede registration.
@@ -44,8 +44,22 @@ fn declarations_refuse_bugs_and_keep_first_models_with_window_fallback(cx: &mut 
         ext.place(cx, "giver", "edge.giver", "root", "children");
         ext.place(cx, "inside", "edge.leaf", "giver", "body");
         ext.place(cx, "outside", "edge.leaf", "root", "children");
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
-            .unwrap();
+        let task = cx.open_window(gpui::WindowOptions::default(), shell::new_shell);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+        (ext, slot)
+    });
+    cx.run_until_parked();
+    let _ = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
+    cx.update(|cx| {
         assert!(ERRORS.lock().unwrap().is_empty());
         ext.provide::<Model>(cx, "bad component", |_, cx| cx.new(|_| Model(0)));
         ext.provide::<Model>(cx, "guest.giver", |_, cx| cx.new(|_| Model(0)));

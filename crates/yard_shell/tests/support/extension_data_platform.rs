@@ -421,6 +421,8 @@ impl Drop for WorkerGuard {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 /// Runs a GPUI `Application` backed by a real non-test OS worker thread
 /// (`cx.is_test() == false`) so production `cx.background_spawn` dispatch is
 /// exercised directly.

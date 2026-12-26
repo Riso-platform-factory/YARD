@@ -57,10 +57,22 @@ fn quit_check_traces_each_attempt_from_prompt_to_debug_outcome_without_titles(
 ) {
     all_threads_lock::run_locked_gpui(cx, |cx| {
         let ext = setup(cx);
+        let task = cx.update(|app| app.open_window(Default::default(), yard_shell::new_shell));
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
         cx.update(|app| {
-            let window = app
-                .open_window(Default::default(), yard_shell::new_shell)
-                .unwrap();
+            app.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        let window = slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap();
+        cx.update(|app| {
             AnyWindowHandle::from(window)
                 .update(app, |_, window, app| {
                     window.activate_window();

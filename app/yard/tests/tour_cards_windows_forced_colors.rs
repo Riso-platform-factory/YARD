@@ -117,7 +117,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 use tour_cards_support::{
-    BootedTour, RenderTrace, TourSpec, contains_rect, focused_border_quads_in, lock_tests,
+    BootedTour, RenderTrace, TourSpec, contains_rect, focused_border_quads_in, lock_tests, quads,
     same_rect, verify_keyboard_reveal_in_overflowing_card, verify_tour_card_template_with_env,
     window_bars_support::{TextRecorder, bounds, click, draw, resize},
 };
@@ -418,8 +418,7 @@ fn painted_quads(visual: &mut VisualTestContext) -> Vec<LogicalQuad> {
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
         let unscale = |value: gpui::ScaledPixels| px(value.as_f32() / scale);
-        window
-            .painted_quads()
+        quads::reconstruct_quads(&window.painted_quads())
             .into_iter()
             .map(|quad: Quad| LogicalQuad {
                 bounds: quad.bounds.map(unscale),

@@ -87,10 +87,25 @@ fn requirements_use_ancestors_and_models_follow_view_lifetimes(cx: &mut TestAppC
         ext.place(cx, "outside", "edge.leaf", "root", "children");
         ext
     });
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     assert_eq!(creates.get(), 1);
     let (ancestor, inner, weak) = cx.update(|cx| {
         assert!(shell::context::<Count>(cx, "refused").is_none());
@@ -159,7 +174,7 @@ fn restore_skips_a_move_without_context_and_applies_the_next_operation(cx: &mut 
     std::fs::create_dir(&directory.0).unwrap();
     let file = directory.0.join("layout.json");
     std::fs::write(&file, r#"{"version":1,"operations":[{"op":"move","node":"leaf","parent":"root","slot":"children"},{"op":"hide","node":"sibling"}]}"#).unwrap();
-    cx.update(|cx| {
+    let (_ext, slot) = cx.update(|cx| {
         yard_ui::init(cx);
         shell::set_layout_file(cx, file.clone());
         let ext = shell::Extension::new(cx, "edge").unwrap();
@@ -174,8 +189,22 @@ fn restore_skips_a_move_without_context_and_applies_the_next_operation(cx: &mut 
         ext.place(cx, "giver", "edge.giver", "root", "children");
         ext.place(cx, "leaf", "edge.leaf", "giver", "body");
         ext.place(cx, "sibling", "edge.leaf", "giver", "body");
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
-            .unwrap();
+        let task = cx.open_window(gpui::WindowOptions::default(), shell::new_shell);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+        (ext, slot)
+    });
+    cx.run_until_parked();
+    let _ = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
+    cx.update(|cx| {
         assert_eq!(shell::user_layer_len(cx), 1);
         assert!(shell::is_hidden(cx, "sibling"));
         let leaf = shell::context::<Count>(cx, "leaf").unwrap();
@@ -210,10 +239,25 @@ fn shell_refusals_precede_context_and_new_nodes_have_no_subtree(cx: &mut TestApp
         }
         ext
     });
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     window
         .update(cx, |_, window, cx| {
             for component in ["edge.plain", "edge.leaf"] {

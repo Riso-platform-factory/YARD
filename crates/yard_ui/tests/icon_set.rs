@@ -158,10 +158,24 @@ fn icon_button_resolves_debug_selector_for_zed_ellipsis_and_lucide_icons(cx: &mu
         ))),
         ..gpui::WindowOptions::default()
     };
-    let window = cx.update(|cx| {
-        cx.open_window(options, |_, cx| cx.new(|_| Buttons))
+    let window = {
+        let __yard_open = cx.update(|cx| cx.open_window(options, |_, cx| cx.new(|_| Buttons)));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     let handle = AnyWindowHandle::from(window);
     handle
         .update(cx, |_, window, cx| {

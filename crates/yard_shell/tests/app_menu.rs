@@ -20,6 +20,8 @@ fn menus() -> Vec<gpui::Menu> {
     ]
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 /// The kind, label, and action name of one owned item.
 fn item(item: &gpui::OwnedMenuItem) -> (&'static str, &str, &'static str) {
     match item {

@@ -377,6 +377,8 @@ pub struct DataTable<Row, RowId> {
     empty_text: SharedString,
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     pub fn new(
         id: impl Into<SharedString>,
@@ -1180,6 +1182,8 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
 
     #[cfg(any(debug_assertions, feature = "test-support"))]
     pub fn debug_a11y_snapshot(&self, window: &Window, cx: &App) -> gpui::accesskit::TreeUpdate {
+        // TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+        #[allow(deprecated)]
         use gpui::accesskit::{Tree, TreeId, TreeUpdate};
         use std::hash::{DefaultHasher, Hasher};
 

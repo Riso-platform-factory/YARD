@@ -1120,10 +1120,25 @@ async fn yard_never_reloads_or_changes_document_path_on_watch_events(cx: &mut Te
         (backend, clock, ext)
     });
 
-    let window = app.update(|cx| {
-        cx.open_window(WindowOptions::default(), shell::new_shell)
+    let window = {
+        let __yard_open =
+            app.update(|cx| cx.open_window(WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     app.run_until_parked();
 
     let dir = abs_path(&["no-auto-reload"]);

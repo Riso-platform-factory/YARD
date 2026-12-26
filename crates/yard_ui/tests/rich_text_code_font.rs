@@ -30,7 +30,7 @@ fn zed_commit(lockfile: &str) -> Option<&str> {
     const ZED_GIT_PREFIX: &str = "git+https://github.com/zed-industries/zed";
 
     fn check<'a>(name: Option<&str>, source: Option<&'a str>) -> Option<&'a str> {
-        if name != Some("gpui") {
+        if name != Some("ui") {
             return None;
         }
         let source = source?;
@@ -97,7 +97,7 @@ fn zed_lilex_dir() -> PathBuf {
     let lockfile = fs::read_to_string(&lock_path)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", lock_path.display()));
     let commit = zed_commit(&lockfile)
-        .unwrap_or_else(|| panic!("Zed's `gpui` package not found in {}", lock_path.display()));
+        .unwrap_or_else(|| panic!("Zed's `ui` package not found in {}", lock_path.display()));
     let short = &commit[..7];
     let checkouts = cargo_home().join("git/checkouts");
     let entries = fs::read_dir(&checkouts).unwrap_or_else(|err| {

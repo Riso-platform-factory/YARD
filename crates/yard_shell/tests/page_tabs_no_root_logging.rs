@@ -66,11 +66,22 @@ fn closing_last_page_logs_root_shown_without_page_select_and_refuses_close_with_
             }
             ext
         });
-        let window: AnyWindowHandle = cx
-            .update(|cx| {
-                cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
-                    .unwrap()
+        let task =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
             })
+            .detach();
+        });
+        cx.run_until_parked();
+        let window: AnyWindowHandle = slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
             .into();
         cx.simulate_window_resize(window, size(px(1200.), px(800.)));
         draw(window, cx);

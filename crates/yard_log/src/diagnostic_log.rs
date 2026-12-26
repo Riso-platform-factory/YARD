@@ -95,12 +95,12 @@ impl PrivateRecord {
 pub(crate) fn private_record(target: &str, message: &str) -> Option<PrivateRecord> {
     let name = target.split_once("::").map_or(target, |(name, _)| name);
     match name {
-        "gpui_linux"
+        "gpui_platform_linux"
             if message.starts_with("Failed turn ") && message.ends_with(" into a file path") =>
         {
             Some(PrivateRecord::Drop)
         }
-        "gpui_windows"
+        "gpui_platform_windows"
             if message.starts_with("Try to paste with unsupported clipboard format: ") =>
         {
             Some(PrivateRecord::Clipboard)
@@ -122,7 +122,7 @@ pub(crate) fn http_stack_message(error: bool) -> &'static str {
 pub(crate) fn write_diagnostic(record: &log::Record<'_>) {
     let target = record.target();
     let name = target.split_once("::").map_or(target, |(name, _)| name);
-    if matches!(name, "gpui_linux" | "gpui_windows")
+    if matches!(name, "gpui_platform_linux" | "gpui_platform_windows")
         && let Some(shape) = private_record(target, &record.args().to_string())
     {
         if !PRIVATE_DIAGNOSTIC[shape as usize].swap(true, Ordering::Relaxed) {

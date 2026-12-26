@@ -131,9 +131,9 @@ impl PlatformHeadlessRenderer for RecordShadows {
         &mut self,
         scene: &Scene,
         _: gpui::Size<DevicePixels>,
-    ) -> Result<image::RgbaImage> {
+    ) -> Result<gpui::BgraImage> {
         self.shadows.replace(scene.shadows.clone());
-        Ok(image::RgbaImage::new(1, 1))
+        gpui::BgraImage::from_bgra(1, 1, vec![0; 4])
     }
 
     fn render_scene(&mut self, _: &Scene, _: gpui::Size<DevicePixels>) -> Result<()> {
@@ -206,10 +206,25 @@ fn open_window(
         place(cx, &ext);
         ext
     });
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     draw(window, cx);
     let visual = VisualTestContext::from_window(window.into(), cx);
@@ -497,17 +512,34 @@ fn a_restored_zoom_shows_the_card(cx: &mut TestAppContext) {
         ext.place(cx, "b", "tour.card", "root", "children");
         yard_shell::saved_session(cx, &session_file).expect("saved session")
     });
-    let second_window = restart.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: saved[0].bounds,
-                display_id: saved[0].display,
-                ..Default::default()
-            },
-            |window, cx| yard_shell::new_session_shell(window, cx, &saved[0]),
-        )
-        .unwrap()
-    });
+    let second_window = {
+        let __yard_open = restart.update(|cx| {
+            let saved = saved[0].clone();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: saved.bounds,
+                    display_id: saved.display,
+                    ..Default::default()
+                },
+                move |window, cx| yard_shell::new_session_shell(window, cx, &saved),
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        restart.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        restart.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     restart.simulate_window_resize(second_window.into(), size(px(800.), px(600.)));
     draw(second_window, &mut restart);
     let mut visual = VisualTestContext::from_window(second_window.into(), &restart);
@@ -551,10 +583,25 @@ fn the_zoom_out_button_is_reached_by_tab_and_named_in_english_and_vietnamese(
             ext.place(cx, "b", "tour.card", "root", "children");
             ext
         });
-        let window = cx.update(|cx| {
-            cx.open_window(WindowOptions::default(), yard_shell::new_shell)
+        let window = {
+            let __yard_open =
+                cx.update(|cx| cx.open_window(WindowOptions::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
         draw(window, cx);
         let visual = VisualTestContext::from_window(window.into(), cx);
@@ -694,8 +741,8 @@ fn the_zoomed_card_has_a_margin_border_and_shadow() {
     );
 
     let has_shadow = recorder.shadows.borrow().iter().any(|shadow| {
-        let outer = shadow.element_bounds.map(|edge| px(edge.as_f32() / scale));
-        shadow.inset == 0
+        let outer = shadow.shape_bounds.map(|edge| px(edge.as_f32() / scale));
+        !shadow.inset.as_bool()
             && shadow.color.a > 0.
             && outer.left() <= card_box.left() + px(2.)
             && outer.top() <= card_box.top() + px(2.)

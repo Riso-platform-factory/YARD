@@ -300,6 +300,165 @@ struct LostLastWindowPrompt;
 
 impl Global for LostLastWindowPrompt {}
 
+type OnWindowOpenSettled = Rc<dyn Fn(&mut App)>;
+
+#[derive(Default)]
+struct PendingWindowOpens {
+    count: usize,
+    main: std::sync::Arc<futures::lock::Mutex<()>>,
+    on_settled: Option<OnWindowOpenSettled>,
+    waiters: Vec<oneshot::Sender<()>>,
+}
+
+impl Global for PendingWindowOpens {}
+
+/// Reserve main placement before yielding. Only windowless contenders wait,
+/// and they recheck after the owner finishes its retries and fallback. The
+/// lock is independent of the pending count, which includes the waiters.
+#[doc(hidden)]
+pub fn with_main_window_reservation<T: 'static>(
+    cx: &mut App,
+    open: impl FnOnce(&mut App, bool) -> Task<T> + 'static,
+) -> Task<T> {
+    if !cx.windows().is_empty() {
+        return open(cx, false);
+    }
+    let pending = begin_window_open(cx);
+    let span = tracing::Span::current();
+    let lock = cx.global::<PendingWindowOpens>().main.clone();
+    let start = match lock.try_lock_owned() {
+        Some(reservation) => Ok((Some(reservation), open(cx, true))),
+        None => Err(open),
+    };
+    cx.spawn(async move |cx| {
+        async move {
+            let (reservation, task) = match start {
+                Ok(started) => started,
+                Err(open) => {
+                    let guard = lock.lock_owned().await;
+                    cx.update(|cx| {
+                        let main = cx.windows().is_empty();
+                        (main.then_some(guard), open(cx, main))
+                    })
+                }
+            };
+            let result = task.await;
+            drop(reservation);
+            cx.update(|cx| pending.settle(cx));
+            result
+        }
+        .instrument(span)
+        .await
+    })
+}
+
+/// Tracks one window open currently in flight so `last_window_closed` waits
+/// until every YARD-initiated open has settled before deciding to quit.
+pub struct PendingWindowOpen {
+    settled: bool,
+    app: AsyncApp,
+}
+
+impl PendingWindowOpen {
+    /// Marks this window open settled immediately and notifies any waiting
+    /// last-window decision once the count reaches zero.
+    pub fn settle(mut self, cx: &mut App) {
+        self.settled = true;
+        settle_pending_window_open(cx);
+    }
+}
+
+impl Drop for PendingWindowOpen {
+    fn drop(&mut self) {
+        if !self.settled {
+            let span = tracing::Span::current();
+            self.app
+                .spawn(async move |cx| {
+                    span.in_scope(|| cx.update(settle_pending_window_open));
+                })
+                .detach();
+        }
+    }
+}
+
+/// Registers one YARD-initiated window open as pending until the returned
+/// guard is settled or dropped.
+pub fn begin_window_open(cx: &mut App) -> PendingWindowOpen {
+    let state = cx.default_global::<PendingWindowOpens>();
+    state.count += 1;
+    let pending = state.count;
+    tracing::debug!(pending, "window open registered");
+    PendingWindowOpen {
+        settled: false,
+        app: cx.to_async(),
+    }
+}
+
+/// Whether at least one YARD-initiated window open is currently pending.
+pub fn has_pending_window_open(cx: &App) -> bool {
+    cx.try_global::<PendingWindowOpens>()
+        .is_some_and(|state| state.count > 0)
+}
+
+/// Records that `last_window_closed` is waiting for pending window opens to
+/// settle. Returns `true` when at least one open is pending (and `on_settled`
+/// will be called once the last one settles).
+pub fn wait_for_pending_window_open(cx: &mut App, on_settled: impl Fn(&mut App) + 'static) -> bool {
+    let Some(state) = cx.try_global::<PendingWindowOpens>() else {
+        return false;
+    };
+    if state.count == 0 {
+        return false;
+    }
+    let state = cx.global_mut::<PendingWindowOpens>();
+    state.on_settled = Some(Rc::new(on_settled));
+    true
+}
+
+/// Returns a receiver that resolves once every currently pending window open
+/// has settled, or `None` when no open is pending.
+pub fn pending_window_opens_settled(cx: &mut App) -> Option<oneshot::Receiver<()>> {
+    if !has_pending_window_open(cx) {
+        return None;
+    }
+    let (tx, rx) = oneshot::channel();
+    cx.global_mut::<PendingWindowOpens>().waiters.push(tx);
+    Some(rx)
+}
+
+pub(crate) async fn wait_for_window_opens(cx: &mut AsyncApp) {
+    while let Some(wait) = cx.update(pending_window_opens_settled) {
+        let _ = wait.await;
+    }
+}
+
+fn settle_pending_window_open(cx: &mut App) {
+    let Some(state) = cx.try_global::<PendingWindowOpens>() else {
+        return;
+    };
+    if state.count == 0 {
+        return;
+    }
+    let (notify, waiters) = {
+        let state = cx.global_mut::<PendingWindowOpens>();
+        state.count -= 1;
+        let pending = state.count;
+        tracing::debug!(pending, "window open settled");
+        if pending == 0 {
+            let waiters = std::mem::take(&mut state.waiters);
+            (state.on_settled.take(), waiters)
+        } else {
+            (None, Vec::new())
+        }
+    };
+    for waiter in waiters {
+        let _ = waiter.send(());
+    }
+    if let Some(on_settled) = notify {
+        on_settled(cx);
+    }
+}
+
 /// Whether the startup close observer needs to settle a last-window attempt.
 pub fn last_window_close_pending(cx: &App) -> bool {
     cx.has_global::<PendingLastWindow>()
@@ -516,28 +675,42 @@ fn close_window(window: AnyWindowHandle, cx: &mut App) {
                     GuardResult::Allowed(ready) => ready,
                     _ => break,
                 };
-                let check = cx.update(|cx| {
-                    allowances.revalidate(&guards, round, cx);
-                    if guarded && !allowances.complete(id, &guards) {
-                        return QuitStep::CheckWindows(vec![window]);
-                    }
-                    if !window_close_ready(id, ready.as_ref(), cx) {
-                        return QuitStep::Cancelled;
-                    }
-                    if is_last_window_quit(window, cx) && check_finished.is_none() {
-                        if cx.global::<CloseGuards>().quitting {
+                let check = loop {
+                    let step = cx.update(|cx| {
+                        allowances.revalidate(&guards, round, cx);
+                        if guarded && !allowances.complete(id, &guards) {
+                            return QuitStep::CheckWindows(vec![window]);
+                        }
+                        if !window_close_ready(id, ready.as_ref(), cx) {
                             return QuitStep::Cancelled;
                         }
-                        if let Some((allowed, commit)) = begin_quit_check(Some(window), true, cx) {
-                            cx.global_mut::<CloseGuards>().quitting = true;
-                            if let Some(allowed) = allowed {
-                                return QuitStep::CheckApp(allowed, commit);
+                        if is_last_window_quit(window, cx) && check_finished.is_none() {
+                            if cx.global::<CloseGuards>().quitting {
+                                return QuitStep::Cancelled;
                             }
-                            check_finished = Some(commit);
+                            if let Some(wait) = pending_window_opens_settled(cx) {
+                                return QuitStep::WaitOpens(wait);
+                            }
+                            if let Some((allowed, commit)) =
+                                begin_quit_check(Some(window), true, cx)
+                            {
+                                cx.global_mut::<CloseGuards>().quitting = true;
+                                if let Some(allowed) = allowed {
+                                    return QuitStep::CheckApp(allowed, commit);
+                                }
+                                check_finished = Some(commit);
+                            }
                         }
+                        QuitStep::Committed
+                    });
+                    if let QuitStep::WaitOpens(wait) = step {
+                        // Keep `window` alive while already-requested opens settle,
+                        // then re-evaluate whether this close is still the last window.
+                        let _ = wait.await;
+                        continue;
                     }
-                    QuitStep::Committed
-                });
+                    break step;
+                };
                 if let QuitStep::CheckApp(allowed, commit) = check {
                     let allowed = commit.while_host_open(allowed).await == Some(true);
                     check_finished = Some(commit);
@@ -750,6 +923,10 @@ fn quit(cx: &mut App) {
                         round += 1;
                         windows = unchecked;
                     }
+                    QuitStep::WaitOpens(wait) => {
+                        let _ = wait.await;
+                        windows = Vec::new();
+                    }
                     QuitStep::CheckApp(allowed, commit) => {
                         let allowed = commit.while_host_open(allowed).await == Some(true);
                         check_finished = Some(commit);
@@ -778,6 +955,7 @@ fn quit(cx: &mut App) {
 enum QuitStep {
     CheckWindows(Vec<AnyWindowHandle>),
     CheckApp(Task<bool>, QuitCommit),
+    WaitOpens(oneshot::Receiver<()>),
     Committed,
     Cancelled,
 }

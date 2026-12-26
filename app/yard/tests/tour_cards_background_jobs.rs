@@ -712,10 +712,26 @@ fn closing_one_of_two_windows_leaves_the_tour_job_running_without_a_prompt() {
         press(&mut tour, NEVER.0);
         let rows = jobs(&tour);
         assert_eq!(rows.len(), 1);
-        let second = tour.cx.update(|cx| {
-            cx.open_window(Default::default(), yard_shell::new_shell)
+        let second = {
+            let __yard_open = tour
+                .cx
+                .update(|cx| cx.open_window(Default::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            tour.cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            tour.cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         let mut visual = VisualTestContext::from_window(second.into(), &tour.cx);
         assert!(!visual.simulate_close(), "YARD owns the close commit");
         tour.cx.run_until_parked();

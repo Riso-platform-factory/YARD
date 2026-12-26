@@ -4,6 +4,8 @@
 //! localization (including keeping literal `"Window"` on macOS while translating its
 //! native title through `yard_shell.window`, as #21 requires).
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{App, OsAction, OwnedMenu, OwnedMenuItem, TestAppContext};
 use serde_json::json;
 use yard_test::{TestApp, capture_logs};
@@ -67,6 +69,8 @@ fn bound_keys(cx: &App, action: &dyn gpui::Action) -> Vec<String> {
         .collect()
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn extract_entries(menu: &OwnedMenu, cx: &App) -> Vec<MenuEntry> {
     menu.items
         .iter()
@@ -78,7 +82,7 @@ fn extract_entries(menu: &OwnedMenu, cx: &App) -> Vec<MenuEntry> {
                 os_action,
                 ..
             } => MenuEntry::Action {
-                label: name.clone(),
+                label: name.to_string(),
                 action: action.name(),
                 os_action: os_action.map(ExpectedOsAction::from),
                 keys: bound_keys(cx, action.as_ref()),

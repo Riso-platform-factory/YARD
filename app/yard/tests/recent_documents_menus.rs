@@ -6,6 +6,8 @@
 //!   enabled `Open Recent…` (`yard::OpenRecent`) and on macOS the Dock menu
 //!   receives `Open Recent…` (`yard::OpenRecent`), both translated in `vi`.
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext};
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
@@ -15,6 +17,8 @@ yard_test::install_before_main!();
 
 type DockCalls = Rc<RefCell<Vec<Vec<(String, &'static str, bool)>>>>;
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn file_menu_actions(menus: &[OwnedMenu]) -> Vec<(String, &'static str, bool)> {
     let file_menu = &menus[1];
     file_menu
@@ -26,7 +30,7 @@ fn file_menu_actions(menus: &[OwnedMenu]) -> Vec<(String, &'static str, bool)> {
                 action,
                 disabled,
                 ..
-            } => Some((name.clone(), action.name(), *disabled)),
+            } => Some((name.to_string(), action.name(), *disabled)),
             OwnedMenuItem::Separator => None,
             OwnedMenuItem::Submenu(sub) => panic!("unexpected submenu {:?}", sub.name),
             OwnedMenuItem::SystemMenu(sys) => panic!("unexpected system menu {:?}", sys.name),

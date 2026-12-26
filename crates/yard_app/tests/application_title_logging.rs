@@ -52,13 +52,14 @@ fn window_titles_stay_out_of_both_logs_and_the_saved_session(root: &mut TestAppC
     let session_file = fixture.paths.session_file();
     let trace = capture::Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {
-        let (extension, window) = cx.update(|cx| {
+        let extension = cx.update(|cx| {
             let extension = fixture.init(cx, app);
             yard_shell::set_window_title(cx, STARTUP_TITLE);
             yard_app::open_initial_windows(cx, app, &fixture.paths);
-            (extension, cx.windows()[0])
+            extension
         });
         cx.run_until_parked();
+        let window = cx.windows()[0];
         let mut visual = VisualTestContext::from_window(window, &cx);
         assert_eq!(visual.window_title().as_deref(), Some(STARTUP_TITLE));
         cx.update(|cx| yard_shell::set_window_title(cx, CHANGED_TITLE));

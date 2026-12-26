@@ -426,13 +426,5 @@ impl<E: Element> Element for TextAccessibility<E> {
     }
 }
 
-impl<E: Element> IntoElement for TextAccessibility<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 #[cfg(test)]
 mod tests;

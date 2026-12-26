@@ -61,7 +61,9 @@ fn run_restore(root: &mut TestAppContext, refuse_all: bool) {
     let mut baseline = root.new_app();
     let app = application();
     baseline.update(yard_ui::init);
-    let default = baseline.update(|cx| yard_app::open_window(cx, app, None, None));
+    let pending = baseline.update(|cx| yard_app::open_window(cx, app, None, None));
+    baseline.run_until_parked();
+    let default = futures::FutureExt::now_or_never(pending).expect("window open completed");
     let default_bounds = bounds(&mut baseline, default);
     let session_file = fixture.paths.session_file();
     let backup = session_file.with_file_name("session.json.failed.bak");
@@ -119,6 +121,7 @@ fn run_restore(root: &mut TestAppContext, refuse_all: bool) {
     tracing::subscriber::with_default(trace.clone(), || {
         // Any panic here is an acceptance failure; do not catch it and continue.
         cx.update(|cx| yard_app::open_initial_windows(cx, app, &fixture.paths));
+        cx.run_until_parked();
         let windows = cx.windows();
         assert_eq!(windows.len(), if refuse_all { 1 } else { 2 });
         assert_eq!(bounds(&mut cx, windows[0]), default_bounds);
@@ -253,6 +256,27 @@ impl NodeState for StatefulCard {
 
 #[gpui::test(iterations = 20)]
 fn skipped_saved_window_keeps_the_next_windows_node_state(cx: &mut TestAppContext) {
+    restore_with_state(cx, RestoreCase::SkipFirst);
+}
+
+#[gpui::test]
+fn fresh_fallback_ignores_surplus_startup_state(cx: &mut TestAppContext) {
+    restore_with_state(cx, RestoreCase::RefuseBoth);
+}
+
+#[gpui::test]
+fn fresh_fallback_replaces_closed_first_and_refused_second_window(cx: &mut TestAppContext) {
+    restore_with_state(cx, RestoreCase::CloseFirst);
+}
+
+#[derive(Clone, Copy)]
+enum RestoreCase {
+    SkipFirst,
+    RefuseBoth,
+    CloseFirst,
+}
+
+fn restore_with_state(cx: &mut TestAppContext, case: RestoreCase) {
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let fixture = Fixture::new();
     let mut cx = cx.new_app();
@@ -286,7 +310,8 @@ fn skipped_saved_window_keeps_the_next_windows_node_state(cx: &mut TestAppContex
                 "version": 1,
                 "windows": [
                     {"card": {"component": "size-probe.card", "state": state_a}},
-                    {"card": {"component": "size-probe.card", "state": state_b}}
+                    {"card": {"component": "size-probe.card", "state": state_b}},
+                    {"card": {"component": "size-probe.card", "state": {"count": 33}}}
                 ]
             }),
         );
@@ -300,12 +325,33 @@ fn skipped_saved_window_keeps_the_next_windows_node_state(cx: &mut TestAppContex
         extension.register_state::<StatefulCard>(cx, "size-probe.card");
         extension.place_root(cx, "root", "yard.row");
         extension.place(cx, "card", "size-probe.card", "root", "children");
-        yard_app::refuse_window_creations(cx, 2);
+        match case {
+            RestoreCase::SkipFirst => yard_app::refuse_window_creations(cx, 2),
+            RestoreCase::RefuseBoth => yard_app::refuse_window_creations(cx, 4),
+            RestoreCase::CloseFirst => {
+                yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::KeepAlive);
+                extension.on_open_files(cx, &["note"], |_, cx| {
+                    yard_app::refuse_window_creations(cx, 2);
+                    cx.windows()[0]
+                        .update(cx, |_, window, cx| {
+                            window.defer(cx, |window, _| window.remove_window());
+                        })
+                        .unwrap();
+                });
+                let file = fixture.paths.data_dir().join("kick.note");
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(&file, b"x").unwrap();
+                yard_shell::open_files(cx, vec![file]);
+            }
+        }
         yard_app::open_initial_windows(cx, app, &fixture.paths);
     });
+    cx.run_until_parked();
     let windows = cx.windows();
-    assert_eq!(windows.len(), 1, "A and its retry must be skipped");
-    assert_eq!(bounds(&mut cx, windows[0]), rect(91., 113., 811., 611.));
+    assert_eq!(windows.len(), 1, "startup must leave one live window");
+    if matches!(case, RestoreCase::SkipFirst) {
+        assert_eq!(bounds(&mut cx, windows[0]), rect(91., 113., 811., 611.));
+    }
     windows[0]
         .update(&mut cx, |_, window, cx| {
             window.refresh();
@@ -315,13 +361,18 @@ fn skipped_saved_window_keeps_the_next_windows_node_state(cx: &mut TestAppContex
     let restored = cx.read(|cx| {
         card.borrow()
             .as_ref()
-            .expect("B's card was created")
+            .expect("live window's card was created")
             .upgrade()
             .unwrap()
             .read(cx)
             .0
             .clone()
     });
+
+    if !matches!(case, RestoreCase::SkipFirst) {
+        assert_eq!(restored, Value::Null, "a fresh fallback has no saved state");
+        return;
+    }
 
     // Force the next state save, and check both observations together so a
     // restore failure also shows whether the save overwrote B's real state.

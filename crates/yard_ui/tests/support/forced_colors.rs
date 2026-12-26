@@ -7,6 +7,9 @@
 //! opacity, and pixel bytes) through GPUI's `PlatformHeadlessRenderer`.
 #![allow(dead_code)]
 
+#[path = "quads.rs"]
+mod quads;
+
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DevicePixels, FocusHandle, Font, FontId,
     FontMetrics, FontRun, GlyphId, HeadlessAppContext, Hsla, InteractiveElement, IntoElement,
@@ -312,8 +315,12 @@ impl PlatformTextSystem for RasterizingTextSystem {
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
         let mut layout = NoopTextSystem.layout_line(text, font_size, runs);
         let tag = self.next_tag.fetch_add(1, Ordering::Relaxed);
-        for glyph in layout.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-            glyph.id = GlyphId(tag);
+        for run in &mut layout.runs {
+            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+            for glyph in &mut glyphs {
+                glyph.id = GlyphId(tag);
+            }
+            run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
         }
         self.texts
             .lock()
@@ -414,6 +421,22 @@ impl PlatformAtlas for RecordingAtlas {
             .unwrap_or_else(|e| e.into_inner())
             .by_key
             .remove(key);
+    }
+
+    fn remove_where(&self, predicate: &mut dyn FnMut(&gpui::AtlasKey) -> bool) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_key
+            .retain(|key, _| !predicate(key));
+    }
+
+    fn texture_bytes(&self, _texture_id: gpui::AtlasTextureId) -> usize {
+        0
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        false
     }
 
     fn contains(&self, key: &gpui::AtlasKey) -> bool {
@@ -615,11 +638,10 @@ impl PlatformHeadlessRenderer for RecordingRenderer {
         &mut self,
         scene: &Scene,
         _size: Size<DevicePixels>,
-    ) -> gpui::Result<image::RgbaImage> {
+    ) -> gpui::Result<gpui::BgraImage> {
         let scale = *self.scale.lock().unwrap_or_else(|e| e.into_inner());
-        let quads = scene
-            .quads
-            .iter()
+        let quads = quads::reconstruct_quads(&scene.quads)
+            .into_iter()
             .map(|quad| PaintedQuad {
                 bounds: unscale_bounds(quad.bounds, scale),
                 background: quad.background.as_solid(),
@@ -643,10 +665,10 @@ impl PlatformHeadlessRenderer for RecordingRenderer {
             .shadows
             .iter()
             .map(|shadow| PaintedShadow {
-                element_bounds: unscale_bounds(shadow.element_bounds, scale),
+                element_bounds: unscale_bounds(shadow.shape_bounds, scale),
                 blur_radius: shadow.blur_radius.as_f32() / scale,
                 color: shadow.color,
-                inset: shadow.inset,
+                inset: u32::from(shadow.inset.as_bool()),
             })
             .collect();
         let wavy_true = PaddedBool32::from(true);
@@ -719,7 +741,7 @@ impl PlatformHeadlessRenderer for RecordingRenderer {
             icons,
             images,
         };
-        Ok(image::RgbaImage::new(1, 1))
+        gpui::BgraImage::from_bgra(1, 1, vec![0; 4])
     }
 
     fn render_scene(&mut self, _: &Scene, _: Size<DevicePixels>) -> gpui::Result<()> {

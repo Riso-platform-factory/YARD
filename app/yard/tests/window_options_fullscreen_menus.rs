@@ -5,6 +5,8 @@
 //! - on macOS, AppKit adds its own full-screen item to `View`, so YARD adds no duplicate item
 //!   while binding `yard::ToggleFullScreen` to `ctrl-cmd-f` per window.
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[cfg(target_os = "macos")]
 use gpui::OwnedMenuItem;
 use gpui::{AnyWindowHandle, App, TestAppContext, VisualTestContext, px, size};
@@ -110,6 +112,8 @@ fn menu_row_selector(index: usize) -> &'static str {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn macos_sample_app_binds_toggle_fullscreen_without_adding_a_duplicate_view_item(

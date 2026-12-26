@@ -82,17 +82,33 @@ fn open(
     bounds: BoundsProbe,
     length: f32,
 ) -> gpui::WindowHandle<Probe> {
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-            cx.new(|_| Probe {
-                axis,
-                sizes,
-                reports,
-                bounds,
+    let window = {
+        let __yard_open = cx.update(|cx| {
+            cx.open_window(gpui::WindowOptions::default(), move |_, cx| {
+                cx.new(|_| Probe {
+                    axis,
+                    sizes,
+                    reports,
+                    bounds,
+                })
             })
-        })
-        .unwrap()
-    });
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     let size = gpui::size(gpui::px(200.), gpui::px(200.)).apply_along(axis, |_| gpui::px(length));
     cx.simulate_window_resize(window.into(), size);
     draw(window, cx);

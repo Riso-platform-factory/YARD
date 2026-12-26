@@ -160,16 +160,32 @@ fn tracked_active_window(
     bounds: gpui::Bounds<gpui::Pixels>,
     file: &Path,
 ) -> gpui::AnyWindowHandle {
-    let window = app.update(|cx| {
-        cx.open_window(
-            gpui::WindowOptions {
-                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |_, cx| cx.new(|_| gpui::Empty),
-        )
-        .unwrap()
-    });
+    let window = {
+        let __yard_open = app.update(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| gpui::Empty),
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     let window = gpui::AnyWindowHandle::from(window);
     let track_file = file.to_path_buf();
     window
@@ -358,12 +374,28 @@ fn bounds_changes_that_start_no_save_are_trace_lines(cx: &mut TestAppContext) {
         let temp = TempDir::new();
         let file = temp.path().join("window.json");
         let mut app = cx.new_app();
-        let window = app.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-                cx.new(|_| gpui::Empty)
-            })
-            .unwrap()
-        });
+        let window = {
+            let __yard_open = app.update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| gpui::Empty)
+                })
+            });
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
+        };
         let window = gpui::AnyWindowHandle::from(window);
         let track_file = file.clone();
         window

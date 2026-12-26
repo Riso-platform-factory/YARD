@@ -440,10 +440,25 @@ fn update_install_logging(cx: &mut TestAppContext) {
             yard_shell::bind_default_keys(cx);
             Extension::new(cx, "update").unwrap()
         });
-        let window = app.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+        let window = {
+            let __yard_open = app
+                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         app.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(600.)));
         let check = client_with_release(release("0.2.0", WRONG_SHA256), Vec::new());
         app.update(move |cx| yard_update::start(cx, &extension, product(), URL, check));

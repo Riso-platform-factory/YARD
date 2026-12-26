@@ -181,8 +181,9 @@ struct StubPlatformWindow {
 
 impl StubPlatformWindow {
     fn new(params: WindowParams) -> Self {
-        let bounds = if params.bounds.size.width > px(0.) && params.bounds.size.height > px(0.) {
-            params.bounds
+        let bounds = params.window_bounds.get_bounds();
+        let bounds = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            bounds
         } else {
             Bounds::new(Point::default(), size(px(640.), px(480.)))
         };
@@ -592,6 +593,8 @@ impl Drop for WorkerGuard {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 /// Runs a GPUI `Application` backed by a real non-test OS worker thread and a
 /// stub `PlatformWindow`, so `cx.background_spawn` executes on a genuine
 /// background thread and `Platform::prompt_for_new_path` can inject native errors.

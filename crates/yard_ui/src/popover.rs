@@ -80,14 +80,6 @@ struct DialogTrigger<E: Element> {
     element: E,
 }
 
-impl<E: Element> IntoElement for DialogTrigger<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl<E: Element> Element for DialogTrigger<E> {
     type RequestLayoutState = E::RequestLayoutState;
     type PrepaintState = E::PrepaintState;

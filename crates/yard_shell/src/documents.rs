@@ -53,10 +53,30 @@ pub fn install_recent_documents(cx: &mut App) {
         window.defer(cx, picker::toggle);
     });
     shell::set_app_action_handler(cx, |_: &OpenRecent, cx| {
-        cx.defer(|cx| {
-            if let Some(window) = ensure_window(cx) {
+        let span = tracing::Span::current();
+        cx.defer(move |cx| {
+            let _entered = span.enter();
+            let reopened = cx.windows().is_empty();
+            if reopened {
+                shell::reopen(cx);
+            }
+            if let Some(window) = current_window(cx) {
                 let _ = gpui::AnyWindowHandle::from(window)
                     .update(cx, |_, window, cx| picker::toggle(window, cx));
+            } else if reopened && crate::has_pending_window_open(cx) {
+                let span = span.clone();
+                cx.spawn(async move |cx| {
+                    crate::wait_for_window_opens(cx).await;
+                    span.in_scope(|| {
+                        cx.update(|cx| {
+                            if let Some(window) = current_window(cx) {
+                                let _ = gpui::AnyWindowHandle::from(window)
+                                    .update(cx, |_, window, cx| picker::toggle(window, cx));
+                            }
+                        })
+                    });
+                })
+                .detach();
             }
         });
     });
@@ -86,13 +106,6 @@ fn current_window(cx: &App) -> Option<WindowHandle<Shell>> {
         .filter(|active| windows.contains(active))
         .and_then(|window| window.downcast())
         .or_else(|| windows.into_iter().find_map(|window| window.downcast()))
-}
-
-fn ensure_window(cx: &mut App) -> Option<WindowHandle<Shell>> {
-    if cx.windows().is_empty() {
-        shell::reopen(cx);
-    }
-    current_window(cx)
 }
 
 impl Extension {
@@ -188,6 +201,25 @@ async fn open_entry(
     }
     match cx.update(|cx| finish_open(cx, entry, generation, availability)) {
         OpenOutcome::Done(result) => result,
+        OpenOutcome::Reopening(entry, generation) => {
+            crate::wait_for_window_opens(cx).await;
+            cx.update(|cx| {
+                if cx.global::<Documents>().generation != generation {
+                    return "missing";
+                }
+                let Some(handler) = shell::document_file_handler(cx, &entry.extension, &entry.path)
+                else {
+                    return "hidden";
+                };
+                if current_window(cx).is_some() {
+                    deliver_open(cx, entry, generation, handler);
+                    "opened"
+                } else {
+                    show_notice(cx, "yard_shell.recent.unavailable");
+                    "unavailable"
+                }
+            })
+        }
         OpenOutcome::Removing(task) => {
             if task.await.is_ok() {
                 cx.update(show_missing_notice);
@@ -203,6 +235,7 @@ async fn open_entry(
 
 enum OpenOutcome {
     Done(&'static str),
+    Reopening(RecentDocument, u64),
     Removing(Task<Result<(), crate::DataError>>),
 }
 
@@ -219,18 +252,20 @@ fn finish_open(
         return OpenOutcome::Done("hidden");
     };
     match availability {
-        RecentFileCheck::Available if ensure_window(cx).is_some() => {
-            if cx.global::<Documents>().generation != generation {
-                return OpenOutcome::Done("missing");
+        RecentFileCheck::Available => {
+            let reopened = cx.windows().is_empty();
+            if reopened {
+                shell::reopen(cx);
             }
-            // The file handler may record only after an asynchronous read.
-            cx.global_mut::<Documents>()
-                .dispatched
-                .entry((entry.extension, entry.path.as_os_str().to_owned()))
-                .or_default()
-                .push_back(generation);
-            handler(&[entry.path], cx);
-            OpenOutcome::Done("opened")
+            if current_window(cx).is_some() {
+                deliver_open(cx, entry, generation, handler);
+                OpenOutcome::Done("opened")
+            } else if reopened && crate::has_pending_window_open(cx) {
+                OpenOutcome::Reopening(entry, generation)
+            } else {
+                show_notice(cx, "yard_shell.recent.unavailable");
+                OpenOutcome::Done("unavailable")
+            }
         }
         RecentFileCheck::Missing => OpenOutcome::Removing(store::remove(cx, entry.id)),
         _ => {
@@ -238,6 +273,24 @@ fn finish_open(
             OpenOutcome::Done("unavailable")
         }
     }
+}
+
+fn deliver_open(
+    cx: &mut App,
+    entry: RecentDocument,
+    generation: u64,
+    handler: crate::shell::FileHandler,
+) {
+    if cx.global::<Documents>().generation != generation {
+        return;
+    }
+    // The file handler may record only after an asynchronous read.
+    cx.global_mut::<Documents>()
+        .dispatched
+        .entry((entry.extension, entry.path.as_os_str().to_owned()))
+        .or_default()
+        .push_back(generation);
+    handler(&[entry.path], cx);
 }
 
 fn report_unavailable(cx: &mut gpui::AsyncApp) -> &'static str {

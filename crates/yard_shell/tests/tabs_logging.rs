@@ -131,10 +131,25 @@ fn tabs_keep_their_views_and_log_only_selection_changes(cx: &mut TestAppContext)
                 host.place(cx, node, "tour.card", "root", "children");
             }
         });
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+        let window = {
+            let __yard_open = cx
+                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         cx.simulate_window_resize(window.into(), gpui::size(gpui::px(640.), gpui::px(480.)));
         shown.borrow_mut().clear();
         draw(window, cx);
@@ -182,10 +197,25 @@ fn tabs_keep_their_views_and_log_only_selection_changes(cx: &mut TestAppContext)
             host.place(cx, "b", "tour.card", "right", "children");
             host.place(cx, "c", "tour.card", "right", "children");
         });
-        let window = nested.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+        let window = {
+            let __yard_open = nested
+                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            nested.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            nested.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &nested);
         for width in [640., 800.] {
             nested
@@ -218,10 +248,25 @@ fn tabs_keep_their_views_and_log_only_selection_changes(cx: &mut TestAppContext)
                 .unwrap()
                 .place_root(cx, "empty", "yard.tabs");
         });
-        let window = empty.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+        let window = {
+            let __yard_open = empty
+                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            empty.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            empty.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         draw(window, &mut empty);
     });
     let captured = trace.0.lock().unwrap();

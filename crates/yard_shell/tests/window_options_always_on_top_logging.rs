@@ -139,11 +139,30 @@ fn always_on_top_requests_log_lifecycle_results_without_any_window_title(cx: &mu
             Extension::new(cx, "always-on-top-log-probe").unwrap()
         });
 
-        let (first, second) = app.update(|cx| {
-            let first = cx.open_window(WindowOptions::default(), new_shell).unwrap();
-            let second = cx.open_window(WindowOptions::default(), new_shell).unwrap();
-            (first, second)
+        let (first_slot, second_slot) = app.update(|cx| {
+            let first_task = cx.open_window(WindowOptions::default(), new_shell);
+            let second_task = cx.open_window(WindowOptions::default(), new_shell);
+            let first_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let second_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (f, s) = (first_slot.clone(), second_slot.clone());
+            cx.spawn(async move |_| {
+                *f.borrow_mut() = Some(first_task.await);
+                *s.borrow_mut() = Some(second_task.await);
+            })
+            .detach();
+            (first_slot, second_slot)
         });
+        app.run_until_parked();
+        let first = first_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap();
+        let second = second_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap();
         let first_handle = AnyWindowHandle::from(first);
         let second_handle = AnyWindowHandle::from(second);
         let first_id = first_handle.window_id().as_u64().to_string();

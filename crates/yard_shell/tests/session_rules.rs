@@ -195,24 +195,56 @@ fn extension(app: &mut TestAppContext) -> shell::Extension {
 }
 
 fn open(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
-    app.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+    {
+        let __yard_open =
+            app.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    })
+    }
 }
 
 fn reopen(app: &mut TestAppContext, saved: &SessionWindow) -> gpui::WindowHandle<shell::Shell> {
-    app.update(|cx| {
-        cx.open_window(
-            gpui::WindowOptions {
-                window_bounds: saved.bounds,
-                display_id: saved.display,
-                ..Default::default()
-            },
-            |window, cx| new_session_shell(window, cx, saved),
-        )
-        .unwrap()
-    })
+    {
+        let __yard_open = app.update(|cx| {
+            let saved = saved.clone();
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: saved.bounds,
+                    display_id: saved.display,
+                    ..Default::default()
+                },
+                move |window, cx| new_session_shell(window, cx, &saved),
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    }
 }
 
 fn activate(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
@@ -473,7 +505,7 @@ fn closing_the_last_window_keeps_it_in_the_session(cx: &mut TestAppContext) {
         let host = extension(&mut app);
         app.update(|cx| track_session(cx, file.clone()));
         let open_at = |app: &mut TestAppContext, x: f32| {
-            app.update(|cx| {
+            let __yard_open = app.update(|cx| {
                 cx.open_window(
                     gpui::WindowOptions {
                         window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
@@ -484,8 +516,22 @@ fn closing_the_last_window_keeps_it_in_the_session(cx: &mut TestAppContext) {
                     },
                     shell::new_shell,
                 )
+            });
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-            })
         };
         let first = open_at(&mut app, 100.);
         activate(first, &mut app);
@@ -602,13 +648,29 @@ fn a_window_the_session_cannot_read_is_left_out_with_a_warning(cx: &mut TestAppC
         // lists it, and cannot read it.
         let kept_shell = std::rc::Rc::new(std::cell::RefCell::new(None));
         let keep = kept_shell.clone();
-        let second = app.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), move |window, cx| {
-                *keep.borrow_mut() = Some(shell::new_shell(window, cx));
-                cx.new(|_| Card)
-            })
-            .unwrap()
-        });
+        let second = {
+            let __yard_open = app.update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), move |window, cx| {
+                    *keep.borrow_mut() = Some(shell::new_shell(window, cx));
+                    cx.new(|_| Card)
+                })
+            });
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
+        };
         second
             .update(&mut app, |_, window, _| window.remove_window())
             .unwrap();

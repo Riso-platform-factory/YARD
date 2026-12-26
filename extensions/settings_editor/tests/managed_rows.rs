@@ -120,10 +120,25 @@ impl Fixture {
             fixture.place_root(cx, "root", "managed_fixture.card");
             fixture
         });
-        let window = cx.update(|cx| {
-            cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+        let window = {
+            let __yard_open = cx
+                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
         let mut result = Self {
             cx,
@@ -353,10 +368,25 @@ fn snapshot_is_scoped_to_each_windows_editor() {
     let mut f = Fixture::new("en");
     f.click("settings-nav:network");
     let first = f.window;
-    let second = f.cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let second = {
+        let __yard_open =
+            f.cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        f.cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        f.cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     f.cx.simulate_window_resize(second.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     f.window = second;
     f.visual().update(yard_ui::debug_enable_production_a11y);
@@ -459,10 +489,24 @@ fn retained_editor_hidden_then_window_closed_does_not_expose_rows_in_other_windo
     let closed_window = f.window;
     let others: Vec<_> = (0..2)
         .map(|_| {
-            f.cx.update(|cx| {
-                cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
-                    .unwrap()
-            })
+            let __yard_open = f
+                .cx
+                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            f.cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            f.cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
         })
         .collect();
     f.visual().update(|window, cx| {

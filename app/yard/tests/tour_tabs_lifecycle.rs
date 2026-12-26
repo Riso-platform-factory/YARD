@@ -694,8 +694,10 @@ fn startup_pages_are_consumed_by_the_first_window(cx: &mut TestAppContext) {
         let _env = Environment::new(&[("CACHE_TOUR", "1")]);
         let app = boot(cx);
         assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
-        let later =
+        let pending =
             cx.update(|cx| yard_app::open_window(cx, yard::startup::application(), None, None));
+        cx.run_until_parked();
+        let later = futures::FutureExt::now_or_never(pending).expect("window open completed");
         later
             .update(cx, |_, _, cx| {
                 assert!(yard_shell::open_pages(cx).is_empty())
@@ -919,8 +921,10 @@ fn close_guard_is_shared_across_windows_and_tracks_the_current_case(cx: &mut Tes
         );
         open(&app, cx, "close_tour");
         activate_case(&app, cx, "cancel");
-        let other =
+        let pending =
             cx.update(|cx| yard_app::open_window(cx, yard::startup::application(), None, None));
+        cx.run_until_parked();
+        let other = futures::FutureExt::now_or_never(pending).expect("window open completed");
         driver::open_page(other, cx, "close_tour");
         window_bars_support::draw(other, cx);
         app.visual(cx).simulate_close();
@@ -977,8 +981,10 @@ fn tray_actions_and_activation_are_registered_once_across_windows(_cx: &mut Test
         let app = boot(cx);
         open(&app, cx, "tray_tour");
         for _ in 0..2 {
-            let other =
+            let pending =
                 cx.update(|cx| yard_app::open_window(cx, yard::startup::application(), None, None));
+            cx.run_until_parked();
+            let other = futures::FutureExt::now_or_never(pending).expect("window open completed");
             driver::open_page(other, cx, "tray_tour");
             window_bars_support::draw(other, cx);
         }

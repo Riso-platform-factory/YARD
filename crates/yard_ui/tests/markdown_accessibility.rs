@@ -5,6 +5,8 @@
 //! button labeling.
 
 use accesskit_consumer::{Tree, common_filter};
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyBinding, KeyUpEvent, Keystroke, Modifiers, MouseButton, ParentElement, Pixels,
@@ -206,6 +208,8 @@ fn node_map(update: &TreeUpdate) -> NodeMap<'_> {
     map
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 /// Validates that every child, text selection endpoint, line link, and active
 /// descendant in `update` points to an existing node in `update`, and extracts
 /// the Document subtree as a standalone `TreeUpdate` for `accesskit_consumer`.

@@ -28,12 +28,17 @@ fn observe_placements(cx: &mut gpui::App) -> Rc<RefCell<Vec<Placement>>> {
 fn plain_startup_installs_the_extension_opener(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let cx = cx.new_app();
-    let pending = cx.update(|cx| {
+    let extension = cx.update(|cx| {
         let app = application();
         let extension = fixture.init(cx, app);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
-        let initial = cx.windows();
-        assert_eq!(initial.len(), 1);
+        extension
+    });
+    // Wait until the initial window task resolves.
+    cx.run_until_parked();
+    let initial = cx.windows();
+    assert_eq!(initial.len(), 1);
+    let pending = cx.update(|cx| {
         let pending = extension.open_window(cx, WindowOptions::default()).unwrap();
         assert_eq!(cx.windows(), initial);
         pending
@@ -54,13 +59,15 @@ fn explicit_bounds_win_over_saved_bounds_and_application_size(cx: &mut TestAppCo
         min_size: None,
     });
     let explicit = rect(80., 100., 800., 600.);
-    let window = cx.update(|cx| {
+    let pending = cx.update(|cx| {
         fixture.init(cx, app);
         let display = cx.primary_display().unwrap().uuid().unwrap().to_string();
         let file = fixture.paths.window_file();
         save_window(&file, &display, saved_rect(120., 130., 900., 650.));
         open_window(cx, app, Some(file), Some(WindowBounds::Windowed(explicit)))
     });
+    cx.run_until_parked();
+    let window = pending.now_or_never().expect("window open completed");
     assert_eq!(bounds(&mut cx, window), explicit);
 }
 
@@ -109,7 +116,7 @@ fn first_configured_window_centers_and_extension_window_cascades_with_its_overri
         min_size: Some(dimensions(750., 500.)),
     });
     let passed_minima = Rc::new(RefCell::new(Vec::new()));
-    let (extension, first, visible) = cx.update(|cx| {
+    let (extension, first_task, visible) = cx.update(|cx| {
         let extension = fixture.init(cx, app);
         let observed = passed_minima.clone();
         yard_app::observe_window_creation(cx, move |options: &gpui::WindowOptions| {
@@ -119,6 +126,7 @@ fn first_configured_window_centers_and_extension_window_cascades_with_its_overri
         (extension, open_window(cx, app, None, None), visible)
     });
     cx.run_until_parked();
+    let first = first_task.now_or_never().expect("window open completed");
     let centered = bounds(&mut cx, first);
     assert_eq!(centered.size, dimensions(800., 600.));
     assert_eq!(centered.center(), visible.center());
@@ -190,13 +198,15 @@ fn invalid_saved_size_is_ignored(cx: &mut TestAppContext) {
         initial_size: Some(dimensions(800., 600.)),
         min_size: None,
     });
-    let window = cx.update(|cx| {
+    let pending = cx.update(|cx| {
         fixture.init(cx, app);
         let display = cx.primary_display().unwrap().uuid().unwrap().to_string();
         let file = fixture.paths.window_file();
         save_window(&file, &display, saved_rect(120., 130., 0., 650.));
         open_window(cx, app, Some(file), None)
     });
+    cx.run_until_parked();
+    let window = pending.now_or_never().expect("window open completed");
     assert_eq!(bounds(&mut cx, window).size, dimensions(800., 600.));
 }
 
@@ -207,11 +217,13 @@ fn oversized_initial_size_fits_the_visible_area(cx: &mut TestAppContext) {
         initial_size: Some(dimensions(5000., 4000.)),
         min_size: None,
     });
-    let (window, visible) = cx.update(|cx| {
+    let (pending, visible) = cx.update(|cx| {
         yard_ui::init(cx);
         let visible = cx.primary_display().unwrap().visible_bounds();
         (open_window(cx, app, None, None), visible)
     });
+    cx.run_until_parked();
+    let window = pending.now_or_never().expect("window open completed");
     assert_eq!(bounds(&mut cx, window), visible);
 }
 
@@ -224,11 +236,13 @@ fn a_window_can_fill_a_fractional_work_area_without_inverting_the_clamp(cx: &mut
         initial_size: Some(dimensions(600., 500.)),
         min_size: Some(dimensions(900., 300.)),
     });
-    let window = cx.update(|cx| {
+    let pending = cx.update(|cx| {
         yard_ui::init(cx);
         yard_app::override_visible_area(cx, visible);
         open_window(cx, app, None, None)
     });
+    cx.run_until_parked();
+    let window = pending.now_or_never().expect("window open completed");
     let actual = bounds(&mut cx, window);
     assert_eq!(actual.origin.x, visible.origin.x);
     assert_eq!(actual.size.width, visible.size.width);
@@ -264,6 +278,7 @@ fn session_restore_grows_small_bounds_and_keeps_the_window_reachable(cx: &mut Te
         yard_app::open_initial_windows(cx, app, &fixture.paths);
         visible
     });
+    cx.run_until_parked();
     let window = cx.windows()[0];
     let restored = bounds(&mut cx, window);
     assert_eq!(restored.size, dimensions(640., 480.));
@@ -287,12 +302,14 @@ fn disconnected_saved_display_falls_back_to_centered_application_size(cx: &mut T
     save_window(&file, &uuid.to_string(), saved_rect(40., 55., 950., 720.));
     cx.simulate_display_removed(disconnected);
 
-    let (window, visible) = cx.update(|cx| {
+    let (pending, visible) = cx.update(|cx| {
         fixture.init(cx, app);
         assert!(cx.find_display(disconnected).is_none());
         let visible = cx.primary_display().unwrap().visible_bounds();
         (open_window(cx, app, Some(file), None), visible)
     });
+    cx.run_until_parked();
+    let window = pending.now_or_never().expect("window open completed");
     let actual = bounds(&mut cx, window);
     assert_eq!(actual.size, dimensions(800., 600.));
     assert_eq!(actual.center(), visible.center());
@@ -305,23 +322,35 @@ fn no_configuration_leaves_first_window_and_cascade_at_gpui_defaults(cx: &mut Te
     let app = application();
     yard.update(yard_ui::init);
     for _ in 0..2 {
-        let raw = gpui.update(|cx| {
-            let window = cx
-                .open_window(Default::default(), |_, cx| cx.new(|_| gpui::EmptyView))
-                .unwrap();
-            window
-                .update(cx, |_, window, _| window.activate_window())
-                .unwrap();
-            window
+        let task = gpui
+            .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::EmptyView)));
+        let slot = Rc::new(RefCell::new(None));
+        let out = slot.clone();
+        gpui.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
         });
-        let actual = yard.update(|cx| {
+        gpui.run_until_parked();
+        let raw = slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap();
+        gpui.update(|cx| {
+            raw.update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        let pending = yard.update(|cx| {
             let options = yard_app::window_options(app, cx);
             assert_eq!(options.window_min_size, None);
             open_window(cx, app, None, None)
         });
+        yard.run_until_parked();
+        let actual = pending.now_or_never().expect("window open completed");
         assert_eq!(bounds(&mut yard, actual), bounds(&mut gpui, raw.into()));
         gpui.run_until_parked();
-        yard.run_until_parked();
     }
 }
 
@@ -357,6 +386,7 @@ fn unconfigured_session_restore_passes_both_saved_placements_to_gpui(cx: &mut Te
         yard_app::open_initial_windows(cx, app, &fixture.paths);
         (observed, primary.id())
     });
+    cx.run_until_parked();
     assert_eq!(cx.windows().len(), 2);
     assert_eq!(
         *observed.borrow(),
@@ -383,7 +413,7 @@ fn unconfigured_open_preserves_offscreen_bounds_and_uses_the_saved_display_for_e
     cx.simulate_display_added(saved_id, None);
     let explicit = WindowBounds::Windowed(rect(100., 140., 850., 640.));
     let saved = rect(1800., 100., 640., 480.);
-    let observed = cx.update(|cx| {
+    let (observed, file) = cx.update(|cx| {
         let app = application();
         fixture.init(cx, app);
         let observed = observe_placements(cx);
@@ -399,9 +429,12 @@ fn unconfigured_open_preserves_offscreen_bounds_and_uses_the_saved_display_for_e
         let file = fixture.paths.window_file();
         save_window(&file, &display, saved_rect(1800., 100., 640., 480.));
         yard_app::open_initial_windows(cx, app, &fixture.paths);
-        open_window(cx, app, Some(file), Some(explicit));
-        observed
+        (observed, file)
     });
+    cx.run_until_parked();
+    let pending = cx.update(|cx| open_window(cx, application(), Some(file), Some(explicit)));
+    cx.run_until_parked();
+    let _ = pending.now_or_never().expect("window open completed");
     assert_eq!(
         *observed.borrow(),
         [
@@ -416,7 +449,7 @@ fn unconfigured_reopen_keeps_bounds_with_and_without_a_recorded_display(cx: &mut
     for has_display in [true, false] {
         let fixture = Fixture::new();
         let mut cx = cx.new_app();
-        let (primary, window) = cx.update(|cx| {
+        let primary = cx.update(|cx| {
             let app = application();
             fixture.init(cx, app);
             yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::KeepAlive);
@@ -427,8 +460,10 @@ fn unconfigured_reopen_keeps_bounds_with_and_without_a_recorded_display(cx: &mut
                 saved_rect(1780., 800., 720., 520.),
             );
             yard_app::open_initial_windows(cx, app, &fixture.paths);
-            (display.id(), cx.windows()[0])
+            display.id()
         });
+        cx.run_until_parked();
+        let window = cx.windows()[0];
         let expected_display = has_display.then_some(primary);
         if !has_display {
             cx.simulate_display_removed(primary);

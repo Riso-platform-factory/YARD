@@ -295,7 +295,7 @@ fn assert_no_display_refuses_profile(display: Option<&str>, headless: Option<&st
         &[
             ("DISPLAY", display),
             ("WAYLAND_DISPLAY", None),
-            ("ZED_HEADLESS", headless),
+            ("GPUI_HEADLESS", headless),
         ],
     );
     // exited has a ten-second deadline, and Running kills/reaps on a timeout panic.
@@ -370,7 +370,7 @@ mod competing_starts {
     fn start(home: &Home, stderr: &Path, argument: &str) -> Running {
         Running(
             sample_command(&home.0, stderr)
-                .env("ZED_HEADLESS", "1")
+                .env("GPUI_HEADLESS", "1")
                 .env("YARD_ALLOW_ROOT", "true")
                 .env("YARD_LIFECYCLE", "debug")
                 .arg(argument)

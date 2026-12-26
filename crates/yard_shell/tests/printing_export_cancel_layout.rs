@@ -451,59 +451,68 @@ fn quit_cancel_during_layout_stops_before_finishing_and_quits_without_timeout() 
         run_app(move |cx, control| {
             let ext = init_production_shell(cx);
             set_pdf_writer(cx, writer);
-            let window = open_shell_window(cx);
-            let mut prompts = control.take_prompt_receiver();
-
-            control.register_gate(gate_for_app);
-
-            let (results, _done_rx) = start_export(
-                &ext,
-                window,
-                cx,
-                long_document("CANCEL-DURING-LAYOUT", LONG_PARAGRAPHS),
-                PrintOptions::default(),
-                PdfDestination::Path(target_in_app),
-            );
-
-            let results_for_quit_hook = results.clone();
-            control.on_platform_quit(move || {
-                *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
-            });
-            cx.on_app_quit(move |cx| {
-                *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
-                std::future::ready(())
-            })
-            .detach();
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
-                    .await
-                    .expect("export entered print-layout on background worker");
+                let window = __open_1.await;
 
-                let snap = cx.update(|cx| background_jobs_snapshot(cx));
-                *r_during.lock().unwrap() = active_jobs(&snap).iter().any(|job| {
-                    job.title.as_ref() == EXPORT_JOB_TITLE && job.state == JobState::Running
+                let mut prompts = control.take_prompt_receiver();
+
+                control.register_gate(gate_for_app);
+
+                let (results, _done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        long_document("CANCEL-DURING-LAYOUT", LONG_PARAGRAPHS),
+                        PrintOptions::default(),
+                        PdfDestination::Path(target_in_app),
+                    )
                 });
 
-                cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                    .await
-                    .expect("quitting during layout must ask the jobs prompt");
-                assert_jobs_prompt(&prompt, 1);
-
-                prompt.answer_label(CANCEL_AND_QUIT);
-                yield_foreground(cx, 4).await;
-                assert_eq!(
-                    control.quit_calls(),
-                    0,
-                    "Cancel Jobs and Quit must wait until the export stops"
-                );
-                let snap = cx.update(|cx| background_jobs_snapshot(cx));
-                *c_during.lock().unwrap() = active_jobs(&snap).iter().any(|job| {
-                    job.title.as_ref() == EXPORT_JOB_TITLE && job.state == JobState::Cancelling
+                let results_for_quit_hook = results.clone();
+                control.on_platform_quit(move || {
+                    *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
+                });
+                cx.update(|cx| {
+                    cx.on_app_quit(move |cx| {
+                        *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
+                        std::future::ready(())
+                    })
+                    .detach();
                 });
 
-                release.release();
+                cx.spawn(async move |cx| {
+                    wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
+                        .await
+                        .expect("export entered print-layout on background worker");
+
+                    let snap = cx.update(|cx| background_jobs_snapshot(cx));
+                    *r_during.lock().unwrap() = active_jobs(&snap).iter().any(|job| {
+                        job.title.as_ref() == EXPORT_JOB_TITLE && job.state == JobState::Running
+                    });
+
+                    cx.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                        .await
+                        .expect("quitting during layout must ask the jobs prompt");
+                    assert_jobs_prompt(&prompt, 1);
+
+                    prompt.answer_label(CANCEL_AND_QUIT);
+                    yield_foreground(cx, 4).await;
+                    assert_eq!(
+                        control.quit_calls(),
+                        0,
+                        "Cancel Jobs and Quit must wait until the export stops"
+                    );
+                    let snap = cx.update(|cx| background_jobs_snapshot(cx));
+                    *c_during.lock().unwrap() = active_jobs(&snap).iter().any(|job| {
+                        job.title.as_ref() == EXPORT_JOB_TITLE && job.state == JobState::Cancelling
+                    });
+
+                    release.release();
+                })
+                .detach();
             })
             .detach();
         })
@@ -581,46 +590,55 @@ fn last_window_close_cancel_during_layout_stops_before_finishing() {
             let ext = init_production_shell(cx);
             set_last_window_policy(cx, LastWindowPolicy::Quit);
             set_pdf_writer(cx, writer);
-            let window = open_shell_window(cx);
-            let mut prompts = control.take_prompt_receiver();
-
-            control.register_gate(gate_for_app);
-
-            let (results, _done_rx) = start_export(
-                &ext,
-                window,
-                cx,
-                long_document("LAST-WINDOW-CANCEL-LAYOUT", LONG_PARAGRAPHS),
-                PrintOptions::default(),
-                PdfDestination::Path(target_in_app),
-            );
-
-            let results_for_quit_hook = results.clone();
-            control.on_platform_quit(move || {
-                *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
-            });
-            cx.on_app_quit(move |cx| {
-                *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
-                std::future::ready(())
-            })
-            .detach();
-
+            let __open_1 = open_shell_window(cx);
             cx.spawn(async move |cx| {
-                wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
-                    .await
-                    .expect("export entered print-layout on background worker");
+                let window = __open_1.await;
 
-                assert!(!control.simulate_close(window.into()));
-                let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
-                    .await
-                    .expect("closing last window during layout must ask the jobs prompt");
-                assert_jobs_prompt(&prompt, 1);
+                let mut prompts = control.take_prompt_receiver();
 
-                prompt.answer_label(CANCEL_AND_QUIT);
-                yield_foreground(cx, 4).await;
-                assert_eq!(control.quit_calls(), 0);
+                control.register_gate(gate_for_app);
 
-                release.release();
+                let (results, _done_rx) = cx.update(|cx| {
+                    start_export(
+                        &ext,
+                        window,
+                        cx,
+                        long_document("LAST-WINDOW-CANCEL-LAYOUT", LONG_PARAGRAPHS),
+                        PrintOptions::default(),
+                        PdfDestination::Path(target_in_app),
+                    )
+                });
+
+                let results_for_quit_hook = results.clone();
+                control.on_platform_quit(move || {
+                    *r_quit.lock().unwrap() = results_for_quit_hook.lock().unwrap().clone();
+                });
+                cx.update(|cx| {
+                    cx.on_app_quit(move |cx| {
+                        *j_quit.lock().unwrap() = background_jobs_snapshot(cx);
+                        std::future::ready(())
+                    })
+                    .detach();
+                });
+
+                cx.spawn(async move |cx| {
+                    wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
+                        .await
+                        .expect("export entered print-layout on background worker");
+
+                    assert!(!control.simulate_close(window.into()));
+                    let prompt = next_prompt_with_timeout(&mut prompts, cx, PROMPT_TIMEOUT)
+                        .await
+                        .expect("closing last window during layout must ask the jobs prompt");
+                    assert_jobs_prompt(&prompt, 1);
+
+                    prompt.answer_label(CANCEL_AND_QUIT);
+                    yield_foreground(cx, 4).await;
+                    assert_eq!(control.quit_calls(), 0);
+
+                    release.release();
+                })
+                .detach();
             })
             .detach();
         })
@@ -683,49 +701,60 @@ fn choose_owner_window_close_before_dialog_opens_cancels_without_job_or_file() {
                 let ext = init_production_shell(cx);
                 set_pdf_chooser(cx, Box::new(chooser_in_app));
                 set_pdf_writer(cx, writer);
-                let owner = open_shell_window(cx);
-                let keeper = open_shell_window(cx);
-                *k_handle.lock().unwrap() = Some(AnyWindowHandle::from(keeper));
-
-                control.register_gate(gate_for_app);
-                let (results, done_rx) = start_export(
-                    &ext,
-                    owner,
-                    cx,
-                    long_document_with_tail_missing_glyph("CHOOSE-PREFLIGHT", LONG_PARAGRAPHS),
-                    PrintOptions::default(),
-                    PdfDestination::Choose,
-                );
-
+                let __open_1 = open_shell_window(cx);
+                let __open_2 = open_shell_window(cx);
                 cx.spawn(async move |cx| {
-                    wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
-                        .await
-                        .expect("Choose preflight entered print-layout");
+                    let owner = __open_1.await;
+                    let keeper = __open_2.await;
 
-                    assert_eq!(
-                        chooser_for_task.calls(),
-                        0,
-                        "save dialog must not have opened during preflight layout"
-                    );
-                    *j_during.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                    *k_handle.lock().unwrap() = Some(AnyWindowHandle::from(keeper));
 
-                    assert!(
-                        !control.simulate_close(owner.into()),
-                        "YARD owns the owner window close"
-                    );
-                    yield_foreground(cx, 6).await;
-                    *rem_win.lock().unwrap() = cx.update(|cx| cx.windows());
+                    control.register_gate(gate_for_app);
+                    let (results, done_rx) = cx.update(|cx| {
+                        start_export(
+                            &ext,
+                            owner,
+                            cx,
+                            long_document_with_tail_missing_glyph(
+                                "CHOOSE-PREFLIGHT",
+                                LONG_PARAGRAPHS,
+                            ),
+                            PrintOptions::default(),
+                            PdfDestination::Choose,
+                        )
+                    });
 
-                    release.release();
-                    let delivered = wait_with_timeout(done_rx, cx, LAYOUT_ENTER_TIMEOUT)
-                        .await
-                        .expect("Choose export must settle Cancelled when owner window closes");
-                    assert_eq!(delivered, PdfExportResult::Cancelled);
-                    yield_foreground(cx, 4).await;
+                    cx.spawn(async move |cx| {
+                        wait_with_timeout(arrived, cx, LAYOUT_ENTER_TIMEOUT)
+                            .await
+                            .expect("Choose preflight entered print-layout");
 
-                    *r_out.lock().unwrap() = results.lock().unwrap().clone();
-                    *j_after.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
-                    control.finish();
+                        assert_eq!(
+                            chooser_for_task.calls(),
+                            0,
+                            "save dialog must not have opened during preflight layout"
+                        );
+                        *j_during.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+
+                        assert!(
+                            !control.simulate_close(owner.into()),
+                            "YARD owns the owner window close"
+                        );
+                        yield_foreground(cx, 6).await;
+                        *rem_win.lock().unwrap() = cx.update(|cx| cx.windows());
+
+                        release.release();
+                        let delivered = wait_with_timeout(done_rx, cx, LAYOUT_ENTER_TIMEOUT)
+                            .await
+                            .expect("Choose export must settle Cancelled when owner window closes");
+                        assert_eq!(delivered, PdfExportResult::Cancelled);
+                        yield_foreground(cx, 4).await;
+
+                        *r_out.lock().unwrap() = results.lock().unwrap().clone();
+                        *j_after.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                        control.finish();
+                    })
+                    .detach();
                 })
                 .detach();
             })
@@ -841,30 +870,39 @@ fn choose_owner_window_close_before_dialog_opens_cancels_without_job_or_file() {
                 let ext = init_production_shell(cx);
                 set_pdf_chooser(cx, Box::new(chooser_in_app));
                 set_pdf_writer(cx, writer);
-                let owner = open_shell_window(cx);
-                let _keeper = open_shell_window(cx);
-
-                let (results, done_rx) = start_export(
-                    &ext,
-                    owner,
-                    cx,
-                    sample_document("CHOOSE-IMMEDIATE-CLOSE"),
-                    PrintOptions::default(),
-                    PdfDestination::Choose,
-                );
-                AnyWindowHandle::from(owner)
-                    .update(cx, |_, window, _| window.remove_window())
-                    .unwrap();
-
+                let __open_1 = open_shell_window(cx);
+                let __open_2 = open_shell_window(cx);
                 cx.spawn(async move |cx| {
-                    let delivered = wait_with_timeout(done_rx, cx, LAYOUT_ENTER_TIMEOUT)
-                        .await
-                        .expect("Choose export must settle Cancelled when owner closes at once");
-                    assert_eq!(delivered, PdfExportResult::Cancelled);
-                    yield_foreground(cx, 4).await;
-                    *r_out.lock().unwrap() = results.lock().unwrap().clone();
-                    *j_after.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
-                    control.finish();
+                    let owner = __open_1.await;
+                    let _keeper = __open_2.await;
+
+                    let (results, done_rx) = cx.update(|cx| {
+                        start_export(
+                            &ext,
+                            owner,
+                            cx,
+                            sample_document("CHOOSE-IMMEDIATE-CLOSE"),
+                            PrintOptions::default(),
+                            PdfDestination::Choose,
+                        )
+                    });
+                    AnyWindowHandle::from(owner)
+                        .update(cx, |_, window, _| window.remove_window())
+                        .unwrap();
+
+                    cx.spawn(async move |cx| {
+                        let delivered = wait_with_timeout(done_rx, cx, LAYOUT_ENTER_TIMEOUT)
+                            .await
+                            .expect(
+                                "Choose export must settle Cancelled when owner closes at once",
+                            );
+                        assert_eq!(delivered, PdfExportResult::Cancelled);
+                        yield_foreground(cx, 4).await;
+                        *r_out.lock().unwrap() = results.lock().unwrap().clone();
+                        *j_after.lock().unwrap() = cx.update(|cx| background_jobs_snapshot(cx));
+                        control.finish();
+                    })
+                    .detach();
                 })
                 .detach();
             })

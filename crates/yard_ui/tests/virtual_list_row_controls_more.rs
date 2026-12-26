@@ -300,7 +300,7 @@ fn cached_child_view_controls_stay_in_reading_order_and_keep_focus_across_replay
     let cached_renders: RenderCounter = Rc::new(Cell::new(0));
     let actions: RecordedActions = Rc::new(RefCell::new(Vec::new()));
 
-    let (_scale, before, after, list, host_window) = cx.update(|cx| {
+    let (_scale, before, after, list, host_slot) = cx.update(|cx| {
         let scale = init_scale_settings(cx);
         cx.bind_keys([
             KeyBinding::new("tab", NextStop, Some("Host")),
@@ -363,36 +363,46 @@ fn cached_child_view_controls_stay_in_reading_order_and_keep_focus_across_replay
                 cx,
             )
         });
-        let host_window = cx
-            .open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
-                        gpui::Point::default(),
-                        size(px(720.), px(420.)),
-                    ))),
-                    ..Default::default()
-                },
-                {
-                    let (host_renders, before, after, list) = (
-                        host_renders.clone(),
-                        before.clone(),
-                        after.clone(),
-                        list.clone(),
-                    );
-                    move |_, cx| {
-                        cx.new(|_| CachedRowHost {
-                            tick: 0,
-                            host_renders,
-                            before,
-                            after,
-                            list,
-                        })
-                    }
-                },
-            )
-            .unwrap();
-        (scale, before, after, list, host_window)
+        let host_task = cx.open_window(
+            gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                    gpui::Point::default(),
+                    size(px(720.), px(420.)),
+                ))),
+                ..Default::default()
+            },
+            {
+                let (host_renders, before, after, list) = (
+                    host_renders.clone(),
+                    before.clone(),
+                    after.clone(),
+                    list.clone(),
+                );
+                move |_, cx| {
+                    cx.new(|_| CachedRowHost {
+                        tick: 0,
+                        host_renders,
+                        before,
+                        after,
+                        list,
+                    })
+                }
+            },
+        );
+        let host_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let host_out = host_slot.clone();
+        cx.spawn(async move |_| {
+            *host_out.borrow_mut() = Some(host_task.await);
+        })
+        .detach();
+        (scale, before, after, list, host_slot)
     });
+    cx.run_until_parked();
+    let host_window = host_slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
 
     let host_entity = host_window.entity(cx).unwrap();
     let mut visual = VisualTestContext::from_window(host_window.into(), cx);

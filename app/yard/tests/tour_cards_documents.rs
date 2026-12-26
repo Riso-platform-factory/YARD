@@ -47,6 +47,8 @@
 
 mod tour_cards_support;
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{AnyWindowHandle, App, OwnedMenuItem, TestAppContext, VisualTestContext, px, size};
 use std::{
     cell::RefCell,
@@ -809,7 +811,7 @@ impl Sandbox {
         );
         cx.executor().allow_parking();
         let paths = self.home_owner.paths();
-        let first = cx.update(|cx| {
+        cx.update(|cx| {
             let app = yard::startup::application();
             cx.set_app_identity(app.product.identifier, app.product.name);
             yard::menus::register_catalogs(cx);
@@ -828,6 +830,9 @@ impl Sandbox {
                 },
             );
             yard_app::open_initial_windows(cx, app, paths);
+        });
+        cx.run_until_parked();
+        let first = cx.update(|cx| {
             let [first] = cx.windows().try_into().expect("one initial window");
             first
         });
@@ -1279,6 +1284,8 @@ fn each_case_draws_one_template_card_with_its_controls() {
 // 3. `recent` case.
 // ---------------------------------------------------------------------------
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[test]
 fn recent_case_records_opens_disambiguates_reopens_removes_missing_and_persists_clear() {
     let _lock = lock_tests();

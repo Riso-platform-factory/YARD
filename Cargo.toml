@@ -14,17 +14,17 @@ regex = "=1.13.1"
 spellbook = "0.4.2"
 encoding_rs = "0.8"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-gpui = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37", default-features = false }
-sum_tree = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37" }
-gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37", default-features = false, features = ["font-kit"] }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37", default-features = false, features = ["font-kit", "wayland", "x11"] }
-ui = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37" }
-theme = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37" }
-http_client = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37" }
-http_client_tls = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37" }
-reqwest_client = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37" }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e", default-features = false, features = ["image"] }
+sum_tree = { package = "gpui_sum_tree", git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e" }
+gpui_platform_apple = { git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e", default-features = false, features = ["font-kit"] }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e", default-features = false, features = ["font-kit", "wayland", "x11"] }
+ui = { git = "https://github.com/zed-industries/zed", rev = "51241d4560e98778bbf56a645655652b45993e96" }
+theme = { git = "https://github.com/zed-industries/zed", rev = "51241d4560e98778bbf56a645655652b45993e96" }
+http_client = { package = "gpui_http_client", git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e" }
+http_client_tls = { git = "https://github.com/zed-industries/zed", rev = "51241d4560e98778bbf56a645655652b45993e96" }
+reqwest_client = { git = "https://github.com/zed-industries/zed", rev = "51241d4560e98778bbf56a645655652b45993e96" }
 zed-reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", version = "0.12.15-zed", default-features = false }
-zlog = { git = "https://github.com/zed-industries/zed", rev = "ddb90e5e89d346f21847281727e1644b8bb2cc37" }
+zlog = { git = "https://github.com/zed-industries/zed", rev = "51241d4560e98778bbf56a645655652b45993e96" }
 yard_data = { path = "crates/yard_data", default-features = false }
 yard_http = { path = "crates/yard_http", default-features = false }
 yard_i18n = { path = "crates/yard_i18n", default-features = false }
@@ -63,7 +63,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-core-foundation = { version = "=0.3.2", default-features = false }
 objc2-foundation = { version = "0.3.2", default-features = false }
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecBase", "SecItem"] }
-oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876c6137ab300428c7b8d7c13", version = "0.6.0", default-features = false }
+oo7 = { version = "0.7.3", default-features = false }
 roxmltree = "=0.21.2"
 rusqlite = { version = "0.43.0", features = ["bundled", "hooks"] }
 tracing = "0.1.44"

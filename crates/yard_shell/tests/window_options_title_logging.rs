@@ -12,15 +12,24 @@ fn title_set_and_reset_log_the_window_and_ownership_without_the_title(cx: &mut T
     const APP_NUL_TOKEN: &str = "app-nul-D9K3";
     const APP_NUL_TITLE: &str = "Private\0app-nul-D9K3";
 
-    let (extension, window) = cx.update(|cx| {
+    let (extension, window_slot) = cx.update(|cx| {
         yard_ui::init(cx);
         let extension = Extension::new(cx, "title-probe").unwrap();
-        let window = cx
-            .open_window(WindowOptions::default(), yard_shell::new_shell)
-            .unwrap();
-        (extension, window)
+        let task = cx.open_window(WindowOptions::default(), yard_shell::new_shell);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+        (extension, slot)
     });
     cx.run_until_parked();
+    let window = window_slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
     let window = AnyWindowHandle::from(window);
     let id = window.window_id().as_u64().to_string();
     let mut visual = VisualTestContext::from_window(window, cx);

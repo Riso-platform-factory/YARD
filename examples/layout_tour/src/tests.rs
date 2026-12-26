@@ -46,7 +46,7 @@ fn the_card_renders_each_measured_size_and_settles(cx: &mut gpui::TestAppContext
     let trace = RenderedSizes::default();
     let notifications = Rc::new(Cell::new(0));
     tracing::subscriber::with_default(trace.clone(), || {
-        let window = cx.update(|cx| {
+        let task = cx.update(|cx| {
             let ext = shell::Extension::new(cx, "layout_tour").unwrap();
             let notifications = notifications.clone();
             ext.register(
@@ -70,8 +70,21 @@ fn the_card_renders_each_measured_size_and_settles(cx: &mut gpui::TestAppContext
             );
             ext.place_root(cx, "root", "layout_tour.card");
             cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
-                .unwrap()
         });
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        let window = slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap();
         for dimensions in [(640., 480.), (900., 600.), (400., 300.)] {
             let size = gpui::size(gpui::px(dimensions.0), gpui::px(dimensions.1));
             cx.simulate_window_resize(window.into(), size);
@@ -136,7 +149,7 @@ fn visibility_controls_keep_the_count(cx: &mut gpui::TestAppContext) {
         let mut app = cx.new_app();
         app.update(yard_ui::init);
         let card = Rc::new(std::cell::RefCell::new(None));
-        let window = app.update(|cx| {
+        let task = app.update(|cx| {
             let ext = shell::Extension::new(cx, "layout_tour").unwrap();
             let card = card.clone();
             ext.register(
@@ -178,8 +191,21 @@ fn visibility_controls_keep_the_count(cx: &mut gpui::TestAppContext) {
                 ext.place(cx, node, "layout_tour.card", parent, "children");
             }
             cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
-                .unwrap()
         });
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        app.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        app.run_until_parked();
+        let window = slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap();
         app.simulate_window_resize(window.into(), gpui::size(gpui::px(900.), gpui::px(600.)));
         let draw = |app: &mut gpui::TestAppContext| {
             gpui::AnyWindowHandle::from(window)
@@ -228,7 +254,7 @@ fn operations_controls_apply_and_refuse_through_clicks(cx: &mut gpui::TestAppCon
     app.update(yard_ui::init);
     let cards = Rc::new(std::cell::RefCell::new(BTreeMap::new()));
     let card_windows = Rc::new(std::cell::RefCell::new(BTreeMap::new()));
-    let window = app.update(|cx| {
+    let task = app.update(|cx| {
         let ext = shell::Extension::new(cx, "layout_tour").unwrap();
         let cards = cards.clone();
         let card_windows = card_windows.clone();
@@ -269,8 +295,21 @@ fn operations_controls_apply_and_refuse_through_clicks(cx: &mut gpui::TestAppCon
         ext.place(cx, "b", "layout_tour.card", "right", "children");
         ext.place(cx, "c", "layout_tour.card", "right", "children");
         cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
-            .unwrap()
     });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    app.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    app.run_until_parked();
+    let window = slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap();
     app.simulate_window_resize(window.into(), gpui::size(gpui::px(1200.), gpui::px(600.)));
     let draw = |app: &mut gpui::TestAppContext| {
         gpui::AnyWindowHandle::from(window)

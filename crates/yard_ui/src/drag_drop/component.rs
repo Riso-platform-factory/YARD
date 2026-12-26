@@ -7,6 +7,8 @@ use crate::{
     theming::OpenMenuButton,
     v_flex,
 };
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     AnyView, App, AppContext, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Stateful,
@@ -79,6 +81,8 @@ pub struct ComponentDragSource<T> {
     button_id: ElementId,
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 impl<T: 'static> ComponentDragSource<T> {
     /// Builds the compact preview once, when the pointer drag starts.
     pub fn new(
@@ -493,6 +497,8 @@ pub struct ComponentDropTarget {
 
 impl EventEmitter<ComponentDropped> for ComponentDropTarget {}
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 impl ComponentDropTarget {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self {

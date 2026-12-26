@@ -43,7 +43,8 @@ impl crate::Extension {
             kind = "dismiss",
         )
         .entered();
-        cx.dismiss_system_notification(&format!("{}/{tag}", self.name));
+        cx.dismiss_system_notification(&format!("{}/{tag}", self.name))
+            .detach();
         tracing::debug!("dismissed");
     }
 

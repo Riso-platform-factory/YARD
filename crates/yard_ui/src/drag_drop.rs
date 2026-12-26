@@ -7,6 +7,8 @@ pub use component::{
 };
 
 use crate::{ActionRow, Button, Label, Space, color, v_flex};
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     A11ySubtreeBuilder, AnyView, App, Bounds, Context, Corners, Div, Edges, Element, ElementId,
     EntityId, EventEmitter, ExternalPaths, Global, GlobalElementId, Hitbox, HitboxId,
@@ -60,6 +62,8 @@ pub struct FileDropTarget {
 
 impl EventEmitter<FilesDropped> for FileDropTarget {}
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 impl FileDropTarget {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self {
@@ -444,14 +448,6 @@ struct RoutedDrop {
     element: Stateful<Div>,
     slot: DropRouteSlot,
     types: Rc<[TypeId]>,
-}
-
-impl IntoElement for RoutedDrop {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for RoutedDrop {

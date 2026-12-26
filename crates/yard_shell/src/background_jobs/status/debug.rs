@@ -1,4 +1,6 @@
 use super::Delivery;
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     App, Div, Element, FocusHandle, Global, IntoElement, ParentElement, SharedString, Stateful,
     Styled, Window, WindowId,
@@ -161,6 +163,8 @@ pub fn background_jobs_debug_visible_text(
         })
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[doc(hidden)]
 pub fn background_jobs_debug_a11y_snapshot(window: &Window, cx: &App) -> TreeUpdate {
     let window_id = window.window_handle().window_id();

@@ -129,19 +129,35 @@ impl Fixture {
             });
             host
         });
-        let window = app.update(|cx| {
-            cx.open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
-                        gpui::point(px(0.), px(0.)),
-                        gpui::size(px(900.), px(600.)),
-                    ))),
-                    ..Default::default()
-                },
-                shell::new_shell,
-            )
-            .unwrap()
-        });
+        let window = {
+            let __yard_open = app.update(|cx| {
+                cx.open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                            gpui::point(px(0.), px(0.)),
+                            gpui::size(px(900.), px(600.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    shell::new_shell,
+                )
+            });
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
+        };
         let fixture = Self {
             host,
             told,

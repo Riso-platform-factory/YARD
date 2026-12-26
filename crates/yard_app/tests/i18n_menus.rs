@@ -9,6 +9,8 @@
 //! for GPUI and that `yard_shell::set_menus` translates its shown title through
 //! `yard_shell`'s catalog on macOS.
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{App, Menu, MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext};
 use serde_json::json;
 use std::{
@@ -148,6 +150,8 @@ fn memory_backends() -> Backends {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn summarize(menus: &[OwnedMenu]) -> Vec<(String, Vec<(String, &'static str)>)> {
     menus
         .iter()
@@ -156,7 +160,7 @@ fn summarize(menus: &[OwnedMenu]) -> Vec<(String, Vec<(String, &'static str)>)> 
                 .items
                 .iter()
                 .map(|item| match item {
-                    OwnedMenuItem::Action { name, action, .. } => (name.clone(), action.name()),
+                    OwnedMenuItem::Action { name, action, .. } => (name.to_string(), action.name()),
                     OwnedMenuItem::Separator => (String::new(), ""),
                     OwnedMenuItem::Submenu(sub) => (sub.name.to_string(), ""),
                     OwnedMenuItem::SystemMenu(sys) => (sys.name.to_string(), ""),

@@ -1,3 +1,5 @@
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     App, Bounds, DispatchPhase, Div, FocusHandle, Global, InputPreference, InteractiveElement,
     IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
@@ -18,6 +20,8 @@ use yard_ui::{
     TextColor, TitleBar, close_window_overlay, window_overlay_origin,
 };
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 pub(crate) type DrawnActionRow =
     fn(Menu, &OwnedMenuItem, Option<&FocusHandle>, bool, &Window, &App) -> Menu;
 
@@ -29,6 +33,8 @@ const BAR_ID: &str = "yard-menu-bar";
 const OVERFLOW_ID: &str = "yard-menu-bar-overflow";
 const ACTIVATION_ALT_GUARD: Duration = Duration::from_millis(250);
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[derive(Default)]
 struct MenuBar {
     forced: bool,
@@ -41,6 +47,8 @@ struct MenuBar {
 
 impl Global for MenuBar {}
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[derive(Default)]
 struct WindowBar {
     collapsed: bool,
@@ -177,6 +185,8 @@ fn system_always_underline() -> bool {
     false
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn menus_changed(menus: Rc<[OwnedMenu]>, cx: &mut App) {
     state(cx).menus = menus;
     close_open_bars(cx, "menus-changed");
@@ -489,6 +499,8 @@ fn buttons(titles: &[Button], label: &SharedString, collapsed: bool) -> Vec<Butt
     titles.to_vec()
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn title_buttons(menus: &[OwnedMenu]) -> Vec<Button> {
     let mut used = HashSet::new();
     menus
@@ -1037,6 +1049,8 @@ fn open_button(
         .open_from_bar(window, cx, button.bounds.get(), via);
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn add_items(
     menu: Menu,
     items: &[OwnedMenuItem],
@@ -1113,7 +1127,7 @@ fn add_items(
                     },
                 )
             } else {
-                name.clone().into()
+                name.clone()
             };
             let menu = menu.action_disabled(
                 name,
@@ -1127,6 +1141,8 @@ fn add_items(
     })
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn normalize(mut menu: OwnedMenu) -> OwnedMenu {
     let mut items = Vec::new();
     let mut separator = false;

@@ -121,17 +121,35 @@ fn handles_resize_reset_and_log(cx: &mut gpui::TestAppContext) {
                 vec![AxisSize::Flex(1.); 3],
             )));
             let bounds = Rc::new(RefCell::new(Vec::new()));
-            let window = cx.update(|cx| {
-                cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-                    cx.new(|_| Probe {
-                        axis,
-                        count: 3,
-                        shares: shares.clone(),
-                        bounds: bounds.clone(),
+            let window = {
+                let __yard_open = cx.update(|cx| {
+                    let shares = shares.clone();
+                    let bounds = bounds.clone();
+                    cx.open_window(gpui::WindowOptions::default(), move |_, cx| {
+                        cx.new(|_| Probe {
+                            axis,
+                            count: 3,
+                            shares,
+                            bounds,
+                        })
                     })
-                })
-                .unwrap()
-            });
+                });
+                let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let __yard_out = __yard_slot.clone();
+                cx.update(|__yard_cx| {
+                    __yard_cx
+                        .spawn(async move |_| {
+                            *__yard_out.borrow_mut() = Some(__yard_open.await);
+                        })
+                        .detach();
+                });
+                cx.run_until_parked();
+                __yard_slot
+                    .borrow_mut()
+                    .take()
+                    .expect("window open task completed")
+                    .unwrap()
+            };
             let initial =
                 gpui::size(gpui::px(180.), gpui::px(180.)).apply_along(axis, |_| gpui::px(600.));
             cx.simulate_window_resize(window.into(), initial);

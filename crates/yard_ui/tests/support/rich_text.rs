@@ -199,7 +199,7 @@ impl PlatformTextSystem for CodeAwareTextSystem {
             if !glyphs.is_empty() {
                 shaped_runs.push(ShapedRun {
                     font_id: run.font_id,
-                    glyphs,
+                    glyphs: gpui::ShapedGlyphs::from_vec(glyphs),
                 });
             }
             offset = end;

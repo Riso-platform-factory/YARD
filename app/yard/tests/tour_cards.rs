@@ -10,6 +10,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use tour_cards_support::focused_border_quads_in;
 use tour_cards_support::window_bars_support::{BODY, TextRecorder, bounds, draw, resize};
 use yard_product::Product;
 use yard_test::{TestApp, press_key};
@@ -485,33 +486,6 @@ fn find_1px_border_frame(
                 && rect.bottom() <= target.bottom() + max_outset;
             wraps_target.then_some(rect)
         })
-    })
-}
-
-fn focused_border_quads_in(
-    visual: &mut VisualTestContext,
-    within: Bounds<Pixels>,
-) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
-    visual.update(|window, cx| {
-        let color = yard_ui::color("border_focused", cx).expect("border_focused color");
-        let scale = window.scale_factor();
-        let to_px = |value: gpui::ScaledPixels| px(value.as_f32() / scale);
-        window
-            .painted_quads()
-            .into_iter()
-            .filter_map(|quad| {
-                if quad.border_color != color || quad.border_widths.top.as_f32() <= 0. {
-                    return None;
-                }
-                let unclipped =
-                    Bounds::new(quad.bounds.origin.map(to_px), quad.bounds.size.map(to_px));
-                let clipped = quad.bounds.intersect(&quad.content_mask.bounds).map(to_px);
-                (unclipped.size.width > px(0.)
-                    && unclipped.size.height > px(0.)
-                    && within.dilate(px(1.)).contains(&unclipped.center()))
-                .then_some((unclipped, clipped))
-            })
-            .collect()
     })
 }
 

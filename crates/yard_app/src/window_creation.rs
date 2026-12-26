@@ -4,6 +4,8 @@ use std::{
     rc::Rc,
 };
 
+use tracing::Instrument as _;
+
 use crate::startup::{
     Application, VisibleAreaOverride, WindowCreationHook, WindowDefaults, WindowOpenError,
     open_new_window, validate_window_sizes,
@@ -15,6 +17,7 @@ type Observer = dyn Fn(&WindowOptions);
 struct CreationControls {
     observer: RefCell<Option<Box<Observer>>>,
     refuse: Cell<usize>,
+    refuse_async: Cell<bool>,
 }
 
 struct CreationControlsGlobal(Rc<CreationControls>);
@@ -66,6 +69,23 @@ pub fn refuse_window_creations(cx: &mut App, count: usize) {
     }
 }
 
+/// Makes the next YARD window creation fail asynchronously after the builder
+/// and synchronous `window-open` guard have dropped.
+#[doc(hidden)]
+pub fn refuse_next_window_creation_async(cx: &mut App) {
+    if cx.is_test() {
+        creation_controls(cx).refuse_async.set(true);
+    }
+}
+
+pub(crate) fn take_async_window_refusal(cx: &mut App) -> bool {
+    if !cx.is_test() {
+        return false;
+    }
+    cx.try_global::<CreationControlsGlobal>()
+        .is_some_and(|controls| controls.0.refuse_async.replace(false))
+}
+
 /// Supplies a visible area for exercising geometry independently of the platform.
 #[doc(hidden)]
 pub fn override_visible_area(cx: &mut App, area: Bounds<Pixels>) {
@@ -94,21 +114,35 @@ pub fn install_options_opener(cx: &mut App, app: Application, paths: &yard_paths
         };
         validate_window_sizes(app.window, overrides, None).map_err(extension_error)?;
         let paths = paths.clone();
-        Ok(yard_shell::defer_window_open(cx, move |cx| {
-            let handle = open_new_window(
-                cx,
-                app,
-                &paths,
-                overrides,
-                options.title.map(SharedString::from),
-            )
-            .map_err(extension_error)?;
-            if let Some(on) = options.always_on_top {
-                let _ = handle.update(cx, |_, window, cx| {
-                    yard_shell::apply_always_on_top(window, on, cx);
-                });
-            }
-            Ok(handle)
-        }))
+        let span = tracing::Span::current();
+        Ok(yard_shell::with_main_window_reservation(
+            cx,
+            move |cx, main| {
+                // Read the active window for cascading after the caller's update.
+                cx.spawn(async move |cx| {
+                    async move {
+                        let task = cx.update(|cx| {
+                            open_new_window(
+                                cx,
+                                app,
+                                &paths,
+                                main,
+                                overrides,
+                                options.title.map(SharedString::from),
+                            )
+                        });
+                        let handle = task.await.map_err(extension_error)?;
+                        if let Some(on) = options.always_on_top {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                yard_shell::apply_always_on_top(window, on, cx);
+                            });
+                        }
+                        Ok(handle)
+                    }
+                    .instrument(span)
+                    .await
+                })
+            },
+        ))
     });
 }

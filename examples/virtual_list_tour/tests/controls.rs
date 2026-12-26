@@ -71,16 +71,32 @@ fn open_controls_tour(cx: &mut TestAppContext) -> VisualTestContext {
         virtual_list_tour::init(cx, &ext);
         ext
     });
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                titlebar: Some(yard_ui::titlebar_options("yard")),
-                ..Default::default()
-            },
-            yard_shell::new_shell,
-        )
-        .unwrap()
-    });
+    let window = {
+        let __yard_open = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    titlebar: Some(yard_ui::titlebar_options("yard")),
+                    ..Default::default()
+                },
+                yard_shell::new_shell,
+            )
+        });
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
     let handle = AnyWindowHandle::from(window);
     cx.simulate_window_resize(handle, size(px(1400.), px(1100.)));
     handle

@@ -663,10 +663,25 @@ fn nullable_choice_reset_option_is_named_use_default_and_distinct_from_default_v
         ext.place_root(cx, "root", "nullable_choice.card");
     });
 
-    let window = app.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            app.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     app.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     let draw = |app: &mut gpui::TestAppContext, frames: usize| {
         for _ in 0..frames {

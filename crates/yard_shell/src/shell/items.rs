@@ -1255,14 +1255,6 @@ struct PopupPlacement {
     child: AnyElement,
 }
 
-impl IntoElement for PopupPlacement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for PopupPlacement {
     type RequestLayoutState = LayoutId;
     type PrepaintState = ();

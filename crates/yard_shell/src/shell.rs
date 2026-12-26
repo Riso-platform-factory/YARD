@@ -50,6 +50,8 @@ gpui::actions!(yard, [OpenRecent]);
 gpui::actions!(yard, [Minimize, Zoom, ToggleFullScreen, ToggleAlwaysOnTop]);
 #[cfg(target_os = "macos")]
 gpui::actions!(yard, [HideApp, HideOthers, ShowAll]);
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     A11ySubtreeBuilder, AccessibleAction, Action, Along, AnyEntity, AnyView, App, AppContext, Axis,
     Bounds, Context, DefiniteLength, Div, Element, ElementId, Entity, FocusHandle, Global,
@@ -811,6 +813,8 @@ pub(crate) struct ShellUndoRouting {
 
 impl gpui::Global for ShellUndoRouting {}
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 pub(crate) struct TitleMenuProvider {
     pub attach: fn(yard_ui::TitleBar, &Window, &mut App) -> yard_ui::TitleBar,
     pub attach_input: fn(gpui::Div) -> gpui::Div,
@@ -1499,14 +1503,6 @@ struct NodeElement {
     container: Option<Stateful<Div>>,
     focus: Option<Rc<NodeFocus>>,
     in_bar: bool,
-}
-
-impl IntoElement for NodeElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for NodeElement {
@@ -8635,7 +8631,7 @@ impl Shell {
 
 /// Creates the initial nodes once, parent before children, when the window opens.
 pub fn new_shell(window: &mut Window, cx: &mut App) -> Entity<Shell> {
-    create_shell(window, cx, None, None)
+    create_shell(window, cx, None, None, None)
 }
 
 /// Creates a shell with the title override supplied in the window's creation options.
@@ -8645,7 +8641,7 @@ pub fn new_shell_with_title(
     cx: &mut App,
     title: Option<SharedString>,
 ) -> Entity<Shell> {
-    create_shell(window, cx, None, title)
+    create_shell(window, cx, None, title, None)
 }
 
 fn request_window_close(window: &mut Window, cx: &mut App) {
@@ -8682,7 +8678,19 @@ pub fn new_session_shell(
     cx: &mut App,
     saved: &SessionWindow,
 ) -> Entity<Shell> {
-    create_shell(window, cx, Some(saved), None)
+    create_shell(window, cx, Some(saved), None, None)
+}
+
+/// Creates a shell during startup session restore using that window's own
+/// saved node state (avoiding `last_closed` captured by an earlier close).
+#[doc(hidden)]
+pub fn new_session_shell_with_state(
+    window: &mut Window,
+    cx: &mut App,
+    saved: &SessionWindow,
+    state: crate::SavedWindowState,
+) -> Entity<Shell> {
+    create_shell(window, cx, Some(saved), None, Some(state.0))
 }
 
 fn create_shell(
@@ -8690,6 +8698,7 @@ fn create_shell(
     cx: &mut App,
     saved: Option<&SessionWindow>,
     opening_title: Option<SharedString>,
+    explicit_state: Option<yard_state::WindowStates>,
 ) -> Entity<Shell> {
     init(cx);
     refresh_always_on_top_menus(cx, Some(window));
@@ -8747,6 +8756,7 @@ fn create_shell(
         window.window_handle(),
         saved.is_some(),
         owned_state.borrow().main,
+        explicit_state,
     );
     let _window = window_scope(window, cx);
     if let Some(saved) = saved {
@@ -9778,6 +9788,8 @@ pub fn install_dock_menu(_cx: &mut App) {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 /// Sets the application's menus.
 pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
     let menus: Rc<[OwnedMenu]> = menus.into_iter().map(Menu::owned).collect();
@@ -9797,6 +9809,8 @@ pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
     publish_menus(cx, true);
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 struct ApplicationMenus {
     menus: Rc<[OwnedMenu]>,
     has_always_on_top: bool,
@@ -9851,6 +9865,8 @@ fn always_on_top_menu_state(cx: &mut App, current: Option<&Window>) -> AlwaysOnT
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn any_always_on_top_item(menu: &OwnedMenu, matches: impl Fn(bool) -> bool + Copy) -> bool {
     menu.items.iter().any(|item| match item {
         OwnedMenuItem::Submenu(menu) => any_always_on_top_item(menu, matches),
@@ -9911,6 +9927,8 @@ fn publish_menus(cx: &mut App, drawn_changed: bool) {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 pub(crate) fn application_menus(cx: &App) -> Rc<[OwnedMenu]> {
     if let Some(menus) = cx.try_global::<ApplicationMenus>() {
         let show_always_on_top = menus.state != AlwaysOnTopMenuState::Hidden;
@@ -9929,6 +9947,8 @@ pub(crate) fn application_menus(cx: &App) -> Rc<[OwnedMenu]> {
     cx.get_menus().unwrap_or_default().into()
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn filter_menu(mut menu: OwnedMenu, show_always_on_top: bool, show_open_recent: bool) -> OwnedMenu {
     menu.items = menu
         .items
@@ -9951,6 +9971,8 @@ fn filter_menu(mut menu: OwnedMenu, show_always_on_top: bool, show_open_recent: 
     menu
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn gpui_menu(menu: OwnedMenu, state: AlwaysOnTopMenuState) -> Menu {
     fn label(name: SharedString) -> SharedString {
         #[cfg(target_os = "macos")]
@@ -9974,7 +9996,7 @@ fn gpui_menu(menu: OwnedMenu, state: AlwaysOnTopMenuState) -> Menu {
                         (checked, disabled)
                     };
                     MenuItem::Action {
-                        name: label(name.into()),
+                        name: label(name),
                         action,
                         os_action,
                         checked,
@@ -10030,9 +10052,17 @@ fn new_window(cx: &mut App) {
     let _group = group.enter();
     let registry = cx.global_mut::<Registry>();
     if let Some(open) = registry.window_opener.clone() {
+        // With no source window, reserve main placement in this update.
+        if cx.windows().is_empty() {
+            return open(cx);
+        }
         let group = group.clone();
+        let pending = crate::begin_window_open(cx);
         // GPUI can cascade only after the source window leaves the update stack.
-        cx.defer(move |cx| group.in_scope(|| open(cx)));
+        cx.defer(move |cx| {
+            group.in_scope(|| open(cx));
+            pending.settle(cx);
+        });
     } else if !registry.warned_window_opener {
         registry.warned_window_opener = true;
         log::warn!("no window opener registered");
@@ -10083,6 +10113,11 @@ pub fn set_reopen_handler(cx: &mut App, reopen: impl Fn(&mut App) + 'static) {
     cx.default_global::<Registry>().reopen_handler = Some(Rc::new(reopen));
 }
 
+pub(crate) fn has_reopen_handler(cx: &App) -> bool {
+    cx.try_global::<Registry>()
+        .is_some_and(|registry| registry.reopen_handler.is_some())
+}
+
 /// Reopens a window when the application has no open windows.
 pub fn reopen(cx: &mut App) {
     let windows = cx.windows().len();
@@ -10119,7 +10154,7 @@ mod tests {
         file: &Path,
         off: bool,
     ) -> (Extension, gpui::WindowHandle<Shell>) {
-        let (host, window) = app.update(|cx| {
+        let (host, pending) = app.update(|cx| {
             yard_ui::init(cx);
             let host = Extension::new(cx, "host").unwrap();
             host.place_root(cx, "root", "yard.row");
@@ -10137,18 +10172,19 @@ mod tests {
             }
             let saved = crate::saved_session(cx, file);
             crate::track_session(cx, file.to_path_buf());
-            let window = cx
-                .open_window(gpui::WindowOptions::default(), |window, cx| {
-                    if let Some(saved) = &saved {
-                        new_session_shell(window, cx, &saved[0])
-                    } else {
-                        new_shell(window, cx)
-                    }
-                })
-                .unwrap();
-            (host, window)
+            let pending = cx.open_window(gpui::WindowOptions::default(), move |window, cx| {
+                if let Some(saved) = &saved {
+                    new_session_shell(window, cx, &saved[0])
+                } else {
+                    new_shell(window, cx)
+                }
+            });
+            (host, pending)
         });
         settle_session(app);
+        let window = futures::FutureExt::now_or_never(pending)
+            .expect("session window opened")
+            .unwrap();
         (host, window)
     }
 

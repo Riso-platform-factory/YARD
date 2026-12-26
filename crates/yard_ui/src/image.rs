@@ -309,14 +309,6 @@ struct Prepared {
 
 struct BlankAlt(bool);
 
-impl IntoElement for ImageElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ImageElement {
     type RequestLayoutState = ();
     type PrepaintState = Prepared;

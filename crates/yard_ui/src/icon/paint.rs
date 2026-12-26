@@ -1,7 +1,7 @@
 use crate::{IconId, IconSize, TextColor};
 use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, Hitbox, InspectorElementId,
-    InteractiveElement, IntoElement, LayoutId, Pixels, Visibility, Window,
+    InteractiveElement, LayoutId, Pixels, Visibility, Window,
 };
 use std::fmt::Debug;
 
@@ -12,14 +12,6 @@ pub(super) struct IconSvg<E> {
     pub(super) appearance: Option<(IconSize, TextColor)>,
     #[cfg(feature = "test-support")]
     pub(super) bytes: &'static [u8],
-}
-
-impl<E: Element<PrepaintState = Option<Hitbox>> + InteractiveElement> IntoElement for IconSvg<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl<E: Element<PrepaintState = Option<Hitbox>> + InteractiveElement> Element for IconSvg<E> {

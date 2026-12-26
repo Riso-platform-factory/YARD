@@ -330,7 +330,7 @@ impl Sandbox {
             );
         });
         let paths = self.home_owner.paths();
-        let first = cx.update(|cx| {
+        let pending = cx.update(|cx| {
             let app = yard::startup::application();
             cx.set_app_identity(app.product.identifier, app.product.name);
             yard::menus::register_catalogs(cx);
@@ -348,14 +348,19 @@ impl Sandbox {
                     autostart_backend: Some(AutostartBackend::memory()),
                 },
             );
-            let window: WindowHandle<Shell> = yard_app::open_window(cx, app, None, None)
-                .downcast::<Shell>()
-                .expect("application opened a Shell window");
+            yard_app::open_window(cx, app, None, None)
+        });
+        cx.run_until_parked();
+        let window: WindowHandle<Shell> = futures::FutureExt::now_or_never(pending)
+            .expect("window open completed")
+            .downcast::<Shell>()
+            .expect("application opened a Shell window");
+        cx.update(|cx| {
             yard_shell::files_ready(cx);
             #[cfg(target_os = "macos")]
             yard_shell::force_menu_bar(cx, true);
-            AnyWindowHandle::from(window)
         });
+        let first = AnyWindowHandle::from(window);
         tour_cards_support::open_requested_tour_pages(first, &mut cx);
         resize(first, &mut cx, 960., 780.);
         let mut session = Session { cx, first, text };

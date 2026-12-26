@@ -1,5 +1,7 @@
 use super::Semantics;
 use crate::{Button, IconButton, IconId};
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     App, Element, ElementId, FocusHandle, Global, Hsla, IntoElement, Pixels, RenderOnce,
     SharedString, Styled, Window, WindowId,
@@ -201,6 +203,8 @@ pub(super) fn callout_paint(id: &ElementId, window: &Window, cx: &App) -> Option
         })
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[doc(hidden)]
 pub fn debug_a11y_snapshot(window: &Window, cx: &App) -> TreeUpdate {
     let root_id = NodeId(0);

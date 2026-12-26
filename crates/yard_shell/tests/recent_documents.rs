@@ -37,6 +37,8 @@
 //!   recent list (including GPUI's `add_recent_document`); must stay empty in this slice.
 
 use futures::channel::oneshot;
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     Action, AnyWindowHandle, App, Menu, MenuItem, OwnedMenu, OwnedMenuItem, PathPromptOptions,
     TestAppContext, VisualTestContext, WindowHandle, WindowOptions, px, size,
@@ -102,10 +104,25 @@ fn draw(window: WindowHandle<Shell>, app: &mut TestAppContext) {
 }
 
 fn open_window(app: &mut TestAppContext) -> WindowHandle<Shell> {
-    let window = app.update(|cx| {
-        cx.open_window(WindowOptions::default(), shell::new_shell)
+    let window = {
+        let __yard_open =
+            app.update(|cx| cx.open_window(WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     app.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     window
         .update(app, |_, window, _| window.activate_window())
@@ -223,6 +240,8 @@ fn lock_database_exclusively(data_file: &Path) -> rusqlite::Connection {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn menu_signature(menus: &[OwnedMenu]) -> Vec<(String, Vec<(String, &'static str)>)> {
     menus
         .iter()
@@ -265,18 +284,28 @@ fn file_menus() -> Vec<Menu> {
 fn install_window_opener(cx: &mut App, opened: Rc<RefCell<Vec<WindowHandle<Shell>>>>) {
     let opener_list = opened.clone();
     shell::set_window_opener(cx, move |cx| {
-        let window = cx
-            .open_window(WindowOptions::default(), shell::new_shell)
-            .unwrap();
-        shell::files_ready(cx);
-        opener_list.borrow_mut().push(window);
+        let opener_list = opener_list.clone();
+        let task = cx.open_window(WindowOptions::default(), shell::new_shell);
+        cx.spawn(async move |cx| {
+            let window = task.await.unwrap();
+            cx.update(shell::files_ready);
+            opener_list.borrow_mut().push(window);
+        })
+        .detach();
     });
     shell::set_reopen_handler(cx, move |cx| {
-        let window = cx
-            .open_window(WindowOptions::default(), shell::new_shell)
-            .unwrap();
-        shell::files_ready(cx);
-        opened.borrow_mut().push(window);
+        let opened = opened.clone();
+        let guard = shell::begin_window_open(cx);
+        let task = cx.open_window(WindowOptions::default(), shell::new_shell);
+        cx.spawn(async move |cx| {
+            let window = task.await.unwrap();
+            cx.update(|cx| {
+                shell::files_ready(cx);
+                guard.settle(cx);
+            });
+            opened.borrow_mut().push(window);
+        })
+        .detach();
     });
 }
 

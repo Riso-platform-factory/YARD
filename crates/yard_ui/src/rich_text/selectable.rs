@@ -801,14 +801,6 @@ struct SelectableElement {
     measured: Rc<RefCell<Option<Rc<Layout>>>>,
 }
 
-impl IntoElement for SelectableElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl SelectableElement {
     fn shape(
         content: &RichText,

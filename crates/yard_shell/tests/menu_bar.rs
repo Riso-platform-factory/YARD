@@ -1,3 +1,6 @@
+#[path = "../../yard_ui/tests/support/quads.rs"]
+mod quads;
+
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, DismissEvent, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyUpEvent, Keystroke, Modifiers,
@@ -187,10 +190,25 @@ fn setup_with(
         configure(cx, &ext);
         ext
     });
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), viewport);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.update(|window, _| window.activate_window());
@@ -1354,8 +1372,12 @@ impl gpui::PlatformTextSystem for RecordingTextSystem {
             .unwrap_or_else(|e| e.into_inner())
             .push((text.to_owned(), font_size));
         let mut line = gpui::NoopTextSystem.layout_line(text, font_size, runs);
-        for glyph in line.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-            glyph.id = gpui::GlyphId(u32::from(text[glyph.index..].chars().next().unwrap()));
+        for run in &mut line.runs {
+            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+            for glyph in &mut glyphs {
+                glyph.id = gpui::GlyphId(u32::from(text[glyph.index..].chars().next().unwrap()));
+            }
+            run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
         }
         line
     }
@@ -1422,10 +1444,25 @@ fn drawn_bar_localizes_window_menu_in_vi_locale() {
         localized
     });
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), size(px(1000.), px(600.)));
     let mut visual = VisualTestContext::from_window(window.into(), &cx);
     visual.update(|window, _| window.activate_window());
@@ -1688,9 +1725,9 @@ impl gpui::PlatformHeadlessRenderer for RecordShadows {
         &mut self,
         scene: &gpui::Scene,
         _: Size<gpui::DevicePixels>,
-    ) -> gpui::Result<image::RgbaImage> {
+    ) -> gpui::Result<gpui::BgraImage> {
         self.shadows.replace(scene.shadows.clone());
-        Ok(image::RgbaImage::new(1, 1))
+        gpui::BgraImage::from_bgra(1, 1, vec![0; 4])
     }
 
     fn render_scene(&mut self, _: &gpui::Scene, _: Size<gpui::DevicePixels>) -> gpui::Result<()> {
@@ -1800,7 +1837,7 @@ fn menu_popover_dropdown_and_toast_paint_the_same_level_two_frame() {
             let scale = window.scale_factor();
             let background = yard_ui::color("elevated_surface_background", cx).unwrap();
             let border = yard_ui::color("border_variant", cx).unwrap();
-            let quads = window.painted_quads();
+            let quads = quads::reconstruct_quads(&window.painted_quads());
             let surface = quads
                 .iter()
                 .find(|quad| {
@@ -1826,26 +1863,33 @@ fn menu_popover_dropdown_and_toast_paint_the_same_level_two_frame() {
                 .borrow()
                 .iter()
                 .filter(|shadow| {
-                    // GPUI covers the shadow bounds and rounds the quad bounds.
-                    let outer = shadow.element_bounds;
+                    // GPUI 0.3 stores `(bounds + offset).dilate(spread)` in `shape_bounds`
+                    // (covered to integer pixels) and `shape_bounds.dilate(blur * 3)` in `bounds`.
+                    let outer = shadow.shape_bounds;
                     let inner = surface.bounds;
-                    outer.left() <= inner.left()
-                        && outer.top() <= inner.top()
-                        && outer.right() >= inner.right()
-                        && outer.bottom() >= inner.bottom()
-                        && (outer.size.width - inner.size.width).as_f32() <= 2.
-                        && (outer.size.height - inner.size.height).as_f32() <= 2.
+                    outer.left() <= inner.right()
+                        && outer.right() >= inner.left()
+                        && outer.top() <= inner.bottom()
+                        && outer.bottom() >= inner.top()
+                        && (outer.left() - inner.left()).as_f32().abs() <= 20.
+                        && (outer.top() - inner.top()).as_f32().abs() <= 20.
+                        && (outer.size.width - inner.size.width).as_f32().abs() <= 2.
+                        && (outer.size.height - inner.size.height).as_f32().abs() <= 2.
                 })
                 .map(|shadow| {
-                    let offset = (shadow.bounds.origin - shadow.element_bounds.origin)
+                    let offset = (shadow.shape_bounds.origin - surface.bounds.origin)
                         .map(|coordinate| coordinate.as_f32() / scale);
-                    assert_eq!(shadow.bounds.size, shadow.element_bounds.size, "{name}");
-                    assert_eq!(shadow.corner_radii, surface.corner_radii, "{name}");
+                    assert_eq!(
+                        shadow.bounds,
+                        shadow.shape_bounds.dilate(shadow.blur_radius * 3.),
+                        "{name}"
+                    );
+                    assert_eq!(shadow.shape_corner_radii, surface.corner_radii, "{name}");
                     (
                         offset,
                         shadow.blur_radius.as_f32() / scale,
                         shadow.color,
-                        shadow.inset,
+                        u32::from(shadow.inset.as_bool()),
                     )
                 })
                 .collect();

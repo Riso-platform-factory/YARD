@@ -44,6 +44,8 @@
 
 mod undo_stack_support;
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     Action, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle,
     Focusable, Global, InteractiveElement, IntoElement, KeyBindingContextPredicate, Modifiers,
@@ -850,6 +852,8 @@ fn action_availability_matches_macos_native_menu_enabled_state(cx: &mut TestAppC
     });
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 #[gpui::test]
 fn drawn_edit_menu_names_in_english_and_vietnamese_with_fallbacks_and_plain_native_menu(
     cx: &mut TestAppContext,
@@ -888,7 +892,7 @@ fn drawn_edit_menu_names_in_english_and_vietnamese_with_fallbacks_and_plain_nati
             .items
             .iter()
             .filter_map(|item| match item {
-                OwnedMenuItem::Action { name, .. } => Some(name.clone()),
+                OwnedMenuItem::Action { name, .. } => Some(name.to_string()),
                 _ => None,
             })
             .collect();
@@ -914,7 +918,7 @@ fn drawn_edit_menu_names_in_english_and_vietnamese_with_fallbacks_and_plain_nati
             .items
             .iter()
             .filter_map(|item| match item {
-                OwnedMenuItem::Action { name, .. } => Some(name.clone()),
+                OwnedMenuItem::Action { name, .. } => Some(name.to_string()),
                 _ => None,
             })
             .collect();

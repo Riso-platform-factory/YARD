@@ -255,14 +255,15 @@ fn always_on_top_is_not_saved_across_restart_or_keep_alive_reopen(root: &mut Tes
         min_size: None,
     });
 
-    let (extension, first_window, saved_display_uuid) = first_run.update(|cx| {
+    let (extension, saved_display_uuid) = first_run.update(|cx| {
         let extension = fixture.init(cx, app);
         set_always_on_top_backend(cx, Box::new(first_backend.clone()));
         let display_uuid = cx.primary_display().unwrap().uuid().unwrap().to_string();
         yard_app::open_initial_windows(cx, app, &fixture.paths);
-        (extension, cx.windows()[0], display_uuid)
+        (extension, display_uuid)
     });
     first_run.run_until_parked();
+    let first_window = first_run.windows()[0];
 
     // Put both windows always-on-top: the first via ToggleAlwaysOnTop, the second at open.
     first_window
@@ -385,14 +386,15 @@ fn always_on_top_is_not_saved_across_restart_or_keep_alive_reopen(root: &mut Tes
     let keep_alive_fixture = Fixture::new();
     let keep_alive_backend = FakeAlwaysOnTopBackend::new();
     let mut keep_alive = root.new_app();
-    let (keep_alive_ext, window) = keep_alive.update(|cx| {
+    let keep_alive_ext = keep_alive.update(|cx| {
         let ext = keep_alive_fixture.init(cx, app);
         set_always_on_top_backend(cx, Box::new(keep_alive_backend.clone()));
         yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive);
         yard_app::open_initial_windows(cx, app, &keep_alive_fixture.paths);
-        (ext, cx.windows()[0])
+        ext
     });
     keep_alive.run_until_parked();
+    let window = keep_alive.windows()[0];
 
     window
         .update(&mut keep_alive, |_, window, cx| {

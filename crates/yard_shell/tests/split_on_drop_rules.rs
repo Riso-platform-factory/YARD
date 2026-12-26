@@ -214,10 +214,24 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         let saved = SavedLayout::new();
         let path = &saved.0;
         cx.update(|cx| shell::set_layout_file(cx, path.clone()));
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), shell::new_shell)
+        let window = {
+            let __yard_open = cx.update(|cx| cx.open_window(Default::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         cx.simulate_window_resize(window.into(), gpui::size(px(1200.), px(800.)));
         draw(window, cx);
         // Preserve an existing recorded layer and a selected requiring tab.
@@ -288,10 +302,24 @@ fn required_target_splits_with_equal_shares_despite_preferred_size(cx: &mut Test
         extension.place(cx, "inner", "yard.column", "a", "body");
         extension.place(cx, "pad", "rules.card", "inner", "children");
     });
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), shell::new_shell)
+    let window = {
+        let __yard_open = cx.update(|cx| cx.open_window(Default::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(px(1600.), px(900.)));
     draw(window, cx);
     // An inner split-child center blocks an outer tabs-center drop.
@@ -336,10 +364,24 @@ fn center_context_refusal_records_nothing(cx: &mut TestAppContext) {
     cx.update(|cx| {
         shell::set_layout_file(cx, saved.0.clone());
     });
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), shell::new_shell)
+    let window = {
+        let __yard_open = cx.update(|cx| cx.open_window(Default::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(px(1200.), px(800.)));
     draw(window, cx);
     cx.update(|cx| extension.set_hidden(cx, "d", true));
@@ -380,10 +422,24 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
         });
         let saved = SavedLayout::new();
         cx.update(|cx| shell::set_layout_file(cx, saved.0.clone()));
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), shell::new_shell)
+        let window = {
+            let __yard_open = cx.update(|cx| cx.open_window(Default::default(), shell::new_shell));
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            cx.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            cx.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
                 .unwrap()
-        });
+        };
         cx.simulate_window_resize(window.into(), gpui::size(px(1200.), px(800.)));
         draw(window, cx);
         cx.update(|cx| extension.set_hidden(cx, "d", true));

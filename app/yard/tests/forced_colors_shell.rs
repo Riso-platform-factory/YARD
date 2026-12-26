@@ -23,6 +23,9 @@ mod forced_colors_support;
 
 use contrast_support::contrast_ratio;
 use forced_colors_support::*;
+#[path = "../../../crates/yard_ui/tests/support/quads.rs"]
+mod quads;
+
 use gpui::{
     App, AppContext, Bounds, DismissEvent, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
@@ -111,8 +114,7 @@ fn draw(visual: &mut VisualTestContext) -> Vec<LogicalQuad> {
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
         let unscale = |v: gpui::ScaledPixels| px(v.as_f32() / scale);
-        window
-            .painted_quads()
+        quads::reconstruct_quads(&window.painted_quads())
             .into_iter()
             .map(|quad: Quad| LogicalQuad {
                 bounds: quad.bounds.map(unscale),
@@ -1023,8 +1025,7 @@ fn draw_with_underlines(
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
         let unscale = |v: gpui::ScaledPixels| px(v.as_f32() / scale);
-        let quads = window
-            .painted_quads()
+        let quads = quads::reconstruct_quads(&window.painted_quads())
             .into_iter()
             .map(|quad: Quad| LogicalQuad {
                 bounds: quad.bounds.map(unscale),

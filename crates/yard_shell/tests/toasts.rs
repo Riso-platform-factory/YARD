@@ -160,10 +160,25 @@ fn open_app(
         place(cx, &ext);
         ext
     });
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+    let window = {
+        let __yard_open =
+            cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     cx.simulate_window_resize(window.into(), gpui::size(gpui::px(WIDTH), gpui::px(HEIGHT)));
     activate(window, cx);
     draw(window, cx);
@@ -786,10 +801,24 @@ fn the_queue_keeps_the_visible_toast_and_the_newest_twenty_waiting(cx: &mut Test
 #[gpui::test]
 fn dismissing_in_one_window_never_advances_the_other_queue(cx: &mut TestAppContext) {
     let (ext, first, mut first_visual) = open_over_focused_card(cx);
-    let second = cx.update(|cx| {
-        cx.open_window(Default::default(), yard_shell::new_shell)
+    let second = {
+        let __yard_open = cx.update(|cx| cx.open_window(Default::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     let mut second_visual = gpui::VisualTestContext::from_window(second.into(), cx);
     let drawn = DrawnToasts::default();
     for (window, texts) in [(first, ["a1", "a2"]), (second, ["b1", "b2"])] {
@@ -955,10 +984,24 @@ fn focus_toast_tabs_between_controls_and_escape_promotes_and_restores_focus(
 #[gpui::test]
 fn hover_focus_and_inactivity_hold_the_timer_until_all_clear(cx: &mut TestAppContext) {
     let (ext, window, mut visual) = open_over_focused_card(cx);
-    let other = cx.update(|cx| {
-        cx.open_window(Default::default(), yard_shell::new_shell)
+    let other = {
+        let __yard_open = cx.update(|cx| cx.open_window(Default::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     activate(window, cx);
     let prior_focus = visual.update(|window, cx| window.focused(cx).unwrap());
     let drawn = DrawnToasts::default();
@@ -994,10 +1037,24 @@ fn hover_focus_and_inactivity_hold_the_timer_until_all_clear(cx: &mut TestAppCon
 #[gpui::test]
 fn an_inactive_window_and_a_toast_promoted_under_the_pointer_pause(cx: &mut TestAppContext) {
     let (ext, window, mut visual) = open_over_focused_card(cx);
-    let other = cx.update(|cx| {
-        cx.open_window(Default::default(), yard_shell::new_shell)
+    let other = {
+        let __yard_open = cx.update(|cx| cx.open_window(Default::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        cx.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     activate(other, cx);
     assert!(!visual.update(|window, _| window.is_window_active()));
     cx.update(|cx| cx.set_reduce_motion(true));

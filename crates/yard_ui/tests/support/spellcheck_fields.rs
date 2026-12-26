@@ -494,7 +494,7 @@ impl PlatformTextSystem for RecordingTextSystem {
 pub fn mixed_bidi_text_system() -> Arc<dyn PlatformTextSystem> {
     #[cfg(target_os = "macos")]
     {
-        Arc::new(gpui_apple::AppleTextSystem::new())
+        Arc::new(gpui_platform_apple::AppleTextSystem::new())
     }
     #[cfg(not(target_os = "macos"))]
     {

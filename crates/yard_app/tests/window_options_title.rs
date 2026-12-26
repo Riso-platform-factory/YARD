@@ -69,12 +69,14 @@ fn the_options_opener_applies_a_title_to_the_new_window(cx: &mut TestAppContext)
     let cx = cx.new_app();
     let mut app = application();
     app.product.name = "Notes";
-    let (extension, initial, observed) = cx.update(|cx| {
+    let (extension, observed) = cx.update(|cx| {
         let extension = fixture.init(cx, app);
         let observed = observe_titles(cx);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
-        (extension, cx.windows()[0], observed)
+        (extension, observed)
     });
+    cx.run_until_parked();
+    let initial = cx.windows()[0];
     assert_eq!(observed.borrow_mut().pop(), Some(Some("Notes".into())));
     assert!(observed.borrow().is_empty());
     assert_title(&cx, initial, "Notes");
@@ -123,11 +125,14 @@ fn rejected_and_refused_opens_leave_the_next_window_title_unchanged(cx: &mut Tes
     let cx = cx.new_app();
     let mut app = application();
     app.product.name = "Notes";
-    let (extension, observed, initial) = cx.update(|cx| {
+    let extension = cx.update(|cx| {
         let extension = fixture.init(cx, app);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
-        (extension, observe_titles(cx), cx.windows()[0])
+        extension
     });
+    cx.run_until_parked();
+    let observed = cx.update(observe_titles);
+    let initial = cx.windows()[0];
 
     for invalid_title in ["Private\0suffix", "\0"] {
         let Err(error) = cx.update(|cx| {
@@ -193,13 +198,15 @@ fn kept_and_disk_restores_do_not_reuse_the_windows_own_title(root: &mut TestAppC
     let cx = root.new_app();
     let mut app = application();
     app.product.name = "Notes";
-    let (extension, initial, initial_observed) = cx.update(|cx| {
+    let (extension, initial_observed) = cx.update(|cx| {
         let extension = fixture.init(cx, app);
         yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::KeepAlive);
         let observed = observe_titles(cx);
         yard_app::open_initial_windows(cx, app, &fixture.paths);
-        (extension, cx.windows()[0], observed)
+        (extension, observed)
     });
+    cx.run_until_parked();
+    let initial = cx.windows()[0];
     assert_eq!(
         initial_observed.borrow_mut().pop(),
         Some(Some("Notes".into()))
@@ -239,6 +246,7 @@ fn kept_and_disk_restores_do_not_reuse_the_windows_own_title(root: &mut TestAppC
         yard_app::open_initial_windows(cx, app, &fixture.paths);
         (extension, observed)
     });
+    restored.run_until_parked();
     let [restored_window] = restored
         .windows()
         .try_into()

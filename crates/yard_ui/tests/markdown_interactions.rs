@@ -1608,11 +1608,11 @@ fn drawing_table_has_single_1px_interior_lines(cx: &mut TestAppContext) {
                 vertical_strokes.push(f32::from(vis.size.width));
             }
         }
-        if b.size.width > px(0.0)
-            && b.size.width <= px(2.5)
-            && b.size.height >= c00.size.height * 0.5
-            && quad.background.as_solid().is_some_and(|c| c.a > 0.01)
+        if quad.background.as_solid().is_some_and(|c| c.a > 0.01)
             && let Some(vis) = clip_rect(b, mask)
+            && vis.size.width > px(0.0)
+            && vis.size.width <= px(2.5)
+            && vis.size.height >= c00.size.height * 0.5
             && vis.top() <= vy_mid
             && vis.bottom() >= vy_mid
             && overlaps(vis.left(), vis.right(), vx_lo, vx_hi)
@@ -1668,11 +1668,11 @@ fn drawing_table_has_single_1px_interior_lines(cx: &mut TestAppContext) {
                 horizontal_strokes.push(f32::from(vis.size.height));
             }
         }
-        if b.size.height > px(0.0)
-            && b.size.height <= px(2.5)
-            && b.size.width >= c00.size.width * 0.5
-            && quad.background.as_solid().is_some_and(|c| c.a > 0.01)
+        if quad.background.as_solid().is_some_and(|c| c.a > 0.01)
             && let Some(vis) = clip_rect(b, mask)
+            && vis.size.height > px(0.0)
+            && vis.size.height <= px(2.5)
+            && vis.size.width >= c00.size.width * 0.5
             && vis.left() <= hx_mid
             && vis.right() >= hx_mid
             && overlaps(vis.top(), vis.bottom(), hy_lo, hy_hi)

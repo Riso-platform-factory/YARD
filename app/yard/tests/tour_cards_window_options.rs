@@ -2,6 +2,8 @@
 
 mod tour_cards_support;
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     AnyWindowHandle, App, Bounds, OwnedMenuItem, Pixels, Size, TestAppContext, VisualTestContext,
     Window, WindowId, WindowOptions, accesskit::Toggled, point, px, size,
@@ -281,7 +283,7 @@ fn exercise(case: &str, check: impl FnOnce(&mut Tour, &Trace)) {
     env::set_current_dir(&working_directory).unwrap();
 
     capture_logs_on_all_threads(|trace| {
-        let first = cx.update(|cx| {
+        cx.update(|cx| {
             let app = yard::startup::application();
             cx.set_app_identity(app.product.identifier, app.product.name);
             yard::menus::register_catalogs(cx);
@@ -299,6 +301,9 @@ fn exercise(case: &str, check: impl FnOnce(&mut Tour, &Trace)) {
                 },
             );
             yard_app::open_initial_windows(cx, app, paths);
+        });
+        cx.run_until_parked();
+        let first = cx.update(|cx| {
             let [first] = cx.windows().try_into().expect("one initial window");
             first
         });
@@ -550,6 +555,8 @@ impl AlwaysOnTopBackend for FakeTopmost {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn menu_topmost(cx: &App) -> (bool, bool) {
     cx.get_menus()
         .expect("GPUI menus")

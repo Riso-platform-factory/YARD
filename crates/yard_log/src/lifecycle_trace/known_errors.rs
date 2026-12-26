@@ -43,7 +43,7 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
             "window not found",
         ],
         sources: &[],
-        reason: "Both platforms run GPUI's active-status callback (gpui/src/window.rs:2181-2207) in a task, so a change reported before the window is removed can run after it, and the callback finds no window. GPUI's close callback only queues the removal (gpui/src/window.rs:1861-1881). On macOS, window_did_change_key_status queues the activate callback (gpui_macos/src/window.rs:3217 and 3287-3301). When AppKit closes the window, close_window runs the close callback and then [super close] (gpui_macos/src/window.rs:3317-3338), and the resign-key it causes queues the callback after the queued removal. When GPUI removes the window first, MacWindow::drop clears the delegate before it schedules the native close (gpui_macos/src/window.rs:1400-1436), so that close sends nothing, but a key change queued earlier still runs after the removal; the drop clears the visibility callback and not the activate one. On Windows, handle_activate_msg queues the callback for every WM_ACTIVATE (gpui_windows/src/events.rs:798-845). Drop for WindowsWindow hides the removed window, which sends WM_ACTIVATE, and drops only the visibility callback (gpui_windows/src/window.rs:613-634); a WM_ACTIVATE queued before the removal gives the same line. Zed closes its windows the same way and gets the same line. Fixed upstream by dropping the active-status callback with the window, or by skipping it for a closed window.",
+        reason: "Both platforms run GPUI's active-status callback (gpui/src/window.rs:2446-2476) in a task, so a change reported before the window is removed can run after it, and the callback finds no window. GPUI's close callback only queues the removal. On macOS, window_did_change_key_status queues the activate callback (gpui_platform_macos/src/window.rs:3639 and 3718-3721). When AppKit closes the window, close_window runs the close callback and then [super close] (gpui_platform_macos/src/window.rs:3740-3765), and the resign-key it causes queues the callback after the queued removal. When GPUI removes the window first, MacWindow::drop clears the delegate before it schedules the native close (gpui_platform_macos/src/window.rs:1506-1542), so that close sends nothing, but a key change queued earlier still runs after the removal; the drop clears the visibility callback and not the activate one. On Windows, handle_activate_msg handles WM_ACTIVATE (gpui_platform_windows/src/window/events.rs:860), and WindowsWindow::drop now clears active_status_change after unregistering (gpui_platform_windows/src/window.rs:931-936). Zed closes its windows the same way and gets the same line on macOS. Fixed upstream by dropping the active-status callback with the window, or by skipping it for a closed window.",
         tracking: None,
     },
     // TODO(gpui-hover-status-after-close): This entry tolerates GPUI's hover-status callback for an already closed window on Windows. Remove it when GPUI clears the hover-status callback with the window.
@@ -56,20 +56,20 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
             "window not found",
         ],
         sources: &[],
-        reason: "This close-time race is Windows only. GPUI's hover-status callback updates the window synchronously and logs when it is missing (gpui/src/window.rs:2224-2240; gpui/src/app.rs:2353-2368). After GPUI removes the window (gpui/src/app.rs:3272-3275), Drop for WindowsWindow hides it, clears only the visibility callback, and keeps the native window alive in a task until DestroyWindow runs (gpui_windows/src/window.rs:613-634). A WM_MOUSELEAVE or WM_MOUSEMOVE delivered in that gap still invokes the hover-status callback synchronously (gpui_windows/src/events.rs:395-409 and 1447-1467), which finds no window. On macOS, on_hover_status_change is a no-op (gpui_macos/src/window.rs:2061). Linux removes the window and its pointer focus synchronously during drop (gpui_linux/src/linux/wayland/window.rs:819; wayland/client.rs:805-824; x11/window.rs:908; x11/client.rs:252-275), so normal close does not leave this gap. Fixed upstream by clearing the hover-status callback with the window, or by skipping it for a closed window.",
+        reason: "This close-time race is Windows only. GPUI's hover-status callback updates the window synchronously and logs when it is missing (gpui/src/window.rs:2493-2508). After GPUI removes the window (gpui/src/app.rs:3458-3464), Drop for WindowsWindow hides it, clears active_status_change, visibility_change, and request_frame (not hovered_status_change), and keeps the native window alive in a task until DestroyWindow runs (gpui_platform_windows/src/window.rs:927-955). A WM_MOUSELEAVE or WM_MOUSEMOVE delivered in that gap still invokes the hover-status callback synchronously (gpui_platform_windows/src/window/events.rs:288 and 333), which finds no window. On macOS, on_hover_status_change is a no-op (gpui_platform_macos/src/window.rs:2275). Linux removes the window and its pointer focus synchronously during drop (gpui_platform_linux/src/linux/wayland/window.rs:786; x11/window.rs:924), so normal close does not leave this gap. Fixed upstream by clearing the hover-status callback with the window, or by skipping it for a closed window.",
         tracking: Some("Riso-platform-factory/YARD#2"),
     },
-    // TODO(gpui-windows-redraw-after-destroy): This entry tolerates GPUI's vsync thread redrawing a window that was just destroyed. Remove it when gpui_windows stops tracking a window once it destroys it.
+    // TODO(gpui-windows-redraw-after-destroy): This entry tolerates GPUI's vsync thread redrawing a window that was just destroyed. Remove it when gpui_platform_windows is verified on the Windows runner.
     // https://github.com/Riso-platform-factory/YARD/issues/64
     KnownError {
         slug: "gpui-windows-redraw-after-destroy",
-        target: "gpui_windows::platform",
+        target: "gpui_platform_windows::window::registry",
         message_contains: &["Invalid window handle.", "0x80070578"],
         sources: &[Source {
-            lines: (478, 480),
+            lines: (153, 153),
             message_starts_with: None,
         }],
-        reason: "gpui_windows's vsync thread calls RedrawWindow on every window in raw_window_handles (gpui_windows/src/platform.rs:463-481). Drop for WindowsWindow destroys the window in a task (gpui_windows/src/window.rs:620-633); its WM_DESTROY handler only posts WM_GPUI_CLOSE_ONE_WINDOW (gpui_windows/src/events.rs:325-348), and the window leaves raw_window_handles when the main thread handles that message (gpui_windows/src/platform.rs:1238-1240 and 1292-1303). A vsync tick in between redraws a destroyed window, and RedrawWindow fails with ERROR_INVALID_WINDOW_HANDLE. The list is GPUI's own, so no application can close the gap; Zed has the same race. Fixed upstream by removing the window from raw_window_handles before destroying it.",
+        reason: "Before GPUI ae352876, the vsync thread called RedrawWindow on every tracked window while DestroyWindow ran before the window left the registry, failing with ERROR_INVALID_WINDOW_HANDLE. At ae352876, RedrawWindow is called at gpui_platform_windows/src/window/registry.rs:151 (logged via log_err at line 153) and Drop for WindowsWindow calls self.inner.unregister() synchronously before DestroyWindow (gpui_platform_windows/src/window.rs:931). Keep this entry until the Windows runner verifies it can be removed.",
         tracking: None,
     },
     // TODO(wgpu-gl-probe-without-drm): This entry tolerates EGL failing to start where there is no DRM device. Remove it when gpui_wgpu stops asking wgpu for the GL backend whenever Vulkan is available, or lets the application choose the backends.
@@ -85,14 +85,14 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
         reason: "gpui_wgpu's WgpuContext::instance asks wgpu for Backends::VULKAN | Backends::GL. On a system without a DRM device, such as a CI runner with Xorg's dummy driver, wgpu-hal's GL backend calls eglInitialize, Mesa cannot load a DRI2 driver, and EGL reports EGL_NOT_INITIALIZED (0x3001) through wgpu-hal's EGL debug callback as an error. wgpu then chooses the Vulkan adapter (llvmpipe), which renders correctly, so nothing fails. Fixed by not probing GL when a Vulkan adapter is found, or by letting the application choose the backends.",
         tracking: None,
     },
-    // TODO(x11-no-xinput-pointer): This entry tolerates an X display without a pointer device. Remove it when gpui_linux logs a display without pointers below the error level.
+    // TODO(x11-no-xinput-pointer): This entry tolerates an X display without a pointer device. Remove it when gpui_platform_linux logs a display without pointers below the error level.
     // https://github.com/Riso-platform-factory/YARD/issues/10
     KnownError {
         slug: "gpui-x11-no-xinput-pointers",
-        target: "gpui_linux::linux::x11::client",
+        target: "gpui_platform_linux::linux::x11::client",
         message_contains: &["Found no xinput mouse pointers."],
         sources: &[],
-        reason: "gpui_linux's X11 client lists the XInput pointer devices when it starts and logs an error when it finds none. A display without a mouse, such as Xorg's dummy driver on a CI runner, has none; the window still opens and draws, and only scrolling by pointer has no device to come from. Fixed upstream by logging this case as a warning or less.",
+        reason: "gpui_platform_linux's X11 client lists the XInput pointer devices when it starts and logs an error when it finds none (gpui_platform_linux/src/linux/x11/client.rs:2541). A display without a mouse, such as Xorg's dummy driver on a CI runner, has none; the window still opens and draws, and only scrolling by pointer has no device to come from. Fixed upstream by logging this case as a warning or less.",
         tracking: None,
     },
     #[cfg(target_os = "windows")]
@@ -114,23 +114,23 @@ const GPUI_WINDOWS_TOAST_REENTRANCY: KnownError = KnownError {
     message_contains: &["RefCell already borrowed", "mutable App borrow"],
     sources: &[
         Source {
-            lines: (1940, 1940),
+            lines: (2178, 2178),
             message_starts_with: Some("reading power state for frame request"),
         },
         Source {
-            lines: (2052, 2052),
+            lines: (2310, 2310),
             message_starts_with: Some("drawing and presenting frame"),
         },
         Source {
-            lines: (2077, 2077),
+            lines: (2339, 2339),
             message_starts_with: Some("scheduling follow-up frame"),
         },
         Source {
-            lines: (2271, 2271),
+            lines: (2540, 2540),
             message_starts_with: Some("hit-testing window controls"),
         },
     ],
-    reason: "gpui_windows calls WinRT CreateToastNotifierWithId, ToastNotifier::Show, and ToastNotifier::Hide synchronously (gpui_windows/src/system_notifications.rs) on the UI thread initialized with OleInitialize (gpui_windows/src/platform.rs). COM dispatches WM_PAINT and WM_NCHITTEST in its modal loop (gpui_windows/src/events.rs) while the App is already borrowed. The reentrant frame and window-control callbacks in gpui/src/window.rs cannot borrow the App again, so frames are dropped and hit-testing fails. Fixed upstream by moving the toast calls to a worker thread.",
+    reason: "Before GPUI ae352876, gpui_windows called WinRT CreateToastNotifierWithId, ToastNotifier::Show, and ToastNotifier::Hide synchronously on the UI thread (OleInitialize), allowing COM's modal loop to dispatch WM_PAINT and WM_NCHITTEST while the App was borrowed. At ae352876, gpui_platform_windows/src/system_notifications.rs moves toast calls onto a dedicated COINIT_MULTITHREADED thread. Keep this entry until the Windows runner verifies it can be removed.",
     tracking: Some("zed-industries/zed#65799; Riso-platform-factory/YARD#1"),
 };
 
@@ -198,7 +198,7 @@ mod tests {
                 "{line:?}"
             );
         }
-        for other_target in ["other", "gpui_windows::window"] {
+        for other_target in ["other", "gpui_platform_windows::window"] {
             assert!(
                 find(KNOWN_ERRORS, other_target, None, message).is_none(),
                 "{other_target}"
@@ -216,31 +216,38 @@ mod tests {
     }
 
     #[test]
-    fn matches_a_redraw_of_a_destroyed_window_in_gpui_windows_s_platform_only() {
-        let target = "gpui_windows::platform";
+    fn matches_a_redraw_of_a_destroyed_window_in_gpui_platform_windows_s_registry_only() {
+        let target = "gpui_platform_windows::window::registry";
         let message = "Invalid window handle. (0x80070578)";
-        // The RedrawWindow call of the vsync thread, logged at line 480.
+        // The RedrawWindow call of the vsync thread, logged via log_err at line 153.
         assert_eq!(
-            find(KNOWN_ERRORS, target, Some(480), message).unwrap().slug,
+            find(KNOWN_ERRORS, target, Some(153), message).unwrap().slug,
             "gpui-windows-redraw-after-destroy"
         );
-        // The same message from the cursor broadcast's PostMessageW, at line
-        // 302, or from a line it does not name, is not this race.
-        for line in [Some(302), Some(477), Some(481), None] {
+        // Any other line in registry.rs is not this race.
+        for line in [Some(150), Some(152), Some(154), Some(480), None] {
             assert!(
                 find(KNOWN_ERRORS, target, line, message).is_none(),
                 "{line:?}"
             );
         }
-        // Nor is the same failure elsewhere in gpui_windows.
-        assert!(find(KNOWN_ERRORS, "gpui_windows::window", Some(480), message).is_none());
+        // Nor is the same failure elsewhere in gpui_platform_windows.
+        for other_target in [
+            "gpui_platform_windows::platform",
+            "gpui_platform_windows::window",
+        ] {
+            assert!(
+                find(KNOWN_ERRORS, other_target, Some(153), message).is_none(),
+                "{other_target}"
+            );
+        }
         for message in [
             "Invalid window handle (0x80040102)",
             "Access is denied. (0x80070005)",
             "Invalid window handle.",
         ] {
             assert!(
-                find(KNOWN_ERRORS, target, Some(480), message).is_none(),
+                find(KNOWN_ERRORS, target, Some(153), message).is_none(),
                 "{message}"
             );
         }
@@ -269,7 +276,7 @@ mod tests {
 
     #[test]
     fn matches_an_x11_display_without_xinput_pointers() {
-        let target = "gpui_linux::linux::x11::client";
+        let target = "gpui_platform_linux::linux::x11::client";
         let message = "Found no xinput mouse pointers.";
         assert_eq!(
             find(KNOWN_ERRORS, target, None, message).unwrap().slug,
@@ -278,7 +285,7 @@ mod tests {
         assert!(
             find(
                 KNOWN_ERRORS,
-                "gpui_linux::linux::x11::window",
+                "gpui_platform_linux::linux::x11::window",
                 None,
                 message
             )
@@ -300,20 +307,20 @@ mod tests {
     const WINDOWS_TOAST_REENTRANCY_TARGET: &str = "gpui::window";
     const WINDOWS_TOAST_REENTRANCY_CASES: &[(Option<u32>, &str)] = &[
         (
-            Some(1940),
-            "reading power state for frame request for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:1933:22; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
+            Some(2178),
+            "reading power state for frame request for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:2178:22; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
         ),
         (
-            Some(2052),
-            "drawing and presenting frame for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:2032:30; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
+            Some(2310),
+            "drawing and presenting frame for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:2310:30; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
         ),
         (
-            Some(2077),
-            "scheduling follow-up frame for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:2064:22; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
+            Some(2339),
+            "scheduling follow-up frame for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:2339:22; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
         ),
         (
-            Some(2271),
-            "hit-testing window controls for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:2257:22; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
+            Some(2540),
+            "hit-testing window controls for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at crates\\gpui\\src\\window.rs:2540:22; existing mutable borrow group began at crates\\gpui\\src\\window.rs:2245:22",
         ),
     ];
 
@@ -339,8 +346,8 @@ mod tests {
             ("single-entry", single_entry),
         ] {
             for other_target in [
-                "gpui_windows::window",
-                "gpui_windows::platform",
+                "gpui_platform_windows::window",
+                "gpui_platform_windows::platform",
                 "gpui::app",
             ] {
                 assert!(

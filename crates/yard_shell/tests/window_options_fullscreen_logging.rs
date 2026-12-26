@@ -92,19 +92,36 @@ fn fullscreen_transitions_and_saves_log_lifecycle_results_without_any_window_tit
             });
 
             let normal_bounds = Bounds::new(point(px(100.), px(60.)), size(px(840.), px(620.)));
-            let (first, second) = app.update(|cx| {
-                let first = cx
-                    .open_window(
-                        WindowOptions {
-                            window_bounds: Some(WindowBounds::Windowed(normal_bounds)),
-                            ..WindowOptions::default()
-                        },
-                        new_shell,
-                    )
-                    .unwrap();
-                let second = cx.open_window(WindowOptions::default(), new_shell).unwrap();
-                (first, second)
+            let (first_slot, second_slot) = app.update(|cx| {
+                let first_task = cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(normal_bounds)),
+                        ..WindowOptions::default()
+                    },
+                    new_shell,
+                );
+                let second_task = cx.open_window(WindowOptions::default(), new_shell);
+                let first_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let second_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let (f, s) = (first_slot.clone(), second_slot.clone());
+                cx.spawn(async move |_| {
+                    *f.borrow_mut() = Some(first_task.await);
+                    *s.borrow_mut() = Some(second_task.await);
+                })
+                .detach();
+                (first_slot, second_slot)
             });
+            app.run_until_parked();
+            let first = first_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap();
+            let second = second_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap();
             let first_handle = AnyWindowHandle::from(first);
             let second_handle = AnyWindowHandle::from(second);
             let first_id = first_handle.window_id().as_u64().to_string();
@@ -355,19 +372,35 @@ fn unconfirmed_deferred_fullscreen_transition_logs_unconfirmed_and_allows_a_foll
                 defer_fullscreen_transitions(cx, true);
             });
 
-            let window = app.update(|cx| {
-                cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            point(px(90.), px(70.)),
-                            size(px(840.), px(620.)),
-                        ))),
-                        ..WindowOptions::default()
-                    },
-                    new_shell,
-                )
-                .unwrap()
-            });
+            let window = {
+                let __yard_open = app.update(|cx| {
+                    cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(90.), px(70.)),
+                                size(px(840.), px(620.)),
+                            ))),
+                            ..WindowOptions::default()
+                        },
+                        new_shell,
+                    )
+                });
+                let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let __yard_out = __yard_slot.clone();
+                app.update(|__yard_cx| {
+                    __yard_cx
+                        .spawn(async move |_| {
+                            *__yard_out.borrow_mut() = Some(__yard_open.await);
+                        })
+                        .detach();
+                });
+                app.run_until_parked();
+                __yard_slot
+                    .borrow_mut()
+                    .take()
+                    .expect("window open task completed")
+                    .unwrap()
+            };
             let handle = AnyWindowHandle::from(window);
             let window_id = handle.window_id().as_u64().to_string();
             let mut visual = VisualTestContext::from_window(handle, &app);
@@ -464,8 +497,25 @@ fn closing_window_during_fullscreen_change_logs_closed_before_close_finishes_and
                     ext.place_root(cx, "leaf", "fullscreen-close-probe.leaf");
                 });
 
-                let window =
-                    app.update(|cx| cx.open_window(WindowOptions::default(), new_shell).unwrap());
+                let window = {
+                    let __yard_open =
+                        app.update(|cx| cx.open_window(WindowOptions::default(), new_shell));
+                    let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let __yard_out = __yard_slot.clone();
+                    app.update(|__yard_cx| {
+                        __yard_cx
+                            .spawn(async move |_| {
+                                *__yard_out.borrow_mut() = Some(__yard_open.await);
+                            })
+                            .detach();
+                    });
+                    app.run_until_parked();
+                    __yard_slot
+                        .borrow_mut()
+                        .take()
+                        .expect("window open task completed")
+                        .unwrap()
+                };
                 let handle = AnyWindowHandle::from(window);
                 let window_id = handle.window_id().as_u64().to_string();
                 let mut visual = VisualTestContext::from_window(handle, &app);
@@ -589,8 +639,25 @@ fn uninstalled_simulation_seams_emit_no_fullscreen_trace_and_run_direct_transiti
                 bind_default_keys(cx);
             });
 
-            let window =
-                app.update(|cx| cx.open_window(WindowOptions::default(), new_shell).unwrap());
+            let window = {
+                let __yard_open =
+                    app.update(|cx| cx.open_window(WindowOptions::default(), new_shell));
+                let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let __yard_out = __yard_slot.clone();
+                app.update(|__yard_cx| {
+                    __yard_cx
+                        .spawn(async move |_| {
+                            *__yard_out.borrow_mut() = Some(__yard_open.await);
+                        })
+                        .detach();
+                });
+                app.run_until_parked();
+                __yard_slot
+                    .borrow_mut()
+                    .take()
+                    .expect("window open task completed")
+                    .unwrap()
+            };
             let handle = AnyWindowHandle::from(window);
             let window_id = handle.window_id().as_u64().to_string();
             let mut visual = VisualTestContext::from_window(handle, &app);

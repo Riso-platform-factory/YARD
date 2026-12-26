@@ -8,7 +8,7 @@
 #[path = "support/rich_text_selectable.rs"]
 mod support;
 
-use accesskit_consumer::{Node as ConsumerNode, Tree, common_filter};
+use accesskit_consumer::{NodeRef as ConsumerNode, Tree, common_filter};
 use gpui::{
     TestAppContext,
     accesskit::{Role, TreeUpdate},

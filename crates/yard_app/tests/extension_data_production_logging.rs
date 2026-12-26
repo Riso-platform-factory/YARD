@@ -288,6 +288,20 @@ fn assert_failure_phase(
     );
 }
 
+#[ctor::ctor(unsafe)]
+fn init_production_logger() {
+    // SAFETY: runs before main and before any test or background worker starts.
+    unsafe {
+        std::env::set_var("SAMPLE_LIFECYCLE", "trace");
+        std::env::set_var("SAMPLE_LOG", "trace");
+    }
+    yard_log::start(yard_product::Product {
+        name: "sample",
+        version: "9.9.9",
+        identifier: "com.example.sample",
+    });
+}
+
 #[gpui::test]
 async fn extension_data_dir_production_forwarding_debug_results_and_privacy(
     cx: &mut TestAppContext,
@@ -298,16 +312,6 @@ async fn extension_data_dir_production_forwarding_debug_results_and_privacy(
     let logs_root = TempDir::new("yard-ext-data-prod-logs");
     let logs = logs_root.path().join("logs");
 
-    // SAFETY: sole test in this binary, invoked before any background worker starts.
-    unsafe {
-        std::env::set_var("SAMPLE_LIFECYCLE", "trace");
-        std::env::set_var("SAMPLE_LOG", "trace");
-    }
-    yard_log::start(yard_product::Product {
-        name: "sample",
-        version: "9.9.9",
-        identifier: "com.example.sample",
-    });
     yard_log::open_files(&logs);
     yard_log::startup_finished();
 

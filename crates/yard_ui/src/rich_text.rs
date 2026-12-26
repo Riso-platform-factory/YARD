@@ -1,4 +1,6 @@
 use crate::{LabelSize, Space, TextColor, Tooltip, code_font, ui_font, ui_font_size};
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, CursorStyle, DispatchPhase,
     Div, Element, ElementId, FocusHandle, FontStyle, FontWeight, Global, GlobalElementId,
@@ -222,6 +224,8 @@ impl From<&Span> for SpanStyle {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 impl RichText {
     pub(crate) fn into_markdown_parts(self) -> (Vec<Span>, String, bool) {
         (self.spans, self.text, self.trailing_cr)
@@ -725,6 +729,8 @@ struct RenderedA11y {
 struct RenderedA11yTrees(HashMap<(WindowId, ElementId), Weak<RenderedA11y>>);
 impl Global for RenderedA11yTrees {}
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 impl RenderedA11y {
     fn new(
         id: NodeId,
@@ -836,14 +842,6 @@ pub struct RichTextPrepaint {
     text: ShapedRichText,
     overlay: AnyElement,
     press: Rc<LinkPress>,
-}
-
-impl IntoElement for RichText {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for RichText {

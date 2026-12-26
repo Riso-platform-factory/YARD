@@ -1527,14 +1527,6 @@ fn wheeling_down_from_middle_of_unestimated_list_does_not_skip_unmeasured_rows(
         child: AnyElement,
     }
 
-    impl IntoElement for BoundsProbe {
-        type Element = Self;
-
-        fn into_element(self) -> Self::Element {
-            self
-        }
-    }
-
     impl Element for BoundsProbe {
         type RequestLayoutState = ();
         type PrepaintState = ();

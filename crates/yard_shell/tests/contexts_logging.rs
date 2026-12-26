@@ -181,10 +181,25 @@ fn draw(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext, show
 }
 
 fn open_and_draw(app: &mut TestAppContext, shown: &Shown) -> gpui::WindowHandle<shell::Shell> {
-    let window = app.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), shell::new_shell)
+    let window = {
+        let __yard_open =
+            app.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
             .unwrap()
-    });
+    };
     app.simulate_window_resize(window.into(), gpui::size(px(900.), px(600.)));
     window.update(app, |_, window, _| window.refresh()).unwrap();
     draw(window, app, shown);

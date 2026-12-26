@@ -81,10 +81,10 @@ windows = { workspace = true, features = [
 ctor.workspace = true
 yard_ui = { workspace = true, default-features = false, features = ["test-support"] }
 lopdf = { version = "0.44", default-features = false }
-accesskit_consumer = "0.38.0"
+accesskit_consumer = "0.39"
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_apple.workspace = true
+gpui_platform_apple.workspace = true

@@ -144,11 +144,13 @@ fn seam_centered_and_oversized_windows_stay_inside_the_selected_monitor(
             initial_size: Some(requested.size),
             min_size: Some(size(px(100.), px(100.))),
         });
-        let window = app_cx.update(|cx| {
+        let pending = app_cx.update(|cx| {
             yard_ui::init(cx);
             yard_app::override_visible_area(cx, area);
             yard_app::open_window(cx, app, None, Some(gpui::WindowBounds::Windowed(requested)))
         });
+        app_cx.run_until_parked();
+        let window = futures::FutureExt::now_or_never(pending).expect("window open completed");
         assert_eq!(support::bounds(&mut app_cx, window), expected);
     }
 }
@@ -164,7 +166,7 @@ fn initial_window_size_minimum_and_origin_are_clamped_to_the_desktop_work_area(
         initial_size: Some(size(px(2000.), px(1200.))),
         min_size: Some(size(px(1500.), px(1000.))),
     });
-    let window = cx.update(|cx| {
+    let pending = cx.update(|cx| {
         yard_ui::init(cx);
         yard_app::override_visible_area(cx, area);
         yard_app::open_window(
@@ -176,5 +178,7 @@ fn initial_window_size_minimum_and_origin_are_clamped_to_the_desktop_work_area(
             ))),
         )
     });
+    cx.run_until_parked();
+    let window = futures::FutureExt::now_or_never(pending).expect("window open completed");
     assert_eq!(support::bounds(&mut cx, window), area);
 }

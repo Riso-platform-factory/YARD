@@ -205,14 +205,6 @@ struct CardViewport {
     pending_reveal: Rc<RefCell<Option<PendingReveal>>>,
 }
 
-impl IntoElement for CardViewport {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for CardViewport {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -343,14 +335,6 @@ impl Element for CardViewport {
         cx: &mut App,
     ) {
         self.child.paint(window, cx);
-    }
-}
-
-impl IntoElement for FocusTarget {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 
@@ -510,14 +494,6 @@ impl RenderOnce for ActionRow {
 struct ActionLayout {
     children: Vec<AnyElement>,
     gap: gpui::Rems,
-}
-
-impl IntoElement for ActionLayout {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for ActionLayout {

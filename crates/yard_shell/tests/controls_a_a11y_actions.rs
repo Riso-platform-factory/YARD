@@ -145,8 +145,9 @@ struct A11yStubWindow {
 
 impl A11yStubWindow {
     fn new(params: WindowParams, a11y_callbacks: SharedCallbacks, latest_tree: SharedTree) -> Self {
-        let bounds = if params.bounds.size.width > px(0.) && params.bounds.size.height > px(0.) {
-            params.bounds
+        let bounds = params.window_bounds.get_bounds();
+        let bounds = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            bounds
         } else {
             Bounds::new(
                 Point::default(),
@@ -540,16 +541,16 @@ struct Harness {
 }
 
 impl Harness {
-    fn open<V: Render + 'static>(
+    async fn open<V: Render + 'static>(
         window_size: Size<Pixels>,
         callbacks: &SharedCallbacks,
         latest_tree: &SharedTree,
-        cx: &mut App,
-        build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+        cx: &mut gpui::AsyncApp,
+        build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     ) -> Self {
-        yard_ui::init(cx);
-        let window = cx
-            .open_window(
+        let task = cx.update(|cx| {
+            yard_ui::init(cx);
+            cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         Point::default(),
@@ -559,7 +560,8 @@ impl Harness {
                 },
                 |window, cx| cx.new(|cx| build(window, cx)),
             )
-            .expect("open test a11y window");
+        });
+        let window = task.await.expect("open test a11y window");
         {
             let guard = callbacks.lock().unwrap_or_else(|e| e.into_inner());
             let callbacks = guard
@@ -572,7 +574,7 @@ impl Harness {
             latest_tree: latest_tree.clone(),
             window: window.into(),
         };
-        harness.draw(cx);
+        cx.update(|cx| harness.draw(cx));
         harness
     }
 
@@ -607,6 +609,8 @@ impl Harness {
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn run_with_a11y(body: impl FnOnce(SharedCallbacks, SharedTree, &mut App) + 'static) {
     let dispatcher = TestA11yDispatcher::new();
     let done = Arc::new(AtomicBool::new(false));
@@ -696,32 +700,38 @@ fn check_dropdown_expand(
     let opened = Arc::new(Mutex::new(None));
     let opened_out = opened.clone();
     run_with_a11y(move |callbacks, latest_tree, cx| {
-        let harness = Harness::open(
-            size(px(400.), px(240.)),
-            &callbacks,
-            &latest_tree,
-            cx,
-            |_, _| DropdownView {
-                label,
-                options,
-                with_on_select,
-            },
-        );
-        let tree = harness.tree();
-        let (dropdown_id, _) = find_node(&tree, Role::ComboBox, label);
-        harness.dispatch(dropdown_id, A11yAction::Expand);
-        let window = harness.window;
-        let opened = opened_out.clone();
-        flush_and_quit(cx, move |cx| {
-            let is_open = window
-                .update(cx, |_, window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear(cx);
-                    yard_ui::Menu::a11y_nodes(window, cx).is_some()
-                })
-                .expect("window update");
-            *opened.lock().unwrap() = Some(is_open);
-        });
+        cx.spawn(async move |cx| {
+            let harness = Harness::open(
+                size(px(400.), px(240.)),
+                &callbacks,
+                &latest_tree,
+                cx,
+                move |_, _| DropdownView {
+                    label,
+                    options,
+                    with_on_select,
+                },
+            )
+            .await;
+            let tree = harness.tree();
+            let (dropdown_id, _) = find_node(&tree, Role::ComboBox, label);
+            harness.dispatch(dropdown_id, A11yAction::Expand);
+            let window = harness.window;
+            let opened = opened_out.clone();
+            cx.update(|cx| {
+                flush_and_quit(cx, move |cx| {
+                    let is_open = window
+                        .update(cx, |_, window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                            yard_ui::Menu::a11y_nodes(window, cx).is_some()
+                        })
+                        .expect("window update");
+                    *opened.lock().unwrap() = Some(is_open);
+                });
+            });
+        })
+        .detach();
     });
     opened.lock().unwrap().expect("result recorded")
 }
@@ -786,22 +796,26 @@ fn item4_a11y_click_on_scrolled_out_tab_activates_it_once() {
     let clicks_in = last_clicks.clone();
 
     run_with_a11y(move |callbacks, latest_tree, cx| {
-        let harness = Harness::open(
-            size(px(TAB_WINDOW_WIDTH), px(TAB_WINDOW_HEIGHT)),
-            &callbacks,
-            &latest_tree,
-            cx,
-            |_, _| ScrolledTabBarView {
-                scroll: ScrollHandle::new(),
-                last_clicks: clicks_in,
-            },
-        );
-        let tree = harness.tree();
-        let (tab_id, tab_node) = find_node(&tree, Role::Tab, "Tab 16");
-        let rect = tab_node.bounds().expect("scrolled-out tab has bounds");
-        *bounds_out.lock().unwrap() = Some(rect);
-        harness.dispatch(tab_id, A11yAction::Click);
-        flush_and_quit(cx, |_| {});
+        cx.spawn(async move |cx| {
+            let harness = Harness::open(
+                size(px(TAB_WINDOW_WIDTH), px(TAB_WINDOW_HEIGHT)),
+                &callbacks,
+                &latest_tree,
+                cx,
+                |_, _| ScrolledTabBarView {
+                    scroll: ScrollHandle::new(),
+                    last_clicks: clicks_in,
+                },
+            )
+            .await;
+            let tree = harness.tree();
+            let (tab_id, tab_node) = find_node(&tree, Role::Tab, "Tab 16");
+            let rect = tab_node.bounds().expect("scrolled-out tab has bounds");
+            *bounds_out.lock().unwrap() = Some(rect);
+            harness.dispatch(tab_id, A11yAction::Click);
+            cx.update(|cx| flush_and_quit(cx, |_| {}));
+        })
+        .detach();
     });
 
     let rect = last_bounds.lock().unwrap().expect("tab bounds recorded");
@@ -873,30 +887,34 @@ fn item4_tab_close_button_keeps_its_own_click() {
     let flag_out = unclickable_supported.clone();
 
     run_with_a11y(move |callbacks, latest_tree, cx| {
-        let harness = Harness::open(
-            size(px(TAB_WINDOW_WIDTH), px(TAB_WINDOW_HEIGHT)),
-            &callbacks,
-            &latest_tree,
-            cx,
-            |_, _| TabCloseView {
-                visible_clicks: vc,
-                visible_closes: vcl,
-                offscreen_clicks: oc,
-                offscreen_closes: ocl,
-                scroll: ScrollHandle::new(),
-            },
-        );
-        let tree = harness.tree();
-        let (_, plain_tab) = find_node(&tree, Role::Tab, "Tab 02");
-        *flag_out.lock().unwrap() = Some(plain_tab.supports_action(A11yAction::Click));
+        cx.spawn(async move |cx| {
+            let harness = Harness::open(
+                size(px(TAB_WINDOW_WIDTH), px(TAB_WINDOW_HEIGHT)),
+                &callbacks,
+                &latest_tree,
+                cx,
+                |_, _| TabCloseView {
+                    visible_clicks: vc,
+                    visible_closes: vcl,
+                    offscreen_clicks: oc,
+                    offscreen_closes: ocl,
+                    scroll: ScrollHandle::new(),
+                },
+            )
+            .await;
+            let tree = harness.tree();
+            let (_, plain_tab) = find_node(&tree, Role::Tab, "Tab 02");
+            *flag_out.lock().unwrap() = Some(plain_tab.supports_action(A11yAction::Click));
 
-        let (close_notes_id, close_notes) = find_node(&tree, Role::Button, "Close Notes");
-        let (close_tail_id, close_tail) = find_node(&tree, Role::Button, "Close Tail");
-        assert!(close_notes.supports_action(A11yAction::Click));
-        assert!(close_tail.supports_action(A11yAction::Click));
-        harness.dispatch(close_notes_id, A11yAction::Click);
-        harness.dispatch(close_tail_id, A11yAction::Click);
-        flush_and_quit(cx, |_| {});
+            let (close_notes_id, close_notes) = find_node(&tree, Role::Button, "Close Notes");
+            let (close_tail_id, close_tail) = find_node(&tree, Role::Button, "Close Tail");
+            assert!(close_notes.supports_action(A11yAction::Click));
+            assert!(close_tail.supports_action(A11yAction::Click));
+            harness.dispatch(close_notes_id, A11yAction::Click);
+            harness.dispatch(close_tail_id, A11yAction::Click);
+            cx.update(|cx| flush_and_quit(cx, |_| {}));
+        })
+        .detach();
     });
 
     assert_eq!(
@@ -934,41 +952,47 @@ fn click_scrolled_step_button(increase: bool) -> (f64, Vec<f64>, gpui::accesskit
     let bounds_out = button_bounds.clone();
 
     run_with_a11y(move |callbacks, latest_tree, cx| {
-        let holder: FieldSlot = Rc::default();
-        let holder_in = holder.clone();
-        let harness = Harness::open(
-            size(px(200.), px(200.)),
-            &callbacks,
-            &latest_tree,
-            cx,
-            |window, cx| {
-                let field = cx.new(|cx| {
-                    NumberField::new(window, cx)
-                        .label("Count")
-                        .range(0., 10.)
-                        .step(1.)
-                        .value(5.)
+        cx.spawn(async move |cx| {
+            let holder: FieldSlot = Rc::default();
+            let holder_in = holder.clone();
+            let harness = Harness::open(
+                size(px(200.), px(200.)),
+                &callbacks,
+                &latest_tree,
+                cx,
+                move |window, cx| {
+                    let field = cx.new(|cx| {
+                        NumberField::new(window, cx)
+                            .label("Count")
+                            .range(0., 10.)
+                            .step(1.)
+                            .value(5.)
+                    });
+                    let events = events_in.clone();
+                    cx.subscribe(&field, move |_, _, event: &NumberFieldEvent, _| {
+                        if let NumberFieldEvent::Changed(value) = event {
+                            events.lock().unwrap().push(*value);
+                        }
+                    })
+                    .detach();
+                    *holder_in.borrow_mut() = Some(field.clone());
+                    ScrolledNumberFieldView { field }
+                },
+            )
+            .await;
+            let field = holder.borrow().clone().unwrap();
+            let tree = harness.tree();
+            let (button_id, button_node) = find_node(&tree, Role::Button, label);
+            let rect = button_node.bounds().expect("step button has bounds");
+            *bounds_out.lock().unwrap() = Some(rect);
+            harness.dispatch(button_id, A11yAction::Click);
+            cx.update(|cx| {
+                flush_and_quit(cx, move |cx| {
+                    *value_out.lock().unwrap() = Some(field.read(cx).value());
                 });
-                let events = events_in.clone();
-                cx.subscribe(&field, move |_, _, event: &NumberFieldEvent, _| {
-                    if let NumberFieldEvent::Changed(value) = event {
-                        events.lock().unwrap().push(*value);
-                    }
-                })
-                .detach();
-                *holder_in.borrow_mut() = Some(field.clone());
-                ScrolledNumberFieldView { field }
-            },
-        );
-        let field = holder.borrow().clone().unwrap();
-        let tree = harness.tree();
-        let (button_id, button_node) = find_node(&tree, Role::Button, label);
-        let rect = button_node.bounds().expect("step button has bounds");
-        *bounds_out.lock().unwrap() = Some(rect);
-        harness.dispatch(button_id, A11yAction::Click);
-        flush_and_quit(cx, move |cx| {
-            *value_out.lock().unwrap() = Some(field.read(cx).value());
-        });
+            });
+        })
+        .detach();
     });
 
     let value = final_value.lock().unwrap().expect("value recorded");
@@ -1027,70 +1051,78 @@ fn item4_disabled_number_field_step_button_refuses_a11y_click() {
     let values_out = values.clone();
 
     run_with_a11y(move |callbacks, latest_tree, cx| {
-        let holder: FieldPairSlot = Rc::default();
-        let holder_in = holder.clone();
-        let harness = Harness::open(
-            size(px(320.), px(240.)),
-            &callbacks,
-            &latest_tree,
-            cx,
-            |window, cx| {
-                let at_min = cx.new(|cx| {
-                    NumberField::new(window, cx)
-                        .label("At min")
-                        .range(0., 10.)
-                        .step(1.)
-                        .value(0.)
-                });
-                let disabled = cx.new(|cx| {
-                    NumberField::new(window, cx)
-                        .label("Disabled")
-                        .range(0., 10.)
-                        .step(1.)
-                        .disabled(true)
-                        .value(5.)
-                });
-                for field in [&at_min, &disabled] {
-                    let events = events_in.clone();
-                    cx.subscribe(field, move |_, _, event: &NumberFieldEvent, _| {
-                        if let NumberFieldEvent::Changed(value) = event {
-                            events.lock().unwrap().push(*value);
-                        }
-                    })
-                    .detach();
-                }
-                *holder_in.borrow_mut() = Some((at_min.clone(), disabled.clone()));
-                DisabledStepFieldsView { at_min, disabled }
-            },
-        );
-        let (at_min, disabled) = holder.borrow().clone().unwrap();
-        let tree = harness.tree();
-        let mut decrements = find_nodes(&tree, Role::Button, "Decrement");
-        let mut increments = find_nodes(&tree, Role::Button, "Increment");
-        decrements
-            .sort_by(|(_, a), (_, b)| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0));
-        increments
-            .sort_by(|(_, a), (_, b)| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0));
-        assert_eq!(decrements.len(), 2);
-        assert_eq!(increments.len(), 2);
+        cx.spawn(async move |cx| {
+            let holder: FieldPairSlot = Rc::default();
+            let holder_in = holder.clone();
+            let harness = Harness::open(
+                size(px(320.), px(240.)),
+                &callbacks,
+                &latest_tree,
+                cx,
+                move |window, cx| {
+                    let at_min = cx.new(|cx| {
+                        NumberField::new(window, cx)
+                            .label("At min")
+                            .range(0., 10.)
+                            .step(1.)
+                            .value(0.)
+                    });
+                    let disabled = cx.new(|cx| {
+                        NumberField::new(window, cx)
+                            .label("Disabled")
+                            .range(0., 10.)
+                            .step(1.)
+                            .disabled(true)
+                            .value(5.)
+                    });
+                    for field in [&at_min, &disabled] {
+                        let events = events_in.clone();
+                        cx.subscribe(field, move |_, _, event: &NumberFieldEvent, _| {
+                            if let NumberFieldEvent::Changed(value) = event {
+                                events.lock().unwrap().push(*value);
+                            }
+                        })
+                        .detach();
+                    }
+                    *holder_in.borrow_mut() = Some((at_min.clone(), disabled.clone()));
+                    DisabledStepFieldsView { at_min, disabled }
+                },
+            )
+            .await;
+            let (at_min, disabled) = holder.borrow().clone().unwrap();
+            let tree = harness.tree();
+            let mut decrements = find_nodes(&tree, Role::Button, "Decrement");
+            let mut increments = find_nodes(&tree, Role::Button, "Increment");
+            decrements.sort_by(|(_, a), (_, b)| {
+                a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0)
+            });
+            increments.sort_by(|(_, a), (_, b)| {
+                a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0)
+            });
+            assert_eq!(decrements.len(), 2);
+            assert_eq!(increments.len(), 2);
 
-        for (name, (id, node)) in [
-            ("at-min decrement", &decrements[0]),
-            ("disabled decrement", &decrements[1]),
-            ("disabled increment", &increments[1]),
-        ] {
-            assert!(node.is_disabled(), "{name} must be marked disabled");
-            assert!(
-                !node.supports_action(A11yAction::Click),
-                "{name} must not advertise Action::Click"
-            );
-            harness.dispatch(*id, A11yAction::Click);
-        }
+            for (name, (id, node)) in [
+                ("at-min decrement", &decrements[0]),
+                ("disabled decrement", &decrements[1]),
+                ("disabled increment", &increments[1]),
+            ] {
+                assert!(node.is_disabled(), "{name} must be marked disabled");
+                assert!(
+                    !node.supports_action(A11yAction::Click),
+                    "{name} must not advertise Action::Click"
+                );
+                harness.dispatch(*id, A11yAction::Click);
+            }
 
-        flush_and_quit(cx, move |cx| {
-            *values_out.lock().unwrap() =
-                Some((at_min.read(cx).value(), disabled.read(cx).value()));
-        });
+            cx.update(|cx| {
+                flush_and_quit(cx, move |cx| {
+                    *values_out.lock().unwrap() =
+                        Some((at_min.read(cx).value(), disabled.read(cx).value()));
+                });
+            });
+        })
+        .detach();
     });
 
     assert_eq!(*values.lock().unwrap(), Some((0., 5.)));

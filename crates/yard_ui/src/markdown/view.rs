@@ -813,12 +813,6 @@ struct TextElement {
     count: Rc<Cell<usize>>,
 }
 type MeasuredTextLayout = Rc<RefCell<Option<Rc<Layout>>>>;
-impl IntoElement for TextElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl TextElement {
     fn shape(&self, width: Pixels, window: &Window, cx: &App) -> Rc<Layout> {
         let font_size = match self.leaf.heading {

@@ -1,5 +1,7 @@
 use super::{UndoBreak, UndoSize, UndoStack};
 use crate::{Extension, Redo, Undo, menu_bar::DrawnActionRows, shell::ShellUndoRouting};
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 use gpui::{
     App, Div, Entity, FocusHandle, Global, InputPreference, InteractiveElement, KeystrokeEvent,
     OwnedMenuItem, Subscription, WeakFocusHandle, Window, WindowId,
@@ -232,6 +234,8 @@ fn break_group_on_empty_redo(event: &KeystrokeEvent, window: &mut Window, cx: &m
     }
 }
 
+// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
+#[allow(deprecated)]
 fn drawn_row(
     menu: Menu,
     item: &OwnedMenuItem,
@@ -262,7 +266,7 @@ fn drawn_row(
         .and_then(|target| (target.label)(command, cx));
     let enabled = !disabled
         && if text {
-            origin.is_some_and(|origin| window.is_action_available_in(action.as_ref(), origin))
+            origin.is_some_and(|origin| window.is_action_available_in(action.as_ref(), origin, cx))
         } else {
             label.is_some()
         };
@@ -288,7 +292,7 @@ fn drawn_row(
                 &format!("{}.{label}.{}", target.namespace, command.suffix()),
             )
         })
-        .unwrap_or_else(|| name.clone().into());
+        .unwrap_or_else(|| name.clone());
     let expected = Rc::downgrade(&target);
     let previous = origin.downgrade();
     menu.guarded_action(

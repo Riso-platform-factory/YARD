@@ -75,14 +75,6 @@ impl RenderOnce for TextFieldFrame {
 
 struct FramedEditor(AnyElement, bool);
 
-impl IntoElement for FramedEditor {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for FramedEditor {
     type RequestLayoutState = ();
     type PrepaintState = ();

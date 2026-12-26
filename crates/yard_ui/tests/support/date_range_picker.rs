@@ -169,8 +169,12 @@ impl PlatformTextSystem for RecordingTextSystem {
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
         let mut layout = NoopTextSystem.layout_line(text, font_size, runs);
         let tag = self.next_tag.fetch_add(1, Ordering::Relaxed);
-        for glyph in layout.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-            glyph.id = GlyphId(tag);
+        for run in &mut layout.runs {
+            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+            for glyph in &mut glyphs {
+                glyph.id = GlyphId(tag);
+            }
+            run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
         }
         self.lines
             .lock()

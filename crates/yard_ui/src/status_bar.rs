@@ -103,8 +103,9 @@ impl RenderOnce for StatusBar {
                         // On Wayland at a fractional scale, a 1px gap shows
                         // above the bar; a negative margin closes it, as in Zed.
                         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                        let needs_gap_fix =
-                            gpui::guess_compositor() == "Wayland" && window.scale_factor() != 1.0;
+                        let needs_gap_fix = std::env::var_os("WAYLAND_DISPLAY")
+                            .is_some_and(|display| !display.is_empty())
+                            && window.scale_factor() != 1.0;
                         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
                         let needs_gap_fix = false;
                         // ui-rules: overlap the adjacent 1 px border
@@ -249,14 +250,6 @@ pub(crate) fn window_bar_group(id: &'static str, width: Pixels, left: bool, cx: 
 struct CenteredSlots {
     gap: Rems,
     slots: [AnyElement; 3],
-}
-
-impl IntoElement for CenteredSlots {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for CenteredSlots {

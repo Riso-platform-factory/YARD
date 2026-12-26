@@ -207,19 +207,35 @@ fn window_bounds_log_their_groups(cx: &mut TestAppContext) {
         let restored = app.update(|cx| saved_window_bounds(cx, &file));
         assert!(restored.is_some(), "a valid saved file was not restored");
 
-        let window = app.update(|cx| {
-            cx.open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
-                        gpui::point(px(100.), px(60.)),
-                        gpui::size(px(800.), px(600.)),
-                    ))),
-                    ..Default::default()
-                },
-                |_, cx| cx.new(|_| gpui::Empty),
-            )
-            .unwrap()
-        });
+        let window = {
+            let __yard_open = app.update(|cx| {
+                cx.open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                            gpui::point(px(100.), px(60.)),
+                            gpui::size(px(800.), px(600.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|_| gpui::Empty),
+                )
+            });
+            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let __yard_out = __yard_slot.clone();
+            app.update(|__yard_cx| {
+                __yard_cx
+                    .spawn(async move |_| {
+                        *__yard_out.borrow_mut() = Some(__yard_open.await);
+                    })
+                    .detach();
+            });
+            app.run_until_parked();
+            __yard_slot
+                .borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
+        };
         let any_window = gpui::AnyWindowHandle::from(window);
         let track_file = file.clone();
         any_window

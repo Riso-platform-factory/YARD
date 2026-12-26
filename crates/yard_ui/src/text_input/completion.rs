@@ -635,12 +635,6 @@ pub(crate) fn field_context<E: IntoElement>(
         FieldContext::Plain(element.into_element())
     }
 }
-impl<E: Element> IntoElement for FieldContext<E> {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl<E: Element> Element for FieldContext<E> {
     type RequestLayoutState =
         FieldContextState<E::RequestLayoutState, <Div as Element>::RequestLayoutState>;

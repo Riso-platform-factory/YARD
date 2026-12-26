@@ -1,8 +1,9 @@
-use futures::channel::oneshot;
 use gpui::{
     AnyWindowHandle, App, Bounds, Global, Pixels, SharedString, Size, Task, Window, WindowId,
 };
 use std::{collections::BTreeMap, rc::Rc};
+
+use tracing::Instrument as _;
 
 mod always_on_top;
 pub use always_on_top::*;
@@ -94,21 +95,19 @@ impl Extension {
             .ok_or(WindowOpenError::NoOpener)?
             .0
             .clone();
-        open(cx, options)
+        let task = open(cx, options)?;
+        let guard = crate::begin_window_open(cx);
+        let span = tracing::Span::current();
+        Ok(cx.spawn(async move |cx| {
+            async move {
+                let result = task.await;
+                cx.update(|cx| guard.settle(cx));
+                result
+            }
+            .instrument(span)
+            .await
+        }))
     }
-}
-
-/// Defers opening until GPUI can read the active window for cascading.
-#[doc(hidden)]
-pub fn defer_window_open(
-    cx: &mut App,
-    open: impl FnOnce(&mut App) -> Result<AnyWindowHandle, WindowOpenError> + 'static,
-) -> WindowOpenTask {
-    let (sender, receiver) = oneshot::channel();
-    cx.defer(move |cx| {
-        let _ = sender.send(open(cx));
-    });
-    cx.spawn(async move |_| receiver.await.unwrap_or(Err(WindowOpenError::Platform)))
 }
 
 #[derive(Default)]

@@ -800,6 +800,7 @@ impl RenderOnce for WindowsWindowButtons {
             .flex_row()
             .justify_center()
             .content_stretch()
+            .h(WINDOWS_CAPTION_HEIGHT)
             .max_h(WINDOWS_CAPTION_HEIGHT)
             .min_h(WINDOWS_CAPTION_HEIGHT)
             .children(buttons)

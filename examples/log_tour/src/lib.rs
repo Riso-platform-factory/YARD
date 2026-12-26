@@ -72,12 +72,12 @@ pub fn init(cx: &mut gpui::App) {
             log::error!("document load failed: {error}");
         }
     }
-    let window = {
-        let _group = tracing::info_span!("open-window").entered();
+    let open_window_span = tracing::info_span!("open-window");
+    let pending = {
+        let _group = open_window_span.enter();
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             cx.new(|_| gpui::Empty)
         })
-        .expect("open tour window")
     };
     let span = tracing::info_span!("scan-background", folder = %folder.display());
     let task = cx.background_executor().spawn(
@@ -90,6 +90,10 @@ pub fn init(cx: &mut gpui::App) {
         .instrument(span),
     );
     cx.spawn(async move |cx| {
+        let window = pending
+            .instrument(open_window_span)
+            .await
+            .expect("open tour window");
         task.await;
         let _group = tracing::info_span!("close-window").entered();
         window

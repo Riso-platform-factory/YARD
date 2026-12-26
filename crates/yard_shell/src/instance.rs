@@ -8,7 +8,7 @@
 //! mutex and a named pipe, as in Zed's `windows_only_instance`. Other systems
 //! run without one instance.
 
-use futures::StreamExt as _;
+use futures::{Stream as _, StreamExt as _};
 use gpui::App;
 use std::{
     ffi::OsString,
@@ -564,38 +564,77 @@ pub fn handle_instance_requests(
 ) {
     let scheme = scheme.to_owned();
     cx.spawn(async move |cx| {
+        // The transport already provides a FIFO. Finish each delivery in its
+        // own update so a deferred close runs before choosing the next host.
+        let mut refused = 0;
         while let Some(request) = requests.next().await {
-            cx.update(|cx| handle_request(cx, &request, &scheme));
+            let group = tracing::info_span!("instance-request");
+            let dropped = refused > 0;
+            if dropped {
+                refused -= 1;
+            }
+            let Some((urls, paths)) = group.in_scope(|| request_payload(&request, &scheme)) else {
+                continue;
+            };
+            if dropped {
+                group.in_scope(warn_reopen_failed);
+                continue;
+            }
+            // Another open can supply the host, but its failure cannot
+            // spend this launch's own reopen attempt.
+            let needs_host = cx.update(|cx| {
+                cx.windows().is_empty()
+                    && (crate::shell::has_reopen_handler(cx) || crate::has_pending_window_open(cx))
+            });
+            if needs_host {
+                crate::wait_for_window_opens(cx).await;
+            }
+            let activate = cx.update(|cx| !cx.windows().is_empty());
+            if needs_host && !activate {
+                group.in_scope(|| cx.update(crate::reopen));
+                crate::wait_for_window_opens(cx).await;
+                if cx.update(|cx| cx.windows().is_empty()) {
+                    // Only requests already waiting share this failed attempt.
+                    // Later launches get a fresh attempt, even after refusal.
+                    refused = requests.size_hint().0;
+                    group.in_scope(warn_reopen_failed);
+                    continue;
+                }
+            }
+            cx.update(|cx| {
+                group.in_scope(|| {
+                    if !urls.is_empty() {
+                        crate::open_urls(cx, urls);
+                    }
+                    if !paths.is_empty() {
+                        crate::open_files(cx, paths);
+                    }
+                    if activate {
+                        activate_main_window(cx);
+                    }
+                })
+            });
         }
     })
     .detach();
 }
 
-fn handle_request(cx: &mut App, request: &[u8], scheme: &str) {
-    let _group = tracing::info_span!("instance-request").entered();
+fn warn_reopen_failed() {
+    tracing::warn!("could not reopen a window for the instance request");
+}
+
+fn request_payload(request: &[u8], scheme: &str) -> Option<(Vec<String>, Vec<PathBuf>)> {
     let arguments = match decode_request(request) {
         Ok(arguments) => arguments,
         Err(error) => {
             log::warn!("a request from another start was refused: {error}");
-            return;
+            return None;
         }
     };
     let (arguments, paths) = split_file_urls(arguments);
     let urls = argument_urls(&arguments, scheme);
     tracing::debug!(urls = urls.len(), paths = paths.len(), "received");
-    let reopen = cx.windows().is_empty();
-    if reopen {
-        crate::reopen(cx);
-    }
-    if !urls.is_empty() {
-        crate::open_urls(cx, urls);
-    }
-    if !paths.is_empty() {
-        crate::open_files(cx, paths);
-    }
-    if !reopen {
-        activate_main_window(cx);
-    }
+    Some((urls, paths))
 }
 
 /// Asks the system to bring to the front the window the user last used, or

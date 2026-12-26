@@ -739,6 +739,22 @@ impl gpui::PlatformAtlas for RecordingAtlas {
         self.state.lock().unwrap().by_key.remove(key);
     }
 
+    fn remove_where(&self, predicate: &mut dyn FnMut(&gpui::AtlasKey) -> bool) {
+        self.state
+            .lock()
+            .unwrap()
+            .by_key
+            .retain(|key, _| !predicate(key));
+    }
+
+    fn texture_bytes(&self, _texture_id: gpui::AtlasTextureId) -> usize {
+        0
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        false
+    }
+
     fn contains(&self, key: &gpui::AtlasKey) -> bool {
         self.state.lock().unwrap().by_key.contains_key(key)
     }
@@ -764,7 +780,7 @@ impl gpui::PlatformHeadlessRenderer for RecordingRenderer {
         &mut self,
         scene: &gpui::Scene,
         _size: gpui::Size<gpui::DevicePixels>,
-    ) -> gpui::Result<image::RgbaImage> {
+    ) -> gpui::Result<gpui::BgraImage> {
         let painted = scene
             .monochrome_sprites
             .iter()
@@ -781,7 +797,7 @@ impl gpui::PlatformHeadlessRenderer for RecordingRenderer {
             })
             .collect();
         *self.last_frame.lock().unwrap() = painted;
-        Ok(image::RgbaImage::new(1, 1))
+        gpui::BgraImage::from_bgra(1, 1, vec![0; 4])
     }
 
     fn render_scene(

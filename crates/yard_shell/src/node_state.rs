@@ -114,18 +114,38 @@ pub fn discard_next_window_state(cx: &mut App) {
     }
 }
 
+/// Opaque saved node state for one window restored during startup.
+#[derive(Clone, Default)]
+#[doc(hidden)]
+pub struct SavedWindowState(pub(super) WindowStates);
+
+/// Take all startup state before opening any windows. Entries beyond the
+/// saved session belong to no window and drop with the iterator.
+#[doc(hidden)]
+pub fn take_startup_window_states(cx: &mut App) -> impl Iterator<Item = SavedWindowState> + use<> {
+    let states = if cx.has_global::<StateFile>() {
+        std::mem::take(&mut cx.global_mut::<StateFile>().pending)
+    } else {
+        VecDeque::new()
+    };
+    states.into_iter().map(SavedWindowState)
+}
+
 pub(super) fn state_window_opened(
     cx: &mut App,
     handle: gpui::AnyWindowHandle,
     from_session: bool,
     main: bool,
+    explicit_state: Option<WindowStates>,
 ) -> WindowStates {
     if cx.try_global::<StateFile>().is_none() {
         return WindowStates::new();
     }
     let state_file = cx.global_mut::<StateFile>();
     let last_closed = state_file.last_closed.get_mut().take();
-    let pending = if from_session {
+    let pending = if let Some(explicit) = explicit_state {
+        explicit
+    } else if from_session {
         last_closed
             .or_else(|| state_file.pending.pop_front())
             .unwrap_or_default()

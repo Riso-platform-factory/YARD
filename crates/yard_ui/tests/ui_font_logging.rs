@@ -298,7 +298,7 @@ fn fonts_app(cx: &TestAppContext) -> TestAppContext {
     TestAppContext::build_with_text_system(
         cx.dispatcher.clone(),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     )
 }
 

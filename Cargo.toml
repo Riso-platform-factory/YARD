@@ -56,6 +56,7 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["h
 image = { version = "0.25.1", default-features = false, features = ["png"] }
 icu_locale_core = "2.4.0"
 icu_plurals = "2.4.0"
+jsonc-parser = "0.34.2"
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 log = "0.4.35"
 objc2 = "0.6.5"

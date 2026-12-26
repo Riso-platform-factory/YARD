@@ -1,5 +1,6 @@
 //! Typed settings sections and their published values.
 
+pub mod edit;
 mod schema;
 pub use schema::*;
 mod sections;

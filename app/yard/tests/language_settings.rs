@@ -354,12 +354,6 @@ fn find_menu_row_index(
     panic!("could not find row index for {item_selector:?} among {max_rows} rows");
 }
 
-fn expected_settings_bytes(value: &Value) -> Vec<u8> {
-    let mut bytes = serde_json::to_vec_pretty(value).unwrap();
-    bytes.push(b'\n');
-    bytes
-}
-
 fn read_json(path: &Path) -> Value {
     let bytes = fs::read(path).unwrap();
     serde_json::from_slice(&bytes).unwrap()
@@ -514,14 +508,19 @@ fn choosing_each_language_and_follow_system_from_keyboard_writes_settings_and_re
             "choosing {tag:?} must keep the settings editor open"
         );
 
-        // Exact bytes written to `settings.json`.
+        // Updated value in `settings.json`, with untouched `theme` bytes preserved.
         let expected_json = json!({
             "theme": {"mode": "dark"},
             "language": {"locale": tag}
         });
+        let raw = fs::read_to_string(&settings_path).unwrap();
+        assert!(
+            raw.starts_with("{\n  \"theme\": {\n    \"mode\": \"dark\"\n  }"),
+            "bytes before the language section changed: {raw}"
+        );
         assert_eq!(
-            fs::read(&settings_path).unwrap(),
-            expected_settings_bytes(&expected_json),
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            expected_json,
             "choosing {endonym:?} must write language.locale = {tag:?} to settings.json"
         );
         cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), tag));
@@ -582,13 +581,16 @@ fn choosing_each_language_and_follow_system_from_keyboard_writes_settings_and_re
     visual.simulate_keystrokes("up up up up up enter");
     draw_frames(window, &mut cx, 3);
 
-    let on_disk = fs::read(&settings_path).unwrap();
+    let raw = fs::read_to_string(&settings_path).unwrap();
+    assert!(
+        raw.starts_with("{\n  \"theme\": {\n    \"mode\": \"dark\"\n  }"),
+        "bytes before the removed language section changed: {raw}"
+    );
     assert_eq!(
-        on_disk,
-        expected_settings_bytes(&base_settings),
+        serde_json::from_str::<Value>(&raw).unwrap(),
+        base_settings,
         "choosing Follow system must remove language.locale from settings.json"
     );
-    let raw = String::from_utf8(on_disk).unwrap();
     assert!(
         !raw.contains("\"locale\"") && !raw.contains("\"language\""),
         "settings.json bytes must not keep language.locale after Follow system: {raw}"
@@ -1077,10 +1079,15 @@ fn follow_system_resets_explicit_null_and_reloaded_unsupported_tag_while_popup_i
     visual.simulate_keystrokes("enter");
     draw_frames(window, &mut cx, 3);
 
+    let raw = fs::read_to_string(&settings_path).unwrap();
     assert_eq!(
-        fs::read(&settings_path).unwrap(),
-        expected_settings_bytes(&json!({})),
+        serde_json::from_str::<Value>(&raw).unwrap(),
+        json!({}),
         "choosing Follow system with explicit null must remove locale and empty language section"
+    );
+    assert!(
+        !raw.contains("\"locale\"") && !raw.contains("\"language\""),
+        "Follow system must remove language.locale and empty language section: {raw}"
     );
 
     // 2. Unset locale -> open popup -> external file reload writes an unsupported tag whose
@@ -1114,10 +1121,15 @@ fn follow_system_resets_explicit_null_and_reloaded_unsupported_tag_while_popup_i
     // Choose Follow system (row 0, still highlighted) from the already-open popup.
     visual.simulate_keystrokes("enter");
     draw_frames(window, &mut cx, 3);
+    let raw = fs::read_to_string(&settings_path).unwrap();
     assert_eq!(
-        fs::read(&settings_path).unwrap(),
-        expected_settings_bytes(&json!({})),
+        serde_json::from_str::<Value>(&raw).unwrap(),
+        json!({}),
         "choosing Follow system after a same-language reload to an unsupported tag must reset"
+    );
+    assert!(
+        !raw.contains("\"locale\"") && !raw.contains("\"language\""),
+        "Follow system must remove language.locale and empty language section: {raw}"
     );
     assert!(
         visual.debug_bounds("reset:language.locale").is_none(),

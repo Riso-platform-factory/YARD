@@ -1,8 +1,7 @@
-use crate::{Settings, sections};
+use crate::{Settings, edit::Document, sections};
 use gpui::App;
 use serde_json::{Map, Value};
 use std::{
-    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -150,21 +149,21 @@ pub(crate) fn update_field<T: Settings + serde::Serialize>(
     field: &str,
     change: impl FnMut(Content) -> Result<Option<Content>, WriteRefusal>,
 ) -> Result<FieldUpdate, UpdateError> {
-    update_field_impl::<T>(cx, Some(field), change, false)
+    update_field_impl::<T>(cx, Some(field), change)
 }
 
 /// Section operations authorize their actual targets inside the fresh-snapshot closure.
-pub(crate) fn update_section_preserving<T: Settings + serde::Serialize>(
+pub(crate) fn update_section<T: Settings + serde::Serialize>(
     cx: &mut App,
     change: impl FnMut(Content) -> Result<Option<Content>, WriteRefusal>,
 ) -> Result<FieldUpdate, UpdateError> {
-    update_field_impl::<T>(cx, None, change, true)
+    update_field_impl::<T>(cx, None, change)
 }
+
 fn update_field_impl<T: Settings + serde::Serialize>(
     cx: &mut App,
     field: Option<&str>,
     mut change: impl FnMut(Content) -> Result<Option<Content>, WriteRefusal>,
-    preserve: bool,
 ) -> Result<FieldUpdate, UpdateError> {
     use WriteRefusal::*;
     if !sections::is_registered(cx, T::KEY) {
@@ -192,16 +191,17 @@ fn update_field_impl<T: Settings + serde::Serialize>(
     for _ in 0..=3 {
         let target = write_target(&path)?;
         let before = read_bytes(&target)?;
-        let content = parse_snapshot(before.as_deref())?;
-        if let Some(bytes) = before.as_deref() {
-            check_unique_members(bytes, Some(T::KEY)).map_err(|_| UnreadableFile)?;
-        }
-        let changed = change(content)?;
-        if let Some(content) = changed {
-            let bytes = if preserve {
-                preserve_section(before.as_deref(), &content, T::KEY)
-            } else {
-                format_content(&content)
+        let (document, content) = match &before {
+            Some(bytes) => {
+                let (document, content) = Document::parse(bytes).map_err(|_| UnreadableFile)?;
+                (Some(document), content)
+            }
+            None => (None, Map::new()),
+        };
+        if let Some(content) = change(content)? {
+            let bytes = match document {
+                Some(document) => document.apply(T::KEY, field, &content),
+                None => format_content(&content),
             }
             .map_err(|_| WriteFailed)?;
             // The preserved bytes must represent exactly the state we publish.
@@ -248,49 +248,6 @@ fn parse_snapshot(bytes: Option<&[u8]>) -> Result<Content, WriteRefusal> {
         .transpose()
         .map_err(|_| WriteRefusal::UnreadableFile)?
         .unwrap_or_default())
-}
-
-// The snapshot has already been parsed, but Value discards duplicate members.
-// Inspect the original root and target section before either writing or repairing.
-fn check_unique_members(bytes: &[u8], section: Option<&str>) -> Result<(), ()> {
-    let skip = |mut at: usize| {
-        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-            at += 1;
-        }
-        at
-    };
-    let mut at = skip(0);
-    if bytes.get(at) != Some(&b'{') {
-        return Ok(());
-    }
-    at += 1;
-    let mut names = HashSet::new();
-    loop {
-        at = skip(at);
-        if bytes.get(at) == Some(&b'}') {
-            return Ok(());
-        }
-        let mut key = serde_json::Deserializer::from_slice(&bytes[at..]).into_iter::<String>();
-        let name = key.next().ok_or(())?.map_err(|_| ())?;
-        if !names.insert(name.clone()) {
-            return Err(());
-        }
-        at = skip(at + key.byte_offset()) + 1;
-        at = skip(at);
-        let start = at;
-        let mut value =
-            serde_json::Deserializer::from_slice(&bytes[at..]).into_iter::<serde::de::IgnoredAny>();
-        value.next().ok_or(())?.map_err(|_| ())?;
-        at += value.byte_offset();
-        if section == Some(name.as_str()) {
-            check_unique_members(&bytes[start..at], None)?;
-        }
-        at = skip(at);
-        if bytes.get(at) != Some(&b',') {
-            return Ok(());
-        }
-        at += 1;
-    }
 }
 
 fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, WriteRefusal> {
@@ -344,59 +301,6 @@ fn format_content(content: &Content) -> Result<Vec<u8>, serde_json::Error> {
 
 #[cfg(test)]
 mod tests;
-
-// Keep every unrelated top-level member byte for byte during a repair.
-fn preserve_section(
-    before: Option<&[u8]>,
-    content: &Content,
-    section: &str,
-) -> Result<Vec<u8>, serde_json::Error> {
-    let Some(bytes) = before else {
-        return format_content(content);
-    };
-    let skip = |mut at: usize| {
-        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-            at += 1;
-        }
-        at
-    };
-    let mut at = skip(0) + 1;
-    let mut previous_comma = None;
-    loop {
-        at = skip(at);
-        if at >= bytes.len() || bytes[at] == b'}' {
-            break;
-        }
-        let start = at;
-        let mut key = serde_json::Deserializer::from_slice(&bytes[at..]).into_iter::<String>();
-        let name = key.next().transpose()?.unwrap_or_default();
-        at = skip(at + key.byte_offset()) + 1;
-        at = skip(at);
-        let value_start = at;
-        let mut value = serde_json::Deserializer::from_slice(&bytes[at..]).into_iter::<Value>();
-        value.next().transpose()?;
-        let end = at + value.byte_offset();
-        at = skip(end);
-        if name == section {
-            let (range, replacement) = if let Some(value) = content.get(section) {
-                (value_start..end, serde_json::to_vec(value)?)
-            } else if bytes.get(at) == Some(&b',') {
-                (start..at + 1, Vec::new())
-            } else {
-                (previous_comma.unwrap_or(start)..end, Vec::new())
-            };
-            let mut result = bytes.to_vec();
-            result.splice(range, replacement);
-            return Ok(result);
-        }
-        if bytes.get(at) != Some(&b',') {
-            break;
-        }
-        previous_comma = Some(at);
-        at += 1;
-    }
-    format_content(content)
-}
 
 impl std::fmt::Debug for WriteRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

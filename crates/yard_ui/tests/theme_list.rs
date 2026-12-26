@@ -139,20 +139,47 @@ fn choosing_a_light_theme_with_mode_dark_writes_light_and_mode(cx: &mut TestAppC
     cx.update(|cx| choose_theme(cx, "One Light"));
 
     // The light theme's name goes into `light`, `mode` becomes `light`, and
-    // every other key is kept. One Light is active at once.
+    // every other key and untouched bytes stay in place. One Light is active at once.
     cx.read(|cx| assert_eq!(active_theme(cx), "One Light"));
+    let written = fs::read_to_string(&settings).unwrap();
+    assert!(
+        written.starts_with(r#"{"b": 1, "theme": {"mode": "#),
+        "bytes before the edited value changed: {written}"
+    );
+    assert!(
+        written.contains(r#""note": "kept""#) && written.ends_with(r#", "a": 2}"#),
+        "untouched bytes changed: {written}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&written).unwrap();
     assert_eq!(
-        fs::read_to_string(&settings).unwrap(),
-        r#"{
-  "b": 1,
-  "theme": {
-    "mode": "light",
-    "note": "kept",
-    "light": "One Light"
-  },
-  "a": 2
-}
-"#
+        parsed,
+        serde_json::json!({
+            "b": 1,
+            "theme": {
+                "mode": "light",
+                "note": "kept",
+                "light": "One Light"
+            },
+            "a": 2
+        })
+    );
+    assert_eq!(
+        parsed
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["b", "theme", "a"]
+    );
+    assert_eq!(
+        parsed["theme"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["mode", "note", "light"]
     );
 }
 
@@ -179,30 +206,59 @@ fn choosing_a_theme_of_the_systems_appearance_with_mode_system_keeps_system(
     // system's appearance.
     cx.update(|cx| choose_theme(cx, "One Evening"));
     cx.read(|cx| assert_eq!(active_theme(cx), "One Evening"));
+    let written = fs::read_to_string(&settings).unwrap();
+    assert!(
+        written.starts_with(r#"{"theme": {"mode": "system""#),
+        "untouched bytes changed: {written}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&written).unwrap();
     assert_eq!(
-        fs::read_to_string(&settings).unwrap(),
-        r#"{
-  "theme": {
-    "mode": "system",
-    "dark": "One Evening"
-  }
-}
-"#
+        parsed,
+        serde_json::json!({
+            "theme": {
+                "mode": "system",
+                "dark": "One Evening"
+            }
+        })
+    );
+    assert_eq!(
+        parsed["theme"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["mode", "dark"]
     );
 
     // The light theme goes into `light`, and `mode` becomes `light`.
     cx.update(|cx| choose_theme(cx, "One Late"));
     cx.read(|cx| assert_eq!(active_theme(cx), "One Late"));
+    let written = fs::read_to_string(&settings).unwrap();
+    assert!(
+        written.starts_with(r#"{"theme": {"mode": "#)
+            && written.contains(r#""dark": "One Evening""#),
+        "untouched bytes changed: {written}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&written).unwrap();
     assert_eq!(
-        fs::read_to_string(&settings).unwrap(),
-        r#"{
-  "theme": {
-    "mode": "light",
-    "dark": "One Evening",
-    "light": "One Late"
-  }
-}
-"#
+        parsed,
+        serde_json::json!({
+            "theme": {
+                "mode": "light",
+                "dark": "One Evening",
+                "light": "One Late"
+            }
+        })
+    );
+    assert_eq!(
+        parsed["theme"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["mode", "dark", "light"]
     );
 }
 

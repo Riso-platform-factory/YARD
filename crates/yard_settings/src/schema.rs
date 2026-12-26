@@ -389,8 +389,6 @@ pub fn settings_path(cx: &App) -> Option<PathBuf> {
     sections::file_path(cx)
 }
 
-// TODO(settings-jsonc-comments): Preserve JSONC comments and trailing commas when reading and writing settings.json. Adopt the MIT-licensed jsonc-parser.
-// https://github.com/Riso-platform-factory/YARD/issues/81
 pub fn write_value(cx: &mut App, section: &str, field: &str, value: Value) -> WriteOutcome {
     if let Some(write) = descriptions(cx)
         .iter()
@@ -859,10 +857,6 @@ fn repair_for<T: Settings + Serialize>(cx: &mut App, field: Option<&str>) -> Wri
         .filter(|key| field.is_none_or(|field| field == key))
         .collect();
     tracing::debug!(count = bad.len(), "diagnosed repair targets");
-    if bad.is_empty() {
-        tracing::debug!(kind = "unchanged", count = 0, "repair completed");
-        return WriteOutcome::Unchanged;
-    }
     let Ok(defaults) = serde_json::to_value(T::default()) else {
         return WriteOutcome::Refused(WriteRefusal::InvalidValue);
     };
@@ -876,7 +870,12 @@ fn repair_for<T: Settings + Serialize>(cx: &mut App, field: Option<&str>) -> Wri
         .find(|section| section.key == T::KEY)
         .filter(|section| bounded_value(section.schema.as_value()))
         .map(|section| section.schema.as_value().clone());
-    match write::update_section_preserving::<T>(cx, |mut content| {
+    match write::update_section::<T>(cx, |mut content| {
+        // A failed load also leaves no diagnosed fields. Validate the fresh
+        // snapshot before treating an empty selection as a successful no-op.
+        if bad.is_empty() {
+            return Ok(None);
+        }
         if let Some(saved) = content.get_mut(T::KEY) {
             if let Some(fields) = saved.as_object_mut() {
                 let mut removed = false;

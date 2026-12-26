@@ -642,6 +642,31 @@ fn parse_content_rejects_invalid_json() {
 }
 
 #[test]
+fn parse_content_accepts_jsonc_comments_and_trailing_commas() {
+    let raw = concat!(
+        "// line comment: café\n",
+        "{\n",
+        "  /* block comment: Tiếng Việt */\n",
+        "  \"first\": {\n",
+        "    \"greeting\": \"hi\", // inline comment\n",
+        "  },\n",
+        "  \"undeclared\": 1,\n",
+        "}\n",
+    );
+    assert_eq!(
+        parse_content(raw.as_bytes()),
+        Ok(parse_object(
+            r#"{"first": {"greeting": "hi"}, "undeclared": 1}"#
+        ))
+    );
+
+    for bad in [r#"{"first": 1 /* unterminated"#.as_bytes(), b"// \xff\n{}"] {
+        let reason = parse_content(bad).expect_err("malformed JSONC or invalid UTF-8 must fail");
+        assert!(!reason.is_empty());
+    }
+}
+
+#[test]
 fn parse_content_rejects_json_that_is_not_an_object() {
     for raw in ["[1, 2, 3]", "[]", "null", "42", r#""text""#, "true"] {
         let reason = parse_content(raw.as_bytes()).expect_err("non-object JSON must fail");

@@ -139,22 +139,35 @@ fn write_changes_the_file_and_tells_the_sections_users_at_once(cx: &mut TestAppC
     assert_eq!(first_calls.get(), 1);
     assert_eq!(second_calls.get(), 0);
 
-    // The whole file keeps every key in its place, with two-space indentation
-    // and a final newline.
+    // The edited value is updated in place while the bytes before it and the key
+    // order stay unchanged.
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with(r#"{"b": 1, "first": {"size": "#),
+        "bytes before the edited value changed: {written}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&written).unwrap();
     assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        r#"{
-  "b": 1,
-  "first": {
-    "size": 4,
-    "greeting": "hi"
-  },
-  "second": {
-    "label": "custom"
-  },
-  "a": 2
-}
-"#
+        parsed,
+        json!({"b": 1, "first": {"size": 4, "greeting": "hi"}, "second": {"label": "custom"}, "a": 2})
+    );
+    assert_eq!(
+        parsed
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["b", "first", "second", "a"]
+    );
+    assert_eq!(
+        parsed["first"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["size", "greeting"]
     );
 
     // The next check of the file finds nothing new: nobody is told again.
@@ -307,18 +320,17 @@ fn an_edit_just_before_the_write_is_kept(cx: &mut TestAppContext) {
     .unwrap();
     cx.update(|cx| write::<First>(cx, "size", json!(42)));
 
-    // The written file holds the edit and the new value.
+    // The written file holds the edit and the new value, keeping the bytes before
+    // the edited value unchanged.
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with(r#"{"first": {"greeting": "edited", "size": "#),
+        "bytes before the edited value changed: {written}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&written).unwrap();
     assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        r#"{
-  "first": {
-    "greeting": "edited",
-    "size": 42
-  },
-  "tail": 9,
-  "extra": true
-}
-"#
+        parsed,
+        json!({"first": {"greeting": "edited", "size": 42}, "tail": 9, "extra": true})
     );
     cx.read(|cx| {
         assert_eq!(

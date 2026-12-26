@@ -100,11 +100,7 @@ fn read_file(path: &Path) -> Result<Option<Map<String, Value>>, String> {
 }
 
 pub(crate) fn parse_content(bytes: &[u8]) -> Result<Map<String, Value>, String> {
-    match serde_json::from_slice(bytes) {
-        Ok(Value::Object(content)) => Ok(content),
-        Ok(_) => Err("the file is not a JSON object".into()),
-        Err(_) => Err("the file is not valid JSON".into()),
-    }
+    crate::edit::parse_object(bytes).map_err(|error| error.to_string())
 }
 
 fn changed_sections(

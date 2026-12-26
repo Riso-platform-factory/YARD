@@ -9,7 +9,7 @@ The user changes settings inside the application, in Settings (Cmd+, on macOS, C
 
 ## File Format
 
-`settings.json` is a plain JSON object (comments and trailing commas are not supported). Each top-level key corresponds to a registered settings section, such as `theme` or an extension's name:
+`settings.json` is a JSON object. Comments (`//` and `/* */`) and trailing commas are allowed; a key that appears twice in one object makes the file unreadable. Each top-level key corresponds to a registered settings section, such as `theme` or an extension's name:
 
 ```json
 {
@@ -29,7 +29,7 @@ The user changes settings inside the application, in Settings (Cmd+, on macOS, C
 ## Validation and Fallback
 
 - If `settings.json` does not exist, every section uses its defaults.
-- If `settings.json` is unreadable, invalid JSON, or not a JSON object, YARD logs a `WARN` and uses defaults at startup (or keeps the previous valid values during a reload).
+- If `settings.json` is unreadable, invalid JSON (comments and trailing commas aside), not a JSON object, or has a duplicate key, YARD logs a `WARN` and uses defaults at startup (or keeps the previous valid values during a reload).
 - If one section has an invalid field type or value, YARD logs a `WARN` naming the section and falls back to defaults at startup (or keeps that section's previous value during a reload). All other valid sections still apply.
 
 ## Turning Extensions Off
@@ -59,7 +59,7 @@ Changes made from inside the application (such as choosing a theme through a pic
 - Re-reads `settings.json` from disk before changing it, or creates the file if it does not exist.
 - Leaves malformed JSON files, non-object files, and non-object sections untouched (logging a `WARN`).
 - Skips writing when the field already holds the requested value.
-- Preserves existing key order, other sections, and unknown keys, writing two-space pretty-printed JSON with a trailing newline atomically, then applies the change immediately.
+- Changes only the bytes of the edited value: comments, trailing commas, line endings, spacing, key order, other sections, and unknown keys stay byte for byte. Removing a value removes only its key and keeps the comments around it; a new value follows the file's indentation. A new file is two-space pretty-printed JSON with a trailing newline. The file is replaced atomically, then the change applies immediately.
 - Makes the written bytes the watcher's new baseline, so a later change on disk is always seen, even one that puts back the bytes the file had before the write.
 - Validates the write against the registered section: a writable field must exist in serialized `T::default()`, and the updated section must deserialize cleanly into `T`. Calling `write` for an unregistered section, unknown field, or value that fails decoding logs an `ERROR` and writes nothing.
 

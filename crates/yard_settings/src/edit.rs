@@ -1,0 +1,351 @@
+//! JSONC settings and edits against the exact bytes of one file snapshot.
+
+use jsonc_parser::{
+    CollectOptions, CommentCollectionStrategy, ParseOptions,
+    ast::{self, Object, ObjectProp},
+    common::Ranged,
+    tokens::{Token, TokenAndRange},
+};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::{collections::HashSet, fmt};
+
+type Content = Map<String, Value>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseErrorKind {
+    InvalidUtf8,
+    Syntax,
+    NonObject,
+    DuplicateKey,
+}
+
+/// Only the classification and one-based position may leave the parser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseError {
+    kind: ParseErrorKind,
+    position: Option<(usize, usize)>,
+}
+
+impl ParseError {
+    pub fn kind(&self) -> ParseErrorKind {
+        self.kind
+    }
+
+    pub fn line(&self) -> Option<usize> {
+        self.position.map(|(line, _)| line)
+    }
+
+    pub fn column(&self) -> Option<usize> {
+        self.position.map(|(_, column)| column)
+    }
+
+    fn at(kind: ParseErrorKind, text: &str, offset: usize) -> Self {
+        let prefix = &text[..offset];
+        let line = prefix.matches('\n').count() + 1;
+        let column = prefix.chars().rev().take_while(|&c| c != '\n').count() + 1;
+        Self {
+            kind,
+            position: Some((line, column)),
+        }
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.kind {
+            ParseErrorKind::InvalidUtf8 => "the file is not valid UTF-8",
+            ParseErrorKind::Syntax => "the file is not valid JSON",
+            ParseErrorKind::NonObject => "the file is not a JSON object",
+            ParseErrorKind::DuplicateKey => "the file contains a duplicate key",
+        })?;
+        if let Some((line, column)) = self.position {
+            write!(f, " at line {line}, column {column}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// Reads a settings object, allowing comments and trailing commas.
+pub fn parse_object(bytes: &[u8]) -> Result<Map<String, Value>, ParseError> {
+    Document::parse(bytes).map(|(_, content)| content)
+}
+
+// Keep the parser's concrete tokens alongside the tree. Its high-level CST
+// removal also removes adjacent trivia, including the user's comments.
+pub(crate) struct Document<'a> {
+    text: &'a str,
+    root: Object<'a>,
+    tokens: Vec<TokenAndRange<'a>>,
+}
+
+impl<'a> Document<'a> {
+    pub(crate) fn parse(bytes: &'a [u8]) -> Result<(Self, Content), ParseError> {
+        let text = std::str::from_utf8(bytes).map_err(|_| ParseError {
+            kind: ParseErrorKind::InvalidUtf8,
+            position: None,
+        })?;
+        let parsed = jsonc_parser::parse_to_ast(
+            text,
+            &CollectOptions {
+                comments: CommentCollectionStrategy::AsTokens,
+                tokens: true,
+            },
+            &ParseOptions {
+                allow_comments: true,
+                allow_trailing_commas: true,
+                allow_loose_object_property_names: false,
+                allow_missing_commas: false,
+                allow_single_quoted_strings: false,
+                allow_hexadecimal_numbers: false,
+                allow_unary_plus_numbers: false,
+                allow_bare_decimal_point_numbers: false,
+                allow_non_finite_numbers: false,
+                allow_extended_string_escapes: false,
+            },
+        )
+        .map_err(|error| ParseError {
+            kind: ParseErrorKind::Syntax,
+            position: Some((error.line_display(), error.column_display())),
+        })?;
+        let root = match parsed.value {
+            Some(ast::Value::Object(root)) => root,
+            Some(value) => {
+                return Err(ParseError::at(
+                    ParseErrorKind::NonObject,
+                    text,
+                    value.start(),
+                ));
+            }
+            None => return Err(ParseError::at(ParseErrorKind::Syntax, text, text.len())),
+        };
+        let tokens = parsed.tokens.expect("token collection enabled");
+        // The scanner also accepts raw control characters in strings and
+        // non-JSON whitespace between tokens, even with JSON5 switched off.
+        let mut end = 0;
+        for token in &tokens {
+            check_whitespace(text, end, token.start())?;
+            if matches!(token.token, Token::String(_))
+                && let Some(index) = token.text(text).bytes().position(|b| b < 0x20)
+            {
+                return Err(ParseError::at(
+                    ParseErrorKind::Syntax,
+                    text,
+                    token.start() + index,
+                ));
+            }
+            end = token.end();
+        }
+        check_whitespace(text, end, text.len())?;
+        let document = Self { text, root, tokens };
+        let content = document.object(&document.root)?;
+        Ok((document, content))
+    }
+
+    fn object(&self, object: &Object) -> Result<Content, ParseError> {
+        let mut names = HashSet::new();
+        for prop in &object.properties {
+            if !names.insert(prop.name.as_str()) {
+                return Err(ParseError::at(
+                    ParseErrorKind::DuplicateKey,
+                    self.text,
+                    prop.start(),
+                ));
+            }
+        }
+        object
+            .properties
+            .iter()
+            .map(|prop| Ok((prop.name.as_str().to_owned(), self.value(&prop.value)?)))
+            .collect()
+    }
+
+    fn value(&self, value: &ast::Value) -> Result<Value, ParseError> {
+        Ok(match value {
+            ast::Value::Object(object) => Value::Object(self.object(object)?),
+            ast::Value::Array(array) => Value::Array(
+                array
+                    .elements
+                    .iter()
+                    .map(|item| self.value(item))
+                    .collect::<Result<_, _>>()?,
+            ),
+            ast::Value::NumberLit(number) => {
+                Value::Number(number.value.parse().map_err(|_| {
+                    ParseError::at(ParseErrorKind::Syntax, self.text, number.start())
+                })?)
+            }
+            ast::Value::StringLit(string) => Value::String(string.value.to_string()),
+            ast::Value::BooleanLit(boolean) => Value::Bool(boolean.value),
+            ast::Value::NullKeyword(_) => Value::Null,
+        })
+    }
+
+    pub(crate) fn apply(
+        &self,
+        section: &str,
+        field: Option<&str>,
+        content: &Content,
+    ) -> Result<Vec<u8>, serde_json::Error> {
+        let Some(new_section) = content.get(section) else {
+            return Ok(self.remove_missing(&self.root, content));
+        };
+        let Some(object) = self.root.get_object(section) else {
+            return self.append(&self.root, section, new_section);
+        };
+        let fields = new_section
+            .as_object()
+            .expect("section edits produce an object");
+        if let Some(key) = field
+            && let Some(value) = fields.get(key)
+        {
+            let Some(prop) = object.get(key) else {
+                return self.append(object, key, value);
+            };
+            let mut result = self.text.to_owned();
+            result.replace_range(
+                prop.value.start()..prop.value.end(),
+                &serde_json::to_string(value)?,
+            );
+            return Ok(result.into_bytes());
+        }
+        Ok(self.remove_missing(object, fields))
+    }
+
+    fn comma_after(&self, prop: &ObjectProp) -> Option<usize> {
+        let start = self.tokens.partition_point(|t| t.start() < prop.end());
+        let next = self.tokens[start..]
+            .iter()
+            .find(|t| !is_comment(&t.token))?;
+        matches!(next.token, Token::Comma).then(|| next.start())
+    }
+
+    fn remove_missing(&self, object: &Object, kept: &Content) -> Vec<u8> {
+        let trailing = object
+            .properties
+            .last()
+            .and_then(|p| self.comma_after(p))
+            .is_some();
+        let last = object
+            .properties
+            .iter()
+            .rposition(|p| kept.contains_key(p.name.as_str()));
+        let mut result = String::with_capacity(self.text.len());
+        let mut cursor = 0;
+        for (index, prop) in object.properties.iter().enumerate() {
+            let remove = !kept.contains_key(prop.name.as_str());
+            if remove {
+                result.push_str(&self.text[cursor..prop.start()]);
+                // A removed section may contain comments of its own. Drop
+                // its syntax, retaining the comments and their line breaks.
+                let start = self.tokens.partition_point(|t| t.start() < prop.start());
+                let tokens = self.tokens[start..]
+                    .iter()
+                    .take_while(|t| t.end() <= prop.end());
+                if tokens.clone().any(|t| is_comment(&t.token)) {
+                    cursor = prop.start();
+                    for token in tokens.filter(|t| !is_comment(&t.token)) {
+                        result.push_str(&self.text[cursor..token.start()]);
+                        cursor = token.end();
+                    }
+                }
+                cursor = prop.end();
+            }
+            // A comma belongs to the preceding member, except when the last
+            // survivor must lose its separator in a file without a final comma.
+            if (remove || (!trailing && last == Some(index)))
+                && let Some(comma) = self.comma_after(prop)
+            {
+                result.push_str(&self.text[cursor..comma]);
+                cursor = comma + 1;
+            }
+        }
+        result.push_str(&self.text[cursor..]);
+        result.into_bytes()
+    }
+
+    fn append(
+        &self,
+        object: &Object,
+        name: &str,
+        value: &Value,
+    ) -> Result<Vec<u8>, serde_json::Error> {
+        let mut result = self.text.to_owned();
+        let close = object.end() - 1;
+        let last = object.properties.last();
+        let trailing = last.and_then(|p| self.comma_after(p)).is_some();
+        let name = serde_json::to_string(name)?;
+        let comma = if trailing { "," } else { "" };
+        if object.text(self.text).contains('\n') {
+            let newline = if self.text.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let unit = self
+                .root
+                .properties
+                .iter()
+                .find_map(|p| self.indent(p.start()))
+                .filter(|indent| !indent.is_empty())
+                .unwrap_or("  ");
+            let base = self.indent(close).unwrap_or_default();
+            let indent = object
+                .properties
+                .iter()
+                .find_map(|p| self.indent(p.start()))
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{base}{unit}"));
+            let mut bytes = Vec::new();
+            let formatter = serde_json::ser::PrettyFormatter::with_indent(unit.as_bytes());
+            value.serialize(&mut serde_json::Serializer::with_formatter(
+                &mut bytes, formatter,
+            ))?;
+            let encoded = String::from_utf8(bytes)
+                .expect("JSON is UTF-8")
+                .replace('\n', &format!("{newline}{indent}"));
+            let prefix = if self.indent(close).is_some() {
+                ""
+            } else {
+                newline
+            };
+            result.insert_str(
+                close - base.len(),
+                &format!("{prefix}{indent}{name}: {encoded}{comma}{newline}"),
+            );
+        } else {
+            let space = if last.is_some() { " " } else { "" };
+            result.insert_str(
+                close,
+                &format!("{space}{name}: {}{comma}", serde_json::to_string(value)?),
+            );
+        }
+        if !trailing && let Some(last) = last {
+            result.insert(last.end(), ',');
+        }
+        Ok(result.into_bytes())
+    }
+
+    fn indent(&self, offset: usize) -> Option<&'a str> {
+        let line = self.text[..offset].rsplit('\n').next()?;
+        line.bytes()
+            .all(|b| matches!(b, b' ' | b'\t'))
+            .then_some(line)
+    }
+}
+
+fn is_comment(token: &Token) -> bool {
+    matches!(token, Token::CommentLine(_) | Token::CommentBlock(_))
+}
+
+fn check_whitespace(text: &str, start: usize, end: usize) -> Result<(), ParseError> {
+    if let Some(index) = text[start..end]
+        .bytes()
+        .position(|b| !matches!(b, b' ' | b'\r' | b'\n' | b'\t'))
+    {
+        return Err(ParseError::at(ParseErrorKind::Syntax, text, start + index));
+    }
+    Ok(())
+}

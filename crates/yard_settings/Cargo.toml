@@ -13,6 +13,7 @@ default = ["dev"]
 dev = ["yard_paths/dev", "yard_product/dev"]
 
 [dependencies]
+jsonc-parser.workspace = true
 regex.workspace = true
 yard_product = { workspace = true, default-features = false }
 http_client.workspace = true

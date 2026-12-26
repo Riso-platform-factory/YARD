@@ -156,7 +156,6 @@ Written first by a worker that does not write the code.
 
 ## Not in this slice
 
-- Comments and trailing commas in `settings.json` (JSONC). The file stays plain JSON, as `docs/src/settings.md` says. `jsonc-parser` (MIT) is the candidate later.
 - Theme names and fonts as choices in the schema. They are known only at run time.
 - The `extensions` section, which turns extensions on and off. Its keys are dynamic.
 - Search across sections; editing objects and arrays in the editor; a separate settings window.

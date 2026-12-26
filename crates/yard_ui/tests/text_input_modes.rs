@@ -7,11 +7,9 @@ mod support;
 mod text_system;
 
 use accesskit_consumer::Tree as ConsumerTree;
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     EntityInputHandler, Modifiers, TestAppContext,
-    accesskit::{Action, NodeId, Role, Tree, TreeId, TreeUpdate},
+    accesskit::{Action, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
     point, px,
 };
 use std::{
@@ -130,8 +128,6 @@ fn read_only_input_still_focuses_selects_copies_and_accepts_programmatic_text(
     assert_eq!(editor.text(), "programmatic update");
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[gpui::test]
 fn masking_shapes_one_bullet_per_grapheme_and_exposes_only_bullets(cx: &mut TestAppContext) {
     let lines = Arc::new(Mutex::new(Vec::new()));
@@ -157,7 +153,7 @@ fn masking_shapes_one_bullet_per_grapheme_and_exposes_only_bullets(cx: &mut Test
     let tree = ConsumerTree::new(
         TreeUpdate {
             nodes: vec![(id, node)],
-            tree: Some(Tree::new(id)),
+            tree: Some(TreeInfo::new(id)),
             tree_id: TreeId::ROOT,
             focus: id,
         },

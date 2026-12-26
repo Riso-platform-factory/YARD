@@ -7,14 +7,12 @@ use crate::{
     theming::OpenMenuButton,
     v_flex,
 };
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     AnyView, App, AppContext, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, WeakFocusHandle, Window,
     WindowId,
-    accesskit::{Action, Node, NodeId, Role, Tree, TreeId, TreeUpdate},
+    accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
     canvas, div,
     prelude::FluentBuilder as _,
 };
@@ -81,8 +79,6 @@ pub struct ComponentDragSource<T> {
     button_id: ElementId,
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 impl<T: 'static> ComponentDragSource<T> {
     /// Builds the compact preview once, when the pointer drag starts.
     pub fn new(
@@ -182,7 +178,7 @@ impl<T: 'static> ComponentDragSource<T> {
         nodes.push((root_id, group));
         TreeUpdate {
             nodes,
-            tree: Some(Tree::new(root_id)),
+            tree: Some(TreeInfo::new(root_id)),
             tree_id: TreeId::ROOT,
             focus,
         }
@@ -497,8 +493,6 @@ pub struct ComponentDropTarget {
 
 impl EventEmitter<ComponentDropped> for ComponentDropTarget {}
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 impl ComponentDropTarget {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self {
@@ -602,7 +596,7 @@ impl ComponentDropTarget {
         write_status(&mut node, &status);
         TreeUpdate {
             nodes: vec![(group_id, group), (status_id, node)],
-            tree: Some(Tree::new(group_id)),
+            tree: Some(TreeInfo::new(group_id)),
             tree_id: TreeId::ROOT,
             focus: group_id,
         }

@@ -6,9 +6,7 @@
 //!   enabled `Open Recent…` (`yard::OpenRecent`) and on macOS the Dock menu
 //!   receives `Open Recent…` (`yard::OpenRecent`), both translated in `vi`.
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-use gpui::{MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext};
+use gpui::{Menu, MenuItem, TestAppContext};
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
 use yard_test::{TestApp, capture_logs};
@@ -17,23 +15,21 @@ yard_test::install_before_main!();
 
 type DockCalls = Rc<RefCell<Vec<Vec<(String, &'static str, bool)>>>>;
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn file_menu_actions(menus: &[OwnedMenu]) -> Vec<(String, &'static str, bool)> {
+fn file_menu_actions(menus: &[Menu]) -> Vec<(String, &'static str, bool)> {
     let file_menu = &menus[1];
     file_menu
         .items
         .iter()
         .filter_map(|item| match item {
-            OwnedMenuItem::Action {
+            MenuItem::Action {
                 name,
                 action,
                 disabled,
                 ..
             } => Some((name.to_string(), action.name(), *disabled)),
-            OwnedMenuItem::Separator => None,
-            OwnedMenuItem::Submenu(sub) => panic!("unexpected submenu {:?}", sub.name),
-            OwnedMenuItem::SystemMenu(sys) => panic!("unexpected system menu {:?}", sys.name),
+            MenuItem::Separator => None,
+            MenuItem::Submenu(sub) => panic!("unexpected submenu {:?}", sub.name),
+            MenuItem::SystemMenu(sys) => panic!("unexpected system menu {:?}", sys.name),
         })
         .collect()
 }
@@ -85,7 +81,7 @@ fn without_documents_installed_file_and_dock_menus_omit_open_recent(cx: &mut Tes
     });
 
     cx.read(|cx| {
-        let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+        let menus = cx.get_menus().expect("GPUI App stores the menus");
         let file_actions = file_menu_actions(&menus);
         assert_eq!(
             file_actions,
@@ -118,7 +114,7 @@ fn plain_sample_app_boot_includes_open_recent_in_file_menu(cx: &mut TestAppConte
         let _app = builder.menus(yard::menus::menus).boot(cx);
 
         cx.read(|cx| {
-            let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+            let menus = cx.get_menus().expect("GPUI App stores the menus");
             let file_actions = file_menu_actions(&menus);
             assert!(
                 file_actions
@@ -142,7 +138,7 @@ fn startup_installs_open_recent_in_file_and_dock_menus(cx: &mut TestAppContext) 
     let _app = init_menus_app(cx);
 
     cx.read(|cx| {
-        let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+        let menus = cx.get_menus().expect("GPUI App stores the menus");
         let file_actions = file_menu_actions(&menus);
         assert_eq!(
             file_actions,
@@ -173,7 +169,7 @@ fn startup_installs_open_recent_in_file_and_dock_menus(cx: &mut TestAppContext) 
 
     cx.read(|cx| {
         assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
-        let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+        let menus = cx.get_menus().expect("GPUI App stores the menus");
         let file_actions = file_menu_actions(&menus);
         let (vi_label, action, disabled) = &file_actions[1];
         assert_eq!(*action, "yard::OpenRecent");

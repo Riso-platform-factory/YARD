@@ -142,8 +142,6 @@ fn assert_private_data_absent(record: &str, png: &[u8]) {
 }
 
 // The scoped trace subscriber and process-wide diagnostic logger have this test binary to themselves.
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[gpui::test]
 fn clipboard_logs_typed_results_and_fixed_refusals_without_payloads(cx: &mut TestAppContext) {
     // Discard pre-test startup diagnostics (e.g. TestAppContext's fake HTTP client notice)
@@ -180,7 +178,7 @@ fn clipboard_logs_typed_results_and_fixed_refusals_without_payloads(cx: &mut Tes
             );
             assert_eq!(cx.read_from_clipboard(), previous);
             cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
-                ImageFormat::Png,
+                ImageFormat::PNG,
                 IMAGE_BYTES.to_vec(),
             )));
             assert_eq!(

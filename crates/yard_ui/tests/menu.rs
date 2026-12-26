@@ -3,11 +3,9 @@
 mod support;
 
 use accesskit_consumer::Tree as ConsumerTree;
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Styled, TestAppContext,
-    accesskit::{Action, HasPopup, Node, NodeId, Role, Toggled, Tree, TreeId, TreeUpdate},
+    accesskit::{Action, HasPopup, Node, NodeId, Role, Toggled, TreeId, TreeInfo, TreeUpdate},
     div, point,
     prelude::FluentBuilder,
     px,
@@ -317,8 +315,6 @@ fn long_menu_scrolls_selected_row_into_the_viewport(cx: &mut TestAppContext) {
     assert!(fixture.bounds("menu-surface").contains(&first.center()));
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[gpui::test]
 fn open_menu_exposes_roles_labels_states_shortcut_and_active_descendant(cx: &mut TestAppContext) {
     let mut fixture = open(cx);
@@ -352,7 +348,7 @@ fn open_menu_exposes_roles_labels_states_shortcut_and_active_descendant(cx: &mut
     let tree = ConsumerTree::new(
         TreeUpdate {
             nodes,
-            tree: Some(Tree::new(id)),
+            tree: Some(TreeInfo::new(id)),
             tree_id: TreeId::ROOT,
             focus: id,
         },

@@ -47,9 +47,7 @@
 
 mod tour_cards_support;
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-use gpui::{AnyWindowHandle, App, OwnedMenuItem, TestAppContext, VisualTestContext, px, size};
+use gpui::{AnyWindowHandle, App, MenuItem, TestAppContext, VisualTestContext, px, size};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -1284,8 +1282,6 @@ fn each_case_draws_one_template_card_with_its_controls() {
 // 3. `recent` case.
 // ---------------------------------------------------------------------------
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[test]
 fn recent_case_records_opens_disambiguates_reopens_removes_missing_and_persists_clear() {
     let _lock = lock_tests();
@@ -1308,7 +1304,7 @@ fn recent_case_records_opens_disambiguates_reopens_removes_missing_and_persists_
             let has_open_recent = file_menu.items.iter().any(|item| {
                 matches!(
                     item,
-                    OwnedMenuItem::Action {
+                    MenuItem::Action {
                         name,
                         action,
                         disabled: false,

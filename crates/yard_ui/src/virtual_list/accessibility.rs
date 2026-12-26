@@ -71,8 +71,6 @@ impl RowAccessibility {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[cfg(any(debug_assertions, feature = "test-support"))]
 impl super::VirtualList {
     #[doc(hidden)]
@@ -81,9 +79,7 @@ impl super::VirtualList {
         window: &gpui::Window,
         _: &App,
     ) -> gpui::accesskit::TreeUpdate {
-        // TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-        #[allow(deprecated)]
-        use gpui::accesskit::{NodeId, Tree, TreeId, TreeUpdate};
+        use gpui::accesskit::{NodeId, TreeId, TreeInfo, TreeUpdate};
         use std::hash::{DefaultHasher, Hash, Hasher};
 
         let row_id = |row: &RowAccessibility| {
@@ -143,7 +139,7 @@ impl super::VirtualList {
         nodes.push((root_id, root));
         TreeUpdate {
             nodes,
-            tree: Some(Tree::new(root_id)),
+            tree: Some(TreeInfo::new(root_id)),
             tree_id: TreeId::ROOT,
             focus: if let Some(control) = focused_control {
                 control

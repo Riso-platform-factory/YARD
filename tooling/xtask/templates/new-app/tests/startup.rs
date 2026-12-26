@@ -1,4 +1,4 @@
-use gpui::{OsAction, OwnedMenu, OwnedMenuItem, TestAppContext};
+use gpui::{Menu, MenuItem, OsAction, TestAppContext};
 use yard_test::{TestApp, capture_logs};
 
 yard_test::install_before_main!();
@@ -32,12 +32,12 @@ enum MenuEntry {
     Action(String, &'static str, Option<MenuOsAction>),
 }
 
-fn menu_entries(menu: &OwnedMenu) -> Vec<MenuEntry> {
+fn menu_entries(menu: &Menu) -> Vec<MenuEntry> {
     menu.items
         .iter()
         .map(|item| match item {
-            OwnedMenuItem::Separator => MenuEntry::Separator,
-            OwnedMenuItem::Action {
+            MenuItem::Separator => MenuEntry::Separator,
+            MenuItem::Action {
                 name,
                 action,
                 os_action,
@@ -47,8 +47,8 @@ fn menu_entries(menu: &OwnedMenu) -> Vec<MenuEntry> {
                 action.name(),
                 os_action.map(MenuOsAction::from),
             ),
-            OwnedMenuItem::Submenu(sub) => panic!("unexpected submenu {:?}", sub.name),
-            OwnedMenuItem::SystemMenu(sys) => panic!("unexpected system menu {:?}", sys.name),
+            MenuItem::Submenu(sub) => panic!("unexpected submenu {:?}", sub.name),
+            MenuItem::SystemMenu(sys) => panic!("unexpected system menu {:?}", sys.name),
         })
         .collect()
 }
@@ -76,7 +76,7 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
         let app = builder.menus({{crate}}::menus::menus).boot(cx);
         assert_eq!(cx.windows().len(), 1, "startup opens exactly one window");
 
-        let menus = cx.read(|cx| cx.get_menus().expect("GPUI test platform exposes menus"));
+        let menus = cx.read(|cx| cx.get_menus().expect("GPUI App stores the menus"));
         let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
         assert_eq!(
             names,
@@ -193,7 +193,7 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
         cx.run_until_parked();
 
         cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "vi"));
-        let vi_menus = cx.read(|cx| cx.get_menus().expect("GPUI test platform exposes menus"));
+        let vi_menus = cx.read(|cx| cx.get_menus().expect("GPUI App stores the menus"));
         let vi_names: Vec<&str> = vi_menus.iter().map(|menu| menu.name.as_ref()).collect();
         #[cfg(target_os = "macos")]
         assert_eq!(

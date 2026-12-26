@@ -51,14 +51,12 @@ gpui::actions!(yard, [OpenRecent]);
 gpui::actions!(yard, [Minimize, Zoom, ToggleFullScreen, ToggleAlwaysOnTop]);
 #[cfg(target_os = "macos")]
 gpui::actions!(yard, [HideApp, HideOthers, ShowAll]);
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     A11ySubtreeBuilder, AccessibleAction, Action, Along, AnyEntity, AnyView, App, AppContext, Axis,
     Bounds, Context, DefiniteLength, Div, Element, ElementId, Entity, FocusHandle, Global,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
-    KeyBindingContextPredicate, LayoutId, Menu, MenuItem, OwnedMenu, OwnedMenuItem, ParentElement,
-    Pixels, Point, Rems, Render, Role, ScrollEvent, ScrollHandle, SharedString, Size, Stateful,
+    KeyBindingContextPredicate, LayoutId, Menu, MenuItem, ParentElement, Pixels, Point, Rems,
+    Render, Role, ScrollEvent, ScrollHandle, SharedString, Size, Stateful,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder,
 };
@@ -814,12 +812,10 @@ pub(crate) struct ShellUndoRouting {
 
 impl gpui::Global for ShellUndoRouting {}
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 pub(crate) struct TitleMenuProvider {
     pub attach: fn(yard_ui::TitleBar, &Window, &mut App) -> yard_ui::TitleBar,
     pub attach_input: fn(gpui::Div) -> gpui::Div,
-    pub menus_changed: fn(Rc<[gpui::OwnedMenu]>, &mut App),
+    pub menus_changed: fn(Rc<[gpui::Menu]>, &mut App),
     pub window_activated: fn(&Window, &mut App),
 }
 
@@ -9868,11 +9864,9 @@ pub fn install_dock_menu(_cx: &mut App) {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 /// Sets the application's menus.
 pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
-    let menus: Rc<[OwnedMenu]> = menus.into_iter().map(Menu::owned).collect();
+    let menus: Rc<[Menu]> = menus.into();
     let has_always_on_top = menus
         .iter()
         .any(|menu| any_always_on_top_item(menu, |_| true));
@@ -9889,10 +9883,8 @@ pub fn set_menus(cx: &mut App, menus: Vec<gpui::Menu>) {
     publish_menus(cx, true);
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 struct ApplicationMenus {
-    menus: Rc<[OwnedMenu]>,
+    menus: Rc<[Menu]>,
     has_always_on_top: bool,
     state: AlwaysOnTopMenuState,
 }
@@ -9945,12 +9937,10 @@ fn always_on_top_menu_state(cx: &mut App, current: Option<&Window>) -> AlwaysOnT
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn any_always_on_top_item(menu: &OwnedMenu, matches: impl Fn(bool) -> bool + Copy) -> bool {
+fn any_always_on_top_item(menu: &Menu, matches: impl Fn(bool) -> bool + Copy) -> bool {
     menu.items.iter().any(|item| match item {
-        OwnedMenuItem::Submenu(menu) => any_always_on_top_item(menu, matches),
-        OwnedMenuItem::Action {
+        MenuItem::Submenu(menu) => any_always_on_top_item(menu, matches),
+        MenuItem::Action {
             action, disabled, ..
         } if action.as_any().is::<ToggleAlwaysOnTop>() => matches(*disabled),
         _ => false,
@@ -10007,9 +9997,7 @@ fn publish_menus(cx: &mut App, drawn_changed: bool) {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-pub(crate) fn application_menus(cx: &App) -> Rc<[OwnedMenu]> {
+pub(crate) fn application_menus(cx: &App) -> Rc<[Menu]> {
     if let Some(menus) = cx.try_global::<ApplicationMenus>() {
         let show_always_on_top = menus.state != AlwaysOnTopMenuState::Hidden;
         let show_open_recent = has_open_recent_handler(cx);
@@ -10027,20 +10015,18 @@ pub(crate) fn application_menus(cx: &App) -> Rc<[OwnedMenu]> {
     cx.get_menus().unwrap_or_default().into()
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn filter_menu(mut menu: OwnedMenu, show_always_on_top: bool, show_open_recent: bool) -> OwnedMenu {
+fn filter_menu(mut menu: Menu, show_always_on_top: bool, show_open_recent: bool) -> Menu {
     menu.items = menu
         .items
         .into_iter()
         .filter_map(|item| match item {
-            OwnedMenuItem::Action { ref action, .. }
+            MenuItem::Action { ref action, .. }
                 if (!show_always_on_top && action.as_any().is::<ToggleAlwaysOnTop>())
                     || (!show_open_recent && action.as_any().is::<OpenRecent>()) =>
             {
                 None
             }
-            OwnedMenuItem::Submenu(menu) => Some(OwnedMenuItem::Submenu(filter_menu(
+            MenuItem::Submenu(menu) => Some(MenuItem::Submenu(filter_menu(
                 menu,
                 show_always_on_top,
                 show_open_recent,
@@ -10051,9 +10037,7 @@ fn filter_menu(mut menu: OwnedMenu, show_always_on_top: bool, show_open_recent: 
     menu
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn gpui_menu(menu: OwnedMenu, state: AlwaysOnTopMenuState) -> Menu {
+fn gpui_menu(menu: Menu, state: AlwaysOnTopMenuState) -> Menu {
     fn label(name: SharedString) -> SharedString {
         #[cfg(target_os = "macos")]
         let name = yard_ui::MenuAccessKey::display_label(&name);
@@ -10063,7 +10047,7 @@ fn gpui_menu(menu: OwnedMenu, state: AlwaysOnTopMenuState) -> Menu {
         .disabled(menu.disabled)
         .items(menu.items.into_iter().filter_map(|item| {
             Some(match item {
-                OwnedMenuItem::Action {
+                MenuItem::Action {
                     name,
                     action,
                     os_action,
@@ -10083,11 +10067,11 @@ fn gpui_menu(menu: OwnedMenu, state: AlwaysOnTopMenuState) -> Menu {
                         disabled,
                     }
                 }
-                OwnedMenuItem::Submenu(menu) => MenuItem::Submenu(gpui_menu(menu, state)),
-                OwnedMenuItem::SystemMenu(menu) => {
+                MenuItem::Submenu(menu) => MenuItem::Submenu(gpui_menu(menu, state)),
+                MenuItem::SystemMenu(menu) => {
                     MenuItem::os_submenu(label(menu.name), menu.menu_type)
                 }
-                OwnedMenuItem::Separator => MenuItem::Separator,
+                MenuItem::Separator => MenuItem::Separator,
             })
         }))
 }

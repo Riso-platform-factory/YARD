@@ -11,11 +11,9 @@
 mod support;
 
 use accesskit_consumer::{FilterResult, Tree as ConsumerTree};
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     FocusHandle, InteractiveElement, IntoElement, ParentElement, TestAppContext,
-    accesskit::{Action, NodeId, Orientation, Role, Toggled, Tree, TreeId, TreeUpdate},
+    accesskit::{Action, NodeId, Orientation, Role, Toggled, TreeId, TreeInfo, TreeUpdate},
     div,
 };
 use std::{
@@ -286,8 +284,6 @@ fn clicking_the_selected_option_reports_nothing(cx: &mut TestAppContext) {
     assert_eq!(&*seen.borrow(), &[4]);
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[test]
 fn the_node_tree_is_a_radio_group_with_positions() {
     let (node, options) = group(3, false).on_change(|_, _, _| {}).a11y_nodes();
@@ -325,7 +321,7 @@ fn the_node_tree_is_a_radio_group_with_positions() {
     let tree = ConsumerTree::new(
         TreeUpdate {
             nodes: std::iter::once((root, root_node)).chain(options).collect(),
-            tree: Some(Tree::new(root)),
+            tree: Some(TreeInfo::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         },

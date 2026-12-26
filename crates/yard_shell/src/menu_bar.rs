@@ -1,9 +1,7 @@
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     App, Bounds, DispatchPhase, Div, FocusHandle, Global, InputPreference, InteractiveElement,
-    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, OwnedMenu, OwnedMenuItem, ParentElement, Pixels, ScrollEvent, SharedString,
+    IntoElement, KeyDownEvent, Menu as AppMenu, MenuItem, Modifiers, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowId,
     accesskit::{Action, HasPopup, Node, NodeId, Orientation, Role},
     canvas, div,
@@ -20,10 +18,8 @@ use yard_ui::{
     TextColor, TitleBar, close_window_overlay, window_overlay_origin,
 };
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 pub(crate) type DrawnActionRow =
-    fn(Menu, &OwnedMenuItem, Option<&FocusHandle>, bool, &Window, &App) -> Menu;
+    fn(Menu, &MenuItem, Option<&FocusHandle>, bool, &Window, &App) -> Menu;
 
 pub(crate) struct DrawnActionRows(pub DrawnActionRow);
 
@@ -33,27 +29,23 @@ const BAR_ID: &str = "yard-menu-bar";
 const OVERFLOW_ID: &str = "yard-menu-bar-overflow";
 const ACTIVATION_ALT_GUARD: Duration = Duration::from_millis(250);
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[derive(Default)]
 struct MenuBar {
     forced: bool,
     always_underline: bool,
     underline_override: Option<bool>,
-    menus: Rc<[OwnedMenu]>,
+    menus: Rc<[AppMenu]>,
     windows: HashMap<WindowId, WindowBar>,
     activated_at: HashMap<WindowId, Instant>,
 }
 
 impl Global for MenuBar {}
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[derive(Default)]
 struct WindowBar {
     collapsed: bool,
-    built: Option<Rc<[OwnedMenu]>>,
-    normalized: Rc<[OwnedMenu]>,
+    built: Option<Rc<[AppMenu]>>,
+    normalized: Rc<[AppMenu]>,
     window_title: Option<SharedString>,
     buttons: Vec<Button>,
     titles: Vec<Button>,
@@ -185,9 +177,7 @@ fn system_always_underline() -> bool {
     false
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn menus_changed(menus: Rc<[OwnedMenu]>, cx: &mut App) {
+fn menus_changed(menus: Rc<[AppMenu]>, cx: &mut App) {
     state(cx).menus = menus;
     close_open_bars(cx, "menus-changed");
 }
@@ -499,9 +489,7 @@ fn buttons(titles: &[Button], label: &SharedString, collapsed: bool) -> Vec<Butt
     titles.to_vec()
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn title_buttons(menus: &[OwnedMenu]) -> Vec<Button> {
+fn title_buttons(menus: &[AppMenu]) -> Vec<Button> {
     let mut used = HashSet::new();
     menus
         .iter()
@@ -1049,11 +1037,9 @@ fn open_button(
         .open_from_bar(window, cx, button.bounds.get(), via);
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 fn add_items(
     menu: Menu,
-    items: &[OwnedMenuItem],
+    items: &[MenuItem],
     focus: &Option<gpui::FocusHandle>,
     inline: bool,
     inherited_disabled: bool,
@@ -1061,8 +1047,8 @@ fn add_items(
     cx: &App,
 ) -> Menu {
     items.iter().fold(menu, |menu, item| match item {
-        OwnedMenuItem::Separator => menu.separator(),
-        OwnedMenuItem::Submenu(sub) if inline => add_items(
+        MenuItem::Separator => menu.separator(),
+        MenuItem::Submenu(sub) if inline => add_items(
             menu.header(sub.name.clone()),
             &sub.items,
             focus,
@@ -1071,7 +1057,7 @@ fn add_items(
             window,
             cx,
         ),
-        OwnedMenuItem::Submenu(sub) => menu
+        MenuItem::Submenu(sub) => menu
             .submenu(sub.name.clone(), |menu| {
                 add_items(
                     menu,
@@ -1084,7 +1070,7 @@ fn add_items(
                 )
             })
             .disabled(inherited_disabled || sub.disabled),
-        OwnedMenuItem::Action {
+        MenuItem::Action {
             name,
             action,
             checked,
@@ -1137,18 +1123,16 @@ fn add_items(
             );
             if *checked { menu.checked(true) } else { menu }
         }
-        OwnedMenuItem::SystemMenu(_) => menu,
+        MenuItem::SystemMenu(_) => menu,
     })
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn normalize(mut menu: OwnedMenu) -> OwnedMenu {
+fn normalize(mut menu: AppMenu) -> AppMenu {
     let mut items = Vec::new();
     let mut separator = false;
     for item in menu.items {
         let item = match item {
-            OwnedMenuItem::Separator => {
+            MenuItem::Separator => {
                 if items.is_empty() || separator {
                     tracing::debug!("collapsed separator");
                 } else {
@@ -1156,22 +1140,22 @@ fn normalize(mut menu: OwnedMenu) -> OwnedMenu {
                 }
                 continue;
             }
-            OwnedMenuItem::SystemMenu(_) => {
+            MenuItem::SystemMenu(_) => {
                 tracing::debug!("dropped system menu");
                 continue;
             }
-            OwnedMenuItem::Submenu(sub) => {
+            MenuItem::Submenu(sub) => {
                 let sub = normalize(sub);
                 if sub.items.is_empty() {
                     tracing::debug!("dropped empty submenu");
                     continue;
                 }
-                OwnedMenuItem::Submenu(sub)
+                MenuItem::Submenu(sub)
             }
-            action @ OwnedMenuItem::Action { .. } => action,
+            action @ MenuItem::Action { .. } => action,
         };
         if separator {
-            items.push(OwnedMenuItem::Separator);
+            items.push(MenuItem::Separator);
             separator = false;
         }
         items.push(item);

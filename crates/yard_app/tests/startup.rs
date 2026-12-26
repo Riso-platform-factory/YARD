@@ -1,9 +1,7 @@
 //! Acceptance tests for `yard_app`'s `window_options` and `init` with a
 //! non-sample `Application` (North Star).
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-use gpui::{App, Global, Menu, MenuItem, OwnedMenuItem, TestAppContext};
+use gpui::{App, Global, Menu, MenuItem, TestAppContext};
 use std::{
     cell::RefCell,
     fs,
@@ -103,14 +101,12 @@ fn test_menus(product: &Product, _: &gpui::App) -> Vec<Menu> {
     ]
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn describe_item(item: &OwnedMenuItem) -> (&'static str, &str, &'static str) {
+fn describe_item(item: &MenuItem) -> (&'static str, &str, &'static str) {
     match item {
-        OwnedMenuItem::Separator => ("separator", "", ""),
-        OwnedMenuItem::Action { name, action, .. } => ("action", name.as_str(), action.name()),
-        OwnedMenuItem::Submenu(menu) => ("submenu", menu.name.as_ref(), ""),
-        OwnedMenuItem::SystemMenu(menu) => ("system", menu.name.as_ref(), ""),
+        MenuItem::Separator => ("separator", "", ""),
+        MenuItem::Action { name, action, .. } => ("action", name.as_str(), action.name()),
+        MenuItem::Submenu(menu) => ("submenu", menu.name.as_ref(), ""),
+        MenuItem::SystemMenu(menu) => ("system", menu.name.as_ref(), ""),
     }
 }
 
@@ -251,7 +247,7 @@ fn init_runs_the_extension_once_sets_menus_and_uses_the_applications_url_scheme(
                 gpui::CursorHideMode::default()
             }
         );
-        let shown = cx.get_menus().expect("the test platform keeps the menus");
+        let shown = cx.get_menus().expect("GPUI App stores the menus");
         let names: Vec<&str> = shown.iter().map(|menu| menu.name.as_ref()).collect();
         assert_eq!(names, ["North Star", "File"]);
         let items: Vec<Vec<(&'static str, &str, &'static str)>> = shown

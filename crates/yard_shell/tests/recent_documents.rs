@@ -37,11 +37,9 @@
 //!   recent list (including GPUI's `add_recent_document`); must stay empty in this slice.
 
 use futures::channel::oneshot;
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
-    Action, AnyWindowHandle, App, Menu, MenuItem, OwnedMenu, OwnedMenuItem, PathPromptOptions,
-    TestAppContext, VisualTestContext, WindowHandle, WindowOptions, px, size,
+    Action, AnyWindowHandle, App, Menu, MenuItem, PathPromptOptions, TestAppContext,
+    VisualTestContext, WindowHandle, WindowOptions, px, size,
 };
 use std::{
     cell::RefCell,
@@ -240,9 +238,7 @@ fn lock_database_exclusively(data_file: &Path) -> rusqlite::Connection {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn menu_signature(menus: &[OwnedMenu]) -> Vec<(String, Vec<(String, &'static str)>)> {
+fn menu_signature(menus: &[Menu]) -> Vec<(String, Vec<(String, &'static str)>)> {
     menus
         .iter()
         .map(|menu| {
@@ -250,10 +246,10 @@ fn menu_signature(menus: &[OwnedMenu]) -> Vec<(String, Vec<(String, &'static str
                 .items
                 .iter()
                 .map(|item| match item {
-                    OwnedMenuItem::Action { name, action, .. } => (name.to_string(), action.name()),
-                    OwnedMenuItem::Separator => (String::new(), "separator"),
-                    OwnedMenuItem::Submenu(sub) => (sub.name.to_string(), "submenu"),
-                    OwnedMenuItem::SystemMenu(sys) => (sys.name.to_string(), "system"),
+                    MenuItem::Action { name, action, .. } => (name.to_string(), action.name()),
+                    MenuItem::Separator => (String::new(), "separator"),
+                    MenuItem::Submenu(sub) => (sub.name.to_string(), "submenu"),
+                    MenuItem::SystemMenu(sys) => (sys.name.to_string(), "system"),
                 })
                 .collect();
             (menu.name.to_string(), items)

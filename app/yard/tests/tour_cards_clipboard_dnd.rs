@@ -321,8 +321,6 @@ fn assert_results(trace: &Trace, name: &str, count: usize) {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[test]
 fn only_copy_writes_and_only_paste_reads() {
     let _lock = lock_tests();
@@ -374,7 +372,7 @@ fn only_copy_writes_and_only_paste_reads() {
         if cfg!(any(target_os = "macos", target_os = "windows")) {
             assert_eq!(writes, 2);
             assert!(
-                matches!(image.as_ref().unwrap().entries(), [gpui::ClipboardEntry::Image(image)] if image.format == ImageFormat::Png)
+                matches!(image.as_ref().unwrap().entries(), [gpui::ClipboardEntry::Image(image)] if image.format == ImageFormat::PNG)
             );
         } else {
             assert_eq!(writes, 1);
@@ -386,14 +384,14 @@ fn only_copy_writes_and_only_paste_reads() {
         assert_text(&mut tour, "unavailable");
 
         let jpeg =
-            ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Jpeg, vec![255, 216, 255]));
+            ClipboardItem::new_image(&Image::from_bytes(ImageFormat::JPEG, vec![255, 216, 255]));
         tour.cx.update(|cx| cx.write_to_clipboard(jpeg.clone()));
         click(&mut visual, CLIPBOARD_BUTTONS[3].0);
         assert_eq!(clipboard(&tour), (2, writes, Some(jpeg)));
         assert_text(&mut tour, "unavailable");
 
         let large = ClipboardItem::new_image(&Image::from_bytes(
-            ImageFormat::Png,
+            ImageFormat::PNG,
             vec![0; 16 * 1024 * 1024 + 1],
         ));
         tour.cx.update(|cx| cx.write_to_clipboard(large.clone()));

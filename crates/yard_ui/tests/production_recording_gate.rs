@@ -2,14 +2,13 @@
 
 // GPUI headless windows use a deterministic executor. Exercise the runtime
 // predicate seam and check that the production guard runs before any mutation.
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[test]
 fn runtime_executor_is_not_a_test_even_with_test_support_compiled() {
     let dispatcher = std::sync::Arc::new(gpui::ThreadedDispatcher::new());
-    let runtime = gpui::BackgroundExecutor::new(dispatcher);
+    let runtime = gpui::ForegroundExecutor::new(dispatcher).background_executor();
     assert!(!runtime.is_test());
-    let test = gpui::BackgroundExecutor::new(std::sync::Arc::new(gpui::TestDispatcher::new(0)));
+    let test = gpui::ForegroundExecutor::new(std::sync::Arc::new(gpui::TestDispatcher::new(0)))
+        .background_executor();
     assert!(test.is_test());
     let source = include_str!("../src/a11y_producer.rs");
     let enable = source

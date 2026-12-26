@@ -36,11 +36,9 @@
 mod support;
 
 use accesskit_consumer::{NodeRef as ConsumerNode, Tree, common_filter};
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     IntoElement, TestAppContext,
-    accesskit::{Action, Node, NodeId, Role, Tree as TreeRoot, TreeId, TreeUpdate},
+    accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
     px,
 };
 use support::{Fixture, a11y_node, accessible_text};
@@ -136,8 +134,6 @@ fn readable_trees(cx: &mut TestAppContext, case: &'static Case) -> Vec<NamedTree
     })
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 /// The tree as a window publishes it: under a `Window` root, where the
 /// adapters' filters and root rules see the group as they do in production.
 fn under_a_window(update: &TreeUpdate) -> Tree {
@@ -150,7 +146,7 @@ fn under_a_window(update: &TreeUpdate) -> Tree {
     Tree::new(
         TreeUpdate {
             nodes,
-            tree: Some(TreeRoot::new(WINDOW)),
+            tree: Some(TreeInfo::new(WINDOW)),
             tree_id: TreeId::ROOT,
             focus: WINDOW,
         },

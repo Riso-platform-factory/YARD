@@ -787,6 +787,10 @@ fn makes_the_application_and_updates_the_workspace() {
         startup_test.contains("north_star"),
         "tests/startup.rs must use the generated library crate `north_star`:\n{startup_test}"
     );
+    assert!(
+        !startup_test.contains("OwnedMenu"),
+        "tests/startup.rs must not reference legacy `OwnedMenu` or `OwnedMenuItem`:\n{startup_test}"
+    );
 
     // app/north-star/README.md
     let readme = fs::read_to_string(app.join("README.md")).unwrap();

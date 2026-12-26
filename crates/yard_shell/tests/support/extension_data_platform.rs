@@ -1,10 +1,9 @@
 use gpui::{
-    Action, ActivityGuard, AnyWindowHandle, App, Application, BackgroundExecutor, ClipboardItem,
-    CursorStyle, DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, NoopTextSystem,
-    OperatingSystem, PathPromptOptions, Platform, PlatformDispatcher, PlatformDisplay,
-    PlatformInfo, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTarget,
-    PlatformTextSystem, PlatformWindow, Priority, RunnableVariant, Task, ThermalState,
-    WindowAppearance, WindowParams,
+    Action, ActivityGuard, AnyWindowHandle, App, Application, ClipboardItem, CursorStyle,
+    ForegroundExecutor, Keymap, MenuItem, NoopTextSystem, OperatingSystem, PathPromptOptions,
+    Platform, PlatformDispatcher, PlatformDisplay, PlatformInfo, PlatformKeyboardLayout,
+    PlatformTarget, PlatformTextSystem, PlatformWindow, Priority, RunnableVariant, Task,
+    ThermalState, WindowAppearance, WindowParams,
 };
 use std::{
     ffi::OsString,
@@ -193,7 +192,6 @@ impl PlatformKeyboardLayout for DummyKeyboardLayout {
 }
 
 struct RealWorkerPlatform {
-    background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
     dispatcher: Arc<RealWorkerDispatcher>,
@@ -215,10 +213,6 @@ impl Platform for RealWorkerPlatform {
             os,
             target: PlatformTarget::Native,
         }
-    }
-
-    fn background_executor(&self) -> BackgroundExecutor {
-        self.background_executor.clone()
     }
 
     fn foreground_executor(&self) -> ForegroundExecutor {
@@ -313,8 +307,6 @@ impl Platform for RealWorkerPlatform {
 
     fn on_system_wake(&self, _callback: Box<dyn FnMut()>) {}
 
-    fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {}
-
     fn set_dock_menu(&self, _menu: Vec<MenuItem>, _keymap: &Keymap) {}
 
     fn on_app_menu_action(&self, _callback: Box<dyn FnMut(&dyn Action)>) {}
@@ -396,10 +388,6 @@ impl Platform for RealWorkerPlatform {
         Box::new(DummyKeyboardLayout)
     }
 
-    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
-        Rc::new(DummyKeyboardMapper)
-    }
-
     fn on_keyboard_layout_change(&self, _callback: Box<dyn FnMut()>) {}
 }
 
@@ -421,8 +409,6 @@ impl Drop for WorkerGuard {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 /// Runs a GPUI `Application` backed by a real non-test OS worker thread
 /// (`cx.is_test() == false`) so production `cx.background_spawn` dispatch is
 /// exercised directly.
@@ -445,10 +431,8 @@ pub fn run_with_real_worker(
         handle: Some(handle),
     };
 
-    let background_executor = BackgroundExecutor::new(dispatcher.clone());
     let foreground_executor = ForegroundExecutor::new(dispatcher.clone());
     let platform = Rc::new(RealWorkerPlatform {
-        background_executor,
         foreground_executor,
         text_system: Arc::new(NoopTextSystem),
         dispatcher,

@@ -10,11 +10,9 @@
 //! - Focused `TextInput` and `TextArea` continue to undo and redo their own text through the
 //!   sample app's Edit menu and platform keys exactly as before.
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     Action, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, Global, InteractiveElement, IntoElement, Modifiers, OsAction, OwnedMenuItem,
+    Focusable, Global, InteractiveElement, IntoElement, MenuItem, Modifiers, OsAction,
     ParentElement, Render, Styled, Subscription, Task, TestAppContext, VisualTestContext, Window,
     WindowId, div, px, size,
 };
@@ -259,17 +257,15 @@ impl From<OsAction> for ExpectedOsAction {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 fn edit_menu_entries(
     cx: &App,
 ) -> Vec<(String, &'static str, Option<ExpectedOsAction>, Vec<String>)> {
-    let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+    let menus = cx.get_menus().expect("GPUI App stores the menus");
     menus[2]
         .items
         .iter()
         .filter_map(|item| match item {
-            OwnedMenuItem::Action {
+            MenuItem::Action {
                 name,
                 action,
                 os_action,
@@ -280,7 +276,7 @@ fn edit_menu_entries(
                 os_action.map(ExpectedOsAction::from),
                 bound_keys(cx, action.as_ref()),
             )),
-            OwnedMenuItem::Separator => None,
+            MenuItem::Separator => None,
             _ => panic!("unexpected Edit menu item"),
         })
         .collect()

@@ -38,8 +38,6 @@ pub enum ClipboardValue {
     Files(Vec<PathBuf>),
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 impl ClipboardValue {
     fn kind(&self) -> ClipboardKind {
         match self {
@@ -57,7 +55,7 @@ impl ClipboardValue {
             }
             Self::Image(bytes) => {
                 check_png(&bytes)?;
-                Ok(Image::from_bytes(ImageFormat::Png, bytes.to_vec()).into())
+                Ok(Image::from_bytes(ImageFormat::PNG, bytes.to_vec()).into())
             }
             Self::Files(paths) => {
                 check_paths(&paths, 0)?;
@@ -221,10 +219,8 @@ fn read_value(
         .or_else(|| paths.map(ClipboardValue::Files)))
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 fn read_image(image: Image) -> Result<ClipboardValue, ClipboardRefusal> {
-    if image.format != ImageFormat::Png {
+    if image.format != ImageFormat::PNG {
         return Err(ClipboardRefusal::Unavailable);
     }
     check_png(&image.bytes)?;

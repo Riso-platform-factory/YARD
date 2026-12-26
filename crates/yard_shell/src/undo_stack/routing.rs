@@ -1,10 +1,8 @@
 use super::{UndoBreak, UndoSize, UndoStack};
 use crate::{Extension, Redo, Undo, menu_bar::DrawnActionRows, shell::ShellUndoRouting};
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     App, Div, Entity, FocusHandle, Global, InputPreference, InteractiveElement, KeystrokeEvent,
-    OwnedMenuItem, Subscription, WeakFocusHandle, Window, WindowId,
+    MenuItem, Subscription, WeakFocusHandle, Window, WindowId,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use yard_ui::{Menu, text_input::is_text_history_target};
@@ -234,17 +232,15 @@ fn break_group_on_empty_redo(event: &KeystrokeEvent, window: &mut Window, cx: &m
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 fn drawn_row(
     menu: Menu,
-    item: &OwnedMenuItem,
+    item: &MenuItem,
     origin: Option<&FocusHandle>,
     inherited_disabled: bool,
     window: &Window,
     cx: &App,
 ) -> Menu {
-    let OwnedMenuItem::Action {
+    let MenuItem::Action {
         name,
         action,
         disabled,

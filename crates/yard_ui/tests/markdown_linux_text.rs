@@ -16,15 +16,11 @@
 //! the Text interface from its first tree.
 
 use accesskit_consumer::{FilterResult, NodeRef as ConsumerNode, Tree, common_filter};
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyUpEvent, Keystroke, ParentElement, Render, Styled, TestAppContext,
     VisualTestContext, Window,
-    accesskit::{
-        Node, NodeId, Role, TextPosition, TextSelection, Tree as AccessKitTree, TreeId, TreeUpdate,
-    },
+    accesskit::{Node, NodeId, Role, TextPosition, TextSelection, TreeId, TreeInfo, TreeUpdate},
     div, px, size,
 };
 use std::collections::{HashMap, HashSet};
@@ -181,8 +177,6 @@ impl LinuxFixture {
 /// GPUI's window root: every window's tree starts at node 0, a `Window`.
 const WINDOW_ROOT: NodeId = NodeId(0);
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 /// The tree the window publishes for the view, as far as a headless test can
 /// build it: the nodes the view hands to GPUI (recorded unchanged), under
 /// GPUI's window root. Checks that no node is missing or shared.
@@ -220,7 +214,7 @@ fn window_tree(update: &TreeUpdate, context: &str) -> Tree {
     Tree::new(
         TreeUpdate {
             nodes,
-            tree: Some(AccessKitTree::new(WINDOW_ROOT)),
+            tree: Some(TreeInfo::new(WINDOW_ROOT)),
             tree_id: TreeId::ROOT,
             focus: WINDOW_ROOT,
         },

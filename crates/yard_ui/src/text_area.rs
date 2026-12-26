@@ -339,8 +339,6 @@ impl Focusable for TextArea {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 impl TextArea {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
@@ -695,9 +693,7 @@ impl TextArea {
     /// recorded as published.
     #[doc(hidden)]
     pub fn a11y_tree_update(&mut self, window: &Window) -> gpui::accesskit::TreeUpdate {
-        // TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-        #[allow(deprecated)]
-        use gpui::accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+        use gpui::accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
         let root = NodeId(1);
         self.current_a11y(window);
         let mut parent = Node::new(Role::MultilineTextInput);
@@ -726,7 +722,7 @@ impl TextArea {
         nodes.insert(0, (root, parent));
         TreeUpdate {
             nodes,
-            tree: Some(Tree::new(root)),
+            tree: Some(TreeInfo::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         }

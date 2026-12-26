@@ -2,10 +2,8 @@
 
 mod tour_cards_support;
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
-    AnyWindowHandle, App, Bounds, OwnedMenuItem, Pixels, Size, TestAppContext, VisualTestContext,
+    AnyWindowHandle, App, Bounds, MenuItem, Pixels, Size, TestAppContext, VisualTestContext,
     Window, WindowId, WindowOptions, accesskit::Toggled, point, px, size,
 };
 use std::{
@@ -555,8 +553,6 @@ impl AlwaysOnTopBackend for FakeTopmost {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 fn menu_topmost(cx: &App) -> (bool, bool) {
     cx.get_menus()
         .expect("GPUI menus")
@@ -566,7 +562,7 @@ fn menu_topmost(cx: &App) -> (bool, bool) {
         .items
         .iter()
         .find_map(|item| match item {
-            OwnedMenuItem::Action {
+            MenuItem::Action {
                 name,
                 action,
                 checked,

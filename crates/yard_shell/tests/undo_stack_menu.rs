@@ -31,7 +31,7 @@
 //!   - `window.is_action_available(&Undo/&Redo, cx)` and `cx.is_action_available(&Undo/&Redo)`
 //!     report `true` iff the resolved target can undo / redo.
 //! - Menu names:
-//!   - Native `OwnedMenu` (`cx.get_menus()`) keeps plain localized `"Undo"` / `"Redo"`
+//!   - Native `Menu` (`cx.get_menus()`) keeps plain localized `"Undo"` / `"Redo"`
 //!     (`TODO(undo-menu-titles)`).
 //!     https://github.com/Riso-platform-factory/YARD/issues/76
 //!   - The drawn menu bar reads the pre-menu `origin` focus when opening and re-checks the target
@@ -44,12 +44,10 @@
 
 mod undo_stack_support;
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     Action, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, Global, InteractiveElement, IntoElement, KeyBindingContextPredicate, Modifiers,
-    OsAction, OwnedMenuItem, ParentElement, Render, Styled, Subscription, Task, TestAppContext,
+    Focusable, Global, InteractiveElement, IntoElement, KeyBindingContextPredicate, MenuItem,
+    Modifiers, OsAction, ParentElement, Render, Styled, Subscription, Task, TestAppContext,
     VisualTestContext, WeakEntity, Window, WindowId, div, px, size,
 };
 use serde_json::json;
@@ -852,8 +850,6 @@ fn action_availability_matches_macos_native_menu_enabled_state(cx: &mut TestAppC
     });
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[gpui::test]
 fn drawn_edit_menu_names_in_english_and_vietnamese_with_fallbacks_and_plain_native_menu(
     cx: &mut TestAppContext,
@@ -884,15 +880,15 @@ fn drawn_edit_menu_names_in_english_and_vietnamese_with_fallbacks_and_plain_nati
     );
     close_edit_menu(&mut visual);
 
-    // Native OwnedMenu always keeps plain "Undo" and "Redo" (TODO(undo-menu-titles)).
+    // The native menu always keeps plain "Undo" and "Redo" (TODO(undo-menu-titles)).
     // https://github.com/Riso-platform-factory/YARD/issues/76
     cx.read(|cx| {
-        let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+        let menus = cx.get_menus().expect("GPUI App stores the menus");
         let labels: Vec<String> = menus[0]
             .items
             .iter()
             .filter_map(|item| match item {
-                OwnedMenuItem::Action { name, .. } => Some(name.to_string()),
+                MenuItem::Action { name, .. } => Some(name.to_string()),
                 _ => None,
             })
             .collect();
@@ -913,12 +909,12 @@ fn drawn_edit_menu_names_in_english_and_vietnamese_with_fallbacks_and_plain_nati
     close_edit_menu(&mut visual);
 
     cx.read(|cx| {
-        let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+        let menus = cx.get_menus().expect("GPUI App stores the menus");
         let labels: Vec<String> = menus[0]
             .items
             .iter()
             .filter_map(|item| match item {
-                OwnedMenuItem::Action { name, .. } => Some(name.to_string()),
+                MenuItem::Action { name, .. } => Some(name.to_string()),
                 _ => None,
             })
             .collect();

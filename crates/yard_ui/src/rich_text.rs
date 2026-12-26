@@ -1,6 +1,4 @@
 use crate::{LabelSize, Space, TextColor, Tooltip, code_font, ui_font, ui_font_size};
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, CursorStyle, DispatchPhase,
     Div, Element, ElementId, FocusHandle, FontStyle, FontWeight, Global, GlobalElementId,
@@ -8,7 +6,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ShapedLine, SharedString, Size,
     Stateful, StatefulInteractiveElement, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
     Window, WindowId,
-    accesskit::{Action, Node, NodeId, Role, Tree, TreeId, TreeUpdate},
+    accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
     div, point,
     prelude::FluentBuilder,
     px, size,
@@ -224,8 +222,6 @@ impl From<&Span> for SpanStyle {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 impl RichText {
     pub(crate) fn into_markdown_parts(self) -> (Vec<Span>, String, bool) {
         (self.spans, self.text, self.trailing_cr)
@@ -555,7 +551,7 @@ impl RichText {
         nodes.push((root_id, root));
         Some(TreeUpdate {
             nodes,
-            tree: Some(Tree::new(root_id)),
+            tree: Some(TreeInfo::new(root_id)),
             tree_id: TreeId::ROOT,
             focus: root_id,
         })
@@ -729,8 +725,6 @@ struct RenderedA11y {
 struct RenderedA11yTrees(HashMap<(WindowId, ElementId), Weak<RenderedA11y>>);
 impl Global for RenderedA11yTrees {}
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 impl RenderedA11y {
     fn new(
         id: NodeId,
@@ -747,7 +741,7 @@ impl RenderedA11y {
         Self {
             tree: TreeUpdate {
                 nodes: vec![(id, node)],
-                tree: Some(Tree::new(id)),
+                tree: Some(TreeInfo::new(id)),
                 tree_id: TreeId::ROOT,
                 focus: id,
             },

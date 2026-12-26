@@ -9,16 +9,15 @@
 use futures::channel::oneshot;
 use gpui::{
     A11yCallbacks, Action, ActivityGuard, AnyWindowHandle, App, AppContext as _, Application,
-    BackgroundExecutor, Bounds, Capslock, ClipboardItem, Context, CursorStyle, DispatchEventResult,
-    DummyKeyboardMapper, Entity, ForegroundExecutor, GpuSpecs, HeadlessAtlas, InteractiveElement,
-    IntoElement, Keymap, Menu, MenuItem, Modifiers, NoopTextSystem, OperatingSystem, ParentElement,
-    PathPromptOptions, Pixels, Platform, PlatformAtlas, PlatformDispatcher, PlatformDisplay,
-    PlatformInfo, PlatformInput, PlatformInputHandler, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, PlatformWindow, Point, Priority,
-    PromptButton, PromptLevel, Render, RequestFrameOptions, RunnableVariant, Scene, ScrollHandle,
-    Size, StatefulInteractiveElement, Styled, Task, ThermalState, Window, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowOptions, WindowParams,
-    WindowVisibility,
+    Bounds, Capslock, ClipboardItem, Context, CursorStyle, DispatchEventResult, Entity,
+    ForegroundExecutor, GpuSpecs, HeadlessAtlas, InteractiveElement, IntoElement, Keymap, MenuItem,
+    Modifiers, NoopTextSystem, OperatingSystem, ParentElement, PathPromptOptions, Pixels, Platform,
+    PlatformAtlas, PlatformDispatcher, PlatformDisplay, PlatformInfo, PlatformInput,
+    PlatformInputHandler, PlatformKeyboardLayout, PlatformTarget, PlatformTextSystem,
+    PlatformWindow, Point, Priority, PromptButton, PromptLevel, Render, RequestFrameOptions,
+    RunnableVariant, Scene, ScrollHandle, Size, StatefulInteractiveElement, Styled, Task,
+    ThermalState, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowOptions, WindowParams, WindowVisibility,
     accesskit::{Action as A11yAction, ActionRequest, Node, NodeId, Role, TreeId, TreeUpdate},
     div, px, size,
 };
@@ -334,7 +333,6 @@ impl PlatformWindow for A11yStubWindow {
 }
 
 struct A11yPlatform {
-    background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
     dispatcher: Arc<TestA11yDispatcher>,
@@ -358,10 +356,6 @@ impl Platform for A11yPlatform {
             os,
             target: PlatformTarget::Native,
         }
-    }
-
-    fn background_executor(&self) -> BackgroundExecutor {
-        self.background_executor.clone()
     }
 
     fn foreground_executor(&self) -> ForegroundExecutor {
@@ -449,7 +443,6 @@ impl Platform for A11yPlatform {
     fn on_reopen(&self, _callback: Box<dyn FnMut()>) {}
     fn on_system_sleep(&self, _callback: Box<dyn FnMut()>) {}
     fn on_system_wake(&self, _callback: Box<dyn FnMut()>) {}
-    fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {}
     fn set_dock_menu(&self, _menu: Vec<MenuItem>, _keymap: &Keymap) {}
     fn on_app_menu_action(&self, _callback: Box<dyn FnMut(&dyn Action)>) {}
     fn on_will_open_app_menu(&self, _callback: Box<dyn FnMut()>) {}
@@ -525,10 +518,6 @@ impl Platform for A11yPlatform {
 
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
         Box::new(DummyKeyboardLayout)
-    }
-
-    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
-        Rc::new(DummyKeyboardMapper)
     }
 
     fn on_keyboard_layout_change(&self, _callback: Box<dyn FnMut()>) {}
@@ -609,15 +598,12 @@ impl Harness {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 fn run_with_a11y(body: impl FnOnce(SharedCallbacks, SharedTree, &mut App) + 'static) {
     let dispatcher = TestA11yDispatcher::new();
     let done = Arc::new(AtomicBool::new(false));
     let callbacks: SharedCallbacks = Arc::new(Mutex::new(None));
     let latest_tree: SharedTree = Arc::new(Mutex::new(None));
     let platform = Rc::new(A11yPlatform {
-        background_executor: BackgroundExecutor::new(dispatcher.clone()),
         foreground_executor: ForegroundExecutor::new(dispatcher.clone()),
         text_system: Arc::new(NoopTextSystem),
         dispatcher,

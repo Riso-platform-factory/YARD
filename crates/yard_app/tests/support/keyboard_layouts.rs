@@ -1,6 +1,4 @@
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-use gpui::{App, KeybindingKeystroke, Menu, MenuItem, OwnedMenuItem};
+use gpui::{App, KeybindingKeystroke, Menu, MenuItem};
 use std::{
     cell::RefCell,
     fs,
@@ -76,15 +74,13 @@ pub fn start(cx: &mut App, paths: &Paths, extensions: &[(&'static str, Init)]) {
     );
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 pub fn assert_menu_installed(cx: &App) {
-    let menus = cx.get_menus().expect("the test platform stores its menus");
+    let menus = cx.get_menus().expect("GPUI App stores the menus");
     assert_eq!(menus.len(), 1);
     assert_eq!(menus[0].name.as_ref(), "Keyboard Layout Tests");
     assert!(matches!(
         menus[0].items.as_slice(),
-        [OwnedMenuItem::Action { action, .. }] if action.name() == "yard::Quit"
+        [MenuItem::Action { action, .. }] if action.name() == "yard::Quit"
     ));
 }
 

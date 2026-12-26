@@ -1,17 +1,14 @@
 //! Acceptance tests for startup menu localization, live menu rebuilds on
 //! `language.locale` change, and the macOS Window menu contract.
 //!
-//! GPUI's `TestPlatform::set_menus` records `OwnedMenu` values in memory and
-//! exposes them through `cx.get_menus()`, so startup and live rebuilds are
-//! verified directly against `cx.get_menus()`. Because `TestPlatform` does not
+//! GPUI's `App` stores the menus, so startup and live rebuilds are verified
+//! directly through `cx.get_menus()`. Because `TestPlatform` does not
 //! create an AppKit `NSMenu` (`NSApp.mainMenu`/`windowsMenu`), the macOS Window
 //! menu test verifies both that `cx.get_menus()` preserves `name == "Window"`
 //! for GPUI and that `yard_shell::set_menus` translates its shown title through
 //! `yard_shell`'s catalog on macOS.
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-use gpui::{App, Menu, MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext};
+use gpui::{App, Menu, MenuItem, TestAppContext};
 use serde_json::json;
 use std::{
     cell::RefCell,
@@ -150,9 +147,7 @@ fn memory_backends() -> Backends {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn summarize(menus: &[OwnedMenu]) -> Vec<(String, Vec<(String, &'static str)>)> {
+fn summarize(menus: &[Menu]) -> Vec<(String, Vec<(String, &'static str)>)> {
     menus
         .iter()
         .map(|menu| {
@@ -160,10 +155,10 @@ fn summarize(menus: &[OwnedMenu]) -> Vec<(String, Vec<(String, &'static str)>)> 
                 .items
                 .iter()
                 .map(|item| match item {
-                    OwnedMenuItem::Action { name, action, .. } => (name.to_string(), action.name()),
-                    OwnedMenuItem::Separator => (String::new(), ""),
-                    OwnedMenuItem::Submenu(sub) => (sub.name.to_string(), ""),
-                    OwnedMenuItem::SystemMenu(sys) => (sys.name.to_string(), ""),
+                    MenuItem::Action { name, action, .. } => (name.to_string(), action.name()),
+                    MenuItem::Separator => (String::new(), ""),
+                    MenuItem::Submenu(sub) => (sub.name.to_string(), ""),
+                    MenuItem::SystemMenu(sys) => (sys.name.to_string(), ""),
                 })
                 .collect();
             (menu.name.to_string(), items)
@@ -221,7 +216,7 @@ fn menus_built_at_startup_use_english_by_default(cx: &mut TestAppContext) {
         );
 
         assert_eq!(yard_i18n::locale(cx).as_str(), "en");
-        let shown = cx.get_menus().expect("GPUI test platform exposes menus");
+        let shown = cx.get_menus().expect("GPUI App stores the menus");
         assert_eq!(summarize(&shown), expected_en_menus());
     });
 }
@@ -248,7 +243,7 @@ fn menus_built_at_startup_follow_configured_vietnamese_locale(cx: &mut TestAppCo
         );
 
         assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
-        let shown = cx.get_menus().expect("GPUI test platform exposes menus");
+        let shown = cx.get_menus().expect("GPUI App stores the menus");
         assert_eq!(summarize(&shown), expected_vi_menus());
     });
 }
@@ -273,7 +268,7 @@ fn changing_language_setting_rebuilds_menus_in_new_language(cx: &mut TestAppCont
             &open_urls,
             memory_backends(),
         );
-        let shown = cx.get_menus().expect("GPUI test platform exposes menus");
+        let shown = cx.get_menus().expect("GPUI App stores the menus");
         assert_eq!(summarize(&shown), expected_en_menus());
     });
 
@@ -283,7 +278,7 @@ fn changing_language_setting_rebuilds_menus_in_new_language(cx: &mut TestAppCont
     cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
-        let shown = cx.get_menus().expect("GPUI test platform exposes menus");
+        let shown = cx.get_menus().expect("GPUI App stores the menus");
         assert_eq!(summarize(&shown), expected_vi_menus());
     });
 
@@ -293,7 +288,7 @@ fn changing_language_setting_rebuilds_menus_in_new_language(cx: &mut TestAppCont
     cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(yard_i18n::locale(cx).as_str(), "en");
-        let shown = cx.get_menus().expect("GPUI test platform exposes menus");
+        let shown = cx.get_menus().expect("GPUI App stores the menus");
         assert_eq!(summarize(&shown), expected_en_menus());
     });
 }
@@ -434,7 +429,7 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
                 &open_urls,
                 memory_backends(),
             );
-            let shown = cx.get_menus().expect("GPUI test platform exposes menus");
+            let shown = cx.get_menus().expect("GPUI App stores the menus");
             let names: Vec<&str> = shown.iter().map(|menu| menu.name.as_ref()).collect();
             assert_eq!(names, ["North Star", "File", "Window"]);
         });
@@ -448,7 +443,7 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
         assert_eq!(outcome, WriteOutcome::Written);
         cx.run_until_parked();
         cx.read(|cx| {
-            let shown = cx.get_menus().expect("GPUI test platform exposes menus");
+            let shown = cx.get_menus().expect("GPUI App stores the menus");
             let names: Vec<&str> = shown.iter().map(|menu| menu.name.as_ref()).collect();
             assert_eq!(names, ["North Star", "Tệp", "Window"]);
         });
@@ -469,10 +464,10 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
             cx.run_until_parked();
 
             // GPUI's macOS platform identifies the OS Windows menu by literal `name == "Window"`,
-            // so `OwnedMenu.name` must stay `"Window"` while sibling menus and items translate.
+            // so `Menu.name` must stay `"Window"` while sibling menus and items translate.
             cx.read(|cx| {
                 assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
-                let shown = cx.get_menus().expect("GPUI test platform exposes menus");
+                let shown = cx.get_menus().expect("GPUI App stores the menus");
                 assert_eq!(
                     summarize(&shown),
                     vec![

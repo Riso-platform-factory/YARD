@@ -1376,8 +1376,6 @@ fn access_keys_automatic_letters_case_insensitive_typed_char_and_other_layout(
     );
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn macos_set_menus_strips_access_key_marks_before_gpui(cx: &mut TestAppContext) {
@@ -1402,7 +1400,7 @@ fn macos_set_menus_strips_access_key_marks_before_gpui(cx: &mut TestAppContext) 
 
     // GPUI's native macOS menu store sees clean names without '&' marks.
     cx.update(|cx| {
-        let menus = cx.get_menus().expect("test platform keeps menus");
+        let menus = cx.get_menus().expect("GPUI App stores the menus");
         let top_names: Vec<&str> = menus.iter().map(|m| m.name.as_ref()).collect();
         assert_eq!(top_names, ["File", "Edit"]);
 
@@ -1410,17 +1408,17 @@ fn macos_set_menus_strips_access_key_marks_before_gpui(cx: &mut TestAppContext) 
             .items
             .iter()
             .map(|item| match item {
-                gpui::OwnedMenuItem::Action { name, .. } => name.as_str(),
-                gpui::OwnedMenuItem::Submenu(sub) => sub.name.as_ref(),
+                gpui::MenuItem::Action { name, .. } => name.as_str(),
+                gpui::MenuItem::Submenu(sub) => sub.name.as_ref(),
                 _ => panic!("unexpected menu item kind"),
             })
             .collect();
         assert_eq!(file_items, ["Exit", "Save & Close", "Recent"]);
 
-        let gpui::OwnedMenuItem::Submenu(recent) = &menus[0].items[2] else {
+        let gpui::MenuItem::Submenu(recent) = &menus[0].items[2] else {
             panic!("expected Recent submenu");
         };
-        let gpui::OwnedMenuItem::Action { name, .. } = &recent.items[0] else {
+        let gpui::MenuItem::Action { name, .. } = &recent.items[0] else {
             panic!("expected submenu action");
         };
         assert_eq!(name.as_str(), "Quarterly & Annual");

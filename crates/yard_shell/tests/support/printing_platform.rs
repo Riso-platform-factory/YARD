@@ -2,15 +2,14 @@
 
 use futures::channel::oneshot;
 use gpui::{
-    Action, ActivityGuard, AnyWindowHandle, App, Application, BackgroundExecutor, Bounds, Capslock,
-    ClipboardItem, CursorStyle, DispatchEventResult, DummyKeyboardMapper, ForegroundExecutor,
-    GpuSpecs, HeadlessAtlas, Keymap, Menu, MenuItem, Modifiers, NoopTextSystem, OperatingSystem,
-    PathPromptOptions, Pixels, Platform, PlatformAtlas, PlatformDispatcher, PlatformDisplay,
-    PlatformInfo, PlatformInput, PlatformInputHandler, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, PlatformWindow, Point, Priority,
-    PromptButton, PromptLevel, RequestFrameOptions, RunnableVariant, Scene, Size, Task,
-    ThermalState, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowParams, WindowVisibility, px, size,
+    Action, ActivityGuard, AnyWindowHandle, App, Application, Bounds, Capslock, ClipboardItem,
+    CursorStyle, DispatchEventResult, ForegroundExecutor, GpuSpecs, HeadlessAtlas, Keymap,
+    MenuItem, Modifiers, NoopTextSystem, OperatingSystem, PathPromptOptions, Pixels, Platform,
+    PlatformAtlas, PlatformDispatcher, PlatformDisplay, PlatformInfo, PlatformInput,
+    PlatformInputHandler, PlatformKeyboardLayout, PlatformTarget, PlatformTextSystem,
+    PlatformWindow, Point, Priority, PromptButton, PromptLevel, RequestFrameOptions,
+    RunnableVariant, Scene, Size, Task, ThermalState, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowParams, WindowVisibility, px, size,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::{
@@ -354,7 +353,6 @@ impl PlatformWindow for StubPlatformWindow {
 }
 
 struct RealWorkerPlatform {
-    background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
     dispatcher: Arc<RealWorkerDispatcher>,
@@ -378,10 +376,6 @@ impl Platform for RealWorkerPlatform {
             os,
             target: PlatformTarget::Native,
         }
-    }
-
-    fn background_executor(&self) -> BackgroundExecutor {
-        self.background_executor.clone()
     }
 
     fn foreground_executor(&self) -> ForegroundExecutor {
@@ -489,8 +483,6 @@ impl Platform for RealWorkerPlatform {
 
     fn on_system_wake(&self, _callback: Box<dyn FnMut()>) {}
 
-    fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {}
-
     fn set_dock_menu(&self, _menu: Vec<MenuItem>, _keymap: &Keymap) {}
 
     fn on_app_menu_action(&self, _callback: Box<dyn FnMut(&dyn Action)>) {}
@@ -572,10 +564,6 @@ impl Platform for RealWorkerPlatform {
         Box::new(DummyKeyboardLayout)
     }
 
-    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
-        Rc::new(DummyKeyboardMapper)
-    }
-
     fn on_keyboard_layout_change(&self, _callback: Box<dyn FnMut()>) {}
 }
 
@@ -593,8 +581,6 @@ impl Drop for WorkerGuard {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 /// Runs a GPUI `Application` backed by a real non-test OS worker thread and a
 /// stub `PlatformWindow`, so `cx.background_spawn` executes on a genuine
 /// background thread and `Platform::prompt_for_new_path` can inject native errors.
@@ -614,10 +600,8 @@ pub fn run_with_real_worker(body: impl FnOnce(&mut App, RealWorkerControl) + 'st
         handle: Some(handle),
     };
 
-    let background_executor = BackgroundExecutor::new(dispatcher.clone());
     let foreground_executor = ForegroundExecutor::new(dispatcher.clone());
     let platform = Rc::new(RealWorkerPlatform {
-        background_executor,
         foreground_executor,
         text_system: Arc::new(NoopTextSystem),
         dispatcher,

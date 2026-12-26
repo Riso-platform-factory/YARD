@@ -2,11 +2,9 @@
 mod support;
 
 use accesskit_consumer::{FilterResult, Tree as ConsumerTree};
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     IntoElement, TestAppContext,
-    accesskit::{NodeId, Orientation, Role, Toggled, Tree, TreeId, TreeUpdate},
+    accesskit::{NodeId, Orientation, Role, Toggled, TreeId, TreeInfo, TreeUpdate},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -253,8 +251,6 @@ fn accessibility_exposes_radio_toggles_and_set_metadata() {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 fn published_group(selected: Option<usize>) -> ConsumerTree {
     let (mut group, options) = group(selected, false, false).a11y_nodes();
     let root = NodeId(1);
@@ -263,7 +259,7 @@ fn published_group(selected: Option<usize>) -> ConsumerTree {
     ConsumerTree::new(
         TreeUpdate {
             nodes: std::iter::once((root, group)).chain(options).collect(),
-            tree: Some(Tree::new(root)),
+            tree: Some(TreeInfo::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         },

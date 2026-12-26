@@ -7,15 +7,13 @@ pub use component::{
 };
 
 use crate::{ActionRow, Button, Label, Space, color, v_flex};
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     A11ySubtreeBuilder, AnyView, App, Bounds, Context, Corners, Div, Edges, Element, ElementId,
     EntityId, EventEmitter, ExternalPaths, Global, GlobalElementId, Hitbox, HitboxId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
     PathPromptOptions, Pixels, Render, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, WindowId,
-    accesskit::{Action, Live, Node, NodeId, Role, Tree, TreeId, TreeUpdate},
+    accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
     canvas, div, px, quad,
 };
 use std::{
@@ -62,8 +60,6 @@ pub struct FileDropTarget {
 
 impl EventEmitter<FilesDropped> for FileDropTarget {}
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 impl FileDropTarget {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self {
@@ -257,7 +253,7 @@ impl FileDropTarget {
         nodes.push((group_id, group));
         TreeUpdate {
             nodes,
-            tree: Some(Tree::new(group_id)),
+            tree: Some(TreeInfo::new(group_id)),
             tree_id: TreeId::ROOT,
             focus: group_id,
         }

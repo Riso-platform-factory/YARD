@@ -5,15 +5,13 @@
 //! button labeling.
 
 use accesskit_consumer::{Tree, common_filter};
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyBinding, KeyUpEvent, Keystroke, Modifiers, MouseButton, ParentElement, Pixels,
     Point, Render, Styled, TestAppContext, VisualTestContext, Window,
     accesskit::{
-        Action, Node, NodeId, Role, TextPosition, TextSelection, Toggled, Tree as AccessKitTree,
-        TreeId, TreeUpdate,
+        Action, Node, NodeId, Role, TextPosition, TextSelection, Toggled, TreeId, TreeInfo,
+        TreeUpdate,
     },
     div, point, px, size,
 };
@@ -208,8 +206,6 @@ fn node_map(update: &TreeUpdate) -> NodeMap<'_> {
     map
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 /// Validates that every child, text selection endpoint, line link, and active
 /// descendant in `update` points to an existing node in `update`, and extracts
 /// the Document subtree as a standalone `TreeUpdate` for `accesskit_consumer`.
@@ -301,7 +297,7 @@ fn validate_and_extract_document(update: &TreeUpdate, context: &str) -> (NodeId,
 
     let doc_update = TreeUpdate {
         nodes: reachable,
-        tree: Some(AccessKitTree::new(doc_id)),
+        tree: Some(TreeInfo::new(doc_id)),
         tree_id: TreeId::ROOT,
         focus: doc_id,
     };

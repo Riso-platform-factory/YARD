@@ -4,13 +4,11 @@
 //! rows, 1 MB lines, NUL bytes, and case-insensitive bare URL schemes.
 
 use accesskit_consumer::Tree;
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
     AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     Modifiers, MouseButton, ParentElement, Pixels, Render, ScrollHandle,
     StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext, Window,
-    accesskit::{Node, NodeId, Role, Toggled, Tree as AccessKitTree, TreeId, TreeUpdate},
+    accesskit::{Node, NodeId, Role, Toggled, TreeId, TreeInfo, TreeUpdate},
     div, point, px, size,
 };
 use std::{
@@ -228,8 +226,6 @@ impl HostileFixture {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 fn validate_tree_update(update: &TreeUpdate, context: &str) -> (NodeId, TreeUpdate) {
     assert!(
         !update.nodes.is_empty(),
@@ -291,7 +287,7 @@ fn validate_tree_update(update: &TreeUpdate, context: &str) -> (NodeId, TreeUpda
 
     let doc_update = TreeUpdate {
         nodes: reachable,
-        tree: Some(AccessKitTree::new(doc_id)),
+        tree: Some(TreeInfo::new(doc_id)),
         tree_id: TreeId::ROOT,
         focus: doc_id,
     };

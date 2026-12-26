@@ -4,9 +4,7 @@
 //! localization (including keeping literal `"Window"` on macOS while translating its
 //! native title through `yard_shell.window`, as #21 requires).
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-use gpui::{App, OsAction, OwnedMenu, OwnedMenuItem, TestAppContext};
+use gpui::{App, Menu, MenuItem, OsAction, TestAppContext};
 use serde_json::json;
 use yard_test::{TestApp, capture_logs};
 
@@ -69,14 +67,12 @@ fn bound_keys(cx: &App, action: &dyn gpui::Action) -> Vec<String> {
         .collect()
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-fn extract_entries(menu: &OwnedMenu, cx: &App) -> Vec<MenuEntry> {
+fn extract_entries(menu: &Menu, cx: &App) -> Vec<MenuEntry> {
     menu.items
         .iter()
         .map(|item| match item {
-            OwnedMenuItem::Separator => MenuEntry::Separator,
-            OwnedMenuItem::Action {
+            MenuItem::Separator => MenuEntry::Separator,
+            MenuItem::Action {
                 name,
                 action,
                 os_action,
@@ -87,10 +83,10 @@ fn extract_entries(menu: &OwnedMenu, cx: &App) -> Vec<MenuEntry> {
                 os_action: os_action.map(ExpectedOsAction::from),
                 keys: bound_keys(cx, action.as_ref()),
             },
-            OwnedMenuItem::Submenu(sub) => {
+            MenuItem::Submenu(sub) => {
                 panic!("unexpected submenu {:?} in menu {:?}", sub.name, menu.name)
             }
-            OwnedMenuItem::SystemMenu(sys) => {
+            MenuItem::SystemMenu(sys) => {
                 panic!(
                     "unexpected system menu {:?} in menu {:?}",
                     sys.name, menu.name
@@ -143,7 +139,7 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
 
         cx.read(|cx| {
             assert_eq!(yard_i18n::locale(cx).as_str(), "en");
-            let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+            let menus = cx.get_menus().expect("GPUI App stores the menus");
             let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
             assert_eq!(
                 names,
@@ -407,7 +403,7 @@ fn sample_app_menus_translate_to_vietnamese_while_keeping_macos_window_name(
         // First boot in English to record the English labels for direct comparison.
         let app = boot_sample_app(cx, json!({}));
         let en_menus: Vec<(String, Vec<MenuEntry>)> = cx.read(|cx| {
-            let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+            let menus = cx.get_menus().expect("GPUI App stores the menus");
             menus
                 .iter()
                 .map(|menu| (menu.name.to_string(), extract_entries(menu, cx)))
@@ -422,7 +418,7 @@ fn sample_app_menus_translate_to_vietnamese_while_keeping_macos_window_name(
 
         let vi_menus: Vec<(String, Vec<MenuEntry>)> = cx.read(|cx| {
             assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
-            let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+            let menus = cx.get_menus().expect("GPUI App stores the menus");
             menus
                 .iter()
                 .map(|menu| (menu.name.to_string(), extract_entries(menu, cx)))
@@ -463,7 +459,7 @@ fn sample_app_menus_translate_to_vietnamese_while_keeping_macos_window_name(
         {
             assert_eq!(
                 vi_menus[4].0, "Window",
-                "macOS Window menu must keep literal name \"Window\" in OwnedMenu even in Vietnamese"
+                "macOS Window menu must keep literal name \"Window\" even in Vietnamese"
             );
             assert!(
                 trace.lines()[before_switch..].iter().any(|line| {
@@ -560,7 +556,7 @@ fn sample_app_boots_directly_into_vietnamese_menus_and_keeps_macos_window_name(
 
         cx.read(|cx| {
             assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
-            let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+            let menus = cx.get_menus().expect("GPUI App stores the menus");
             assert_eq!(menus.len(), 5, "expected 5 standard menus");
             assert_eq!(menus[0].name.as_ref(), product_name);
             #[cfg(target_os = "macos")]

@@ -20,15 +20,13 @@ fn menus() -> Vec<gpui::Menu> {
     ]
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-/// The kind, label, and action name of one owned item.
-fn item(item: &gpui::OwnedMenuItem) -> (&'static str, &str, &'static str) {
+/// The kind, label, and action name of one menu item.
+fn item(item: &gpui::MenuItem) -> (&'static str, &str, &'static str) {
     match item {
-        gpui::OwnedMenuItem::Separator => ("separator", "", ""),
-        gpui::OwnedMenuItem::Action { name, action, .. } => ("action", name, action.name()),
-        gpui::OwnedMenuItem::Submenu(menu) => ("submenu", menu.name.as_ref(), ""),
-        gpui::OwnedMenuItem::SystemMenu(menu) => ("system", menu.name.as_ref(), ""),
+        gpui::MenuItem::Separator => ("separator", "", ""),
+        gpui::MenuItem::Action { name, action, .. } => ("action", name, action.name()),
+        gpui::MenuItem::Submenu(menu) => ("submenu", menu.name.as_ref(), ""),
+        gpui::MenuItem::SystemMenu(menu) => ("system", menu.name.as_ref(), ""),
     }
 }
 
@@ -36,7 +34,7 @@ fn item(item: &gpui::OwnedMenuItem) -> (&'static str, &str, &'static str) {
 fn set_menus_gives_gpui_the_menus_unchanged(cx: &mut TestAppContext) {
     cx.update(|cx| {
         yard_shell::set_menus(cx, menus());
-        let shown = cx.get_menus().expect("the test platform keeps the menus");
+        let shown = cx.get_menus().expect("GPUI App stores the menus");
         let names: Vec<&str> = shown.iter().map(|menu| menu.name.as_ref()).collect();
         assert_eq!(names, ["yard", "View"]);
         let items: Vec<Vec<(&'static str, &str, &'static str)>> = shown

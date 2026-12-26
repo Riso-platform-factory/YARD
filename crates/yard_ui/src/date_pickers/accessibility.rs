@@ -5,12 +5,10 @@ use gpui::{
     App, Div, FocusHandle, Stateful, StatefulInteractiveElement, Window,
     accesskit::{Action, ActionData, Node, NodeId},
 };
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[cfg(any(test, feature = "test-support"))]
 use gpui::{
     Context, ElementId, Entity, Global, ParentElement, Styled, Subscription, WeakEntity, WindowId,
-    accesskit::{Rect, Tree, TreeId, TreeUpdate},
+    accesskit::{Rect, TreeId, TreeInfo, TreeUpdate},
     canvas,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -209,8 +207,6 @@ impl DatePicker {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[cfg(any(test, feature = "test-support"))]
 impl Rendered {
     pub(super) fn snapshot(&self, window: &Window) -> TreeUpdate {
@@ -240,7 +236,7 @@ impl Rendered {
         }
         TreeUpdate {
             nodes,
-            tree: Some(Tree::new(PICKER)),
+            tree: Some(TreeInfo::new(PICKER)),
             tree_id: TreeId::ROOT,
             focus,
         }

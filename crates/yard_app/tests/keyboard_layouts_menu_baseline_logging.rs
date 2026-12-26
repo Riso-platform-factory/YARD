@@ -8,9 +8,7 @@ mod support;
 #[path = "support/keyboard_layout_trace.rs"]
 mod trace;
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
-use gpui::{KeyBinding, Menu, MenuItem, OwnedMenuItem, TestAppContext};
+use gpui::{KeyBinding, Menu, MenuItem, TestAppContext};
 use std::cell::RefCell;
 use support::{Late, TestPaths, bindings};
 use trace::Trace;
@@ -19,8 +17,6 @@ use yard_keymap::rebuild_bindings;
 use yard_product::Product;
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[gpui::test]
 fn rebuild_refreshes_menus_for_a_direct_binding_added_since_the_last_install(
     cx: &mut TestAppContext,
@@ -55,11 +51,11 @@ fn rebuild_refreshes_menus_for_a_direct_binding_added_since_the_last_install(
                     secret_store: Some(SecretStore::memory()),
                 },
             );
-            let menus = cx.get_menus().expect("the test platform stores its menus");
+            let menus = cx.get_menus().expect("GPUI App stores the menus");
             assert_eq!(menus.len(), 1);
             assert!(matches!(
                 menus[0].items.as_slice(),
-                [OwnedMenuItem::Action { action, .. }] if action.name() == "layout_late::Late"
+                [MenuItem::Action { action, .. }] if action.name() == "layout_late::Late"
             ));
 
             let keymap = cx.key_bindings();

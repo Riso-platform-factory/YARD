@@ -6,11 +6,9 @@
 //!   seam reports unavailable (as on Wayland), and translates both the label and unavailable
 //!   announcement in `vi`.
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 use gpui::{
-    AnyWindowHandle, App, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext, Window,
-    WindowId, WindowOptions,
+    AnyWindowHandle, App, MenuItem, Modifiers, TestAppContext, VisualTestContext, Window, WindowId,
+    WindowOptions,
     accesskit::{Action as A11yAction, Role, Toggled},
     px, size,
 };
@@ -170,8 +168,6 @@ fn menu_row_selector(index: usize) -> &'static str {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[gpui::test]
 fn sample_app_window_menu_tracks_always_on_top_across_windows_unavailability_and_locale(
     cx: &mut TestAppContext,
@@ -195,7 +191,7 @@ fn sample_app_window_menu_tracks_always_on_top_across_windows_unavailability_and
                 bound_keys_for_name(cx, "yard::ToggleAlwaysOnTop").is_empty(),
                 "yard::ToggleAlwaysOnTop must have no default key on any platform"
             );
-            let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+            let menus = cx.get_menus().expect("GPUI App stores the menus");
             let window_menu = menus
                 .iter()
                 .find(|menu| menu.name == "Window")
@@ -203,7 +199,7 @@ fn sample_app_window_menu_tracks_always_on_top_across_windows_unavailability_and
             assert!(
                 window_menu.items.iter().any(|item| matches!(
                     item,
-                    OwnedMenuItem::Action { name, action, .. }
+                    MenuItem::Action { name, action, .. }
                         if name == "Always on Top" && action.name() == "yard::ToggleAlwaysOnTop"
                 )),
                 "Window menu must include Always on Top (yard::ToggleAlwaysOnTop)"
@@ -297,13 +293,13 @@ fn sample_app_window_menu_tracks_always_on_top_across_windows_unavailability_and
         click(&mut first_visual, window_selector);
 
         // 4. Vietnamese locale translates both the label and the unavailable description while
-        //    keeping macOS's literal "Window" menu name in OwnedMenu.
+        //    keeping macOS's literal "Window" menu name.
         app.write_settings(cx, json!({ "language": { "locale": "vi" } }));
         draw(&mut first_visual);
 
         #[cfg(target_os = "macos")]
         cx.read(|cx| {
-            let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+            let menus = cx.get_menus().expect("GPUI App stores the menus");
             assert_eq!(
                 menus[4].name.as_ref(),
                 "Window",
@@ -333,24 +329,22 @@ fn sample_app_window_menu_tracks_always_on_top_across_windows_unavailability_and
     });
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 fn topmost_menu_state(cx: &App) -> Option<(bool, bool)> {
-    fn find_item(items: &[OwnedMenuItem]) -> Option<(bool, bool)> {
+    fn find_item(items: &[MenuItem]) -> Option<(bool, bool)> {
         items.iter().find_map(|item| match item {
-            OwnedMenuItem::Action {
+            MenuItem::Action {
                 action,
                 checked,
                 disabled,
                 ..
             } if action.name() == "yard::ToggleAlwaysOnTop" => Some((*checked, *disabled)),
-            OwnedMenuItem::Submenu(menu) => find_item(&menu.items),
+            MenuItem::Submenu(menu) => find_item(&menu.items),
             _ => None,
         })
     }
 
     cx.get_menus()
-        .expect("GPUI test platform exposes menus")
+        .expect("GPUI App stores the menus")
         .iter()
         .find_map(|menu| find_item(&menu.items))
 }

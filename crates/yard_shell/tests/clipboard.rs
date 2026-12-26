@@ -77,8 +77,6 @@ fn clipboard_round_trips_and_returns_none_for_a_missing_kind(cx: &mut TestAppCon
     });
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[gpui::test]
 fn clipboard_refuses_inputs_over_each_limit_on_read_and_write(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -129,7 +127,7 @@ fn clipboard_refuses_inputs_over_each_limit_on_read_and_write(cx: &mut TestAppCo
             ("IHDR height limit", grayscale_png_header(1, 8193)),
             ("IHDR total pixel limit", grayscale_png_header(4097, 4096)),
         ] {
-            let item = ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png.clone()));
+            let item = ClipboardItem::new_image(&Image::from_bytes(ImageFormat::PNG, png.clone()));
             check(
                 label,
                 ClipboardKind::Image,
@@ -155,8 +153,6 @@ fn clipboard_refuses_inputs_over_each_limit_on_read_and_write(cx: &mut TestAppCo
     });
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[gpui::test]
 fn clipboard_checks_png_headers_without_decoding_pixels(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -164,7 +160,7 @@ fn clipboard_checks_png_headers_without_decoding_pixels(cx: &mut TestAppContext)
         TestClipboard::install(cx, true, true);
         // The IHDR is valid and at both limits. There is no pixel data to decode.
         let png = grayscale_png_header(8192, 2048);
-        let item = ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png.clone()));
+        let item = ClipboardItem::new_image(&Image::from_bytes(ImageFormat::PNG, png.clone()));
         let value = ClipboardValue::Image(png.into());
         cx.write_to_clipboard(item.clone());
         let read = ext.read_clipboard(cx, ClipboardKind::Image);
@@ -175,8 +171,6 @@ fn clipboard_checks_png_headers_without_decoding_pixels(cx: &mut TestAppContext)
     });
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[gpui::test]
 fn clipboard_refuses_other_image_formats_without_decoding(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -184,9 +178,9 @@ fn clipboard_refuses_other_image_formats_without_decoding(cx: &mut TestAppContex
         TestClipboard::install(cx, true, true);
         // Recognizable signatures with no decodable raster payload.
         let formats = [
-            (ImageFormat::Tiff, b"II\x2a\0".as_slice()),
-            (ImageFormat::Bmp, b"BM".as_slice()),
-            (ImageFormat::Jpeg, b"\xff\xd8\xff".as_slice()),
+            (ImageFormat::TIFF, b"II\x2a\0".as_slice()),
+            (ImageFormat::BMP, b"BM".as_slice()),
+            (ImageFormat::JPEG, b"\xff\xd8\xff".as_slice()),
         ];
         let results = formats.map(|(format, bytes)| {
             cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(

@@ -10,8 +10,8 @@
 
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, App, AppContext, BackgroundExecutor, Context, Entity, EntityInputHandler,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyUpEvent, Keystroke, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
+    ForegroundExecutor, InteractiveElement, IntoElement, KeyUpEvent, Keystroke, ParentElement,
     Render, Styled, Task, TestAppContext, TestDispatcher, VisualTestContext, Window, div, px, size,
 };
 use std::{
@@ -725,13 +725,11 @@ impl LogFixture {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 /// Builds a `Task<Vec<CompletionItem>>` whose runnable is dropped without
 /// running so `task.fallible().await` yields `None` deterministically.
 fn failing_pending_task() -> Task<Vec<CompletionItem>> {
     let disposable = Arc::new(TestDispatcher::new(0));
-    let executor = BackgroundExecutor::new(disposable.clone());
+    let executor = ForegroundExecutor::new(disposable.clone()).background_executor();
     let task = executor.spawn(async { Vec::new() });
     disposable.drain_tasks();
     task

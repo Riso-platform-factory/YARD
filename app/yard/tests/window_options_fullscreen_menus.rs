@@ -5,10 +5,8 @@
 //! - on macOS, AppKit adds its own full-screen item to `View`, so YARD adds no duplicate item
 //!   while binding `yard::ToggleFullScreen` to `ctrl-cmd-f` per window.
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[cfg(target_os = "macos")]
-use gpui::OwnedMenuItem;
+use gpui::MenuItem;
 use gpui::{AnyWindowHandle, App, TestAppContext, VisualTestContext, px, size};
 #[cfg(not(target_os = "macos"))]
 use gpui::{Modifiers, accesskit::Role};
@@ -112,8 +110,6 @@ fn menu_row_selector(index: usize) -> &'static str {
     }
 }
 
-// TODO(gpui-deprecations): https://github.com/Riso-platform-factory/YARD/issues/199
-#[allow(deprecated)]
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn macos_sample_app_binds_toggle_fullscreen_without_adding_a_duplicate_view_item(
@@ -132,10 +128,10 @@ fn macos_sample_app_binds_toggle_fullscreen_without_adding_a_duplicate_view_item
                 "macOS must bind yard::ToggleFullScreen to ctrl-cmd-f"
             );
 
-            let menus = cx.get_menus().expect("GPUI test platform exposes menus");
+            let menus = cx.get_menus().expect("GPUI App stores the menus");
             for menu in &menus {
                 for item in &menu.items {
-                    if let OwnedMenuItem::Action { name, action, .. } = item {
+                    if let MenuItem::Action { name, action, .. } = item {
                         assert_ne!(
                             action.name(),
                             "yard::ToggleFullScreen",

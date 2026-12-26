@@ -23,7 +23,7 @@ An application initializes `yard_log` before any other engine:
 - Written through standard `log` macros (`log::error!`, `log::warn!`, `log::info!`, `log::debug!`, `log::trace!`) backed by `zlog`.
 - Stored in `<logs>/<Name>.log`, with the previous run rotated to `<logs>/<Name>.log.old`.
 - The first line of each run identifies the product: `<name> <version> (<identifier>) starting`.
-- Filter verbosity with `<PREFIX>_LOG` (for the sample app, `YARD_LOG`).
+- Filter verbosity with `<PREFIX>_LOG` (for the sample app, `YARD_LOG`): a level (default `info`), then optional `module=level` entries, comma-separated. It is the only variable that does: `CI`, `RUST_LOG` and `ZED_LOG` do not change YARD's diagnostic log.
 - A panic hook writes the panic message and backtrace to the diagnostic log, marks the lifecycle trace as failed, flushes, and aborts the process, on every operating system and every thread. Panics that YARD catches on purpose (a `yard_data` request or a background job) are handled there and do not abort; they register with `yard_log::register_panic_boundary`, which the hook checks before it formats anything. A panic before `open_files` writes the buffered early lines and the panic to `<Name>.log` once startup knows the logs folder (after the profile lock is taken), so an early crash leaves a trace; a normal start writes nothing there before `open_files`.
 
 ## Lifecycle Trace

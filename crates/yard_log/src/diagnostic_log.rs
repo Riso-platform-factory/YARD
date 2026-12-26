@@ -4,9 +4,9 @@
 
 use super::lifecycle_trace::{KNOWN_ERRORS, Lifecycle, LifecycleLayer, Message, Phase, writer};
 use gpui::App;
+use log::LevelFilter;
 use std::{
     backtrace::Backtrace,
-    collections::HashMap,
     fs::{self, File},
     io::IsTerminal,
     path::{Path, PathBuf},
@@ -19,6 +19,7 @@ use std::{
 };
 use tracing_subscriber::{EnvFilter, prelude::*};
 use yard_product::Product;
+use zlog::filter::{EnabledStatus, ScopeMap};
 
 static PRODUCT: OnceLock<Product> = OnceLock::new();
 static DIAGNOSTIC_PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -65,6 +66,93 @@ static EARLY: Mutex<Option<Vec<Early>>> = Mutex::new(Some(Vec::new()));
 static OPENED: AtomicBool = AtomicBool::new(false);
 
 struct Logger;
+
+// zlog's env_config is private, and process_env gives ZED_LOG, RUST_LOG
+// and CI precedence over the product. Use its scope matcher with our own
+// global fallback. Keep these defaults in sync with zlog's DEFAULT_FILTERS.
+const DEFAULT_FILTERS: &[(&str, LevelFilter)] = &[
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    ("zbus", LevelFilter::Warn),
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
+    ("naga::back::spv::writer", LevelFilter::Warn),
+    ("usvg::parser", LevelFilter::Error),
+    ("simplecss::selector", LevelFilter::Error),
+    ("pet", LevelFilter::Warn),
+];
+
+static DIAGNOSTIC_FILTER: OnceLock<DiagnosticFilter> = OnceLock::new();
+
+struct DiagnosticFilter {
+    global: LevelFilter,
+    max_level: LevelFilter,
+    scopes: ScopeMap,
+}
+
+type Directives<'a> = Vec<(&'a str, LevelFilter)>;
+
+fn parse_diagnostic_filter(filter: &str) -> Result<(LevelFilter, Directives<'_>), String> {
+    fn parse_level(level: &str) -> Option<LevelFilter> {
+        if level.eq_ignore_ascii_case("none") {
+            Some(LevelFilter::Off)
+        } else {
+            level.parse().ok()
+        }
+    }
+
+    let mut global = None;
+    let mut directives = Vec::new();
+    for directive in filter.split(',') {
+        let (name, level) = match directive.split_once('=') {
+            Some((_, level)) if level.contains('=') => {
+                return Err(format!("Invalid directive: {directive}"));
+            }
+            Some((name, level)) => {
+                let level = level.trim();
+                let level = parse_level(level).ok_or_else(|| format!("Invalid level: {level}"))?;
+                (name, level)
+            }
+            None => {
+                if let Some(level) = parse_level(directive.trim()) {
+                    if global.replace(level).is_some() {
+                        return Err("Cannot set multiple max levels".into());
+                    }
+                    continue;
+                }
+                (directive, LevelFilter::Trace)
+            }
+        };
+        let name = name.trim().trim_end_matches(".rs");
+        if !name.is_empty() {
+            directives.push((name, level));
+        }
+    }
+    Ok((global.unwrap_or(LevelFilter::Info), directives))
+}
+
+fn init_diagnostic_filter(prefix: &str) {
+    let value = std::env::var(format!("{prefix}_LOG")).unwrap_or_default();
+    let (global, directives) = parse_diagnostic_filter(&value).unwrap_or_else(|error| {
+        eprintln!("Failed to parse log filter: {error}");
+        (LevelFilter::Info, Vec::new())
+    });
+    let settings = directives
+        .iter()
+        .map(|(name, level)| (name.to_string(), level.to_string()))
+        .collect();
+    let max_level = directives
+        .iter()
+        .chain(DEFAULT_FILTERS)
+        .fold(global, |max, (_, level)| max.max(*level));
+    let scopes = ScopeMap::new_from_settings_and_env(&settings, None, DEFAULT_FILTERS);
+    DIAGNOSTIC_FILTER
+        .set(DiagnosticFilter {
+            global,
+            max_level,
+            scopes,
+        })
+        .unwrap_or_else(|_| panic!("diagnostic filter initialized twice"));
+    zlog::filter::refresh_from_settings(&settings);
+}
 
 /// Configures the pre-open panic destination without touching the filesystem.
 pub fn set_emergency_log_path(path: &Path) {
@@ -160,15 +248,51 @@ pub(crate) fn write_diagnostic(record: &log::Record<'_>) {
         return;
     }
     if !keep(record) {
-        log::Log::log(&zlog::Zlog {}, record);
+        submit_diagnostic(record);
     }
+}
+
+fn submit_diagnostic(record: &log::Record<'_>) {
+    let filter = DIAGNOSTIC_FILTER
+        .get()
+        .expect("diagnostic filter installed");
+    let level = record.level();
+    if level > filter.max_level {
+        return;
+    }
+    // Match zlog::Zlog's crate scope and target lookup, and retain the
+    // original module path for the sink.
+    let module_path = record.module_path().or(record.file());
+    let mut scope = [""; zlog::SCOPE_DEPTH_MAX];
+    if let Some(path) = module_path {
+        scope[0] = path.split("::").next().unwrap_or_default();
+    }
+    match filter
+        .scopes
+        .is_enabled(&scope, Some(record.target()), level)
+    {
+        EnabledStatus::Disabled => return,
+        EnabledStatus::NotConfigured if level > filter.global => return,
+        _ => {}
+    }
+    scope[0] = module_path.unwrap_or("*unknown*");
+    zlog::sink::submit(zlog::sink::Record {
+        scope,
+        level,
+        message: record.args(),
+        module_path,
+        line: record.line(),
+    });
 }
 
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         !is_suppressed_dependency(metadata.target())
             && !(metadata.level() > log::Level::Warn && is_http_stack(metadata.target()))
-            && (zlog::Zlog {}.enabled(metadata) || LIFECYCLE.get().is_some())
+            && (LIFECYCLE.get().is_some()
+                || DIAGNOSTIC_FILTER
+                    .get()
+                    .is_some_and(|filter| metadata.level() <= filter.max_level))
     }
 
     fn log(&self, record: &log::Record<'_>) {
@@ -302,8 +426,7 @@ pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
     log::set_logger(&Logger)
         .unwrap_or_else(|error| panic!("could not install {name} logger: {error}"));
     log::set_max_level(log::LevelFilter::max());
-    zlog::process_env(std::env::var(format!("{prefix}_LOG")).ok());
-    zlog::filter::refresh_from_settings(&HashMap::default());
+    init_diagnostic_filter(&prefix);
     // The identification is the first line, before anything `setup` logs.
     log::info!("{name} {app_version} ({identifier}) starting");
     std::panic::set_hook(Box::new(|panic| {
@@ -462,8 +585,7 @@ pub fn open_files(logs: &Path) {
         };
         kept += lines.len();
         for line in &lines {
-            use log::Log as _;
-            zlog::Zlog {}.log(
+            submit_diagnostic(
                 &log::Record::builder()
                     .level(line.level)
                     .target(&line.target)

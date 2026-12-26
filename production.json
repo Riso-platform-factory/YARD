@@ -287,19 +287,19 @@
   },
   "yard_settings/schema": {
     "files": {
-      "crates/yard_settings/src/schema.rs": "42569fd14df43bc5"
+      "crates/yard_settings/src/schema.rs": "92983ffe2e6b798a"
     },
     "promoted": "2026-12-26"
   },
   "yard_settings/sections": {
     "files": {
-      "crates/yard_settings/src/sections.rs": "4b8cf37026f93d0c"
+      "crates/yard_settings/src/sections.rs": "b533a6e194f6f256"
     },
     "promoted": "2026-12-26"
   },
   "yard_settings/write": {
     "files": {
-      "crates/yard_settings/src/write.rs": "12539fe41f782944"
+      "crates/yard_settings/src/write.rs": "994a4cedaaa3f644"
     },
     "promoted": "2026-12-26"
   },

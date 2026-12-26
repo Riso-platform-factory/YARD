@@ -24,6 +24,7 @@ impl<T: 'static> Global for Section<T> {}
 struct Entry {
     key: &'static str,
     applied: Option<Value>,
+    defaults: Option<Value>,
     apply: fn(&Map<String, Value>, &mut App) -> Result<(), String>,
 }
 
@@ -115,7 +116,8 @@ fn changed_sections(
 }
 
 fn apply<T: Settings>(content: &Map<String, Value>, cx: &mut App) -> Result<(), String> {
-    let value = effective_section::<T>(content, cx)?.unwrap_or_default();
+    let defaults = field_defaults(cx, T::KEY);
+    let value = effective_section::<T>(content, cx, defaults)?.unwrap_or_default();
     cx.set_global(Section(value));
     Ok(())
 }
@@ -175,44 +177,137 @@ pub(crate) fn policy_fields(cx: &App, section: &str) -> Option<Map<String, Value
         .cloned()
 }
 
-// Validate an effective copy; callers retain the raw user representation for persistence.
+// Check before cloning or invoking serde, which also recurse through the value.
+fn bounded_value(value: &Value) -> bool {
+    let mut pending = vec![(value, 0)];
+    let mut steps = 4096usize;
+    while let Some((value, depth)) = pending.pop() {
+        if steps == 0 || depth > 128 {
+            return false;
+        }
+        steps -= 1;
+        match value {
+            Value::Array(items) => {
+                if items.len() > steps {
+                    return false;
+                }
+                pending.extend(items.iter().map(|item| (item, depth + 1)));
+            }
+            Value::Object(items) => {
+                if items.len() > steps {
+                    return false;
+                }
+                pending.extend(items.values().map(|item| (item, depth + 1)));
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+// Only sections opted in at first registration have defaults for per-field decoding.
+pub(crate) fn field_defaults<'a>(cx: &'a App, key: &str) -> Option<&'a Value> {
+    cx.try_global::<Store>()?
+        .entries
+        .iter()
+        .find(|entry| entry.key == key)?
+        .defaults
+        .as_ref()
+}
+
+pub(crate) struct DecodedSection<T> {
+    pub value: Result<T, ()>,
+    pub invalid_fields: Vec<String>,
+    // Over-budget fields are skipped, but cannot be diagnosed or repaired without serde.
+    unbounded: Vec<String>,
+}
+
+impl<T> DecodedSection<T> {
+    pub fn skipped(&self) -> impl Iterator<Item = &String> {
+        self.invalid_fields.iter().chain(&self.unbounded)
+    }
+}
+
+// Decode an effective copy. Only the caller's raw representation goes back to disk.
 pub(crate) fn decode_with_policy<T: Settings>(
-    value: &Value,
+    fields: &Map<String, Value>,
     policy: Option<&Map<String, Value>>,
-) -> Result<T, ()> {
-    let Some(policy) = policy else {
-        return T::deserialize(value).map_err(|_| ());
-    };
-    let mut fields = value.as_object().cloned().ok_or(())?;
-    fields.extend(policy.clone());
-    T::deserialize(Value::Object(fields)).map_err(|_| ())
+    defaults: Option<&Value>,
+) -> DecodedSection<T> {
+    let mut invalid_fields = Vec::new();
+    let mut unbounded = Vec::new();
+    let defaults = defaults
+        .filter(|value| bounded_value(value))
+        .and_then(Value::as_object);
+    let mut base = defaults.unwrap_or(fields).clone();
+    if let Some(policy) = policy {
+        base.extend(policy.clone());
+    }
+    let mut merged = Value::Object(base);
+    if defaults.is_some() {
+        // Each field is tried independently so the order in the file cannot affect recovery.
+        let base = merged.clone();
+        for (key, value) in fields {
+            if policy.is_some_and(|locked| locked.contains_key(key)) {
+                continue;
+            }
+            if !bounded_value(value) {
+                unbounded.push(key.clone());
+                continue;
+            }
+            let mut candidate = base.clone();
+            candidate[key] = value.clone();
+            if serde_json::from_value::<T>(candidate).is_ok() {
+                merged[key] = value.clone();
+            } else {
+                invalid_fields.push(key.clone());
+            }
+        }
+    }
+    DecodedSection {
+        value: serde_json::from_value(merged).map_err(|_| ()),
+        invalid_fields,
+        unbounded,
+    }
 }
 
 fn effective_section<T: Settings>(
     content: &Map<String, Value>,
     cx: &App,
+    defaults: Option<&Value>,
 ) -> Result<Option<T>, String> {
-    let Some(policy) = cx
+    let policy = cx
         .global::<Store>()
         .policies
         .get(T::KEY)
-        .and_then(Value::as_object)
-    else {
+        .and_then(Value::as_object);
+    if defaults.is_none() && policy.is_none() {
         return decode_section::<T>(content);
+    }
+    let empty = Map::new();
+    let fields = match content.get(T::KEY) {
+        Some(Value::Object(fields)) => fields,
+        Some(_) => return Err("the section is not a JSON object".into()),
+        None if policy.is_none() => return Ok(None),
+        None => &empty,
     };
-    // A saved locked value is shadowed before validation, so it cannot invalidate siblings.
-    let user = content
-        .get(T::KEY)
-        .cloned()
-        .unwrap_or_else(|| Value::Object(Map::new()));
-    decode_with_policy::<T>(&user, Some(policy))
-        .or_else(|_| T::deserialize(Value::Object(policy.clone())).map_err(|_| ()))
+    let decoded = decode_with_policy::<T>(fields, policy, defaults);
+    let skipped: Vec<_> = decoded.skipped().collect();
+    if !skipped.is_empty() {
+        log::warn!("section {} skipped fields: {skipped:?}", T::KEY);
+    }
+    decoded
+        .value
         .map(Some)
         .map_err(|_| "section fields do not match their expected types".into())
 }
 
 /// Publishes a section's file value or defaults, keeping its first registration.
 pub fn register<T: Settings>(cx: &mut App) {
+    register_with_defaults::<T>(cx, None);
+}
+
+pub(crate) fn register_with_defaults<T: Settings>(cx: &mut App, defaults: Option<Value>) {
     let _group = tracing::info_span!("settings-register", section = T::KEY).entered();
     let store = cx
         .try_global::<Store>()
@@ -222,12 +317,17 @@ pub fn register<T: Settings>(cx: &mut App) {
         log::error!("section {key} is already registered");
         return;
     }
-    let (value, from) = match effective_section::<T>(&store.content, cx) {
+    let (value, from) = match effective_section::<T>(&store.content, cx, defaults.as_ref()) {
         Ok(Some(value)) => (value, "file"),
         Ok(None) => (T::default(), "defaults"),
         Err(reason) => {
             log::warn!("section {key} cannot be read: {reason}");
-            (T::default(), "defaults")
+            // A malformed or inseparable section must still honor startup policy.
+            let fallback = effective_section::<T>(&Map::new(), cx, defaults.as_ref())
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            (fallback, "defaults")
         }
     };
     let applied = store.content.get(key).cloned();
@@ -235,6 +335,7 @@ pub fn register<T: Settings>(cx: &mut App) {
     cx.global_mut::<Store>().entries.push(Entry {
         key,
         applied,
+        defaults,
         apply: apply::<T>,
     });
     tracing::debug!(from, "registered");
@@ -413,7 +514,11 @@ pub fn debug_write_count(cx: &App) -> usize {
 }
 /// Saved user representation, independent of defaults and policy.
 pub fn saved_section(cx: &App, section: &str) -> Option<Value> {
-    cx.global::<Store>().content.get(section).cloned()
+    saved_section_ref(cx, section).cloned()
+}
+
+pub(crate) fn saved_section_ref<'a>(cx: &'a App, section: &str) -> Option<&'a Value> {
+    cx.global::<Store>().content.get(section)
 }
 
 /// Whether the application has initialized its settings store.

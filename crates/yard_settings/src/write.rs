@@ -41,14 +41,20 @@ pub(crate) fn write_outcome<T: Settings + serde::Serialize>(
     let key = T::KEY;
     let _group = tracing::info_span!("settings-write", section = key, field).entered();
     let policy = sections::policy_fields(cx, key);
+    let defaults = sections::field_defaults(cx, key).cloned();
     let result = update_field::<T>(cx, field, |content| {
-        change_content_with_policy::<T>(content, field, value.clone(), policy.as_ref()).map_err(
-            |error| match error {
-                ChangeError::NotObject => NonObjectSection,
-                ChangeError::Decode(_) => InvalidValue,
-                ChangeError::Invalid(reason) => Invalid(reason),
-            },
+        change_content_with_policy::<T>(
+            content,
+            field,
+            value.clone(),
+            policy.as_ref(),
+            defaults.as_ref(),
         )
+        .map_err(|error| match error {
+            ChangeError::NotObject => NonObjectSection,
+            ChangeError::Decode(_) => InvalidValue,
+            ChangeError::Invalid(reason) => Invalid(reason),
+        })
     });
     match result {
         Ok(FieldUpdate {
@@ -271,7 +277,7 @@ fn change_content<T: Settings>(
     field: &str,
     value: Value,
 ) -> Result<Option<Content>, ChangeError> {
-    change_content_with_policy::<T>(content, field, value, None)
+    change_content_with_policy::<T>(content, field, value, None, None)
 }
 
 fn change_content_with_policy<T: Settings>(
@@ -279,6 +285,7 @@ fn change_content_with_policy<T: Settings>(
     field: &str,
     value: Value,
     policy: Option<&Map<String, Value>>,
+    defaults: Option<&Value>,
 ) -> Result<Option<Content>, ChangeError> {
     let section = content
         .entry(T::KEY)
@@ -286,7 +293,12 @@ fn change_content_with_policy<T: Settings>(
     let object = section.as_object_mut().ok_or(ChangeError::NotObject)?;
     let unchanged = object.get(field) == Some(&value);
     object.insert(field.to_owned(), value);
-    sections::decode_with_policy::<T>(section, policy)
+    let decoded = sections::decode_with_policy::<T>(object, policy, defaults);
+    if decoded.skipped().any(|key| key == field) {
+        return Err(ChangeError::Decode(()));
+    }
+    decoded
+        .value
         .map_err(ChangeError::Decode)?
         .validate()
         .map_err(ChangeError::Invalid)?;

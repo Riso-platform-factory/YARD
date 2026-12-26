@@ -1,251 +1,220 @@
+#[path = "../../../extensions/settings_editor/tests/support/repair_policy.rs"]
+mod policy;
+
 use gpui::TestAppContext;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use yard_settings::Settings;
+use std::{
+    collections::BTreeMap,
+    fs,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+use yard_settings::{Settings, get, init, invalid_fields, load, load_policies, register_described};
 
-#[derive(Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
-struct Probe {
+struct Nested {
+    background: String,
+}
+
+impl Default for Nested {
+    fn default() -> Self {
+        Self {
+            background: "#000000".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+struct NestedProbe {
+    nested: Nested,
+    greeting: String,
+}
+
+impl Settings for NestedProbe {
+    const KEY: &'static str = "nested_probe";
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+struct NestedArray {
+    items: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+struct NestedArrayProbe {
+    nested: NestedArray,
+    greeting: String,
+}
+
+impl Settings for NestedArrayProbe {
+    const KEY: &'static str = "nested_array_probe";
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+struct MapProbe {
+    colors: BTreeMap<String, String>,
+    greeting: String,
+}
+
+impl Settings for MapProbe {
+    const KEY: &'static str = "map_probe";
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+struct TypedShapesProbe {
+    nullable_text: Option<String>,
+    numbers: BTreeMap<String, f64>,
+    items: Vec<f64>,
+    nested: Nested,
+}
+
+impl Settings for TypedShapesProbe {
+    const KEY: &'static str = "typed_shapes_probe";
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+struct DeepProbe {
     payload: Value,
 }
-impl Settings for Probe {
-    const KEY: &'static str = "diagnosis_probe";
+
+impl Settings for DeepProbe {
+    const KEY: &'static str = "deep_probe";
 }
 
-fn diagnose(cx: &mut TestAppContext, schema: Value, payload: Value) -> Vec<String> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn temp_settings_path(label: &str) -> std::path::PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "s44-diagnosis-{}-{}",
+        "yard-nested-diagnosis-{label}-{}-{}",
         std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("settings.json");
-    let bytes = json!({"diagnosis_probe":{"payload":payload}}).to_string();
-    std::fs::write(&path, &bytes).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    dir.join("settings.json")
+}
+
+fn diagnose<T: Settings + Serialize + JsonSchema>(
+    cx: &mut TestAppContext,
+    saved: Value,
+) -> (Vec<String>, std::path::PathBuf) {
+    let path = temp_settings_path(T::KEY);
+    let bytes = saved.to_string();
+    fs::write(&path, &bytes).unwrap();
     let result = cx.update(|cx| {
-        yard_settings::init(cx);
-        yard_settings::load(cx, path.clone());
-        yard_settings::register::<Probe>(cx);
-        yard_settings::describe_with_schema::<Probe>(cx, |root| {
-            if let Some(definitions) = schema.get("definitions") {
-                root.insert("definitions".into(), definitions.clone());
-            }
-            root.as_object_mut().unwrap().get_mut("properties").unwrap()["payload"] = schema;
-        });
-        yard_settings::invalid_fields(cx, Probe::KEY)
+        init(cx);
+        load(cx, path.clone());
+        register_described::<T>(cx);
+        invalid_fields(cx, T::KEY)
     });
     assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
+        fs::read_to_string(&path).unwrap(),
         bytes,
         "diagnosis never rewrites saved data"
     );
-    std::fs::remove_dir_all(dir).unwrap();
-    result
-}
-
-fn invalid(cx: &mut TestAppContext, schema: Value, value: Value) {
-    assert_eq!(
-        diagnose(cx, schema, value),
-        ["payload"],
-        "diagnose the owning field at any depth"
-    );
+    (result, path)
 }
 
 #[gpui::test]
 fn diagnoses_wrong_nested_object_property(cx: &mut TestAppContext) {
-    invalid(
+    let (invalid, path) = diagnose::<NestedProbe>(
         cx,
-        json!({"type":"object","properties":{"background":{"type":"string"}}}),
-        json!({"background":42}),
+        json!({"nested_probe": {"nested": {"background": 42}, "greeting": "ok"}}),
     );
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+    assert_eq!(invalid, ["nested"]);
+    cx.read(|cx| {
+        assert_eq!(get::<NestedProbe>(cx).greeting, "ok");
+        assert_eq!(get::<NestedProbe>(cx).nested, Nested::default());
+    });
 }
-#[gpui::test]
-fn diagnoses_wrong_pattern_property_scope(cx: &mut TestAppContext) {
-    invalid(
-        cx,
-        json!({"type":"object","patternProperties":{"^\\[.*\\]$":{"type":"object","additionalProperties":{"type":"string"}}}}),
-        json!({"[One Dark]":42}),
-    );
-}
-#[gpui::test]
-fn diagnoses_wrong_additional_map_value(cx: &mut TestAppContext) {
-    invalid(
-        cx,
-        json!({"type":"object","additionalProperties":{"type":"string"}}),
-        json!({"custom":42}),
-    );
-}
+
 #[gpui::test]
 fn diagnoses_wrong_item_below_array_and_object(cx: &mut TestAppContext) {
-    invalid(
+    let (invalid, path) = diagnose::<NestedArrayProbe>(
         cx,
-        json!({"type":"object","properties":{"items":{"type":"array","items":{"type":"number"}}}}),
-        json!({"items":[1, "wrong"]}),
+        json!({"nested_array_probe": {"nested": {"items": [1, "wrong"]}, "greeting": "ok"}}),
     );
-}
-#[gpui::test]
-fn diagnoses_value_matching_no_anyof_branch(cx: &mut TestAppContext) {
-    invalid(
-        cx,
-        json!({"anyOf":[{"type":"string"},{"type":"number"}]}),
-        json!([true]),
-    );
-}
-#[gpui::test]
-fn diagnoses_value_matching_no_oneof_branch(cx: &mut TestAppContext) {
-    invalid(
-        cx,
-        json!({"oneOf":[{"type":"boolean"},{"type":"object"}]}),
-        json!(42),
-    );
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+    assert_eq!(invalid, ["nested"]);
+    cx.read(|cx| {
+        assert_eq!(get::<NestedArrayProbe>(cx).greeting, "ok");
+        assert_eq!(get::<NestedArrayProbe>(cx).nested, NestedArray::default());
+    });
 }
 
 #[gpui::test]
-fn diagnoses_value_outside_union_enum_branches(cx: &mut TestAppContext) {
-    invalid(
+fn diagnoses_wrong_additional_map_value(cx: &mut TestAppContext) {
+    let (invalid, path) = diagnose::<MapProbe>(
         cx,
-        json!({"anyOf":[{"enum":["one"]},{"enum":[2]}]}),
-        json!(true),
+        json!({"map_probe": {"colors": {"custom": 42}, "greeting": "ok"}}),
     );
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+    assert_eq!(invalid, ["colors"]);
+    cx.read(|cx| {
+        assert_eq!(get::<MapProbe>(cx).greeting, "ok");
+        assert!(get::<MapProbe>(cx).colors.is_empty());
+    });
 }
 
 #[gpui::test]
-fn valid_shapes_are_never_diagnosed_invalid(cx: &mut TestAppContext) {
-    for (schema, value) in [
-        (json!({}), json!({"any":[null,1,"text"]})),
-        (json!({"type":["null","string"]}), Value::Null),
-        (json!({"type":["null","string"]}), json!("text")),
-        (json!({"type":"number"}), json!(42)),
-        (json!({"type":"integer"}), json!(42.0)),
-        (json!({"type":"boolean"}), json!(false)),
-        (
-            json!({"type":"array","items":{"type":"number"}}),
-            json!([1, 2.5]),
-        ),
-        (
-            json!({"type":"object","properties":{"known":{"type":"string"}}}),
-            json!({"known":"yes","extra":false}),
-        ),
-        (
-            json!({"type":"object","additionalProperties":true}),
-            json!({"extra":[true]}),
-        ),
-        (
-            json!({"type":"object","additionalProperties":{"type":"number"}}),
-            json!({"x":1}),
-        ),
-        (
-            json!({"anyOf":[{"type":"string"},{"type":"number"}]}),
-            json!(2),
-        ),
-        (
-            json!({"anyOf":[{"enum":["one"]},{"enum":[2]}]}),
-            json!("one"),
-        ),
-        (
-            json!({"anyOf":[{"type":"null"},{"type":"object"}]}),
-            Value::Null,
-        ),
-        (
-            json!({"oneOf":[{"type":"string"},{"type":"boolean"}]}),
-            json!(true),
-        ),
-        (
-            json!({"type":"object","patternProperties":{"^\\[.*\\]$":{"type":"object","additionalProperties":{"type":"string"}}}}),
-            json!({"[One Dark]":{"background":"#123456"}}),
-        ),
+fn valid_typed_nested_and_array_shapes_are_not_diagnosed_invalid(cx: &mut TestAppContext) {
+    for saved in [
+        json!({"typed_shapes_probe": {"nullable_text": null}}),
+        json!({"typed_shapes_probe": {"nullable_text": "text"}}),
+        json!({"typed_shapes_probe": {"numbers": {"x": 1, "y": 2.5}}}),
+        json!({"typed_shapes_probe": {"items": [1, 2.5]}}),
+        json!({"typed_shapes_probe": {"nested": {"background": "#123456", "extra": false}}}),
     ] {
         let mut app = cx.new_app();
+        let (invalid, path) = diagnose::<TypedShapesProbe>(&mut app, saved.clone());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
         assert!(
-            diagnose(&mut app, schema.clone(), value.clone()).is_empty(),
-            "allowed value rejected: schema={schema}, value={value}"
+            invalid.is_empty(),
+            "valid typed value rejected: {saved}, invalid={invalid:?}"
         );
     }
 }
 
-#[gpui::test]
-fn unevaluated_numeric_constraints_cannot_make_oneof_invalid(cx: &mut TestAppContext) {
-    assert!(
-        diagnose(
-            cx,
-            json!({"oneOf":[{"type":"number","minimum":0},{"type":"number","maximum":-1}]}),
-            json!(1)
-        )
-        .is_empty()
-    );
-}
-#[gpui::test]
-fn nullable_oneof_with_length_branches_accepts_every_string(cx: &mut TestAppContext) {
-    for value in [Value::Null, json!(""), json!("a"), json!("a long string")] {
-        let mut app = cx.new_app();
-        assert!(diagnose(&mut app, json!({"oneOf":[{"type":"null"},{"type":"string","minLength":1},{"type":"string","maxLength":0}]}), value.clone()).is_empty(), "allowed string or null rejected: {value}");
-    }
-}
-#[gpui::test]
-fn two_matching_oneof_branches_are_allowed(cx: &mut TestAppContext) {
-    assert!(
-        diagnose(
-            cx,
-            json!({"oneOf":[{"type":"number"},{"type":"integer"}]}),
-            json!(1)
-        )
-        .is_empty()
-    );
-}
-#[gpui::test]
-fn distinct_large_integer_constants_do_not_make_union_invalid(cx: &mut TestAppContext) {
-    assert!(
-        diagnose(
-            cx,
-            json!({"oneOf":[{"const":9007199254740992u64},{"const":9007199254740993u64}]}),
-            json!(9007199254740993u64)
-        )
-        .is_empty()
-    );
-}
-#[gpui::test]
-fn distinct_large_integer_enum_value_is_invalid(cx: &mut TestAppContext) {
-    invalid(
-        cx,
-        json!({"enum":[9007199254740992u64]}),
-        json!(9007199254740993u64),
-    );
-}
-#[gpui::test]
-fn integer_and_integral_float_compare_equally(cx: &mut TestAppContext) {
-    for (schema, value) in [
-        (json!({"const":1}), json!(1.0)),
-        (json!({"enum":[1.0]}), json!(1)),
-    ] {
-        let mut app = cx.new_app();
-        assert!(diagnose(&mut app, schema, value).is_empty());
-    }
-}
-
-fn bounded_diagnosis(case: &str, test_name: &str) {
-    if std::env::var("S44_BOUNDED_DIAGNOSIS").as_deref() == Ok(case) {
-        let mut cx = TestAppContext::build(gpui::TestDispatcher::new(0), None);
-        let schema = if case == "cycle" {
-            json!({"$ref":"#/definitions/loop","definitions":{"loop":{"allOf":[{"$ref":"#/definitions/loop"},{"$ref":"#/definitions/loop"}]}}})
-        } else {
-            let mut schema = json!(false);
-            for _ in 0..160 {
-                schema = json!({"allOf":[schema]});
-            }
-            schema
-        };
-        assert!(
-            diagnose(&mut cx, schema, json!(1)).is_empty(),
-            "bounded-out schemas are conservatively valid"
-        );
+#[test]
+fn too_deep_value_finishes_without_stack_overflow() {
+    if std::env::var("YARD_BOUNDED_DIAGNOSIS").as_deref() == Ok("deep") {
+        let path = temp_settings_path("deep");
+        let mut raw = String::from(r#"{"deep_probe":{"payload":"#);
+        for _ in 0..160 {
+            raw.push_str(r#"{"nested":"#);
+        }
+        raw.push('1');
+        for _ in 0..160 {
+            raw.push('}');
+        }
+        raw.push_str("}}");
+        fs::write(&path, &raw).unwrap();
+        let cx = TestAppContext::build(gpui::TestDispatcher::new(0), None);
+        cx.update(|cx| {
+            init(cx);
+            load(cx, path.clone());
+            register_described::<DeepProbe>(cx);
+            let _ = invalid_fields(cx, DeepProbe::KEY);
+        });
+        let _ = fs::remove_dir_all(path.parent().unwrap());
         return;
     }
+
     // Isolate unbounded recursion so a failure cannot hang the Cargo test binary.
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test_name, "--nocapture"])
-        .env("S44_BOUNDED_DIAGNOSIS", case)
+        .args([
+            "--exact",
+            "too_deep_value_finishes_without_stack_overflow",
+            "--nocapture",
+        ])
+        .env("YARD_BOUNDED_DIAGNOSIS", "deep")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -253,87 +222,38 @@ fn bounded_diagnosis(case: &str, test_name: &str) {
     let start = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            assert!(status.success(), "{case} diagnosis child failed: {status}");
+            assert!(status.success(), "deep diagnosis child failed: {status}");
             return;
         }
-        if start.elapsed() > std::time::Duration::from_secs(5) {
+        if start.elapsed() > Duration::from_secs(5) {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("{case} diagnosis exceeded the five-second work bound");
+            panic!("deep diagnosis exceeded the five-second work bound");
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
-#[test]
-fn branching_reference_cycle_finishes_with_valid() {
-    bounded_diagnosis("cycle", "branching_reference_cycle_finishes_with_valid");
-}
-#[test]
-fn too_deep_schema_finishes_with_valid() {
-    bounded_diagnosis("deep", "too_deep_schema_finishes_with_valid");
-}
 
 #[gpui::test]
-fn ecma_digit_property_pattern_does_not_reject_arabic_indic_key(cx: &mut TestAppContext) {
-    assert!(diagnose(cx,
-        json!({"type":"object","patternProperties":{"^\\d+$":false},"additionalProperties":true}),
-        json!({"١":1})).is_empty(), "ECMA digit classes are ASCII; skipping an unreadable pattern must also preserve this valid key");
-}
-
-#[gpui::test]
-fn ecma_non_digit_pattern_accepts_arabic_indic_digit(cx: &mut TestAppContext) {
-    assert!(
-        diagnose(cx, json!({"type":"string","pattern":"^\\D$"}), json!("١")).is_empty(),
-        "U+0661 is not an ECMA ASCII digit, so this string is valid even if the pattern is skipped"
-    );
-}
-
-#[gpui::test]
-fn ecma_word_pattern_is_ascii_or_is_skipped_consistently(cx: &mut TestAppContext) {
-    let schema = json!({"type":"string","pattern":"^\\w+$"});
-    let mut ascii = cx.new_app();
-    assert!(diagnose(&mut ascii, schema.clone(), json!("ASCII_12")).is_empty());
-    let mut control = cx.new_app();
-    let nonword = diagnose(&mut control, schema.clone(), json!("!"));
-    let accented = diagnose(cx, schema, json!("é"));
-    // If this exact pattern is skipped, both are valid. If it is evaluated,
-    // both are non-word characters under ECMA 262 and must be diagnosed alike.
-    assert_eq!(
-        accented, nonword,
-        "the same word pattern must either apply ASCII semantics to both values or skip both; Unicode word semantics are forbidden"
-    );
-}
-
-#[gpui::test]
-fn explicit_ascii_digit_pattern_accepts_digits(cx: &mut TestAppContext) {
-    assert!(
-        diagnose(
-            cx,
-            json!({"type":"string","pattern":"^[0-9]+$"}),
-            json!("12")
-        )
-        .is_empty()
-    );
-}
-
-#[gpui::test]
-fn explicit_ascii_digit_pattern_rejects_nondigit(cx: &mut TestAppContext) {
-    invalid(
-        cx,
-        json!({"type":"string","pattern":"^[0-9]+$"}),
-        json!("1a"),
-    );
-}
-
-#[gpui::test]
-fn ecma_nonword_boundaries_accept_accented_nonword(cx: &mut TestAppContext) {
-    assert!(
-        diagnose(
-            cx,
-            json!({"type":"string","pattern":"^\\Bé\\B$"}),
-            json!("é")
-        )
-        .is_empty(),
-        "ECMA ASCII word boundaries classify é as non-word; skipping an unreadable pattern also preserves it"
-    );
+fn mixed_policy_diagnosis_ignores_locked_bad_field_and_reports_unlocked_bad_sibling(
+    cx: &mut TestAppContext,
+) {
+    let path = temp_settings_path("mixed-policy");
+    let raw = r#"{"theme":{"mode":42,"ui_font_size":"bad","dark":"keep"}}"#;
+    fs::write(&path, raw).unwrap();
+    cx.update(|cx| {
+        init(cx);
+        load(cx, path.clone());
+        load_policies(cx, &policy::Source);
+        register_described::<policy::DarkFirst>(cx);
+    });
+    cx.read(|cx| {
+        assert_eq!(invalid_fields(cx, "theme"), vec!["ui_font_size"]);
+        let theme = get::<policy::DarkFirst>(cx);
+        assert_eq!(theme.mode, "dark");
+        assert_eq!(theme.dark, "keep");
+        assert_eq!(theme.ui_font_size, 0);
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    let _ = fs::remove_dir_all(path.parent().unwrap());
 }

@@ -43,9 +43,25 @@ fn advanced_opens_automatically_for_a_saved_override_even_equal_to_default(
     contains(row, bounds(&mut f, "reset:theme.color_customizations"));
 }
 
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(default)]
+struct TypedAdvancedTheme {
+    color_customizations: std::collections::BTreeMap<String, String>,
+}
+
+impl yard_settings::Settings for TypedAdvancedTheme {
+    const KEY: &'static str = "theme";
+}
+
 #[gpui::test]
 fn advanced_opens_for_invalid_saved_field(cx: &mut TestAppContext) {
-    let mut f = fixture(cx, r#"{"theme":{"color_customizations":42}}"#);
+    let mut f = Fixture::with(cx, r#"{"theme":{"color_customizations":42}}"#, |cx| {
+        cx.set_app_identity("test.settings.groups", "S44 Product");
+        yard_shell::set_window_title(cx, "S44 Product");
+        yard_settings::register_described::<TypedAdvancedTheme>(cx);
+    });
     f.open();
     click(&mut f, "settings-nav:appearance");
     bounds(&mut f, "repair-field:theme.color_customizations");

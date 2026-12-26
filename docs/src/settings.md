@@ -5,7 +5,7 @@
 
 Application and extension settings live in a single JSON file, `settings.json`, inside the application's config directory (see [Product Config](./building/product-config.md#application-directories)). Settings are organized into named top-level sections and reload automatically when the file changes.
 
-The user changes settings inside the application, in Settings (Cmd+, on macOS, Ctrl+, on Windows and Linux, or the first item of the application menu), which the `settings_editor` extension provides. Settings opens as a tab. Its side bar holds the search field and the pages in groups (Preferences: General, Appearance, Accessibility, Shortcuts; System: Network, Extensions; then the application's own sections under its name); each page shows its sub-groups as framed cards of rows, with rarely used settings under "Advanced" ([settings-groups](./development/settings-groups.md)). A saved value that breaks the published schema, at any depth, is shown as invalid with a repair control. The file is the storage, not the interface: YARD never adds a `$schema` key to it, and the schema file it writes next to it is for developers and administrators.
+The user changes settings inside the application, in Settings (Cmd+, on macOS, Ctrl+, on Windows and Linux, or the first item of the application menu), which the `settings_editor` extension provides. Settings opens as a tab. Its side bar holds the search field and the pages in groups (Preferences: General, Appearance, Accessibility, Shortcuts; System: Network, Extensions; then the application's own sections under its name); each page shows its sub-groups as framed cards of rows, with rarely used settings under "Advanced" ([settings-groups](./development/settings-groups.md)). A saved value that does not decode into its section's type, at any depth, is shown as invalid with a repair control; the published schema describes fields for the controls and tools and is not a second check. The file is the storage, not the interface: YARD never adds a `$schema` key to it, and the schema file it writes next to it is for developers and administrators.
 
 ## File Format
 
@@ -30,7 +30,8 @@ The user changes settings inside the application, in Settings (Cmd+, on macOS, C
 
 - If `settings.json` does not exist, every section uses its defaults.
 - If `settings.json` is unreadable, invalid JSON (comments and trailing commas aside), not a JSON object, or has a duplicate key, YARD logs a `WARN` and uses defaults at startup (or keeps the previous valid values during a reload).
-- If one section has an invalid field type or value, YARD logs a `WARN` naming the section and falls back to defaults at startup (or keeps that section's previous value during a reload). All other valid sections still apply.
+- If a field in a section does not decode into its type, YARD logs a `WARN` naming the section and the field (never the value) and uses that field's default; the other valid fields of the section, and all other sections, still apply, and valid fields can still be changed and reset. A section that is not a JSON object, or whose fields only fail together, falls back to defaults at startup (or keeps its previous value during a reload). Sections registered without serializable defaults (plain `register`) keep that whole-section fallback for any invalid field.
+- Loading never calls `Settings::validate`: a saved value that decodes is applied as it is, and a type that needs a stricter rule enforces it in its own `Deserialize` or at write time.
 
 ## Turning Extensions Off
 
@@ -61,7 +62,7 @@ Changes made from inside the application (such as choosing a theme through a pic
 - Skips writing when the field already holds the requested value.
 - Changes only the bytes of the edited value: comments, trailing commas, line endings, spacing, key order, other sections, and unknown keys stay byte for byte. Removing a value removes only its key and keeps the comments around it; a new value follows the file's indentation. A new file is two-space pretty-printed JSON with a trailing newline. The file is replaced atomically, then the change applies immediately.
 - Makes the written bytes the watcher's new baseline, so a later change on disk is always seen, even one that puts back the bytes the file had before the write.
-- Validates the write against the registered section: a writable field must exist in serialized `T::default()`, and the updated section must deserialize cleanly into `T`. Calling `write` for an unregistered section, unknown field, or value that fails decoding logs an `ERROR` and writes nothing.
+- Validates the write against the registered section: a writable field must exist in serialized `T::default()`, and the edited field merged with the valid saved fields must decode into `T` and pass `Settings::validate`. An unrelated invalid field does not block the write, and its bytes stay on disk. Calling `write` for an unregistered section, unknown field, or value that fails decoding logs an `ERROR` and writes nothing; a value that fails `validate` is refused and nothing is written.
 
 For declaring and writing settings sections from Rust, see [Extensions](./building/extensions.md#settings-sections).
 

@@ -1207,12 +1207,17 @@ thread_local! {
     static IN_DATABASE_REQUEST: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether the current request catches panics on this thread.
+pub fn in_database_request() -> bool {
+    IN_DATABASE_REQUEST.get()
+}
+
 fn install_panic_hook() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic| {
-            if IN_DATABASE_REQUEST.get() {
+            if in_database_request() {
                 if let Some(location) = panic.location() {
                     log::error!("database request panicked at {location}");
                     tracing::error!(%location, "database request panicked");

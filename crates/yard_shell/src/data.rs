@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use yard_data::Database;
 
-pub use yard_data::{DataError, Db, rusqlite};
+pub use yard_data::{DataError, Db, in_database_request, rusqlite};
 
 struct AppDatabase {
     // Cancel the receiver before the database threads drop their last sender.

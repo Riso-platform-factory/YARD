@@ -27,6 +27,28 @@ static ROTATED_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LIFECYCLE_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LIFECYCLE: OnceLock<Arc<Lifecycle>> = OnceLock::new();
 
+// Append-only so the hook can check boundaries without waiting on a lock.
+static PANIC_BOUNDARIES: OnceLock<Box<PanicBoundary>> = OnceLock::new();
+
+struct PanicBoundary {
+    predicate: fn() -> bool,
+    next: OnceLock<Box<PanicBoundary>>,
+}
+
+/// Registers a check for a panic that YARD catches on the current thread.
+/// Predicates run in the panic hook and must not panic or block.
+pub fn register_panic_boundary(predicate: fn() -> bool) {
+    let mut slot = &PANIC_BOUNDARIES;
+    let mut boundary = Box::new(PanicBoundary {
+        predicate,
+        next: OnceLock::new(),
+    });
+    while let Err(unused) = slot.set(boundary) {
+        slot = &slot.get().expect("slot already filled").next;
+        boundary = unused;
+    }
+}
+
 /// A line of the diagnostic log written before its file is open.
 struct Early {
     level: log::Level,
@@ -284,21 +306,28 @@ pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
     zlog::filter::refresh_from_settings(&HashMap::default());
     // The identification is the first line, before anything `setup` logs.
     log::info!("{name} {app_version} ({identifier}) starting");
-    setup();
-    if let Some((rx, color)) = writer {
-        std::thread::Builder::new()
-            .name(format!("{name}-lifecycle-writer"))
-            .spawn(move || writer::run(rx, color, name))
-            .expect("could not spawn lifecycle writer");
-    }
+    std::panic::set_hook(Box::new(|panic| {
+        use std::io::Write;
 
-    let start_thread = std::thread::current().id();
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panic| {
-        if OPENED.load(Ordering::Acquire) {
-            log::error!("{panic}\n{}", Backtrace::force_capture());
+        let mut boundary = PANIC_BOUNDARIES.get();
+        while let Some(current) = boundary {
+            if (current.predicate)() {
+                return;
+            }
+            boundary = current.next.get();
+        }
+        let report = format!("{panic}\n{}", Backtrace::force_capture());
+        let emergency = if !EARLY_OPEN.load(Ordering::Acquire) {
+            // A fatal report must reach the file even with the log filter off.
+            zlog::sink::submit(zlog::sink::Record {
+                scope: zlog::default_logger!().scope,
+                level: log::Level::Error,
+                message: &format_args!("{report}"),
+                module_path: Some(module_path!()),
+                line: None,
+            });
+            None
         } else {
-            use std::io::Write;
             let mut text = String::new();
             // A panic may occur while the logger already holds EARLY.
             let early = match EARLY.try_lock() {
@@ -312,12 +341,8 @@ pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
                     let _ = writeln!(text, "{} [{}] {}", line.level, line.target, line.message);
                 }
             }
-            let backtrace = Backtrace::force_capture();
-            log::error!("{panic}\n{backtrace}");
-            text.push_str(&format!("{panic}\n{backtrace}\n"));
-            if LIFECYCLE.get().is_none() {
-                let _ = std::io::stderr().write_all(text.as_bytes());
-            }
+            text.push_str(&report);
+            text.push('\n');
             if let Some(path) = EMERGENCY_PATH.get() {
                 let _ = (|| -> std::io::Result<()> {
                     if let Some(parent) = path
@@ -333,15 +358,28 @@ pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
                     file.write_all(text.as_bytes())
                 })();
             }
-        }
-        if std::thread::current().id() == start_thread
-            && let Some(lifecycle) = LIFECYCLE.get()
-        {
+            Some(text)
+        };
+        if let Some(lifecycle) = LIFECYCLE.get() {
+            tracing::error!("{report}");
             lifecycle.finish_failed();
         }
-        flush();
-        previous(panic);
+        let printed = flush();
+        // During setup the lifecycle writer has not started yet.
+        if let Some(text) = emergency
+            && (!printed || !tracing::enabled!(tracing::Level::ERROR))
+        {
+            let _ = std::io::stderr().write_all(text.as_bytes());
+        }
+        std::process::abort();
     }));
+    setup();
+    if let Some((rx, color)) = writer {
+        std::thread::Builder::new()
+            .name(format!("{name}-lifecycle-writer"))
+            .spawn(move || writer::run(rx, color, name))
+            .expect("could not spawn lifecycle writer");
+    }
     if let Some(problem) = invalid_filter {
         log::warn!("invalid {lifecycle_variable} filter {problem}; using info");
     }
@@ -478,13 +516,13 @@ pub fn exit(code: i32) -> ! {
     std::process::exit(code)
 }
 
-/// Flushes diagnostics and waits up to 100 ms for queued lifecycle records.
-pub(crate) fn flush() {
+/// Flushes diagnostics and reports whether the lifecycle writer acknowledged
+/// its queued records within 100 ms.
+pub(crate) fn flush() -> bool {
     zlog::flush();
-    if let Some(lifecycle) = LIFECYCLE.get() {
+    LIFECYCLE.get().is_some_and(|lifecycle| {
         let (tx, rx) = mpsc::sync_channel(0);
-        if lifecycle.tx.send(Message::Flush(tx)).is_ok() {
-            let _ = rx.recv_timeout(Duration::from_millis(100));
-        }
-    }
+        lifecycle.tx.send(Message::Flush(tx)).is_ok()
+            && rx.recv_timeout(Duration::from_millis(100)).is_ok()
+    })
 }

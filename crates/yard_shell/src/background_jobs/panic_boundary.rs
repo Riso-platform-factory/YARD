@@ -12,12 +12,17 @@ thread_local! {
     static IN_JOB: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether a background job catches panics on this thread.
+pub fn in_background_job() -> bool {
+    IN_JOB.get()
+}
+
 pub(super) fn install_hook() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            if !IN_JOB.get() {
+            if !in_background_job() {
                 previous(info);
             }
         }));

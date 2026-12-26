@@ -3,6 +3,7 @@
 mod panic_boundary;
 mod quit;
 mod status;
+pub use panic_boundary::in_background_job;
 pub use status::install_background_jobs_status;
 pub use status::{background_jobs_debug_a11y_snapshot, background_jobs_debug_visible_text};
 

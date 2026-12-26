@@ -30,7 +30,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "4016197745160b44",
+      "crates/yard_app/src/startup.rs": "a6940cd011d9e311",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "b48673dad1234df7",
       "crates/yard_app/src/startup/limits.rs": "90e127c0e259664a",
@@ -64,7 +64,7 @@
   },
   "yard_data/database": {
     "files": {
-      "crates/yard_data/src/database.rs": "7c3796c4ced05c87"
+      "crates/yard_data/src/database.rs": "6965d28dff8497c0"
     },
     "promoted": "2026-12-26"
   },
@@ -147,7 +147,7 @@
   },
   "yard_log/diagnostic_log": {
     "files": {
-      "crates/yard_log/src/diagnostic_log.rs": "e37e8d0ba2d338ba"
+      "crates/yard_log/src/diagnostic_log.rs": "984015bb6d3efa4d"
     },
     "promoted": "2026-12-26"
   },
@@ -314,8 +314,8 @@
   },
   "yard_shell/background_jobs": {
     "files": {
-      "crates/yard_shell/src/background_jobs.rs": "e386d27a454d2165",
-      "crates/yard_shell/src/background_jobs/panic_boundary.rs": "c78ee6351cb579d9",
+      "crates/yard_shell/src/background_jobs.rs": "d98db54e749deca6",
+      "crates/yard_shell/src/background_jobs/panic_boundary.rs": "5b291f6adc988d9d",
       "crates/yard_shell/src/background_jobs/quit.rs": "11a455a65e18b47f",
       "crates/yard_shell/src/background_jobs/status.rs": "6c225944a7167470",
       "crates/yard_shell/src/background_jobs/status/debug.rs": "55cc15d37e38229e"
@@ -348,7 +348,7 @@
   },
   "yard_shell/data": {
     "files": {
-      "crates/yard_shell/src/data.rs": "b0f8eddfb2ca14d0"
+      "crates/yard_shell/src/data.rs": "d6c8dea7c0c63201"
     },
     "promoted": "2026-12-26"
   },

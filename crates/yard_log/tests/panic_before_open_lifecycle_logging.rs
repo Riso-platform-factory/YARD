@@ -35,7 +35,24 @@ fn stderr_from_panic() -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            assert_eq!(status.code(), Some(101));
+            assert!(
+                !status.success(),
+                "expected pre-open panic to abort, got success ({status})"
+            );
+            assert_ne!(
+                status.code(),
+                Some(101),
+                "expected abort rather than normal unwind exit 101 ({status})"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(
+                    status.signal(),
+                    Some(libc::SIGABRT),
+                    "expected SIGABRT on Unix ({status})"
+                );
+            }
             return fs::read_to_string(stderr).unwrap();
         }
         if Instant::now() >= deadline {

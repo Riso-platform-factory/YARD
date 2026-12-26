@@ -6,7 +6,36 @@
 //! test.
 
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, ExitStatus, Stdio},
+    time::{Duration, Instant},
+};
+
+const CHILD_HOME: &str = "YARD_TEST_START_AND_FILES_HOME";
+const CHILD_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn assert_aborted(status: ExitStatus, context: &str) {
+    assert!(
+        !status.success(),
+        "expected process to abort, got success ({status}): {context}"
+    );
+    assert_ne!(
+        status.code(),
+        Some(101),
+        "expected abort rather than normal Rust unwind exit 101 ({status}): {context}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGABRT),
+            "expected SIGABRT on Unix ({status}): {context}"
+        );
+    }
+}
 
 /// Waits until the file holds `text`, and returns its content.
 fn wait_for(path: &Path, text: &str) -> String {
@@ -22,9 +51,12 @@ fn wait_for(path: &Path, text: &str) -> String {
 }
 
 #[test]
-fn early_lines_reach_both_files_in_order_and_the_files_open_once() {
-    let home = tempfile::tempdir().unwrap();
-    // SAFETY: this file holds one test, and it has started no thread yet.
+fn start_and_files_child() {
+    let Some(home) = std::env::var_os(CHILD_HOME) else {
+        return;
+    };
+    let home = Path::new(&home);
+    // SAFETY: the child runs a single test and has started no thread yet.
     unsafe {
         // Set but empty is the same as not set: the filter is `info`.
         std::env::set_var("SAMPLE_LIFECYCLE", "");
@@ -40,14 +72,47 @@ fn early_lines_reach_both_files_in_order_and_the_files_open_once() {
     tracing::info!("trace only");
     tracing::debug!("below the filter");
 
-    let logs = home.path().join("logs");
+    let logs = home.join("logs");
     yard_log::open_files(&logs);
     log::info!("after open");
-    let other = home.path().join("other");
+    let other = home.join("other");
     yard_log::open_files(&other);
     assert!(!other.exists());
     let _ = std::thread::spawn(|| panic!("boom")).join();
+}
 
+#[test]
+fn early_lines_reach_both_files_in_order_and_the_files_open_once() {
+    let home = tempfile::tempdir().unwrap();
+    let stderr_path = home.path().join("child.stderr");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "start_and_files_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_HOME, home.path())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&stderr_path).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + CHILD_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("start_and_files child deadlocked");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+    assert_aborted(status, &stderr);
+
+    let logs = home.path().join("logs");
     let diagnostic_log = wait_for(&logs.join("sample.log"), "boom");
     let order: Vec<_> = diagnostic_log
         .lines()

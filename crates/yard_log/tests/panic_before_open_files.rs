@@ -36,11 +36,24 @@ fn run_child(path: &std::path::Path) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            assert_eq!(
+            assert!(
+                !status.success(),
+                "expected pre-open panic to abort, got success ({status})"
+            );
+            assert_ne!(
                 status.code(),
                 Some(101),
-                "original panic must unwind normally"
+                "expected abort rather than normal unwind exit 101 ({status})"
             );
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(
+                    status.signal(),
+                    Some(libc::SIGABRT),
+                    "expected SIGABRT on Unix ({status})"
+                );
+            }
             return;
         }
         if Instant::now() >= deadline {

@@ -494,6 +494,8 @@ pub fn start_logs(product: Product) -> (Product, yard_paths::Paths) {
 
 /// Starts both logs, and returns the checked product with its directories.
 fn start_trace(product: Product, setup: impl FnOnce()) -> (Product, yard_paths::Paths) {
+    yard_log::register_panic_boundary(yard_shell::in_database_request);
+    yard_log::register_panic_boundary(yard_shell::in_background_job);
     // The logs start from the build values as they are, since `start` needs
     // the product; the product is then checked once the trace listens, so
     // its `product` group shows in `app-startup`.

@@ -104,12 +104,11 @@ impl log::Log for Diagnostics {
 // Alone in this binary: installs the process-wide diagnostic logger.
 #[gpui::test]
 fn drawing_text_logs_one_trace_line_per_element(cx: &mut gpui::TestAppContext) {
-    cx.update(yard_ui::init);
-    // Until a `tracing` dispatcher has been set in the process, `tracing`'s
-    // `log` feature (which GPUI's Linux platform turns on, through calloop)
-    // sends every trace line to the `log` crate too; one set here keeps the
-    // trace out of the diagnostic log on every system, as in the app.
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
+    // Workspace tests enable the tracing log feature, which forwards events
+    // to the diagnostic logger until the first dispatcher is set.
+    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
+        cx.update(yard_ui::init);
+    });
     let window = cx.add_window(|_, _| Page);
     let trace = Trace::default();
     tracing::subscriber::with_default(trace.clone(), || {

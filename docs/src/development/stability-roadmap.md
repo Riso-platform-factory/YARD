@@ -32,7 +32,7 @@ A review of YARD's core against Zed (2026-12-22) found 254 problems and 70 refac
 
 | Round | What | Issues | Status |
 |---|---|---|---|
-| C0 | Coding rules in `AGENTS.md`, lints, and build profiles | #200 | in progress: the 18 coding rules are in `AGENTS.md` ("Writing the Code"); build profiles and lints are left |
+| C0 | Coding rules in `AGENTS.md`, lints, and build profiles | #200 | in progress: the 18 coding rules are in `AGENTS.md` ("Writing the Code"); build profiles and lints are done (`dbg` profile for a debugger, `clippy.toml` refuses blocking calls outside tests, #223 lists the calls that block the UI thread); debug info that survives packaging is left |
 | C1 | Bugs to fix at once: a migration that deletes child rows, two panics that end the app, typed numbers and dates that are dropped, palette search without accents, the Linux proxy | #126, #127, #131 to #133, #140 to #142, #148, and items of #165, #166, #169, #171, #188, #196, #197, #199 | done |
 | C2 | The GPUI pin move (S14) | #199, #160 | in progress: the pin, the privacy filter's crate names, test loggers before `main`, asynchronous `open_window`, and Zed's crate patches are done; known breaks are done up to slice 4, and slice 5 (one check for Zed's element types, #122 closed); slice 6 is left |
 | C3 | Saving and settings (S9, S11) | #95, #118, #169, #170, #172, #173, #186, #188 | in progress: quit waits for saves, one save queue, layout saved in the background, JSONC, one wrong field keeps its section, files read off the UI thread, settings written off the UI thread with one write result (#170, #118 closed); left is repairing a broken `settings.json` in the app (#186 item 3: slice 8) |

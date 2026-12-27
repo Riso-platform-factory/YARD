@@ -81,7 +81,7 @@ Everything follows `ui-design-rules.md`: the type scale, the spacing steps, and 
 - **One selection for the whole view.** It crosses paragraphs, headings, list items, quotes, code blocks and table cells, in reading order.
 - **Pointer:**
   - drag selects;
-  - double-click selects a word, triple-click a block (a paragraph, a heading, a list item's paragraph, a code line, a table cell);
+  - double-click selects a word (at a word's edge, the word rather than the space or punctuation beside it), triple-click a block (a paragraph, a heading, a list item's paragraph, a code line, a table cell); a drag after a double or triple click goes on by words or blocks and keeps the first one;
   - `shift`-click extends;
   - a click elsewhere clears.
 

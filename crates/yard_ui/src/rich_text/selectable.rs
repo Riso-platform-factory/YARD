@@ -310,16 +310,17 @@ impl SelectableRichText {
         self.preferred_x = None;
         if event.modifiers.shift {
             self.selection.select_to(offset);
-        } else if event.click_count == 2 {
-            self.selection.select(
-                frame
-                    .layout
-                    .word_range(&Boundaries::new(&self.value), offset),
-            );
-        } else if event.click_count >= 3 {
-            self.selection.select(frame.layout.line_range(offset));
         } else {
-            self.selection.move_to(offset);
+            self.selection.begin(
+                offset,
+                event.click_count,
+                || {
+                    frame
+                        .layout
+                        .word_range(&Boundaries::new(&self.value), offset)
+                },
+                || frame.layout.line_range(offset),
+            );
         }
         self.set_affinity(affinity);
         self.selection_changed(window, cx);
@@ -341,7 +342,15 @@ impl SelectableRichText {
         tracing::trace!("selecting rich text by pointer");
         let (offset, affinity) = frame.hit(event.position, &self.value);
         if offset != self.selection.cursor() || affinity != self.affinity() {
-            self.selection.select_to(offset);
+            self.selection.extend(
+                offset,
+                || {
+                    frame
+                        .layout
+                        .word_range(&Boundaries::new(&self.value), offset)
+                },
+                || frame.layout.line_range(offset),
+            );
             self.set_affinity(affinity);
             self.selection_changed(window, cx);
         }

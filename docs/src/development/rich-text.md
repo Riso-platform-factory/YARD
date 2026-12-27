@@ -54,7 +54,7 @@ RichText::new()
 
 `SelectableRichText` is an entity, like `TextArea`, holding rich text the user can select and copy but not edit.
 
-- **Pointer:** drag selects across lines and styles; double-click selects a word, triple-click a line; `shift`-click extends; a click elsewhere clears.
+- **Pointer:** drag selects across lines and styles; double-click selects a word (at a word's edge, the word rather than the space or punctuation beside it), triple-click a line; a drag after a double or triple click goes on by words or lines and keeps the first one; `shift`-click extends; a click elsewhere clears.
 - **Keys:** `cmd-a`/`ctrl-a` selects all; `cmd-c`/`ctrl-c` copies the selected plain text (nothing when empty); `escape` clears; `shift` with arrows, word and line movement, and `home`/`end` extend the selection, with `TextArea`'s keys on each system; `tab` moves through the links.
 - **Context menu:** Copy (when something is selected), Copy Link (on a link: its URL), and Select All, localized; right-click inside the selection keeps it; `shift-f10` opens it; focus returns after it closes. The application can turn it off or add items, as with `TextArea`.
 - It shares `TextArea`'s layout, selection, and word boundary code, so both behave alike.

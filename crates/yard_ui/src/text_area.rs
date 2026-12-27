@@ -8,7 +8,7 @@ pub(crate) mod runs;
 
 use crate::text_input::completion;
 use crate::text_input::{
-    editing::{Edit, Editing, HistoryLimit},
+    editing::{Direction, Edit, Editing, HistoryLimit},
     history_actions::{Redo, Undo},
     track_text_history_target,
 };
@@ -1335,14 +1335,19 @@ impl TextArea {
         // The range is worked out without moving the selection, so that undo
         // restores the caret as it was.
         let selection = self.editing.selection();
-        let range = if selection.is_empty() {
+        let (range, edit) = if selection.is_empty() {
             let Some((target, _)) = self.target(motion, window) else {
                 return;
             };
             let cursor = self.editing.cursor();
-            cursor.min(target)..cursor.max(target)
+            let edit = match motion {
+                Motion::Left => Edit::Deleting(Direction::Backward),
+                Motion::Right => Edit::Deleting(Direction::Forward),
+                _ => Edit::Other,
+            };
+            (cursor.min(target)..cursor.max(target), edit)
         } else {
-            selection
+            (selection, Edit::Other)
         };
         let start = self.editing.grapheme_boundary(range.start);
         let end = if self.editing.grapheme_boundary(range.end) == range.end {
@@ -1350,7 +1355,7 @@ impl TextArea {
         } else {
             self.editing.next_grapheme(range.end)
         };
-        self.edit("delete", Some(start..end), "", Edit::Other, window, cx);
+        self.edit("delete", Some(start..end), "", edit, window, cx);
         if matches!(motion, Motion::Left | Motion::WordLeft) {
             // The caret takes the row of the deleted text, which began where
             // the caret now is.
@@ -1556,14 +1561,14 @@ impl TextArea {
         let (offset, affinity) = self.hit(&layout, event.position);
         if event.modifiers.shift {
             self.editing.select_to(offset);
-        } else if event.click_count == 2 {
-            // A word never reaches over a hard break.
-            self.editing
-                .select(layout.word_range(&self.editing.boundaries(), offset));
-        } else if event.click_count >= 3 {
-            self.editing.select(layout.line_range(offset));
         } else {
-            self.editing.move_to(offset);
+            let (selection, text) = self.editing.pointer_selection();
+            selection.begin(
+                offset,
+                event.click_count,
+                || layout.word_range(&text, offset),
+                || layout.line_range(offset),
+            );
         }
         self.set_affinity(affinity);
         window.notify_text_selection_changed(&self.focus);
@@ -1662,7 +1667,12 @@ impl TextArea {
             // Prepaint passes the selected row to the parent scroll region.
             self.reveal = true;
         }
-        self.editing.select_to(offset);
+        let (selection, text) = self.editing.pointer_selection();
+        selection.extend(
+            offset,
+            || layout.word_range(&text, offset),
+            || layout.line_range(offset),
+        );
         self.set_affinity(affinity);
         self.show_cursor(cx);
         past != Pixels::ZERO

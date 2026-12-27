@@ -5,7 +5,7 @@ mod view;
 use crate::{
     Menu, Space,
     rich_text::{OnLink, activate, moved_past, selectable::copy_to_clipboard},
-    text_area::layout::{Affinity, Motion},
+    text_area::layout::{Affinity, Layout, Motion},
     text_input::editing::{Boundaries, Selection},
 };
 use gpui::{
@@ -25,6 +25,35 @@ type ExtendMenu = Box<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
 type SourceIndex = std::sync::Arc<Vec<model::background::SourceLeaf>>;
 type Signatures = std::sync::Arc<HashMap<u64, model::background::Signature>>;
 type RetiredParse = (SourceIndex, Signatures);
+
+/// Keep the layout used for hit testing with the document position.
+struct Hit {
+    leaf: Rc<Leaf>,
+    layout: Rc<Layout>,
+    offset: usize,
+    affinity: Affinity,
+}
+
+impl Hit {
+    fn word_range(&self) -> std::ops::Range<usize> {
+        let start = self.leaf.start;
+        let word = self.layout.word_range(
+            &Boundaries::new(self.leaf.content.plain_text()),
+            self.offset - start,
+        );
+        start + word.start..start + word.end
+    }
+
+    fn block_range(&self) -> std::ops::Range<usize> {
+        let start = self.leaf.start;
+        if self.leaf.code {
+            let line = self.layout.line_range(self.offset - start);
+            start + line.start..start + line.end
+        } else {
+            start..start + self.leaf.content.plain_text().len()
+        }
+    }
+}
 
 struct Press {
     start: Point<Pixels>,
@@ -135,6 +164,20 @@ impl Markdown {
     #[doc(hidden)]
     pub fn blocks_laid_out(&self) -> usize {
         self.laid_out.get()
+    }
+    #[doc(hidden)]
+    pub fn bounds_for_bytes(&self, range: std::ops::Range<usize>) -> Vec<Bounds<Pixels>> {
+        self.text_leaves
+            .iter()
+            .filter_map(|leaf| {
+                let leaf_end = leaf.start + leaf.value.len();
+                let start = range.start.max(leaf.start);
+                let end = range.end.min(leaf_end);
+                (start < end)
+                    .then(|| leaf.fragments(start - leaf.start..end - leaf.start, false, false))
+            })
+            .flatten()
+            .collect()
     }
 
     pub fn set_text(&mut self, text: impl AsRef<str>, cx: &mut Context<Self>) {
@@ -469,28 +512,29 @@ impl Markdown {
         self.selection.select(0..self.plain.len());
         self.changed(window, cx);
     }
-    fn hit(&self, position: Point<Pixels>) -> Option<(usize, usize, Affinity)> {
-        let (index, leaf) = self
-            .leaves
+    fn hit(&self, position: Point<Pixels>) -> Option<Hit> {
+        let (leaf, _) = self
+            .text_leaves
             .iter()
-            .enumerate()
-            .filter(|(_, leaf)| !leaf.value.is_empty() && leaf.frame.borrow().is_some())
-            .min_by(|(_, a), (_, b)| {
-                let distance = |leaf: &Leaf| {
-                    let frame = leaf.frame.borrow();
-                    let bounds = frame.as_ref().unwrap().0;
-                    let dy = (bounds.top() - position.y)
-                        .max(Pixels::ZERO)
-                        .max(position.y - bounds.bottom());
-                    let dx = (bounds.left() - position.x)
-                        .max(Pixels::ZERO)
-                        .max(position.x - bounds.right());
-                    f32::from(dy) * 10000. + f32::from(dx)
-                };
-                distance(a).total_cmp(&distance(b))
-            })?;
+            .filter_map(|leaf| {
+                let bounds = leaf.frame.borrow().as_ref()?.0;
+                let dy = (bounds.top() - position.y)
+                    .max(Pixels::ZERO)
+                    .max(position.y - bounds.bottom());
+                let dx = (bounds.left() - position.x)
+                    .max(Pixels::ZERO)
+                    .max(position.x - bounds.right());
+                Some((leaf, f32::from(dy) * 10000. + f32::from(dx)))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))?;
         let (offset, affinity) = leaf.hit(position)?;
-        Some((index, leaf.start + offset, affinity))
+        let layout = leaf.frame.borrow().as_ref()?.1.clone();
+        Some(Hit {
+            leaf: leaf.clone(),
+            layout,
+            offset: leaf.start + offset,
+            affinity,
+        })
     }
     fn link_at(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
         for (index, leaf) in self.leaves.iter().enumerate() {
@@ -537,7 +581,7 @@ impl Markdown {
         activate(url, via, self.on_link.as_ref(), window, cx);
     }
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((index, offset, affinity)) = self.hit(event.position) else {
+        let Some(hit) = self.hit(event.position) else {
             return;
         };
         self.focus.focus(window, cx);
@@ -549,34 +593,18 @@ impl Markdown {
             link,
         });
         self.pointer = Some(event.position);
-        let leaf = &self.leaves[index];
         if event.modifiers.shift {
-            self.selection.select_to(offset);
-        } else if event.click_count == 2 {
-            let frame = leaf.frame.borrow();
-            let word = frame.as_ref().unwrap().1.word_range(
-                &Boundaries::new(leaf.content.plain_text()),
-                offset - leaf.start,
-            );
-            self.selection
-                .select(leaf.start + word.start..leaf.start + word.end);
-        } else if event.click_count >= 3 {
-            let range = if leaf.code {
-                leaf.frame
-                    .borrow()
-                    .as_ref()
-                    .unwrap()
-                    .1
-                    .line_range(offset - leaf.start)
-            } else {
-                0..leaf.content.plain_text().len()
-            };
-            self.selection
-                .select(leaf.start + range.start..leaf.start + range.end);
+            self.selection.select_to(hit.offset);
         } else {
-            self.selection.move_to(offset);
+            self.selection.begin(
+                hit.offset,
+                event.click_count,
+                || hit.word_range(),
+                || hit.block_range(),
+            );
         }
-        self.selection.set_upstream(affinity == Affinity::Upstream);
+        self.selection
+            .set_upstream(hit.affinity == Affinity::Upstream);
         self.preferred_x = None;
         self.changed(window, cx);
     }
@@ -611,8 +639,9 @@ impl Markdown {
                 }
             }
         }
-        if let Some((_, offset, _)) = self.hit(position) {
-            self.selection.select_to(offset);
+        if let Some(hit) = self.hit(position) {
+            self.selection
+                .extend(hit.offset, || hit.word_range(), || hit.block_range());
             self.changed(window, cx);
         }
     }
@@ -768,8 +797,8 @@ impl Markdown {
                         .iter()
                         .any(|rect| rect.contains(&position))
             });
-            if !inside && let Some((_, offset, _)) = self.hit(position) {
-                self.selection.move_to(offset);
+            if !inside && let Some(hit) = self.hit(position) {
+                self.selection.move_to(hit.offset);
                 self.changed(window, cx);
             }
         }

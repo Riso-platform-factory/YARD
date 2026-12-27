@@ -133,6 +133,8 @@ impl tracing::Subscriber for Trace {
                 "text confirmed",
                 "copied",
                 "pasted",
+                "starting pointer selection",
+                "extending pointer selection",
             ])
         } else if target.starts_with("yard_ui::toast_layer") {
             Some(&[

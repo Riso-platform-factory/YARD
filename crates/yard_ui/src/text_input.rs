@@ -19,7 +19,7 @@ pub(crate) use number_keys::{
 
 use crate::editor_spellcheck::EditorSpellcheck;
 use crate::text::{CARET_WIDTH, editor_text};
-use editing::{Edit, Editing};
+use editing::{Direction, Edit, Editing};
 use failure::Failure;
 use gpui::{
     AccessibleAction, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
@@ -1034,18 +1034,26 @@ impl TextInput {
         if !self.editable() {
             return;
         }
-        if self.editing.selection().is_empty() {
-            let target = self.target(motion);
-            self.editing.select_to(target);
-        }
         let selection = self.editing.selection();
-        let start = self.editing.grapheme_boundary(selection.start);
-        let end = if self.editing.grapheme_boundary(selection.end) == selection.end {
-            selection.end
+        let (range, edit) = if selection.is_empty() {
+            let target = self.target(motion);
+            let cursor = self.editing.cursor();
+            let edit = match motion {
+                Motion::Left => Edit::Deleting(Direction::Backward),
+                Motion::Right => Edit::Deleting(Direction::Forward),
+                _ => Edit::Other,
+            };
+            (cursor.min(target)..cursor.max(target), edit)
         } else {
-            self.editing.next_grapheme(selection.end)
+            (selection, Edit::Other)
         };
-        self.edit(Some(start..end), "", Edit::Other, cx);
+        let start = self.editing.grapheme_boundary(range.start);
+        let end = if self.editing.grapheme_boundary(range.end) == range.end {
+            range.end
+        } else {
+            self.editing.next_grapheme(range.end)
+        };
+        self.edit(Some(start..end), "", edit, cx);
         window.notify_text_input_changed(&self.focus);
     }
 
@@ -1275,17 +1283,19 @@ impl TextInput {
         if event.modifiers.shift {
             self.editing.select_to(offset);
         } else {
-            match event.click_count {
-                2 => {
-                    let word = if self.masked {
-                        0..self.text().len()
+            let (selection, text) = self.editing.pointer_selection();
+            selection.begin(
+                offset,
+                event.click_count,
+                || {
+                    if self.masked {
+                        0..text.len()
                     } else {
-                        self.editing.word_at(offset)
-                    };
-                    self.editing.select(word);
-                }
-                _ => self.editing.move_to(offset),
-            }
+                        text.word_at(offset)
+                    }
+                },
+                || 0..text.len(),
+            );
         }
         window.notify_text_selection_changed(&self.focus);
         self.show_cursor(cx);
@@ -1294,7 +1304,18 @@ impl TextInput {
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.disabled && self.selecting {
             let offset = self.offset_at(event.position);
-            self.editing.select_to(offset);
+            let (selection, text) = self.editing.pointer_selection();
+            selection.extend(
+                offset,
+                || {
+                    if self.masked {
+                        0..text.len()
+                    } else {
+                        text.word_at(offset)
+                    }
+                },
+                || 0..text.len(),
+            );
             window.notify_text_selection_changed(&self.focus);
             self.show_cursor(cx);
         }

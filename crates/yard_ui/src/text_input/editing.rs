@@ -8,8 +8,8 @@ use std::{
 };
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
-/// Typing pauses longer than this start a new undo entry.
-const TYPING_PAUSE: Duration = Duration::from_secs(1);
+/// A pause in typing or deleting starts a new undo entry.
+const EDIT_PAUSE: Duration = Duration::from_secs(1);
 
 /// How an edit enters the undo history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,8 +20,16 @@ pub(crate) enum Edit {
     /// Typed text that starts a new undo entry, which the typing after it
     /// joins: a space after a word, so that undo removes a word at a time.
     TypingStart,
-    /// Anything else: a paste, a cut, or a deletion.
+    /// One Backspace or Delete at a collapsed caret.
+    Deleting(Direction),
+    /// Anything else: a paste, a cut, or a word or selection deletion.
     Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Backward,
+    Forward,
 }
 
 /// How much undo history to keep. The oldest entries are dropped first.
@@ -39,11 +47,20 @@ struct Snapshot {
     selection: Selection,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Snapshot {
+    fn new(text: String, mut selection: Selection) -> Self {
+        // Undo restores the selected range and direction, never a pointer drag.
+        selection.mode = SelectMode::Character;
+        Self { text, selection }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Class {
+    // In order of preference at a boundary, highest last.
     Space,
-    Word,
     Punctuation,
+    Word,
 }
 
 fn class(grapheme: &str) -> Class {
@@ -68,12 +85,22 @@ fn utf16_to_byte(text: &str, offset: usize) -> usize {
     text.len()
 }
 
+/// A drag keeps the whole unit selected on mouse down, even when it reverses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum SelectMode {
+    #[default]
+    Character,
+    Word(Range<usize>),
+    Line(Range<usize>),
+}
+
 /// The ordered byte range, its direction, and the caret's row at a soft wrap.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Selection {
     range: Range<usize>,
     reversed: bool,
     upstream: bool,
+    mode: SelectMode,
 }
 
 impl Selection {
@@ -107,11 +134,11 @@ impl Selection {
     }
 
     pub(crate) fn move_to(&mut self, offset: usize) {
-        self.range = offset..offset;
-        self.reversed = false;
+        self.select(offset..offset);
     }
     /// Moves the cursor and keeps the other end of the selection.
     pub(crate) fn select_to(&mut self, offset: usize) {
+        self.mode = SelectMode::Character;
         if self.reversed {
             self.range.start = offset;
         } else {
@@ -125,6 +152,44 @@ impl Selection {
     pub(crate) fn select(&mut self, range: Range<usize>) {
         self.range = range;
         self.reversed = false;
+        self.mode = SelectMode::Character;
+    }
+
+    pub(crate) fn begin(
+        &mut self,
+        offset: usize,
+        clicks: usize,
+        word: impl FnOnce() -> Range<usize>,
+        line: impl FnOnce() -> Range<usize>,
+    ) {
+        tracing::trace!(clicks, "starting pointer selection");
+        match clicks {
+            0 | 1 => self.move_to(offset),
+            2 => {
+                self.select(word());
+                self.mode = SelectMode::Word(self.range.clone());
+            }
+            _ => {
+                self.select(line());
+                self.mode = SelectMode::Line(self.range.clone());
+            }
+        }
+    }
+
+    pub(crate) fn extend(
+        &mut self,
+        offset: usize,
+        word: impl FnOnce() -> Range<usize>,
+        line: impl FnOnce() -> Range<usize>,
+    ) {
+        tracing::trace!("extending pointer selection");
+        let (origin, target) = match &self.mode {
+            SelectMode::Character => return self.select_to(offset),
+            SelectMode::Word(origin) => (origin, word()),
+            SelectMode::Line(origin) => (origin, line()),
+        };
+        self.reversed = target.start < origin.start;
+        self.range = origin.start.min(target.start)..origin.end.max(target.end);
     }
 }
 
@@ -279,14 +344,11 @@ impl<'a> Boundaries<'a> {
     }
     /// The word, run of spaces, or run of punctuation around `offset`.
     pub(crate) fn word_at(&self, offset: usize) -> Range<usize> {
-        let Some(grapheme) = self.text[offset..]
-            .graphemes(true)
-            .next()
-            .or_else(|| self.text[..offset].graphemes(true).next_back())
-        else {
+        let left = self.text[..offset].graphemes(true).next_back().map(class);
+        let right = self.text[offset..].graphemes(true).next().map(class);
+        let Some(kind) = left.max(right) else {
             return 0..0;
         };
-        let kind = class(grapheme);
         let start = self.text[..offset]
             .grapheme_indices(true)
             .rev()
@@ -312,9 +374,8 @@ pub(crate) struct Editing {
     marked: Option<Range<usize>>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
-    /// Where and when the last typed character ended, to join typing into one
-    /// undo entry.
-    typing: Option<(usize, Instant)>,
+    /// The edit, resulting caret, and time of the last groupable change.
+    last_edit: Option<(Edit, usize, Instant)>,
     /// The state before the IME composition began. It becomes the undo entry
     /// when the composition is committed.
     composition: Option<Snapshot>,
@@ -337,7 +398,7 @@ impl Editing {
             marked: None,
             undo: Vec::new(),
             redo: Vec::new(),
-            typing: None,
+            last_edit: None,
             composition: None,
             limit: None,
             history_bytes: 0,
@@ -423,10 +484,7 @@ impl Editing {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            text: self.text.clone(),
-            selection: self.selection.clone(),
-        }
+        Snapshot::new(self.text.clone(), self.selection.clone())
     }
 
     pub(crate) fn boundaries(&self) -> Boundaries<'_> {
@@ -463,7 +521,8 @@ impl Editing {
     pub(crate) fn next_word(&self, offset: usize) -> usize {
         self.boundaries().next_word(offset)
     }
-    pub(crate) fn word_at(&self, offset: usize) -> Range<usize> {
+    #[cfg(test)]
+    fn word_at(&self, offset: usize) -> Range<usize> {
         self.boundaries().word_at(offset)
     }
     // UTF-16, which the platform's input methods count in
@@ -495,17 +554,23 @@ impl Editing {
 
     pub(crate) fn move_to(&mut self, offset: usize) {
         self.selection.move_to(self.grapheme_boundary(offset));
-        self.typing = None;
+        self.last_edit = None;
     }
 
     pub(crate) fn select_to(&mut self, offset: usize) {
         self.selection.select_to(self.grapheme_boundary(offset));
-        self.typing = None;
+        self.last_edit = None;
     }
 
     pub(crate) fn select(&mut self, range: Range<usize>) {
         self.selection.select(range);
-        self.typing = None;
+        self.last_edit = None;
+    }
+
+    /// Hit testing has already snapped the pointer to a grapheme boundary.
+    pub(crate) fn pointer_selection(&mut self) -> (&mut Selection, Boundaries<'_>) {
+        self.last_edit = None;
+        (&mut self.selection, Boundaries::new(&self.text))
     }
 
     // Editing
@@ -582,14 +647,24 @@ impl Editing {
         }
         let changed = self.text[range.clone()] != *new_text;
         let now = Instant::now();
-        let joins_typing = !composing
-            && edit == Edit::Typing
-            && range.is_empty()
-            && self.typing.is_some_and(|(end, at)| {
-                end == range.start && now.duration_since(at) < TYPING_PAUSE
+        let joins = !composing
+            && self.last_edit.is_some_and(|(previous, cursor, at)| {
+                if previous != edit || now.duration_since(at) >= EDIT_PAUSE {
+                    return false;
+                }
+                match edit {
+                    Edit::Typing => range.is_empty() && range.start == cursor,
+                    Edit::Deleting(Direction::Backward) => {
+                        new_text.is_empty() && range.end == cursor
+                    }
+                    Edit::Deleting(Direction::Forward) => {
+                        new_text.is_empty() && range.start == cursor
+                    }
+                    Edit::TypingStart | Edit::Other => false,
+                }
             });
-        // Joining the typing before it needs no copy of the value.
-        let before = (!composing && !joins_typing && changed).then(|| self.snapshot());
+        // Joining the previous edit needs no copy of the value.
+        let before = (!composing && !joins && changed).then(|| self.snapshot());
         self.graphemes.take();
         self.text.replace_range(range.clone(), new_text);
         let cursor = range.start + new_text.len();
@@ -601,12 +676,13 @@ impl Editing {
         } else if changed {
             self.clear_redo();
         }
-        let typed = match edit {
-            Edit::Typing => new_text.chars().all(|c| !c.is_whitespace()),
-            Edit::TypingStart => true,
-            Edit::Other => false,
+        self.last_edit = match edit {
+            _ if composing => None,
+            Edit::Typing if new_text.chars().any(char::is_whitespace) => None,
+            Edit::Typing | Edit::TypingStart => Some((Edit::Typing, cursor, now)),
+            Edit::Deleting(_) if new_text.is_empty() => Some((edit, cursor, now)),
+            Edit::Deleting(_) | Edit::Other => None,
         };
-        self.typing = (typed && !composing).then_some((cursor, now));
         changed
     }
 
@@ -648,7 +724,7 @@ impl Editing {
             }
             None => end..end,
         });
-        self.typing = None;
+        self.last_edit = None;
         if new_text.is_empty() {
             self.end_composition();
         } else {
@@ -706,13 +782,13 @@ impl Editing {
             return false;
         };
         self.graphemes.take();
-        let current = Snapshot {
-            text: std::mem::replace(&mut self.text, target.text),
-            selection: std::mem::replace(&mut self.selection, target.selection),
-        };
+        let current = Snapshot::new(
+            std::mem::replace(&mut self.text, target.text),
+            std::mem::replace(&mut self.selection, target.selection),
+        );
         self.history_bytes = self.history_bytes - self.text.len() + current.text.len();
         to.push(current);
-        self.typing = None;
+        self.last_edit = None;
         self.trim_history();
         true
     }
@@ -821,11 +897,16 @@ mod tests {
         assert_eq!(editing.previous_word(comma), 4);
         assert_eq!(editing.previous_word(4), 0);
         assert_eq!(editing.word_at(5), 4..comma);
-        assert_eq!(editing.word_at(3), 3..4);
+        assert_eq!(editing.word_at(3), 0..3);
+        assert_eq!(editing.word_at(comma), 4..comma);
         assert_eq!(
             editing.word_at(text.len()),
             text.rfind("giới").unwrap()..text.len()
         );
+        let vi = typed("tiếng việt,");
+        let vi_start = vi.text().find("việt").unwrap();
+        let vi_end = vi_start + "việt".len();
+        assert_eq!(vi.word_at(vi_end), vi_start..vi_end);
         assert_eq!(Editing::new().word_at(0), 0..0);
     }
 
@@ -852,6 +933,33 @@ mod tests {
         assert!(editing.reversed());
         editing.select_to(4);
         assert_eq!((editing.selection(), editing.cursor()), (3..4, 4));
+    }
+
+    #[test]
+    fn undo_and_redo_restore_ranges_without_a_drag() {
+        let mut editing = typed("abc");
+        editing.selection.begin(1, 2, || 0..3, || unreachable!());
+        editing.replace(None, "xy", Edit::Other);
+        editing.selection.begin(1, 3, || unreachable!(), || 0..2);
+        assert!(editing.undo());
+        assert_eq!(editing.selection(), 0..3);
+        assert_eq!(editing.selection.mode, SelectMode::Character);
+        assert!(editing.redo());
+        assert_eq!(editing.selection(), 0..2);
+        assert_eq!(editing.selection.mode, SelectMode::Character);
+    }
+
+    #[test]
+    fn replacement_cannot_join_or_start_a_deletion_group() {
+        let mut editing = typed("abcd");
+        let backward = Edit::Deleting(Direction::Backward);
+        editing.replace(Some(3..4), "", backward);
+        editing.replace(Some(2..3), "x", backward);
+        editing.replace(Some(2..3), "", backward);
+        for expected in ["abx", "abc", "abcd"] {
+            assert!(editing.undo());
+            assert_eq!(editing.text(), expected);
+        }
     }
 
     #[test]

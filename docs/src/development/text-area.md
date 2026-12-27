@@ -64,8 +64,9 @@ cx.subscribe(&notes, |this, _, event: &TextInputEvent, cx| match event {
   - At the scroll limit, the wheel goes on to the parent view.
 - **The pointer:**
   - Click puts the caret; shift-click extends.
-  - Double-click selects a word; it stops at a hard break.
-  - A drag selects, and scrolls past the edges, also while the pointer is held still outside.
+  - Double-click selects a word; it stops at a hard break. A double-click at the edge between a word and a space or punctuation takes the word: words before punctuation, punctuation before spaces, on either side of the pointer.
+  - Triple-click selects a line.
+  - A drag selects, and scrolls past the edges, also while the pointer is held still outside. A drag that follows a double or triple click goes on by words or lines and keeps the first word or line selected, also when it goes back past where it started.
 - **Selection** is painted as one fragment per visual row. A selected hard break shows a small filled space at the row's end.
 - **The placeholder** shows while the value is empty, also when focused. It is muted, wraps, and is clipped. It is not part of the value.
 
@@ -102,7 +103,8 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
   - Cut copies and deletes.
   - Paste replaces the selection as one undo step, after normalization.
 - **Undo:**
-  - Typing within a second groups into one step. A typed space starts a new step that the next word joins, so undo removes a word at a time. `TextInput` keeps its own grouping.
+  - Typing within a second groups into one step. A typed space starts a new step that the next word joins, so undo removes a word at a time. `TextInput` keeps its own grouping for typing.
+  - Backspace or Delete within a second of the last one, in the same direction and next to it, joins its step, so holding Backspace is one step. Backspace then Delete is two. `TextInput` groups deletions the same way.
   - A new line, a paste, a cut, a word deletion, or a selection move starts a new group.
   - A composition commit is one step.
   - Undo and redo are off while composing.
